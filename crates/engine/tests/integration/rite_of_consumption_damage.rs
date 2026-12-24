@@ -79,6 +79,7 @@ fn rite_of_consumption_deals_sacrificed_power_and_gains_life() {
                     amount: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::CostPaidObject,
+                            ..
                         },
                     },
                     ..

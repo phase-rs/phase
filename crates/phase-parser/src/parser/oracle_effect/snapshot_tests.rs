@@ -1,5 +1,6 @@
 use super::*;
 use crate::parser::oracle_util::normalize_card_name_refs;
+use crate::types::ability::AttackRelationReading;
 use insta::assert_json_snapshot;
 
 // Full current MTGJSON Oracle text, shared only by the SHAPE tests in this module.
@@ -8,7 +9,8 @@ const SEARCH_FARMER: &str = "When this creature enters, search your library for 
 const SEARCH_RUIN: &str = "Devoid (This card has no color.)\nSearch your library for a basic land card and reveal it. You may put that card onto the battlefield tapped if you control a land named Wastes. Otherwise, put that card into your hand. Then shuffle.";
 const SEARCH_CHEST: &str = "{4}, Sacrifice this artifact: Roll a d20.\n1 | Trapped! — You lose 3 life.\n2—9 | Create five Treasure tokens.\n10—19 | You gain 3 life and draw three cards.\n20 | Search your library for a card. If it's an artifact card, you may put it onto the battlefield. Otherwise, put that card into your hand. Then shuffle.";
 const SEARCH_CHARM: &str = "Choose one —\n• Search your library for a creature or land card and reveal it. Put it onto the battlefield tapped if it's a land card. Otherwise, put it into your hand. Then shuffle.\n• Put a +1/+1 counter on target creature you control. It deals damage equal to its power to target creature you don't control.\n• Exile target artifact or enchantment.";
-const REFUSED_NAMED_SEARCH: &str = "Search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield. Otherwise, put that card into your hand. Then shuffle.";
+const REFUSED_ART_SEARCH: &str = "Search your library for a basic land card and reveal it. If there's a tree in its art, put it onto the battlefield tapped. Otherwise, put it into your hand. Then shuffle.";
+const REFUSED_ART_GUARD: &str = "If there's a tree in its art, put it onto the battlefield tapped";
 const REPRESENTED_FARMER_SEARCH: &str = "Search your library for a basic Plains card and reveal it. If an opponent controls more lands than you, put it onto the battlefield tapped. Otherwise, put it into your hand. Then shuffle.";
 const ORESKOS_SEARCH: &str = "Search your library for up to X Plains cards, where X is the number of players who control more lands than you. Reveal those cards, put them into your hand, then shuffle.";
 const PRISMATIC_SEARCH: &str = "Search your library for up to X basic land cards, where X is the number of colors among permanents you control. Reveal those cards, put them into your hand, then shuffle.";
@@ -224,6 +226,7 @@ fn inherited_battlefield_search_declines_a_finalized_put_shell() {
         &mut ParseContext::default(),
         0,
         None,
+        None,
         |chunks, ctx| {
             let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);
             let [_, _, put, _] = chunks.as_mut_slice() else {
@@ -366,8 +369,8 @@ fn assert_uncommitted_battlefield_search(search: &ClauseIr, put: &ClauseIr, shuf
 // instead of putting it into your hand if a creature died this turn.” The
 // default reveal/Hand/shuffle resolves, but the morbid override is a gap.
 // Nazahn says “If you reveal a card named Hammer of Nazahn this way, put it
-// onto the battlefield. Otherwise, put that card into your hand.” The base
-// has the search, reveal, and shuffle, with explicit gaps for both moves.
+// onto the battlefield. Otherwise, put that card into your hand.” Its named
+// guard is now represented: both moves, with the shuffle in both branches.
 // Ajani's Aid says “reveal it, and put it into your hand. If you search your
 // library this way, shuffle.” The base has an extra Hand move and a shuffle
 // with no library-search gate. Agency Outfitter, Arachnus Spinner, and Finale
@@ -767,6 +770,7 @@ fn plural_hand_delivery_declines_duration_on_reveal_or_put() {
             &mut ParseContext::default(),
             0,
             None,
+            None,
             |chunks, ctx| {
                 let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);
                 if let Some(index) = modified {
@@ -829,115 +833,84 @@ fn plural_hand_delivery_declines_duration_on_reveal_or_put() {
 /// its minted identity, while the actual search/reveal and later work survive.
 #[test]
 fn unsupported_search_result_guard_retains_its_original_clause_identity() {
-    const GUARD: &str =
-        "If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield";
-    for (search, guard, otherwise) in [
-        (
-            "Search your library for an Equipment card and reveal it",
-            GUARD,
-            "Otherwise, put that card into your hand",
-        ),
-        (
-            "Search your library for an Equipment card. Reveal it",
-            GUARD,
-            "Otherwise, put that card into your hand",
-        ),
-        (
-            "Search your library for a basic land card and reveal it",
-            "If there's a tree in its art, put it onto the battlefield tapped",
-            "Otherwise, put it into your hand",
-        ),
-    ] {
-        let text = format!("{search}. {guard}. {otherwise}. Then shuffle.");
-        let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
-        let producer = ir
+    // Selfie Preservation's complete printed rules text.
+    let text = REFUSED_ART_SEARCH;
+    let guard = "If there's a tree in its art, put it onto the battlefield tapped";
+    let otherwise = "Otherwise, put it into your hand";
+    let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
+    let producer = ir
+        .clauses
+        .iter()
+        .find(|clause| matches!(clause.parsed.effect, Effect::SearchLibrary { .. }))
+        .expect("actual source search");
+    let mut previous_id = producer.id;
+    let mut previous_end = producer.source.span().end_byte;
+    for fragment in [guard, otherwise] {
+        let gap = ir
             .clauses
             .iter()
-            .find(|clause| matches!(clause.parsed.effect, Effect::SearchLibrary { .. }))
-            .expect("actual source search");
-        let mut previous_id = producer.id;
-        let mut previous_end = producer.source.span().end_byte;
-        for fragment in [guard, otherwise] {
-            let gap = ir
-                .clauses
-                .iter()
-                .find(|clause| clause.parsed.effect.unimplemented_description() == Some(fragment))
-                .expect("each complete refused source clause has its own gap");
-            assert!(previous_id < gap.id);
-            assert!(previous_end < gap.source.span().start_byte);
-            assert_eq!(gap.source.fragment(), Some(fragment));
-            assert_eq!(
-                gap.source.span().precision,
-                crate::parser::oracle_ir::doc::SpanPrecision::ChainRelative
-            );
-            assert_eq!(
-                &text[gap.source.span().start_byte..gap.source.span().end_byte],
-                fragment
-            );
-            assert_eq!(gap.boundary, Some(ClauseBoundary::Sentence));
-            assert_eq!(
-                gap.parsed,
-                parsed_clause(Effect::unimplemented("search_result_condition", fragment))
-            );
-            assert!(matches!(
-                gap.disposition,
-                ClauseDisposition::Emit {
-                    intrinsic: None,
-                    followup: None
-                }
-            ));
-            // The reset authority covers ALL executable metadata, including
-            // optional/condition, sub/else, target, choice and group fields.
-            let mut scrubbed = gap.clone();
-            scrubbed.replace_with_gap("search_result_condition");
-            assert_eq!(*gap, scrubbed);
-            previous_id = gap.id;
-            previous_end = gap.source.span().end_byte;
-        }
-        if search == "Search your library for an Equipment card. Reveal it" {
-            let reveal = &ir.clauses[1];
-            let guard_id = ir
-                .clauses
-                .iter()
-                .find(|clause| clause.source.fragment() == Some(guard))
-                .unwrap()
-                .id;
-            assert!(producer.id < reveal.id && reveal.id < guard_id);
-            assert_eq!(reveal.source.fragment(), Some("Reveal it"));
-            assert!(matches!(
-                reveal.disposition,
-                ClauseDisposition::Continue {
-                    continuation: Some(ContinuationAst::SearchRevealResult)
-                }
-            ));
-        }
-        let lowered = lower_effect_chain_ir(&ir);
+            .find(|clause| clause.parsed.effect.unimplemented_description() == Some(fragment))
+            .expect("each complete refused source clause has its own gap");
+        assert!(previous_id < gap.id);
+        assert!(previous_end < gap.source.span().start_byte);
+        assert_eq!(gap.source.fragment(), Some(fragment));
+        assert_eq!(
+            gap.source.span().precision,
+            crate::parser::oracle_ir::doc::SpanPrecision::ChainRelative
+        );
+        assert_eq!(
+            &text[gap.source.span().start_byte..gap.source.span().end_byte],
+            fragment
+        );
+        assert_eq!(gap.boundary, Some(ClauseBoundary::Sentence));
+        assert_eq!(
+            gap.parsed,
+            parsed_clause(Effect::unimplemented("search_result_condition", fragment))
+        );
         assert!(matches!(
-            lowered.effect.as_ref(),
-            Effect::SearchLibrary { reveal: true, .. }
+            gap.disposition,
+            ClauseDisposition::Emit {
+                intrinsic: None,
+                followup: None
+            }
         ));
-        let mut shuffles = 0;
-        let _ = crate::types::ability_visit::visit_ability_def(&lowered, &mut |effect| {
-            assert!(
-                !matches!(effect, Effect::ChangeZone { .. }),
-                "neither refused destination may execute, even in an else/intrinsic: {effect:?}"
-            );
-            shuffles += usize::from(matches!(effect, Effect::Shuffle { .. }));
-            std::ops::ControlFlow::Continue(())
-        });
-        assert_eq!(shuffles, 1);
+        // The reset authority covers ALL executable metadata, including
+        // optional/condition, sub/else, target, choice and group fields.
+        let mut scrubbed = gap.clone();
+        scrubbed.replace_with_gap("search_result_condition");
+        assert_eq!(*gap, scrubbed);
+        previous_id = gap.id;
+        previous_end = gap.source.span().end_byte;
     }
+    let lowered = lower_effect_chain_ir(&ir);
+    assert!(matches!(
+        lowered.effect.as_ref(),
+        Effect::SearchLibrary { reveal: true, .. }
+    ));
+    let mut shuffles = 0;
+    let _ = crate::types::ability_visit::visit_ability_def(&lowered, &mut |effect| {
+        assert!(
+            !matches!(effect, Effect::ChangeZone { .. }),
+            "neither refused destination may execute, even in an else/intrinsic: {effect:?}"
+        );
+        shuffles += usize::from(matches!(effect, Effect::Shuffle { .. }));
+        std::ops::ControlFlow::Continue(())
+    });
+    assert_eq!(shuffles, 1);
 }
 
 /// SHAPE: neither an older represented condition nor a real optional-may head
 /// owns the refused search's alternative. These compositions are API controls.
+///
+/// Synthetic composition of Selfie Preservation with an earlier condition or Browbeat’s
+/// optional-damage clause.
 #[test]
 fn refused_search_otherwise_cannot_bind_an_older_represented_condition() {
     for head in [
         "If you control a creature, you gain 1 life.",
         "Any player may have Browbeat deal 5 damage to them.",
     ] {
-        let text = format!("{head} {REFUSED_NAMED_SEARCH}");
+        let text = format!("{head} {REFUSED_ART_SEARCH}");
         // Follow the real Browbeat document normalization before inspecting IR.
         let normalized = normalize_card_name_refs(&text, "Browbeat");
         let ir = parse_effect_chain_ir(
@@ -976,7 +949,7 @@ fn refused_search_otherwise_cannot_bind_an_older_represented_condition() {
         assert!(search.parsed.sub_ability.is_none());
         assert_eq!(
             search.source.fragment(),
-            Some("Search your library for an Equipment card")
+            Some("Search your library for a basic land card")
         );
         assert_eq!(search.boundary, Some(ClauseBoundary::Comma));
         let reveal = &ir.clauses[search_index + 1];
@@ -1010,10 +983,7 @@ fn refused_search_otherwise_cannot_bind_an_older_represented_condition() {
                 && reveal.id < gaps[0].id
                 && gaps[0].id < gaps[1].id
         );
-        let refused_fragments = [
-            "If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield",
-            "Otherwise, put that card into your hand",
-        ];
+        let refused_fragments = [REFUSED_ART_GUARD, "Otherwise, put it into your hand"];
         let mut previous_end = reveal.source.span().end_byte;
         for (gap, fragment) in gaps.iter().zip(refused_fragments) {
             assert!(previous_end < gap.source.span().start_byte);
@@ -1075,17 +1045,20 @@ fn refused_search_otherwise_cannot_bind_an_older_represented_condition() {
 
 /// SHAPE: identical fragments retain their own monotonically located source
 /// occurrences; independent activity after both pairs remains executable.
+///
+/// Synthetic repetition of Selfie Preservation. Double Play has two printed searches in
+/// separate clauses.
 #[test]
 fn refused_search_pairs_keep_separate_source_ownership() {
-    let text = format!("{REFUSED_NAMED_SEARCH} {REFUSED_NAMED_SEARCH} You gain 3 life.");
+    let text = format!("{REFUSED_ART_SEARCH} {REFUSED_ART_SEARCH} You gain 3 life.");
     let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
     let gaps: Vec<_> = ir.clauses.iter().filter(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")).collect();
     assert_eq!(gaps.len(), 4);
     for (index, gap) in gaps.iter().enumerate() {
         let fragment = if index % 2 == 0 {
-            "If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield"
+            REFUSED_ART_GUARD
         } else {
-            "Otherwise, put that card into your hand"
+            "Otherwise, put it into your hand"
         };
         assert_eq!(gap.source.fragment(), Some(fragment));
         assert_eq!(
@@ -1125,15 +1098,17 @@ fn refused_search_pairs_keep_separate_source_ownership() {
 
 /// SHAPE: the refusal is source-local in either order; the represented
 /// neighbor keeps its complete battlefield/hand branch and shuffle.
+///
+/// Synthetic composition of Selfie Preservation and Stoic Farmer’s printed enters-trigger body.
 #[test]
 fn refused_search_pair_preserves_a_represented_neighbor() {
     for (first, second) in [
-        (REFUSED_NAMED_SEARCH, REPRESENTED_FARMER_SEARCH),
-        (REPRESENTED_FARMER_SEARCH, REFUSED_NAMED_SEARCH),
+        (REFUSED_ART_SEARCH, REPRESENTED_FARMER_SEARCH),
+        (REPRESENTED_FARMER_SEARCH, REFUSED_ART_SEARCH),
     ] {
         let text = format!("{first} {second}");
         let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
-        let refused_first = first == REFUSED_NAMED_SEARCH;
+        let refused_first = first == REFUSED_ART_SEARCH;
         let searches: Vec<_> = ir
             .clauses
             .iter()
@@ -1141,14 +1116,17 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
             .filter(|(_, clause)| matches!(clause.parsed.effect, Effect::SearchLibrary { .. }))
             .collect();
         assert_eq!(searches.len(), 2);
-        let (named_search, farmer_search) = if refused_first {
+        let (art_search, farmer_search) = if refused_first {
             (searches[0], searches[1])
         } else {
             (searches[1], searches[0])
         };
-        let named_filter = TargetFilter::Typed(
-            TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()),
-        );
+        let art_filter =
+            TargetFilter::Typed(
+                TypedFilter::land().properties(vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                }]),
+            );
         let farmer_filter = TargetFilter::Typed(
             TypedFilter::land()
                 .subtype("Plains".to_string())
@@ -1158,9 +1136,9 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
         );
         for ((index, producer), fragment, expected_filter) in [
             (
-                named_search,
-                "Search your library for an Equipment card",
-                &named_filter,
+                art_search,
+                "Search your library for a basic land card",
+                &art_filter,
             ),
             (
                 farmer_search,
@@ -1209,12 +1187,12 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
         }
         let gaps: Vec<_> = ir.clauses.iter().filter(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")).collect();
         assert_eq!(gaps.len(), 2);
-        let mut previous_id = ir.clauses[named_search.0 + 1].id;
-        let mut previous_end = ir.clauses[named_search.0 + 1].source.span().end_byte;
-        for (gap, fragment) in gaps.iter().zip([
-            "If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield",
-            "Otherwise, put that card into your hand",
-        ]) {
+        let mut previous_id = ir.clauses[art_search.0 + 1].id;
+        let mut previous_end = ir.clauses[art_search.0 + 1].source.span().end_byte;
+        for (gap, fragment) in gaps
+            .iter()
+            .zip([REFUSED_ART_GUARD, "Otherwise, put it into your hand"])
+        {
             assert!(previous_id < gap.id);
             assert!(previous_end < gap.source.span().start_byte);
             assert_eq!(gap.source.fragment(), Some(fragment));
@@ -1278,7 +1256,16 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
         let alternative = ir
             .clauses
             .iter()
-            .find(|clause| clause.source.fragment() == Some("Otherwise, put it into your hand"))
+            .find(|clause| {
+                clause.source.fragment() == Some("Otherwise, put it into your hand")
+                    && matches!(
+                        clause.disposition,
+                        ClauseDisposition::BranchOtherwise {
+                            kind: OtherwiseKind::Bound,
+                            ..
+                        }
+                    )
+            })
             .expect("Farmer's own Otherwise source clause");
         assert!(farmer_search.1.id < represented.id && represented.id < alternative.id);
         assert!(matches!(
@@ -1309,18 +1296,18 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
             assert!(gaps[1].id < shuffles[0].id && shuffles[0].id < farmer_search.1.id);
             assert!(alternative.id < shuffles[1].id);
         } else {
-            assert!(alternative.id < shuffles[0].id && shuffles[0].id < named_search.1.id);
+            assert!(alternative.id < shuffles[0].id && shuffles[0].id < art_search.1.id);
             assert!(gaps[1].id < shuffles[1].id);
         }
         let lowered = lower_effect_chain_ir(&ir);
         let spine = chain_effects(&lowered);
         assert_eq!(spine.len(), 7, "source order: {first}");
         let (
-            named_index,
+            art_index,
             farmer_index,
             guard_index,
             otherwise_index,
-            named_shuffle,
+            art_shuffle,
             put_index,
             farmer_shuffle,
         ) = if refused_first {
@@ -1328,9 +1315,7 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
         } else {
             (3, 0, 4, 5, 6, 1, 2)
         };
-        for (index, expected_filter) in
-            [(named_index, &named_filter), (farmer_index, &farmer_filter)]
-        {
+        for (index, expected_filter) in [(art_index, &art_filter), (farmer_index, &farmer_filter)] {
             assert!(matches!(
                 spine[index],
                 Effect::SearchLibrary { filter, reveal: true, .. } if filter == expected_filter
@@ -1339,12 +1324,12 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
         assert_eq!(spine[guard_index], &gaps[0].parsed.effect);
         assert_eq!(spine[otherwise_index], &gaps[1].parsed.effect);
         assert_eq!(spine[put_index], &represented.parsed.effect);
-        let (named_source_shuffle, farmer_source_shuffle) = if refused_first {
+        let (art_source_shuffle, farmer_source_shuffle) = if refused_first {
             (shuffles[0], shuffles[1])
         } else {
             (shuffles[1], shuffles[0])
         };
-        assert_eq!(spine[named_shuffle], &named_source_shuffle.parsed.effect);
+        assert_eq!(spine[art_shuffle], &art_source_shuffle.parsed.effect);
         assert_eq!(spine[farmer_shuffle], &farmer_source_shuffle.parsed.effect);
         let nodes: Vec<_> =
             std::iter::successors(Some(&lowered), |node| node.sub_ability.as_deref()).collect();
@@ -1368,7 +1353,7 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
             assert_eq!(node.else_ability.is_some(), index == put_index);
         }
         assert_eq!(
-            nodes[named_shuffle].sub_link,
+            nodes[art_shuffle].sub_link,
             SubAbilityLink::SequentialSibling
         );
         let then_suffix = battlefield
@@ -1406,17 +1391,19 @@ fn refused_search_pair_preserves_a_represented_neighbor() {
 
 /// SHAPE only: both emitting and consume-only chunks expire the prospective
 /// owner. This does not claim arbitrary standalone Otherwise/repeat semantics.
+///
+/// Synthetic insertions in Selfie Preservation. Claim Jumper is the closest printed search with
+/// a repeat instruction.
 #[test]
 fn refused_search_pair_expires_at_the_next_source_chunk() {
-    const HEAD: &str = "Search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield.";
+    let head = REFUSED_ART_SEARCH.split_once(" Otherwise").unwrap().0;
     for intervening in [
         "You gain 3 life.",
         "Repeat this process.",
         "Choose a player.",
         "Target player gains 0 life.",
     ] {
-        let text =
-            format!("{HEAD} {intervening} Otherwise, put that card into your hand. Then shuffle.");
+        let text = format!("{head} {intervening} Otherwise, put it into your hand. Then shuffle.");
         let mut ctx = ParseContext::default();
         let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ctx);
         let gaps: Vec<_> = ir.clauses.iter().filter(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")).collect();
@@ -1424,9 +1411,7 @@ fn refused_search_pair_expires_at_the_next_source_chunk() {
         let alternative = ir
             .clauses
             .iter()
-            .find(|clause| {
-                clause.source.fragment() == Some("Otherwise, put that card into your hand")
-            })
+            .find(|clause| clause.source.fragment() == Some("Otherwise, put it into your hand"))
             .unwrap();
         assert!(
             matches!(&alternative.disposition, ClauseDisposition::BranchOtherwise { else_def, .. } if matches!(else_def.effect.as_ref(), Effect::ChangeZone { destination: Zone::Hand, .. }))
@@ -1510,8 +1495,8 @@ fn refused_search_pair_expires_at_the_next_source_chunk() {
         assert!(hand && search && shuffle);
     }
     for (text, expected_gaps) in [
-        (format!("{HEAD} Then shuffle. If you control a creature, you gain 1 life. Otherwise, draw a card."), 1),
-        (format!("{REFUSED_NAMED_SEARCH} You gain 3 life. Otherwise, draw a card."), 2),
+        (format!("{head} Then shuffle. If you control a creature, you gain 1 life. Otherwise, draw a card."), 1),
+        (format!("{REFUSED_ART_SEARCH} You gain 3 life. Otherwise, draw a card."), 2),
     ] {
         let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
         assert_eq!(ir.clauses.iter().filter(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")).count(), expected_gaps);
@@ -1536,10 +1521,13 @@ fn refused_search_pair_expires_at_the_next_source_chunk() {
 
 /// SHAPE only: every spelling is recognized by the SAME connector grammar.
 /// This does not extend conditional-default suppression or claim alias support.
+///
+/// Selfie Preservation supplies the printed Otherwise clause. The standalone sentence and other
+/// connector forms are synthetic here. Browbeat prints the “If no one does” form.
 #[test]
 fn refused_search_pair_uses_the_shared_connector_grammar() {
     let unmatched = parse_effect_chain_ir(
-        "Otherwise, put that card into your hand.",
+        "Otherwise, put it into your hand.",
         AbilityKind::Spell,
         &mut ParseContext::default(),
     );
@@ -1562,9 +1550,13 @@ fn refused_search_pair_uses_the_shared_connector_grammar() {
         "If no one does, ",
     ] {
         let fragment = format!("{connector}put that card into your hand");
-        let text = format!("Search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield. {fragment}. Then shuffle.");
+        let text = REFUSED_ART_SEARCH.replace("Otherwise, put it into your hand", &fragment);
         let ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
-        let guard = ir.clauses.iter().find(|clause| clause.source.fragment() == Some("If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield")).unwrap();
+        let guard = ir
+            .clauses
+            .iter()
+            .find(|clause| clause.source.fragment() == Some(REFUSED_ART_GUARD))
+            .unwrap();
         assert!(
             matches!(&guard.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")
         );
@@ -1612,6 +1604,9 @@ fn refused_search_pair_uses_the_shared_connector_grammar() {
 
 /// SHAPE: source adjacency and the explicit Hand-fold relation are the only
 /// antecedents. These synthetic controls supplement the printed runtime rows.
+///
+/// Synthetic IR controls based on Selfie Preservation’s search and reveal, Gifts Ungiven’s
+/// search and choice, and Analyze the Pollen’s alternate search.
 #[test]
 fn search_result_guard_source_relation_refuses_intervening_or_guarded_authority() {
     fn search() -> ParsedEffectClause {
@@ -1627,9 +1622,16 @@ fn search_result_guard_source_relation_refuses_intervening_or_guarded_authority(
         followup: None,
         intrinsic: None,
     };
-    let mut builder = ClauseIrBuilder::new("Search. Reveal it. Work.");
+    let mut builder = ClauseIrBuilder::new(
+        "Search your library for a basic land card. Reveal it. You gain 1 life.",
+    );
     builder
-        .clause("Search", search(), Some(ClauseBoundary::Sentence), emit())
+        .clause(
+            "Search your library for a basic land card",
+            search(),
+            Some(ClauseBoundary::Sentence),
+            emit(),
+        )
         .push();
     let owner = builder.clauses()[0].id;
     assert_eq!(
@@ -1680,7 +1682,7 @@ fn search_result_guard_source_relation_refuses_intervening_or_guarded_authority(
     }
     builder
         .clause(
-            "Work",
+            "You gain 1 life",
             parsed_clause(Effect::GainLife {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player: TargetFilter::Controller,
@@ -1781,6 +1783,9 @@ fn search_result_guard_source_relation_refuses_intervening_or_guarded_authority(
 
 /// SHAPE: each selected mode owns its own source chain; a search in one mode
 /// cannot supply a rejected guard's operand in another mode.
+///
+/// Synthetic modes based on Nazahn, Revered Bladesmith and Selfie Preservation. Archdruid’s
+/// Charm has the closest printed modal search and Otherwise.
 #[test]
 fn search_result_guard_does_not_cross_a_mode_boundary() {
     let parsed = parse_card("Choose one —\n• Search your library for an Equipment card and reveal it.\n• If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield.", "Mode boundary fixture", &[], &["Sorcery"]);
@@ -1790,15 +1795,13 @@ fn search_result_guard_does_not_cross_a_mode_boundary() {
     assert!(chain_effects(&modes[0])
         .iter()
         .any(|effect| matches!(effect, Effect::SearchLibrary { .. })));
-    assert!(
-        chain_effects(&modes[1])
-            .iter()
-            .any(|effect| matches!(effect, Effect::ChangeZone { .. })),
-        "positive reach of the existing unrelated-State body policy"
-    );
+    assert!(matches!(
+        chain_effects(&modes[1]).as_slice(),
+        [Effect::Unimplemented { name, .. }] if name == "reveal_outcome_unbound"
+    ));
     assert!(!chain_effects(&modes[1]).iter().any(|effect| matches!(effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
 
-    let text = format!("Choose one —\n• {REFUSED_NAMED_SEARCH}\n• If you control a creature, you gain 1 life. Otherwise, draw a card.");
+    let text = format!("Choose one —\n• {REFUSED_ART_SEARCH}\n• If you control a creature, you gain 1 life. Otherwise, draw a card.");
     let parsed = parse_card(&text, "Mode pair boundary fixture", &[], &["Sorcery"]);
     assert_eq!(
         parsed
@@ -1840,22 +1843,43 @@ fn search_result_guard_does_not_cross_a_mode_boundary() {
 
 /// SHAPE: the prospective source owner is local to one chain call, even when
 /// the caller deliberately reuses the parser's ordinary context.
+///
+/// Synthetic reuse of a parser context across calls, with Selfie Preservation as the closest
+/// printed refused search.
 #[test]
 fn refused_search_pair_does_not_escape_its_parse_call() {
     for first in [
-        REFUSED_NAMED_SEARCH,
-        "Search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield.",
+        REFUSED_ART_SEARCH,
+        REFUSED_ART_SEARCH.split_once(" Otherwise").unwrap().0,
     ] {
         let mut ctx = ParseContext::default();
         let refused = parse_effect_chain_ir(first, AbilityKind::Spell, &mut ctx);
         assert!(refused.clauses.iter().any(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
-        let separate = parse_effect_chain_ir("If you control a creature, you gain 1 life. Otherwise, draw a card.", AbilityKind::Spell, &mut ctx);
+        let separate = parse_effect_chain_ir(
+            "If you control a creature, you gain 1 life. Otherwise, draw a card.",
+            AbilityKind::Spell,
+            &mut ctx,
+        );
         assert!(separate.clauses[0].condition.is_some());
-        assert!(matches!(separate.clauses[1].disposition, ClauseDisposition::BranchOtherwise { kind: OtherwiseKind::Bound, .. }));
+        assert!(matches!(
+            separate.clauses[1].disposition,
+            ClauseDisposition::BranchOtherwise {
+                kind: OtherwiseKind::Bound,
+                ..
+            }
+        ));
         let lowered = lower_effect_chain_ir(&separate);
         assert!(matches!(lowered.effect.as_ref(), Effect::GainLife { .. }));
         assert!(lowered.condition.is_some());
-        assert!(matches!(lowered.else_ability.as_deref().expect("new call Draw else").effect.as_ref(), Effect::Draw { .. }));
+        assert!(matches!(
+            lowered
+                .else_ability
+                .as_deref()
+                .expect("new call Draw else")
+                .effect
+                .as_ref(),
+            Effect::Draw { .. }
+        ));
     }
 }
 
@@ -2093,13 +2117,12 @@ fn unrevealed_search_type_gate_reads_selected_target() {
     ));
 }
 
-/// SHAPE: delivered topology must not claim the charter-deferred named/art
-/// conditions or Auratouched Mage's remaining unsupported clauses.
+/// SHAPE: delivered topology must not claim the charter-deferred art
+/// condition or Auratouched Mage's remaining unsupported clauses.
 #[test]
 fn conditional_search_unsupported_clauses_remain_explicit_gaps() {
     for (name, oracle, types) in [
-        ("Nazahn, Revered Bladesmith", "When Nazahn enters, search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield. Otherwise, put that card into your hand. Then shuffle.\nWhenever an equipped creature you control attacks, you may tap target creature defending player controls.", vec!["Creature"]),
-        ("Selfie Preservation", "Search your library for a basic land card and reveal it. If there's a tree in its art, put it onto the battlefield tapped. Otherwise, put it into your hand. Then shuffle.", vec!["Sorcery"]),
+        ("Selfie Preservation", REFUSED_ART_SEARCH, vec!["Sorcery"]),
         ("Auratouched Mage", "When this creature enters, search your library for an Aura card that could enchant it. If this creature is still on the battlefield, put that Aura card onto the battlefield attached to it. Otherwise, reveal the Aura card and put it into your hand. Then shuffle.", vec!["Creature"]),
     ] {
         let parsed = parse_card(oracle, name, &[], &types);
@@ -2129,14 +2152,116 @@ fn conditional_search_unsupported_clauses_remain_explicit_gaps() {
         }
         assert!(search, "positive real search reach: {name}: {parsed:?}");
         assert_eq!(shuffles, 1);
-        let expected_fragments = if name == "Nazahn, Revered Bladesmith" {
-            ["If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield", "Otherwise, put that card into your hand"]
-        } else if name == "Selfie Preservation" {
+        let expected_fragments = if name == "Selfie Preservation" {
             ["If there's a tree in its art, put it onto the battlefield tapped", "Otherwise, put it into your hand"]
         } else {
             ["If this creature is still on the battlefield, put that Aura card onto the battlefield attached to it", "Otherwise, reveal the Aura card and put it into your hand"]
         };
         assert_eq!(strict_fragments, expected_fragments.map(|fragment| normalize_card_name_refs(fragment, name)), "both complete refused source clauses retain their exact category and fragments: {name}: {parsed:?}");
+    }
+}
+
+/// SHAPE (S1) — CR 608.2c + CR 701.20a + CR 701.23a: Nazahn's named reveal
+/// guard reads the card its own search found and revealed. The guarded
+/// Battlefield move and its Hand alternative both deliver that found card, and
+/// the printed shuffle ends both branches.
+#[test]
+fn nazahn_named_reveal_guard_lowers_to_found_card_destinations() {
+    const NAZAHN: &str = "When Nazahn enters, search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield. Otherwise, put that card into your hand. Then shuffle.\nWhenever an equipped creature you control attacks, you may tap target creature defending player controls.";
+    let parsed = parse_card(NAZAHN, "Nazahn, Revered Bladesmith", &[], &["Creature"]);
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.triggers.len(), 2);
+    let trigger_bodies: Vec<_> = parsed
+        .triggers
+        .iter()
+        .map(|trigger| {
+            trigger
+                .execute
+                .as_deref()
+                .expect("each Nazahn trigger has a body")
+        })
+        .collect();
+    for root in parsed
+        .abilities
+        .iter()
+        .chain(trigger_bodies.iter().copied())
+    {
+        assert!(
+            !crate::parser::oracle::has_unimplemented(root),
+            "every clause is represented: {root:?}"
+        );
+    }
+    let search = trigger_bodies[0];
+    assert!(
+        matches!(
+            search.effect.as_ref(),
+            Effect::SearchLibrary { reveal: true, .. }
+        ),
+        "revealing search head: {search:?}"
+    );
+    let battlefield = search
+        .sub_ability
+        .as_deref()
+        .expect("guarded found-card destination");
+    assert!(
+        matches!(
+            &battlefield.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(typed),
+                subject_slot: None,
+                subject: ObjectScope::Target,
+                ..
+            }) if typed.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Named { name } if name.eq_ignore_ascii_case("Hammer of Nazahn")
+            ))
+        ),
+        "the guard tests the found card's name: {battlefield:?}"
+    );
+    assert!(!battlefield.optional, "the Battlefield put is mandatory");
+    assert!(
+        matches!(
+            battlefield.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{battlefield:?}"
+    );
+    let hand = battlefield
+        .else_ability
+        .as_deref()
+        .expect("Otherwise: the found card goes to hand");
+    assert!(hand.condition.is_none());
+    assert!(
+        matches!(
+            hand.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{hand:?}"
+    );
+    for branch in [battlefield, hand] {
+        let shuffle = branch
+            .sub_ability
+            .as_deref()
+            .expect("the printed shuffle ends each branch");
+        assert!(matches!(
+            shuffle.effect.as_ref(),
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        assert!(shuffle.sub_ability.is_none() && shuffle.else_ability.is_none());
     }
 }
 
@@ -2778,10 +2903,12 @@ fn return_target_and_same_name_from_your_graveyard_carries_zone_and_mass_tail() 
         enter_tapped,
         enters_attacking: false,
         enter_with_counters: _,
+        conditional_enter_with_counters: _,
         face_down_profile: None,
         library_position: None,
         library_shuffle: _,
         random_order: false,
+        host_restriction: None,
     } = &*same_name.effect
     else {
         panic!("expected ChangeZoneAll tail, got {:?}", same_name.effect);
@@ -3232,7 +3359,7 @@ fn crafty_cutpurse_oracle_text_parses_to_token_controller_redirect() {
         panic!("expected AddTargetReplacement, got {e:?}");
     };
     // CR 113.7a: the redirect is installed floating, not on the source.
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target.filter(), Some(&TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::CreateToken);
     assert_eq!(replacement.token_owner_scope, Some(ControllerRef::Opponent));
     assert_eq!(replacement.token_owner_redirect, Some(ControllerRef::You));
@@ -4213,7 +4340,7 @@ fn event_player_anaphor_continuation_keeps_its_own_reference() {
             "Flying\nWhenever this creature becomes blocked, defending player discards all the cards in their hand, then draws that many cards.",
             &["Flying"][..],
             &["Creature"][..],
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current },
         ),
     ] {
         let parsed = parse_card(oracle, name, keywords, types);
@@ -4269,11 +4396,18 @@ fn a_different_anaphor_subject_does_not_take_the_declared_player() {
     assert!(effects.iter().any(|e| matches!(
         e,
         Effect::Discard {
-            target: TargetFilter::DefendingPlayer,
+            target: TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            },
             ..
         }
     )));
-    assert_eq!(last_draw(&effects), &TargetFilter::DefendingPlayer);
+    assert_eq!(
+        last_draw(&effects),
+        &TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current
+        }
+    );
 }
 
 /// CR 608.2c: a continuation after an instead-body keeps the `ParentTarget` the Declared
@@ -4658,4 +4792,364 @@ fn every_player_declaring_clause_carries_a_distinct_tag() {
     declared_player_groups(&parsed, &mut reads, &mut tags);
     assert!(reads.is_empty());
     assert_eq!(tags.len(), 2, "{tags:?}");
+}
+
+const DRIFTER_TEXT: &str = "Flying\nYou may look at the top card of your library any time.\nAt the beginning of each combat, you may reveal the top card of your library. If you reveal a creature card this way, this creature becomes a copy of that card until end of turn, except it has flying.";
+
+const WATCH_TEXT: &str = "{T}: Add {C}.\n{2}, {T}: Scry 1, then you may reveal the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped. Activate only if an opponent controls at least two more lands than you.";
+
+const PLANE_TEXT: &str = "When you planeswalk to The Maelstrom and at the beginning of your upkeep, you may reveal the top card of your library. If a permanent card is revealed this way, you may put it onto the battlefield. If you revealed a card but didn't put it onto the battlefield, put it on the bottom of your library.\nWhenever chaos ensues, return target permanent card from your graveyard to the battlefield.";
+
+const FISH_TEXT: &str = "(Gain the next level as a sorcery to add its ability.)\nAt the beginning of your upkeep, look at the top card of your library. You may reveal it if it's a land card. Create a 1/1 blue Fish creature token if you revealed it this way. Then draw a card.\n{G}{U}: Level 2\nIf you would create a Fish token, create a 3/3 blue Shark creature token instead.\n{2}{G}{U}: Level 3\nIf you would create a Shark token, create an 8/8 blue Octopus creature token instead.";
+
+#[test]
+fn passive_reveal_binding_watchtower_uses_the_adjacent_object() {
+    let parsed = parse_card(WATCH_TEXT, "Isolated Watchtower", &[], &["Land"]);
+    let scry = &parsed.abilities[1];
+    let reveal = scry.sub_ability.as_deref().expect("reveal after scry");
+    assert!(matches!(
+        reveal.effect.as_ref(),
+        Effect::RevealTop {
+            count: 1,
+            player: TargetFilter::Controller
+        }
+    ));
+    let put = reveal.sub_ability.as_deref().expect("move after reveal");
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert_eq!(
+        put.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Land],
+                controller: None,
+                properties: vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic
+                }],
+            }),
+            subject: ObjectScope::Target,
+            subject_slot: None,
+            use_lki: false,
+        })
+    );
+}
+
+fn assert_reveal_ledger_transform(
+    name: &str,
+    text: &str,
+    keywords: &[&str],
+    card_types: Vec<CoreType>,
+    additional_filter: Option<FilterProp>,
+) {
+    let parsed = parse_card(text, name, keywords, &["Creature"]);
+    let look = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|root| matches!(root.effect.as_ref(), Effect::Dig { .. }))
+        .expect("upkeep look");
+    let reveal = look.sub_ability.as_deref().expect("reveal after look");
+    assert!(reveal.optional && matches!(reveal.effect.as_ref(), Effect::Reveal { .. }));
+    let transform = reveal
+        .sub_ability
+        .as_deref()
+        .expect("transform after reveal");
+    assert!(matches!(
+        transform.effect.as_ref(),
+        Effect::Transform { .. }
+    ));
+    assert_eq!(
+        transform.condition,
+        Some(AbilityCondition::RevealedHasCardType {
+            card_types,
+            additional_filter,
+            subtype_filter: None,
+        }),
+        "{name}"
+    );
+}
+
+#[test]
+fn passive_reveal_binding_runo_uses_the_ledger_with_mana_value() {
+    assert_reveal_ledger_transform(
+        "Runo Stromkirk",
+        "Flying\nWhen Runo enters, put up to one target creature card from your graveyard on top of your library.\nAt the beginning of your upkeep, look at the top card of your library. You may reveal that card. If a creature card with mana value 6 or greater is revealed this way, transform Runo.",
+        &["Flying"],
+        vec![CoreType::Creature],
+        Some(FilterProp::Cmc { comparator: Comparator::GE, value: QuantityExpr::Fixed { value: 6 } }),
+    );
+}
+
+#[test]
+fn passive_reveal_binding_delver_uses_the_ledger_with_both_types() {
+    assert_reveal_ledger_transform(
+        "Delver of Secrets",
+        "At the beginning of your upkeep, look at the top card of your library. You may reveal that card. If an instant or sorcery card is revealed this way, transform this creature.",
+        &[],
+        vec![CoreType::Instant, CoreType::Sorcery],
+        None,
+    );
+}
+
+#[test]
+fn single_top_reveal_guards_bind_the_immediate_result() {
+    let cases = [
+        (
+            "Vesuvan Drifter",
+            "Creature",
+            DRIFTER_TEXT,
+            TypeFilter::Creature,
+        ),
+        ("Isolated Watchtower", "Land", WATCH_TEXT, TypeFilter::Land),
+        ("The Maelstrom", "Plane", PLANE_TEXT, TypeFilter::Permanent),
+    ];
+    for (name, kind, text, expected) in cases {
+        let keywords: &[&str] = if kind == "Creature" { &["Flying"] } else { &[] };
+        let parsed = parse_card(text, name, keywords, &[kind]);
+        let mut found = 0;
+        for root in parsed
+            .abilities
+            .iter()
+            .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            assert!(
+                !crate::parser::oracle::has_unimplemented(root),
+                "{name}: {root:?}"
+            );
+            for node in std::iter::successors(Some(root), |a| a.sub_ability.as_deref()) {
+                if !matches!(node.effect.as_ref(), Effect::RevealTop { count: 1, .. }) {
+                    continue;
+                }
+                found += 1;
+                assert!(node.optional);
+                let consumer = node.sub_ability.as_deref().unwrap();
+                let Some(AbilityCondition::TargetMatchesFilter {
+                    filter: TargetFilter::Typed(filter),
+                    subject: ObjectScope::Target,
+                    use_lki: false,
+                    subject_slot: None,
+                }) = &consumer.condition
+                else {
+                    panic!("{name}: {consumer:?}");
+                };
+                assert!(filter.type_filters.contains(&expected), "{filter:?}");
+                if expected == TypeFilter::Land {
+                    assert!(filter.properties.contains(&FilterProp::HasSupertype {
+                        value: Supertype::Basic
+                    }));
+                }
+                assert_eq!(consumer.optional, kind == "Plane", "{name}");
+                match consumer.effect.as_ref() {
+                    Effect::BecomeCopy { .. } => assert_eq!(expected, TypeFilter::Creature),
+                    Effect::ChangeZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    } => assert_ne!(expected, TypeFilter::Creature),
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(found, if kind == "Plane" { 2 } else { 1 }, "{name}");
+    }
+}
+
+#[test]
+fn single_top_reveal_distinguishes_look_offer_and_performance() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        FISH_TEXT,
+        "Fisher's Talent",
+        &[],
+        &["Enchantment".into()],
+        &["Class".into()],
+    );
+    let look = parsed.triggers[0].execute.as_deref().unwrap();
+    assert!(!crate::parser::oracle::has_unimplemented(look), "{look:?}");
+    assert!(effect_is_bare_private_peek(&look.effect));
+    let reveal = look.sub_ability.as_deref().unwrap();
+    assert!(
+        reveal.optional && matches!(reveal.effect.as_ref(), Effect::RevealTop { count: 1, .. })
+    );
+    assert!(
+        matches!(&reveal.condition, Some(AbilityCondition::RevealedHasCardType { card_types, .. }) if card_types == &[CoreType::Land]),
+        "{:?}",
+        reveal.condition
+    );
+    let token = reveal.sub_ability.as_deref().unwrap();
+    assert!(matches!(token.effect.as_ref(), Effect::Token { .. }));
+    assert!(
+        token
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed),
+        "{token:?}"
+    );
+    let draw = token.sub_ability.as_deref().unwrap();
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }) && draw.condition.is_none());
+}
+
+// SHAPE — CR 608.2c + CR 201.2a: only the first instruction after
+// disclosure tests the chosen name, including when it starts a compound.
+#[test]
+fn chosen_name_reveal_gates_counter_and_search_once() {
+    let denied = parse_card("Choose a card name, then target spell's controller reveals their hand. If a card with the chosen name is revealed this way, counter that spell.", "Denied!", &[], &["Instant"]);
+    let isperia = parse_card("Flying\nWhenever Isperia deals combat damage to a player, choose a card name. That player reveals their hand. If a card with the chosen name is revealed this way, search your library for a creature card with flying, reveal it, put it into your hand, then shuffle.", "Isperia the Inscrutable", &["Flying"], &["Creature"]);
+    let trigger = &isperia.triggers[0];
+    assert!(trigger.condition.is_none());
+    for (parsed, root, target) in [
+        (
+            &denied,
+            &denied.abilities[0],
+            TargetFilter::ParentTargetController,
+        ),
+        (
+            &isperia,
+            trigger.execute.as_deref().unwrap(),
+            TargetFilter::TriggeringPlayer,
+        ),
+    ] {
+        let nodes: Vec<_> =
+            std::iter::successors(Some(root), |a| a.sub_ability.as_deref()).collect();
+        assert!(matches!(
+            &*root.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        ));
+        let reveal = nodes
+            .iter()
+            .position(|a| {
+                crate::types::ability::whole_hand_reveal_target(&a.effect) == Some(&target)
+            })
+            .unwrap();
+        let gated = nodes[reveal + 1];
+        assert!(
+            matches!(&gated.condition, Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, caused_by: None, destination: None } },
+            comparator: Comparator::GE, rhs: QuantityExpr::Fixed {value: 1},
+        }) if crate::types::ability::is_card_with_chosen_name(filter)),
+            "{root:#?}"
+        );
+        assert_eq!(nodes.iter().filter(|a| a.condition.is_some()).count(), 1);
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        if target == TargetFilter::ParentTargetController {
+            assert_eq!(nodes.len(), 4);
+            assert!(matches!(
+                *nodes[1].effect,
+                Effect::TargetOnly {
+                    target: TargetFilter::StackSpell
+                }
+            ));
+            assert!(nodes[1].declares_chosen_group.is_some());
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|a| a.declares_chosen_group.is_some())
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                *gated.effect,
+                Effect::Counter {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(nodes.len(), 5, "{root:#?}");
+            assert!(matches!(
+                *gated.effect,
+                Effect::SearchLibrary { reveal: true, .. }
+            ));
+            assert!(matches!(
+                *nodes[3].effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Library),
+                    destination: Zone::Hand,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                *nodes[4].effect,
+                Effect::Shuffle {
+                    target: TargetFilter::Controller
+                }
+            ));
+            assert!(nodes[3..]
+                .iter()
+                .all(|a| a.sub_link == SubAbilityLink::ContinuationStep));
+        }
+    }
+}
+
+// Synthetic: no printed Denied! variant omits the choice or disclosure,
+// inserts a draw, or substitutes a random reveal or revealing search.
+#[test]
+fn chosen_name_reveal_refuses_unbound_guards() {
+    for prefix in [
+        "Target spell's controller reveals their hand.",
+        "Choose a card name.",
+        "Choose a card name, then target spell's controller reveals their hand. Draw a card.",
+        "Choose a card name, then target spell's controller reveals a card at random from their hand.",
+        "Choose a card name. Search your library for a card and reveal it.",
+    ] {
+        let text = format!("{prefix} If a card with the chosen name is revealed this way, counter that spell.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// Synthetic: no printed card has these broken chains. They remove or separate
+// the reveal in Vesuvan Drifter, Isolated Watchtower and Fisher's Talent to
+// check that the guard is refused, never resolved unconditionally.
+#[test]
+fn single_top_reveal_refuses_unbound_guards() {
+    for text in [
+        "Draw a card. If you reveal a creature card this way, gain 1 life.",
+        "Look at the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        "Look at the top card of your library. Gain 1 life if you revealed it this way.",
+        "Reveal the top card of your library. Draw a card. If you reveal a creature card this way, gain 1 life.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// The positive case is Isolated Watchtower's printed clause. The refusals are
+// synthetic: no printed card has these malformed descriptions or trailing
+// words. They alter Vesuvan Drifter's and Isolated Watchtower's guards to check
+// full consumption. "was revealed" is Stomping Slabs' tense (a seven-card reveal).
+#[test]
+fn single_top_reveal_consumes_the_whole_description_and_guard() {
+    let (gate, body) = conditions::single_reveal_guard(
+        "If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        conditions::single_reveal_object_condition,
+    )
+    .unwrap();
+    assert_eq!(body, "put it onto the battlefield tapped.");
+    assert!(matches!(gate, AbilityCondition::TargetMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter { type_filters, properties, .. }), ..
+    } if type_filters == [TypeFilter::Land] && properties == [FilterProp::HasSupertype { value: Supertype::Basic }]));
+    for text in [
+        "If you reveal a creature card this way twice, draw a card.",
+        "If you reveal a creature card painted yesterday this way, draw a card.",
+        "If a basic land card was revealed this way twice, draw a card.",
+        "If a basic land card painted yesterday is revealed this way, draw a card.",
+    ] {
+        assert!(
+            conditions::single_reveal_guard(text, conditions::single_reveal_object_condition)
+                .is_none(),
+            "{text}"
+        );
+    }
 }

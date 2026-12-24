@@ -2,6 +2,7 @@ use crate::database::augment::synthesize_augment;
 use crate::game::augment::resolve_combine_host;
 use crate::game::effects::become_copy;
 use crate::game::merge::{merge_object_onto, MergeSide};
+use crate::game::object_reads::Reader;
 use crate::game::printed_cards::apply_card_face_to_object;
 use crate::game::zones::create_object;
 use crate::types::ability::{
@@ -170,8 +171,8 @@ fn combine_host_merges_augmented_values_onto_host() {
 
     let merged = &state.objects[&host];
     assert_eq!(merged.name, "Monkey-Kitten");
-    assert_eq!(merged.power, Some(3));
-    assert_eq!(merged.toughness, Some(3));
+    assert_eq!(merged.power(Reader::Outside), Some(3));
+    assert_eq!(merged.toughness(Reader::Outside), Some(3));
     assert_eq!(
         merged.merge_kind,
         Some(crate::game::game_object::MergeKind::Augment)
@@ -257,8 +258,8 @@ fn combine_host_uses_current_copiable_values_after_copy_effect() {
 
     let merged = &state.objects[&host];
     assert_eq!(merged.name, "Monkey-Puppy");
-    assert_eq!(merged.power, Some(5));
-    assert_eq!(merged.toughness, Some(6));
+    assert_eq!(merged.power(Reader::Outside), Some(5));
+    assert_eq!(merged.toughness(Reader::Outside), Some(6));
     assert_eq!(merged.color, vec![ManaColor::Green]);
     assert!(merged.card_types.subtypes.iter().any(|i| i == "Dog"));
     assert!(merged.card_types.subtypes.iter().any(|i| i == "Monkey"));
@@ -315,8 +316,8 @@ fn combine_host_preserves_existing_merged_stack_and_current_values() {
 
     let merged = &state.objects[&host];
     assert_eq!(merged.name, "Monkey-Rider");
-    assert_eq!(merged.power, Some(6));
-    assert_eq!(merged.toughness, Some(6));
+    assert_eq!(merged.power(Reader::Outside), Some(6));
+    assert_eq!(merged.toughness(Reader::Outside), Some(6));
     assert_eq!(merged.color, vec![ManaColor::Blue]);
     assert_eq!(
         merged.merged_components,

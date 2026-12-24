@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::types::ability::TargetRef;
@@ -22,7 +23,7 @@ fn scenario_with_ghyrson() -> (GameScenario, ObjectId) {
 }
 
 fn damage_marked(runner: &GameRunner, object: ObjectId) -> u32 {
-    runner.state().objects[&object].damage_marked
+    runner.state().objects[&object].damage_marked(Reader::Outside)
 }
 
 fn run_unblocked_combat(runner: &mut GameRunner, attacker: ObjectId) {
@@ -150,6 +151,7 @@ fn ghyrson_does_not_trigger_when_ghyrson_is_the_damage_source() {
         is_combat: false,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     };
 
     process_triggers(runner.state_mut(), &[event]);

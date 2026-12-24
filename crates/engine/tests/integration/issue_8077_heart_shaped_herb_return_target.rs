@@ -25,6 +25,7 @@
 //! plus that the monarch changes hands. Fails on pre-fix HEAD (Heart-Shaped
 //! Herb itself would come back with the counters instead).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -40,7 +41,10 @@ use crate::support::shared_card_db as load_db;
 /// CR 613: power/toughness after the layer pipeline has been applied.
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = runner.state().objects.get(&id).expect("object present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn mana(kind: ManaType, n: usize) -> Vec<ManaUnit> {
@@ -53,7 +57,11 @@ fn plus1plus1_counters(state: &GameState, obj: ObjectId) -> u32 {
     state
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

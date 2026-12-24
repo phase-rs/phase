@@ -1,28 +1,38 @@
 import type { TFunction } from "i18next";
 
-import type { GameState, PlayerId } from "../adapter/types.ts";
+import type { GameState, LifeProjection, PlayerId } from "../adapter/types.ts";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
+import { LIFE_TIER_TEXT_CLASS } from "../viewmodel/lifeBar.ts";
 
-/** What a life readout shows: the engine-marked `∞`, or a finite total. */
+/**
+ * What a life readout shows: the engine-marked `∞`, or a finite total, with the
+ * engine's projection of it where one was published.
+ */
 export type LifeReadout =
-  | { magnitude: "Unbounded" }
-  | { magnitude: "Finite"; life: number };
+  | { magnitude: "Unbounded"; projection?: LifeProjection }
+  | { magnitude: "Finite"; life: number; projection?: LifeProjection };
 
 /**
  * CR 119.3 + CR 732.2a: the committed snapshot's readout for a seat — the single client authority
  * for whether a life total is `∞`, read from the engine's `derived.life_magnitude`.
+ * Shared seats read the engine-published side current, never their stored share.
  */
 export function lifeReadout(
   gameState: GameState | null | undefined,
   playerId: PlayerId,
 ): LifeReadout {
+  const projection = gameState?.derived?.life_projections?.[String(playerId)];
   if (gameState?.derived?.life_magnitude?.[String(playerId)] === "Unbounded") {
-    return { magnitude: "Unbounded" };
+    return { magnitude: "Unbounded", projection };
   }
+  const shared = gameState?.derived?.shared_life
+    ?.find((side) => side.members.includes(playerId));
+  if (shared) return { magnitude: "Finite", life: shared.current, projection };
   return {
     magnitude: "Finite",
     life: gameState?.players.find((player) => player.id === playerId)?.life ?? 0,
+    projection,
   };
 }
 
@@ -44,9 +54,9 @@ export function lifeReadoutTitle(
     : undefined;
 }
 
+/** The number's colour for the engine's tier; none where the engine published none. */
 export function lifeTierClass(readout: LifeReadout): string {
-  if (readout.magnitude === "Unbounded" || readout.life >= 10) return "text-green-400";
-  return readout.life >= 5 ? "text-yellow-400" : "text-red-400";
+  return readout.projection ? LIFE_TIER_TEXT_CLASS[readout.projection.tier] : "";
 }
 
 /**
@@ -71,5 +81,7 @@ export function useDisplayedLife(playerId: PlayerId): LifeReadout {
   if (!displayedLife || displayedLife.epoch !== engineCommitEpoch) return readout;
 
   const landed = displayedLife.totals.get(playerId);
-  return landed === undefined ? readout : { magnitude: "Finite", life: landed };
+  return landed === undefined
+    ? readout
+    : { magnitude: "Finite", life: landed.total, projection: landed.projection };
 }

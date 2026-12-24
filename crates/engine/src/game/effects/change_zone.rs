@@ -6,9 +6,10 @@ use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
-    ControllerRef, Duration, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
-    LibraryPosition, LibraryShuffleMode, OpponentMayScope, QuantityExpr, ResolvedAbility,
-    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
+    EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
+    ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
+    TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -33,10 +34,199 @@ fn forward_result_search_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<AttachTarget> {
-    if let Some(host) = state.resolving_continuation_attach_host {
-        return Some(host);
+    forward_result_entry_host_request(state, ability).bound()
+}
+
+/// CR 303.4i + CR 608.2c: the host request of a `forward_result` entry, with a
+/// host installed by an enclosing search or continuation drain
+/// (`resolving_continuation_attach_host`) applied in this one place.
+///
+/// For the shapes [`entry_host_source`] classifies, the instruction's own words
+/// name its host ("that creature", "enchanted creature"), and CR 608.2c has the
+/// controller follow the instruction as written: an installed host was
+/// computed for the drain, not by these words, so the node's own rule wins.
+/// Every other shape keeps the installed host's precedence.
+fn forward_result_entry_host_request(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> crate::types::proposed_event::TokenHostRequest {
+    match (
+        entry_host_source(ability),
+        state.resolving_continuation_attach_host,
+    ) {
+        (None, Some(host)) => crate::types::proposed_event::TokenHostRequest::Bound(host),
+        (Some(_), _) | (None, None) => resolve_forward_result_search_attach_host(state, ability),
     }
-    resolve_forward_result_search_attach_host(state, ability)
+}
+
+/// CR 303.4b + CR 301.5f + CR 608.2c: what names the host of a "return ... to
+/// the battlefield attached to <host>" entry whose own announced targets are
+/// the cards being returned. Those targets are the attachments, never the host,
+/// so the host is read from the rule the instruction's words name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryHostSource {
+    /// "attached to that creature" (Unfinished Business): the object the
+    /// previous instruction of this resolution put onto the battlefield.
+    PriorInstructionResult,
+    /// "attached to enchanted creature" (Mantle of the Ancients): the permanent
+    /// the source is attached to as this effect resolves, or the last one it
+    /// was attached to.
+    SourceAttachment,
+}
+
+/// The single classification of the [`EntryHostSource`] shapes, read from the
+/// AST: a `forward_result` `ChangeZone` to the battlefield whose sub is a
+/// mandatory, unconditional `Attach { attachment: SelfRef, .. }` carrying the
+/// entry host. `None` for every other shape, which keeps the legacy host rules
+/// of [`resolve_forward_result_search_attach_host`].
+fn entry_host_source(ability: &ResolvedAbility) -> Option<EntryHostSource> {
+    if !ability.forward_result
+        || !matches!(
+            ability.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let sub = ability.sub_ability.as_deref()?;
+    let Effect::Attach {
+        attachment: TargetFilter::SelfRef,
+        target,
+        ..
+    } = &sub.effect
+    else {
+        return None;
+    };
+    if sub.optional || sub.condition.is_some() {
+        return None;
+    }
+    if target.contains_source_attachment_host() {
+        return Some(EntryHostSource::SourceAttachment);
+    }
+    // CR 115.10a: a node that announces its own targets announces the cards it
+    // returns. A search put-step's `Any` is the found card, not a declaration.
+    let announces_attachments =
+        crate::game::ability_utils::node_has_stack_target_declaration_matching(
+            ability,
+            &|filter| !matches!(filter, TargetFilter::Any),
+        );
+    (matches!(target, TargetFilter::ParentTarget) && announces_attachments)
+        .then_some(EntryHostSource::PriorInstructionResult)
+}
+
+/// CR 608.2c + CR 400.7: "that creature" is the object the previous instruction
+/// put onto the battlefield, while it is still that object, on the battlefield
+/// and phased in (CR 702.26b). `None` when that instruction returned nothing or
+/// the object is gone.
+fn prior_instruction_result_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    let context = ability.context.forwarded_result_context.as_deref()?;
+    context.targets.iter().find_map(|target| match target {
+        TargetRef::Object(id)
+            if context.object_pin_is_current(*id, state)
+                && state.objects.get(id).is_some_and(|object| {
+                    object.zone == Zone::Battlefield && object.is_phased_in()
+                }) =>
+        {
+            Some(AttachTarget::Object(*id))
+        }
+        TargetRef::Object(_) | TargetRef::Player(_) => None,
+    })
+}
+
+/// CR 303.4b + CR 301.5f + CR 608.2h: "enchanted creature" is the permanent the
+/// source is attached to as this effect resolves, or the last one it was
+/// attached to if the source left (`targeting::source_attachment_host`). The
+/// host's creature type is not required here (Mantle of the Ancients ruling:
+/// "even if that permanent is no longer a creature"); attach legality judges
+/// it. A phased-out host is treated as though it does not exist (CR 702.26b).
+fn source_attachment_entry_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    crate::game::targeting::source_attachment_host(state, ability)
+        .filter(|host| {
+            state
+                .objects
+                .get(&host.object_id)
+                .is_some_and(|object| object.is_phased_in())
+        })
+        .map(|host| AttachTarget::Object(host.object_id))
+}
+
+/// CR 303.4f + CR 303.4i: the attach host an untargeted resolution-time pick
+/// ("return/put an Aura card ... onto the battlefield attached to <host>")
+/// delivers with the chosen card's entry. The single entry for every pick
+/// route: the single-eligible and random shortcuts, and the multi-candidate
+/// `EffectZoneChoice` pause, which parks this answer on its own continuation
+/// frame ([`take_paused_pick_attach_host`] reads it back at the answer).
+///
+/// A host the effect determines (a context reference: `SelfRef`,
+/// `ParentTarget`, `Controller`, ...) is specified: when it binds, CR 303.4i
+/// judges whether the Aura can legally enchant it. A reference that binds
+/// nothing returns `None`, like an unnamed host, and one that now names a new
+/// object (CR 400.7) is not detected; CR 303.4i's undefined host is #11713.
+/// This route carries an `Option<AttachTarget>`, so an undefined host of the
+/// two [`EntryHostSource`] shapes also collapses to `None` here; no printed
+/// card of those shapes reaches this route (their nodes announce their
+/// targets), and the targeted route enforces it.
+/// A host filter that claims a target slot (`Typed`, `Or`,
+/// `Player`) is a described host on this route, as in Storm Herald's "return
+/// any number of Aura cards from your graveyard to the battlefield attached to
+/// creatures you control": the effect does not specify the object, so the
+/// Aura's controller chooses one as it enters (CR 303.4f), and the slot the
+/// trigger announced never stands in for that choice. A host installed by an
+/// enclosing search or continuation drain is that authority's specified host
+/// and is delivered unchanged, except for the [`EntryHostSource`] shapes,
+/// whose own words name their host ([`forward_result_entry_host_request`]).
+pub(crate) fn untargeted_pick_attach_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    let described_host = state.resolving_continuation_attach_host.is_none()
+        && ability.forward_result
+        && ability.sub_ability.as_ref().is_some_and(|sub| {
+            matches!(
+                &sub.effect,
+                Effect::Attach { target, .. }
+                    if crate::types::ability::attach_host_filter_needs_target_slot(target)
+            )
+        });
+    if described_host {
+        return None;
+    }
+    forward_result_search_attach_host(state, ability)
+}
+
+/// CR 303.4i + CR 608.2c: take the host a paused untargeted pick by
+/// `source_id` parked on its own continuation frame, at the `EffectZoneChoice`
+/// answer. The frame is the pick's when its chain head carries the pick's
+/// forwarded-result marker: a pick that owns a host is parked as its own frame
+/// and never merged into, and a pick without one is never merged into a frame
+/// that carries another authority's host, so the marker alone identifies it.
+/// Taking it (one-shot) leaves nothing for the tail's drain to install, so the
+/// consumed host cannot reach a later instruction.
+pub(crate) fn take_paused_pick_attach_host(
+    state: &mut GameState,
+    source_id: ObjectId,
+) -> Option<AttachTarget> {
+    let frame = state.ability_continuation_at_top_or_parent_mut()?;
+    let owns_frame = frame
+        .pending
+        .chain
+        .context
+        .pending_forwarded_zone_result
+        .as_ref()
+        .is_some_and(|marker| marker.producer == source_id);
+    if !owns_frame {
+        return None;
+    }
+    frame.pending.search_attach_host.take()
 }
 
 fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef] {
@@ -51,7 +241,34 @@ fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef]
     &ability.targets
 }
 
+/// CR 303.4f + CR 303.4i: the single authority for the host a `forward_result`
+/// entry is put onto the battlefield attached to. The two [`EntryHostSource`]
+/// shapes name a host, so a host that does not bind is undefined
+/// ([`TokenHostRequest::Unbound`](crate::types::proposed_event::TokenHostRequest::Unbound));
+/// every other shape keeps the legacy rules, where a host that does not bind
+/// is not requested (the undefined host of those shapes is #11713).
 fn resolve_forward_result_search_attach_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> crate::types::proposed_event::TokenHostRequest {
+    use crate::types::proposed_event::TokenHostRequest;
+    match entry_host_source(ability) {
+        Some(EntryHostSource::PriorInstructionResult) => {
+            TokenHostRequest::from_binding(true, prior_instruction_result_host(state, ability))
+        }
+        Some(EntryHostSource::SourceAttachment) => {
+            TokenHostRequest::from_binding(true, source_attachment_entry_host(state, ability))
+        }
+        None => {
+            TokenHostRequest::from_binding(false, legacy_forward_result_attach_host(state, ability))
+        }
+    }
+}
+
+/// The host rules of every `forward_result` entry shape that
+/// [`entry_host_source`] does not classify. Only caller:
+/// [`resolve_forward_result_search_attach_host`].
+fn legacy_forward_result_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<AttachTarget> {
@@ -191,7 +408,7 @@ pub(crate) fn resolve_search_continuation_attach_host(
 ) -> Option<AttachTarget> {
     let mut cursor = Some(chain);
     while let Some(ability) = cursor {
-        if let Some(host) = resolve_forward_result_search_attach_host(state, ability) {
+        if let Some(host) = resolve_forward_result_search_attach_host(state, ability).bound() {
             return Some(host);
         }
         cursor = ability.sub_ability.as_deref();
@@ -444,6 +661,52 @@ pub(crate) fn resolve_enters_under_player(
     }
 }
 
+/// CR 609.3 + CR 402.3: a mandatory, rider-free hand pick takes what exists.
+///
+/// The printed hand class ("target opponent exiles two cards from their hand")
+/// lets its owner choose from however many cards the hand holds; a one-card
+/// hand still exiles that card (Aim for the Head, Vessel of Malignity, Witness
+/// the End rulings). This predicate is scoped to that mandatory, rider-free
+/// hand-origin exile only. A graveyard origin, an optional pick, an
+/// `optional_for` fan-out, and a rider that reads the pick's own outcome are
+/// outside this change's scope and keep their prior behavior unchanged; saying
+/// nothing about whether that behavior is right. (Egon, God of Death's counted
+/// graveyard exile is a resolution cost, CR 118.12 + CR 118.3, not evidence
+/// about ordinary graveyard-zone moves.)
+fn hand_pick_takes_what_exists(ability: &ResolvedAbility) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            ..
+        }
+    ) || ability.optional
+        || ability.optional_for.is_some()
+    {
+        return false;
+    }
+    let mut rider = ability.sub_ability.as_deref();
+    while let Some(node) = rider {
+        if node.condition.as_ref().is_some_and(reads_preceding_outcome) {
+            return false;
+        }
+        rider = node.sub_ability.as_deref();
+    }
+    true
+}
+
+/// CR 608.2c: "if you do" / "if you can't" riders gate on what the pick
+/// actually performed, so the pick's count cannot be clamped beneath them.
+fn reads_preceding_outcome(condition: &AbilityCondition) -> bool {
+    crate::types::ability::condition_depends_on_effect_performed(condition)
+        || matches!(
+            condition,
+            AbilityCondition::Not { condition }
+                if matches!(condition.as_ref(), AbilityCondition::ZoneChangedThisWay { .. })
+        )
+}
+
 /// CR 608.2c: Resolution-time choices use the resolved legal-cardinality bounds
 /// of the instruction, including a successful zero-card choice.
 fn resolution_choice_cardinality(
@@ -452,6 +715,27 @@ fn resolution_choice_cardinality(
     eligible_count: usize,
     up_to: bool,
 ) -> (usize, usize, bool) {
+    // CR 609.3: a mandatory, rider-free hand pick resolves its count against
+    // the hand's own population, so a short hand takes what exists instead of
+    // erroring out of `resolve_multi_target_bounds`. An unbound quantity (X, a
+    // named choice) keeps the ladder below.
+    if hand_pick_takes_what_exists(ability) {
+        if let Some(spec) = ability.multi_target.as_ref() {
+            if let Ok(bounds) = crate::game::ability_utils::resolve_multi_target_bounds(
+                state,
+                ability,
+                spec,
+                usize::MAX,
+            ) {
+                return (
+                    bounds.max.min(eligible_count),
+                    bounds.min.min(eligible_count),
+                    bounds.min != bounds.max,
+                );
+            }
+        }
+    }
+
     let Some(spec) = ability.multi_target.as_ref() else {
         // CR 608.2d: the singular return from a settled instruction result
         // requires choosing one card when a legal card is available.
@@ -503,6 +787,9 @@ fn resolution_zone_candidates(
         ability,
         filter_controller,
     );
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, target_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     let terminal_shuffle_move = matches!(
         ability.effect,
         Effect::ChangeZone {
@@ -515,6 +802,9 @@ fn resolution_zone_candidates(
         .reads_return_result
         .as_ref()
         .map(|(result_id, spec)| {
+            let crate::types::ability::InstructionResultRead::ZoneChanges(spec) = spec else {
+                return &[][..];
+            };
             if spec.destination != Zone::Graveyard || spec.recipient != ControllerRef::You {
                 return &[][..];
             }
@@ -522,7 +812,8 @@ fn resolution_zone_candidates(
                 .active_return_result_occurrence
                 .and_then(|id| state.return_result_frames.get(&id))
                 .and_then(|frame| frame.get(result_id))
-                .map_or(&[][..], Vec::as_slice)
+                .and_then(crate::types::game_state::InstructionResult::zone_changes)
+                .unwrap_or_default()
         });
     state
         .objects
@@ -752,6 +1043,114 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
         Zone::Exile,
     );
     candidates.is_empty()
+}
+
+/// CR 118.12 + CR 118.3 + CR 608.2d: whether an optional counted untargeted
+/// zone pick ("you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard") cannot be performed from the zone it reads. `multi_target`
+/// carries the printed count and [`resolution_pick_required_min`] resolves its
+/// minimum; an unresolved dynamic count, a zero minimum, an `up_to` pick, a
+/// repeated step, and a pick that announces targets are all outside the proof
+/// (a zero-card or partial selection is legal for those).
+pub(crate) fn optional_counted_zone_pick_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let Effect::ChangeZone {
+        origin: Some(origin),
+        destination,
+        target: target @ TargetFilter::Typed(_),
+        up_to: false,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    // CR 608.2c + CR 608.2f: the printed joint action is "exile this spell
+    // and N cards"; only that shape — a counted pick whose committed
+    // source-exile continuation is the next step — is judged here. An ordinary
+    // counted pick or an "any player may" offer is left to its own resolution
+    // or to the per-seat authority (CR 608.2d answers for the player choosing,
+    // not for the controller).
+    if !ability.optional
+        || ability.optional_for.is_some()
+        || ability.repeat_for.is_some()
+        || !ability.targets.is_empty()
+        || !ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(is_committed_source_exile_continuation)
+    {
+        return false;
+    }
+    // CR 608.2d: only an exact fixed count is a single committed selection.
+    // An un-counted pick resolves its own empty pool by short-circuiting (the
+    // controller is still offered the option), and a dynamic count is not
+    // known until resolution, so neither is declined here.
+    let Some(spec) = ability.multi_target.as_ref() else {
+        return false;
+    };
+    let (QuantityExpr::Fixed { value: required }, Some(QuantityExpr::Fixed { value: max })) =
+        (&spec.min, &spec.max)
+    else {
+        return false;
+    };
+    if required != max {
+        return false;
+    }
+    let Ok(required) = usize::try_from(*required) else {
+        return false;
+    };
+    if required == 0 {
+        return false;
+    }
+    let filter_controller =
+        crate::game::effects::controller_for_relative_filter(state, ability, target);
+    let UntargetedZonePool { eligible, .. } = untargeted_zone_pool(
+        state,
+        ability,
+        target,
+        Some(*origin),
+        *destination,
+        filter_controller,
+        false,
+    );
+    eligible.len() < required
+}
+
+/// CR 608.2c + CR 603.2c: the committed source-exile continuation of a counted
+/// zone pick — "you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard" (Sphinx's Approach, Dragon's Approach). The printed pair
+/// is ONE simultaneous action (CR 608.2f); the pick owns the instruction and
+/// gathers the selection first, and its replacement-aware delivery also carries
+/// the source so both halves settle as one logical zone-change event
+/// (CR 603.2c). Returns the source object to include in the pick's batch.
+///
+/// The paused continuation carries the NEXT instruction, so the detection reads
+/// the chain root: a `ContinuationStep` self-exile to exile with no condition,
+/// no cardinality and no optionality of its own. A follow-up sentence would be
+/// a `SequentialSibling` and is therefore never absorbed.
+pub(crate) fn absorbed_self_move_member(ability: &ResolvedAbility) -> Option<ObjectId> {
+    is_committed_source_exile_continuation(ability).then_some(ability.source_id)
+}
+
+/// CR 608.2c + CR 118.12: a `ContinuationStep` self-exile with no condition and
+/// no optionality of its own is part of the optional instruction above it, so
+/// accepting that instruction commits it. Shared by the pick-resume absorption
+/// and the conjunction head that revalidates the source at acceptance.
+pub(crate) fn is_committed_source_exile_continuation(ability: &ResolvedAbility) -> bool {
+    let Effect::ChangeZone {
+        destination: Zone::Exile,
+        target: TargetFilter::SelfRef,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    ability.multi_target.is_none()
+        && ability.condition.is_none()
+        && !ability.optional
+        && ability.sub_link == crate::types::ability::SubAbilityLink::ContinuationStep
 }
 
 // PLAN §7 Phase A: the zone-change pipeline (result enums, delivery tail,
@@ -1342,11 +1741,154 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
     Some(sub)
 }
 
+/// CR 608.2c + CR 609.3: Load migration for a look-and-split continuation
+/// saved before "exile one of them" chose from the looked-at remainder. That
+/// save carries the bottom step followed by `ChangeZone { Exile, ParentTarget }`
+/// and a bare tracked-set play grant; resumed as is, an exhausted remainder
+/// would exile the card put into hand. Rewrite it to the current shape: choose
+/// one card from the remainder still in the library, exile it, and grant play
+/// only to a card that actually reached exile. Every place a saved chain can
+/// wait is covered: a cast still being announced or paid for (each live
+/// pending cast), a stack entry not yet resolving (the spell or ability as
+/// cast), and a parked continuation. A save paused past the bottom step no
+/// longer shows its predecessor and stays on the runtime library redirect in
+/// `resolve`.
+pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
+    for owner in state.live_pending_cast_owners() {
+        state.edit_pending_cast_at(owner, |pending| {
+            migrate_look_and_split_exile_chain(&mut pending.ability);
+        });
+    }
+    let entries: Vec<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
+    for id in entries {
+        crate::game::stack::edit_stack_entry(state, id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                migrate_look_and_split_exile_chain(ability);
+            }
+        });
+    }
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        migrate_look_and_split_exile_chain(&mut frame.pending.chain);
+    }
+}
+
+fn migrate_look_and_split_exile_chain(node: &mut ResolvedAbility) {
+    let is_bottom_of_looked_at_pile = matches!(
+        node.effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet { .. },
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    );
+    if is_bottom_of_looked_at_pile {
+        if let Some(exile) = node.sub_ability.as_deref_mut() {
+            if is_legacy_remainder_exile(exile) {
+                let mut exile = node.sub_ability.take().expect("checked above");
+                if let Effect::ChangeZone { origin, .. } = &mut exile.effect {
+                    *origin = Some(Zone::Library);
+                }
+                if let Some(Effect::GrantCastingPermission { target, .. }) = exile
+                    .sub_ability
+                    .as_deref_mut()
+                    .map(|grant| &mut grant.effect)
+                {
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                        filter: Box::new(TargetFilter::Any),
+                        caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                    };
+                }
+                let mut choose = (*exile).clone();
+                choose.effect = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Library,
+                    additional_zones: Vec::new(),
+                    zone_owner: Default::default(),
+                    filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                        vec![FilterProp::InZone {
+                            zone: Zone::Library,
+                        }],
+                    ))),
+                    chooser: Default::default(),
+                    candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Tracked,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: Default::default(),
+                    constraint: None,
+                };
+                choose.sub_ability = Some(exile);
+                node.sub_ability = Some(Box::new(choose));
+                return;
+            }
+        }
+    }
+    if let Some(sub) = node.sub_ability.as_deref_mut() {
+        migrate_look_and_split_exile_chain(sub);
+    }
+}
+
+/// The pre-migration exile step: an origin-less `ParentTarget` exile followed
+/// by a play grant over the bare chain set.
+fn is_legacy_remainder_exile(exile: &ResolvedAbility) -> bool {
+    matches!(
+        exile.effect,
+        Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Exile,
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && exile.sub_ability.as_deref().is_some_and(|grant| {
+        matches!(
+            grant.effect,
+            Effect::GrantCastingPermission {
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    })
+}
+
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_arrivals(state, ability, events, &mut None, &mut None)
+}
+
+pub(super) fn resolve_with_arrivals(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
+    if let Some((result_id, spec)) = &ability.reads_return_result {
+        use crate::types::{ability::InstructionResultRead, game_state::InstructionResult};
+        let result = state
+            .active_return_result_occurrence
+            .and_then(|id| state.return_result_frames.get(&id))
+            .and_then(|frame| frame.get(result_id));
+        let wrong_kind = match spec {
+            InstructionResultRead::ZoneChanges(_) => matches!(
+                result,
+                Some(InstructionResult::Choice(_) | InstructionResult::Amount(_))
+            ),
+            InstructionResultRead::Choice { .. } => true,
+            InstructionResultRead::Amount => matches!(
+                result,
+                Some(InstructionResult::Choice(_) | InstructionResult::ZoneChanges(_))
+            ),
+        };
+        if wrong_kind {
+            return Err(EffectError::InvalidParam(
+                "expected a zone-change instruction result".into(),
+            ));
+        }
+    }
     let events_before = events.len();
     let (
         origin,
@@ -1426,6 +1968,11 @@ pub fn resolve(
     // `EffectZoneChoice` round-trip, the iteration ctx and its pauses).
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
     let library_placement = member_library_placement(dest_zone, None, library_shuffle);
+    // CR 303.4f + CR 303.4i: the attach host the untargeted resolution-time
+    // pick delivers with its entry, resolved once here for both shortcuts (the
+    // multi-candidate pause parks the same authority's answer on its own
+    // continuation frame, `effects::resolve_chain_body`).
+    let pick_attach_host = untargeted_pick_attach_host(state, ability);
 
     let completed_result = |count| {
         super::this_way_cause_for_zone(dest_zone)
@@ -1492,9 +2039,10 @@ pub fn resolve(
     // looks the set up by exact id and would otherwise miss the sentinel.
     let mut effective_target_filter =
         crate::game::targeting::resolve_tracked_set_sentinel(state, parsed_target);
-    // CR 608.2c: After a dig that already routed ParentTarget to hand, a chained
-    // "exile one of them" must pick from the remaining looked-at cards in the
-    // tracked set — not re-exile the card already in hand (Expressive Iteration).
+    // CR 608.2c: Older look-and-split continuations encode their remainder
+    // exile as ParentTarget, which still carries the card put into hand.
+    // Preserve their library redirect. Current RevealHand continuations still
+    // use the hand-origin fallback for an explicitly chosen hand card.
     let mut exile_tracked_set_library_only = false;
     if let Effect::ChangeZone {
         destination: Zone::Exile,
@@ -1550,8 +2098,32 @@ pub fn resolve(
     // before `resolved_targets`, whose unresolved-`ParentTarget` fallback would
     // otherwise bind the ability's own source — an empty-library Tainted Pact
     // would put itself into its controller's hand.
-    if matches!(target_filter, TargetFilter::ParentTarget)
-        && ability.parent_target_missing_reason.is_some()
+    // CR 701.23b + CR 609.3: a search that found nothing leaves its put step no card to move;
+    // the step's inherited targets stay for later controller and owner reads.
+    let empty_search_put = ability.parent_target_missing_reason
+        == Some(ParentTargetMissingReason::SearchLibrary)
+        && ability
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_)))
+        && match target_filter {
+            TargetFilter::Any => matches!(origin, None | Some(Zone::Library)),
+            TargetFilter::TrackedSet { .. } => true,
+            _ => false,
+        };
+    // CR 608.2c: the instruction that inherits the put's targets names the same missing card.
+    if empty_search_put
+        && !ability.forward_result
+        && ability
+            .sub_ability
+            .as_ref()
+            .is_some_and(|sub| sub.targets.is_empty() && !sub.has_authoritative_empty_binding())
+    {
+        state.last_parent_target_missing_reason = ability.parent_target_missing_reason;
+    }
+    if empty_search_put
+        || (matches!(target_filter, TargetFilter::ParentTarget)
+            && ability.parent_target_missing_reason.is_some())
     {
         state.last_effect_count = Some(0);
         events.push(GameEvent::EffectResolved {
@@ -1716,6 +2288,25 @@ pub fn resolve(
             return Ok(completed_result(0));
         }
 
+        // CR 608.2b: a non-optional node that announced its own targets on the
+        // stack, all of which the legality check removed as it resolved, moves
+        // nothing. Its targets were the objects it acts on, so the untargeted
+        // zone scan below must not pick other objects in their place ("Return
+        // target creature card ..." with that card exiled in response must not
+        // return another creature card). Optional nodes returned above.
+        if ability.targets.is_empty()
+            && !ability.illegal_local_target_slots.is_empty()
+            && crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
+        }
+
         // CR 701.23b + CR 401.2: Interactive library-step fail-to-find guard.
         // The parser emits `origin=Library, target=Any` for the put-step of a
         // chain where an earlier interactive step selects the card from the
@@ -1849,7 +2440,9 @@ pub fn resolve(
                 track_exiled_by_source,
                 library_placement.clone(),
                 library_shuffle,
-                None,
+                // CR 303.4i: the host the effect specifies, if any (the
+                // described-host rule of `untargeted_pick_attach_host`).
+                pick_attach_host,
                 // CR 610.3: the return duration remains relative to the resolving
                 // controller, independently of the subject performing the move.
                 Some(ability.controller),
@@ -1943,7 +2536,9 @@ pub fn resolve(
                 track_exiled_by_source,
                 library_placement.clone(),
                 library_shuffle,
-                None,
+                // CR 303.4i: the host the effect specifies, if any (the
+                // described-host rule of `untargeted_pick_attach_host`).
+                pick_attach_host,
                 // CR 610.3: the return duration remains relative to the resolving
                 // controller, independently of the subject performing the move.
                 Some(ability.controller),
@@ -2008,7 +2603,8 @@ pub fn resolve(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             player: filter_controller,
             cards: eligible,
             count: choice_count,
@@ -2060,12 +2656,15 @@ pub fn resolve(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
-        };
+        });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
         return Ok(None);
     }
 
+    // CR 303.4f + CR 303.4i + CR 301.5e: the host these cards enter attached to,
+    // resolved once for the whole group. A pause stores its bound value.
+    let entry_host_request = forward_result_entry_host_request(state, ability);
     let ctx = ChangeZoneIterationCtx {
         source_id: ability.source_id,
         // CR 601.2c + CR 608.2c: announced targets are moved by the controller
@@ -2092,9 +2691,11 @@ pub fn resolve(
         face_down_in_exile: ability.context.face_down_in_exile,
         face_down_profile: face_down_profile.clone(),
         with_entry_effect,
+        // CR 303.4f: a targeted ChangeZone names no host restriction.
+        host_restriction: None,
         library_placement,
         library_shuffle,
-        enter_attached_to: forward_result_search_attach_host(state, ability),
+        enter_attached_to: entry_host_request.bound(),
     };
     let _ = owner_library; // routing handled by move_to_zone (CR 400.7)
 
@@ -2115,6 +2716,9 @@ pub fn resolve(
         {
             let origin_zones = change_zone_all_origin_zones(state, *sub_origin, sub_target);
             let filter_ctx = crate::game::filter::FilterContext::from_ability(ability);
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, sub_target, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
             let mut matches: Vec<ObjectId> = state
                 .objects
                 .iter()
@@ -2152,6 +2756,34 @@ pub fn resolve(
                 crate::game::effects::apply_parent_chain_context(&mut tail, ability, None, state);
                 state.park_ability_continuation(PendingContinuation::new(Box::new(tail), state));
             }
+        }
+    }
+
+    // CR 303.4i: the effect names a host and nothing binds it, so the host is
+    // undefined and each Aura remains in its current zone: it is not part of
+    // the entry at all (no CR 303.4f host choice, no zone change). CR 301.5e:
+    // an Equipment still enters, unattached (`enter_attached_to` is `None`).
+    if matches!(
+        entry_host_request,
+        crate::types::proposed_event::TokenHostRequest::Unbound
+    ) {
+        move_objects.retain(|id| {
+            !state.objects.get(id).is_some_and(|object| {
+                object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Aura")
+            })
+        });
+        if move_objects.is_empty() {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
         }
     }
 
@@ -2229,7 +2861,20 @@ pub fn resolve(
                 )
                 .expect("muzzled ChangeZone member remains in its original zone");
         }
-        let requests = change_zone_member_requests(&ctx, &staged_members);
+        let mut requests = change_zone_member_requests(&ctx, &staged_members);
+        // CR 608.2c: each revealer performs their own member of the move.
+        if super::reveal_top::is_revealed_card_move(&ability.effect) {
+            if let Some(reveal) = ability.context.revealed_cards_by_player.as_deref() {
+                for request in &mut requests {
+                    if let Some((player, _)) = reveal.cards.iter().find(|(_, card)| {
+                        card.as_ref()
+                            .is_some_and(|card| card.object_id == request.object_id)
+                    }) {
+                        request.mods.performed_by = Some(*player);
+                    }
+                }
+            }
+        }
         let selected: Vec<ObjectId> = staged_members
             .iter()
             .map(|member| member.object_id)
@@ -2250,6 +2895,7 @@ pub fn resolve(
             // with the entry takes the population's entry occurrences to the post-action collector.
             entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
         };
+        let group_id = tail.group_id;
         match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
             state,
             requests,
@@ -2258,7 +2904,10 @@ pub fn resolve(
             ctx.origin,
             events,
         ) {
-            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => return Ok(None),
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                *parked_group = Some(group_id);
+                return Ok(None);
+            }
             crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
                 let settled = crate::types::game_state::change_zone_settled_facts(
                     &group,
@@ -2266,6 +2915,13 @@ pub fn resolve(
                     &crate::types::game_state::ChangeZoneCountPolicy::TargetedArrivals { selected },
                     dest_zone,
                 );
+                if let Some(arrivals) = arrivals {
+                    *arrivals = settled
+                        .records
+                        .iter()
+                        .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                        .collect();
+                }
                 state.last_effect_count = Some(settled.policy_count);
                 if state
                     .active_change_zone_frame()
@@ -2391,6 +3047,7 @@ pub fn resolve(
                         // enter face down.
                         face_down_profile: ctx.face_down_profile.clone(),
                         with_entry_effect: ctx.with_entry_effect.clone(),
+                        host_restriction: ctx.host_restriction.clone(),
                         library_placement: ctx.library_placement,
                         library_shuffle: ctx.library_shuffle,
                         enter_attached_to: ctx.enter_attached_to,
@@ -2405,12 +3062,6 @@ pub fn resolve(
                 // the player resolves this replacement. Without the stash, every
                 // target after the first NeedsChoice would be silently dropped
                 // (issue #535).
-                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
-                    state,
-                    &mut logical_zone_change_group,
-                    &events[logical_group_event_start..],
-                )
-                .expect("paused ChangeZone retains its explicit delivery prefix");
                 let paused_current = crate::game::zone_pipeline::parked_member_boundary(
                     state,
                     logical_zone_change_group.logical_group_id,
@@ -2418,6 +3069,24 @@ pub fn resolve(
                     &events[delivery_start..],
                 )
                 .expect("zone-change pause must retain its exact boundary");
+                // CR 603.2c + CR 608.2c: when entry has already emitted its
+                // move before a child choice, the paused member retains that
+                // slice for the drain to collect. Retain only the earlier
+                // events here so that entry contributes exactly one occurrence.
+                let prefix_end = if paused_current.delivery_events.is_empty() {
+                    events.len()
+                } else {
+                    delivery_start
+                };
+                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
+                    state,
+                    &mut logical_zone_change_group,
+                    &events[logical_group_event_start..prefix_end],
+                )
+                .expect("paused ChangeZone retains its explicit delivery prefix");
+                // CR 400.7j: the rider binds to this move's group even when a
+                // child replacement frame is above the parked ChangeZone owner.
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 state.push_change_zone_iteration_after_child(
                     crate::types::game_state::PendingChangeZoneIteration {
                         library_reorder: None,
@@ -2444,6 +3113,7 @@ pub fn resolve(
                         // enter face down.
                         face_down_profile: ctx.face_down_profile.clone(),
                         with_entry_effect: ctx.with_entry_effect.clone(),
+                        host_restriction: ctx.host_restriction.clone(),
                         library_placement: ctx.library_placement,
                         library_shuffle: ctx.library_shuffle,
                         enter_attached_to: ctx.enter_attached_to,
@@ -2503,6 +3173,11 @@ pub fn resolve(
         subject: None,
     });
 
+    if let Some(arrivals) = arrivals {
+        *arrivals =
+            crate::types::game_state::selected_battlefield_arrivals(&logical_zone_change_group);
+    }
+
     Ok(completed_result(count_selected_zone_arrivals(
         &events[events_before..],
         &targeted_objects,
@@ -2544,29 +3219,30 @@ impl EntryGateContext {
     /// The entry descriptor of a `ChangeZone` ability; `None` for any other
     /// effect, which keeps the pre-move read.
     fn from_change_zone(state: &GameState, ability: &ResolvedAbility) -> Option<Self> {
-        let Effect::ChangeZone {
-            destination,
-            enters_under,
-            enter_transformed,
-            ..
-        } = &ability.effect
-        else {
-            return None;
+        let (effect_name, destination, enters_under, enter_transformed) = match &ability.effect {
+            Effect::ChangeZone {
+                destination,
+                enters_under,
+                enter_transformed,
+                ..
+            } => ("ChangeZone", *destination, enters_under, *enter_transformed),
+            Effect::ChangeZoneAll {
+                destination,
+                enters_under,
+                ..
+            } => ("ChangeZoneAll", *destination, enters_under, false),
+            _ => return None,
         };
-        let controller_override = match resolve_enters_under_player(
-            state,
-            ability,
-            "ChangeZone",
-            enters_under.as_ref(),
-        ) {
-            Ok(controller_override) => controller_override,
-            // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
-            Err(_) => return None,
-        };
+        let controller_override =
+            match resolve_enters_under_player(state, ability, effect_name, enters_under.as_ref()) {
+                Ok(controller_override) => controller_override,
+                // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
+                Err(_) => return None,
+            };
         Some(Self {
-            destination: *destination,
+            destination,
             controller_override,
-            enter_transformed: *enter_transformed,
+            enter_transformed,
         })
     }
 }
@@ -2651,8 +3327,9 @@ pub(crate) fn resolve_change_zone_member_entries(
 /// Each gate consumer (`enter_with_counters_for_object`, `effective_enter_mods`,
 /// and through them `resolve_change_zone_member_entry`) builds its own
 /// projection, and only when its gate is non-empty, so an entrant costs at most
-/// two projections. No printed card carries both gates on one
-/// entrant, so one shared projection is not threaded through the two call paths.
+/// two projections. Multiple independent gates may apply to the same entrant
+/// (as Semester's End's ruling permits), so one shared projection is not
+/// threaded through the two call paths.
 fn entry_gate_projection(
     state: &GameState,
     obj_id: ObjectId,
@@ -2788,6 +3465,13 @@ pub(crate) struct ChangeZoneIterationCtx {
     ///
     /// [`WithEntryEffect`]: crate::types::proposed_event::WithEntryEffect
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on what an Aura it puts onto the
+    /// battlefield may be attached to ([`EntryHostRestriction`]). Derived once at
+    /// the instruction's resolver entry from `Effect::ChangeZoneAll.host_restriction`;
+    /// `None` for every other instruction.
+    ///
+    /// [`EntryHostRestriction`]: crate::types::proposed_event::EntryHostRestriction
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     /// CR 401.4 + CR 701.24a: When `Some`, suppresses auto-shuffle and places
     /// each object at the specified library position.
     pub library_placement: Option<LibraryPosition>,
@@ -2952,6 +3636,8 @@ fn process_one_zone_move_with_attack_seat(
         // CR 611.2e + CR 614.12: the with-entry effect derived at the instruction's
         // resolver entry.
         ctx.with_entry_effect.as_deref(),
+        // CR 303.4f: the instruction's host restriction, read by the host choice.
+        ctx.host_restriction.as_deref(),
         event_members,
         ctx.track_exiled_by_source,
         ctx.library_placement.clone(),
@@ -3017,6 +3703,8 @@ pub(crate) fn change_zone_member_requests(
             request.mods.attach_to = ctx.enter_attached_to;
             // CR 611.2e + CR 614.12: the resolution's with-entry effect rides each request.
             request.mods.with_entry_effect = ctx.with_entry_effect.clone();
+            // CR 303.4f: the instruction's host restriction rides each request.
+            request.mods.host_restriction = ctx.host_restriction.clone();
             // CR 608.2c: attribution follows the captured instruction performer;
             // entry ownership (`EntryOwnership::ActorOwns`) keeps reading the
             // family controller, as the direct, mass and single-member paths do.
@@ -3077,6 +3765,7 @@ fn mass_library_order_effect_zone_choice(
         .map(|member| member.identity.object_id)
         .collect();
     WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         // CR 401.4 + CR 101.1: the arranger the instruction names, else the owner.
         player: batch.chooser(),
@@ -3389,7 +4078,9 @@ pub(crate) fn submitted_owner_arrangements(
             }
             (!batch.members.is_empty()).then(|| {
                 crate::types::game_state::StagedLibraryArrangement {
-                    position: position.clone(),
+                    position: crate::types::game_state::StagedArrangementPlacement::Library(
+                        position.clone(),
+                    ),
                     batch,
                     status: crate::types::game_state::StagedArrangementStatus::Submitted,
                 }
@@ -3462,13 +4153,13 @@ pub(crate) fn open_owner_library_arrangement(
         return;
     }
     state.pending_mass_library_order_choice = has_queued_batches.then_some(pending);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         first,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
 }
 
 /// CR 101.1 + CR 800.4g: the arranger this batch's instruction named, when that
@@ -3507,12 +4198,13 @@ fn open_arranger_election(
         .clone();
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
-    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
-    };
+    });
     state.pending_mass_library_order_choice = Some(pending);
     election.elector
 }
@@ -3559,13 +4251,13 @@ pub(crate) fn answer_substitute_arranger(
         .expect("the awaiting carrier holds its election batch");
     // CR 800.4g: the elected player makes that choice.
     batch.arranger = Some(elected);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = (!pending.remaining_batches.is_empty()
         || !pending.arranged_batches.is_empty())
     .then_some(pending);
@@ -3602,13 +4294,13 @@ fn open_next_owner_library_order(
         return open_arranger_election(state, batch, pending);
     }
     let chooser = batch.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = Some(pending);
     chooser
 }
@@ -3747,13 +4439,13 @@ pub(crate) fn reconcile_owner_library_arrangement(
         if live == current {
             return OwnerLibraryArrangementReconciliation::Unchanged;
         }
-        state.waiting_for = mass_library_order_effect_zone_choice(
+        state.set_waiting_for(mass_library_order_effect_zone_choice(
             live,
             source_id,
             library_position,
             track_exiled_by_source,
             duration,
-        );
+        ));
         return OwnerLibraryArrangementReconciliation::Prompted(chooser);
     }
 
@@ -3847,13 +4539,13 @@ fn reconcile_emptied_owner_batch(
                 .map(|member| member.identity.object_id)
                 .collect();
             state.pending_mass_library_order_choice = Some(pending);
-            state.waiting_for = mass_library_order_effect_zone_choice(
+            state.set_waiting_for(mass_library_order_effect_zone_choice(
                 last,
                 source_id,
                 library_position,
                 track_exiled_by_source,
                 duration,
-            );
+            ));
             return OwnerLibraryArrangementReconciliation::Settle { chooser, cards };
         }
     }
@@ -3864,13 +4556,13 @@ fn reconcile_emptied_owner_batch(
     // the resolution goes on to its remaining instructions before any player
     // receives priority (CR 117.2e).
     let chooser = live.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         live,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
     OwnerLibraryArrangementReconciliation::Settle {
         chooser,
         cards: Vec::new(),
@@ -3955,11 +4647,34 @@ pub(crate) fn selected_owner_move_objects(
     }
 }
 
+/// CR 608.2f + CR 108.4a: a mass move's members are processed in APNAP order of each
+/// member's controller (its owner when it has none), then in id order, the engine's default
+/// for the resolving controller's choice among one player's objects.
+pub(crate) fn sort_mass_move_members(state: &GameState, members: &mut [ObjectId]) {
+    members.sort_by_cached_key(|id| {
+        let player = state.objects[id].controller_or_owner();
+        (
+            crate::game::triggers::trigger_apnap_rank(state, player),
+            *id,
+        )
+    });
+}
+
 /// Move all objects matching the filter from `Origin` zone to `Destination` zone.
 pub fn resolve_all(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    resolve_all_with_arrivals(state, ability, events, &mut None, &mut None)
+}
+
+pub(super) fn resolve_all_with_arrivals(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> Result<(), EffectError> {
     // CR 610.3a / CR 610.3b: an "until" event that already occurred before this
     // mass move's initial zone change means nothing moves and no return link is
@@ -3987,9 +4702,11 @@ pub fn resolve_all(
         enter_tapped,
         enters_attacking,
         enter_with_counters,
+        conditional_enter_with_counters,
         effect_library_position,
         library_shuffle,
         random_order,
+        host_restriction,
     ) = match &ability.effect {
         Effect::ChangeZoneAll {
             actor: _,
@@ -4000,10 +4717,12 @@ pub fn resolve_all(
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile: _,
             library_position,
             library_shuffle,
             random_order,
+            host_restriction,
         } => {
             let scan_zones =
                 change_zone_all_origin_zones_for_reader(state, *origin, target, Some(ability));
@@ -4027,9 +4746,20 @@ pub fn resolve_all(
                 *enter_tapped,
                 *enters_attacking,
                 resolved_counters,
+                conditional_enter_with_counters.clone(),
                 library_position.clone(),
                 *library_shuffle,
                 *random_order,
+                // CR 303.4f: the instruction's restriction on what an Aura it puts onto the
+                // battlefield may be attached to, bound once here to this instruction's source
+                // and controller and carried by every member's move and its pauses.
+                host_restriction.as_ref().map(|filter| {
+                    Box::new(crate::types::proposed_event::EntryHostRestriction {
+                        filter: filter.clone(),
+                        source_id: ability.source_id,
+                        controller: ability.controller,
+                    })
+                }),
             )
         }
         _ => return Err(EffectError::MissingParam("ChangeZoneAll".to_string())),
@@ -4068,6 +4798,29 @@ pub fn resolve_all(
         })
     } else {
         crate::game::effects::resolved_object_filter(state, ability, &target_filter)
+    };
+
+    // CR 608.2c + CR 400.7: validate even with an empty origin and preserve
+    // the producer's order as the input to random placement.
+    let choice_members = if effective_filter == TargetFilter::ChoiceResult {
+        Some(
+            super::read_choice_result(state, ability)?
+                .iter()
+                .filter_map(|reference| {
+                    state
+                        .objects
+                        .get(&reference.object_id)
+                        .filter(|object| {
+                            object.incarnation == reference.incarnation
+                                && origin_zones.contains(&object.zone)
+                                && object.is_card_population_member()
+                        })
+                        .map(|_| reference.object_id)
+                })
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
     };
 
     // CR 608.2c: Resolve the `TrackedSetId(0)` sentinel emitted by the parser for
@@ -4134,7 +4887,6 @@ pub fn resolve_all(
     // CR 611.2e + CR 614.12: derived once at the instruction's resolver entry and carried by
     // every member's move and its pauses.
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
-
     // Collect matching object IDs from the origin zone.
     // Explicit filter-controller override (e.g., "creature that player controls")
     // — use `from_ability_with_controller` so target-inheriting predicates like
@@ -4144,7 +4896,12 @@ pub fn resolve_all(
         ability,
         filter_controller,
     );
-    let mut matching: Vec<_> = if let Some(objects) = selected_objects {
+    // CR 607.2a + CR 608.2h: bind linked-exile pile and created-token membership
+    // once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, &effective_filter, &ctx);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile).scoped_to_last_created(&last_created);
+    let mut matching: Vec<_> = if let Some(objects) = choice_members.or(selected_objects) {
         objects
     } else if let Some(player) = player_scope {
         // Player-scoped mass move: select every card in any of the origin zones
@@ -4212,6 +4969,10 @@ pub fn resolve_all(
             .map(|(id, _)| *id)
             .collect()
     };
+    // CR 608.2f: a scanned population, unlike a selected one, has no order of its own.
+    if !selected_object_population {
+        sort_mass_move_members(state, &mut matching);
+    }
     // CR 730.2: absorbed cards represent one permanent, not additional
     // permanents that a battlefield-origin mass instruction can select.
     matching.retain(|id| !state.is_absorbed_merge_component(*id));
@@ -4263,11 +5024,10 @@ pub fn resolve_all(
 
     // Clean up consumed tracked set after scanning.
     if let TargetFilter::TrackedSet { id } = &effective_filter {
-        state.tracked_object_sets.remove(id);
         // CR 608.2c: drop the consumed set's member-cause provenance in lockstep.
-        state.tracked_set_member_causes.remove(id);
-        state.tracked_set_participants.remove(id);
-        state.tracked_set_member_origins.remove(id);
+        crate::game::ledger::rewrite_tracked_set(state, *id, |row| {
+            *row = crate::types::resolved_commands::TrackedSetRow::default();
+        });
     }
 
     // CR 614.12 + CR 614.1c: the same snapshot also serves population-counting
@@ -4336,6 +5096,25 @@ pub fn resolve_all(
         use rand::seq::SliceRandom;
         matching.shuffle(state.rng.draw(RandomDraw::Placement));
     }
+    // CR 603.6a + CR 614.12: resolve every member's entry replacement against
+    // the same pre-event board before the first member moves. The concrete
+    // records are then reused by staged delivery, sequential delivery, and all
+    // pause/resume carriers.
+    let entry_spec = ChangeZoneEntrySpec {
+        entry: EntryGateContext {
+            destination: dest_zone,
+            controller_override: enters_under_player,
+            enter_transformed: false,
+        },
+        source_id: ability.source_id,
+        enter_with_counters: &enter_with_counters,
+        conditional_enter_with_counters: &conditional_enter_with_counters,
+        enter_tapped,
+        enters_attacking,
+        enters_modified_if: None,
+    };
+    let member_entries =
+        resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &matching);
     // CR 701.20d: the members are delivered one at a time, but the instruction
     // reorders the library once; settle reveal retirement for the whole set.
     // A CR 616.1 pause inside the loop hands the operation to the resume
@@ -4379,16 +5158,8 @@ pub fn resolve_all(
             library_shuffle,
             enter_attached_to: None,
             with_entry_effect: with_entry_effect.clone(),
+            host_restriction: host_restriction.clone(),
         };
-        let member_entries: Vec<ChangeZoneMemberEntry> = matching
-            .iter()
-            .map(|&object_id| ChangeZoneMemberEntry {
-                object_id,
-                enter_with_counters: enter_with_counters.clone(),
-                enter_tapped,
-                enters_attacking,
-            })
-            .collect();
         let requests = change_zone_member_requests(&ctx, &member_entries);
         let tail = crate::types::game_state::ChangeZoneBatchTail {
             group_id: logical_zone_change_group.logical_group_id,
@@ -4407,6 +5178,7 @@ pub fn resolve_all(
             // CR 603.10 + CR 611.2e: see the targeted population above.
             entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
         };
+        let group_id = tail.group_id;
         match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
             state,
             requests,
@@ -4415,7 +5187,10 @@ pub fn resolve_all(
             ctx.origin,
             events,
         ) {
-            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => return Ok(()),
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                *parked_group = Some(group_id);
+                return Ok(());
+            }
             crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
                 let settled = crate::types::game_state::change_zone_settled_facts(
                     &group,
@@ -4423,6 +5198,13 @@ pub fn resolve_all(
                     &crate::types::game_state::ChangeZoneCountPolicy::MassAllMembers,
                     dest_zone,
                 );
+                if let Some(arrivals) = arrivals {
+                    *arrivals = settled
+                        .records
+                        .iter()
+                        .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                        .collect();
+                }
                 state.last_effect_count = Some(settled.policy_count);
                 if state
                     .active_change_zone_frame()
@@ -4443,6 +5225,7 @@ pub fn resolve_all(
     }
     for (i, obj_id) in matching.iter().enumerate() {
         let obj_id = *obj_id;
+        let member_entry = &member_entries[i];
         // CR 400.3: Each object's actual current zone is the source zone for the
         // move. Single-zone callers pass `origin_zones = [zone]`; multi-zone
         // callers (e.g. "search graveyard, hand, and library") let each object's
@@ -4486,14 +5269,15 @@ pub fn resolve_all(
                 ability.source_id,
                 ability.duration.as_ref(),
                 false,
-                enter_tapped,
-                enters_attacking,
+                member_entry.enter_tapped,
+                member_entry.enters_attacking,
                 crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
                 enters_under_player,
-                &enter_with_counters,
+                &member_entry.enter_with_counters,
                 face_down_profile.as_ref(),
                 ability.context.face_down_in_exile,
                 with_entry_effect.as_deref(),
+                host_restriction.as_deref(),
                 logical_zone_change_group.announced_members(),
                 track_exiled_by_source,
                 member_library_placement.clone(),
@@ -4554,6 +5338,7 @@ pub fn resolve_all(
                     &events[logical_group_event_start..],
                 )
                 .expect("paused ChangeZoneAll retains its explicit delivery prefix");
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 let paused_current = (!entry_target_choice).then(|| {
                     crate::game::zone_pipeline::parked_member_boundary(
                         state,
@@ -4574,17 +5359,9 @@ pub fn resolve_all(
                         paused_current,
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -4598,6 +5375,7 @@ pub fn resolve_all(
                         moved_count: Some(moved_count + i32::from(entry_target_choice)),
                         face_down_profile: face_down_profile.clone(),
                         with_entry_effect: with_entry_effect.clone(),
+                        host_restriction: host_restriction.clone(),
                         library_placement: member_library_placement.clone(),
                         library_shuffle,
                         enter_attached_to: None,
@@ -4628,6 +5406,7 @@ pub fn resolve_all(
                     &events[logical_group_event_start..],
                 )
                 .expect("paused ChangeZoneAll retains its explicit delivery prefix");
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 state.push_change_zone_iteration(
                     crate::types::game_state::PendingChangeZoneIteration {
                         // CR 701.20d + CR 616.1: the whole-library reorder this
@@ -4643,17 +5422,9 @@ pub fn resolve_all(
                         }),
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -4670,6 +5441,7 @@ pub fn resolve_all(
                         // face down.
                         face_down_profile: face_down_profile.clone(),
                         with_entry_effect: with_entry_effect.clone(),
+                        host_restriction: host_restriction.clone(),
                         library_placement: member_library_placement.clone(),
                         library_shuffle,
                         enter_attached_to: None,
@@ -4681,7 +5453,7 @@ pub fn resolve_all(
         }
     }
     if let Some(library_reorder) = library_reorder {
-        library_reorder.finish(state);
+        let _ = library_reorder.finish(state);
     }
     // CR 614.13a: the whole co-entry event completed without pausing — clear the
     // pre-entry Devour snapshot (its lifetime = this one ChangeZone-to-battlefield
@@ -4720,6 +5492,11 @@ pub fn resolve_all(
         collector,
     )
     .expect("completed ChangeZoneAll owns every terminal member outcome");
+
+    if let Some(arrivals) = arrivals {
+        *arrivals =
+            crate::types::game_state::selected_battlefield_arrivals(&logical_zone_change_group);
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -4781,6 +5558,108 @@ fn owner_scoped_nonbattlefield_mass_filter(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
+    fn afterlife_arrival_handoff(priest_present: bool) {
+        use crate::game::ability_utils::build_resolved_from_def_with_targets;
+        use crate::game::scenario::GameScenario;
+        use crate::types::ability::BattlefieldArrival;
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        const AFTERLIFE: &str = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.";
+        const PRIEST: &str =
+            "Flash\nIf a nontoken creature would enter and it wasn't cast, exile it instead.";
+
+        let mut scenario = GameScenario::new();
+        let caster = PlayerId(0);
+        let other = PlayerId(1);
+        let source = scenario
+            .add_spell_to_hand_from_oracle(caster, "Afterlife from the Loam", false, AFTERLIFE)
+            .id();
+        let cards = [
+            scenario
+                .add_creature_to_graveyard(caster, "Grizzly Bears", 2, 2)
+                .id(),
+            scenario
+                .add_creature_to_graveyard(other, "Walking Corpse", 2, 2)
+                .id(),
+        ];
+        if priest_present {
+            scenario.add_creature_from_oracle(other, "Containment Priest", 2, 2, PRIEST);
+        }
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let departures = cards.map(|id| state.objects[&id].incarnation);
+        let parsed = crate::parser::parse_oracle_text(
+            AFTERLIFE,
+            "Afterlife from the Loam",
+            &["Delve".to_owned()],
+            &["Sorcery".to_owned()],
+            &[],
+        );
+        let mover = parsed.abilities[0].sub_ability.as_deref().expect("mover");
+        // Supply the two chosen occurrences at the producer boundary.
+        let mut ability = build_resolved_from_def_with_targets(
+            mover,
+            source,
+            caster,
+            cards.into_iter().map(TargetRef::Object).collect(),
+        );
+        ability.capture_target_incarnations_recursive(state);
+        assert!(super::super::forwards_arrival_population(&ability));
+        let mut events = Vec::new();
+        let step = super::super::resolve_effect_step(state, &ability, &mut events)
+            .expect("resolve the staged two-member move");
+        assert_eq!(step.progress, super::super::ResolutionProgress::Complete);
+        assert!(step.parked_zone_group.is_none());
+        let mut child = *ability.sub_ability.expect("embedded arrival rider");
+        super::super::bind_completed_arrival_population(
+            &mut child,
+            super::super::forwarded_battlefield_arrivals(
+                step.battlefield_arrivals.expect("typed producer handoff"),
+            ),
+        );
+        let mut forwarded = child
+            .context
+            .forwarded_result_context
+            .expect("settled result before the rider executes")
+            .battlefield_arrivals
+            .expect("typed child handoff");
+        forwarded.sort_by_key(|arrival| arrival.object.object_id);
+
+        // CR 614.6 + CR 400.7j: diverted moves yield no battlefield incarnation.
+        let expected_zone = if priest_present {
+            Zone::Exile
+        } else {
+            Zone::Battlefield
+        };
+        for (id, departed) in cards.into_iter().zip(departures) {
+            assert_eq!(state.objects[&id].zone, expected_zone);
+            assert_ne!(state.objects[&id].incarnation, departed);
+        }
+        let expected = if priest_present {
+            Vec::new()
+        } else {
+            cards
+                .into_iter()
+                .map(|id| BattlefieldArrival {
+                    object: ObjectIncarnationRef::of(id, state.objects[&id].incarnation),
+                    controller: caster,
+                })
+                .collect()
+        };
+        assert_eq!(forwarded, expected);
+    }
+
+    #[test]
+    fn afterlife_staged_move_forwards_both_battlefield_incarnations() {
+        afterlife_arrival_handoff(false);
+    }
+
+    #[test]
+    fn afterlife_staged_move_forwards_typed_empty_when_priest_diverts_both() {
+        afterlife_arrival_handoff(true);
+    }
+
     // Real cards: no printed card exhibits this shape (All oracle_text for '(return|put) (this
     // card|it) ...onto the battlefield attached to (target|that|it)': Arachnus Spinner, Bitterheart
     // Witch, Curse of Misfortunes, Sovereigns of Lost Alara. None has an announced host that can be
@@ -4816,7 +5695,7 @@ mod tests {
             PlayerId(0),
         )));
         assert_eq!(
-            resolve_forward_result_search_attach_host(&state, &parent),
+            resolve_forward_result_search_attach_host(&state, &parent).bound(),
             Some(AttachTarget::Object(ObjectId(42))),
             "unassigned reference retains event fallback"
         );
@@ -4834,12 +5713,194 @@ mod tests {
                 node.parent_target_missing_reason =
                     Some(ParentTargetMissingReason::IllegalAnnouncement { origin });
                 assert_eq!(
-                    resolve_forward_result_search_attach_host(&state, &bound),
+                    resolve_forward_result_search_attach_host(&state, &bound).bound(),
                     None,
                     "unavailable {origin:?}, on child={on_child}"
                 );
             }
         }
+    }
+
+    /// A `forward_result` return to the battlefield from the graveyard whose
+    /// own target is `returned` and whose `Attach { SelfRef }` sub names `host`.
+    /// Unfinished Business's second instruction is (`Or[Aura, Equipment]`,
+    /// `ParentTarget`); Mantle of the Ancients' trigger is (`Or[Aura,
+    /// Equipment]`, enchanted creature).
+    fn attached_entry(returned: TargetFilter, host: TargetFilter) -> ResolvedAbility {
+        let mut effect: Effect = serde_json::from_str(
+            r#"{"type":"ChangeZone","origin":"Graveyard","destination":"Battlefield"}"#,
+        )
+        .expect("a ChangeZone deserializes");
+        let Effect::ChangeZone { target, .. } = &mut effect else {
+            unreachable!("deserialized as ChangeZone");
+        };
+        *target = returned;
+        let mut entry = ResolvedAbility::new(effect, vec![], ObjectId(99), PlayerId(0));
+        entry.forward_result = true;
+        entry.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: host,
+                selection: AttachSelection::Targeted,
+            },
+            vec![],
+            ObjectId(99),
+            PlayerId(0),
+        )));
+        entry
+    }
+
+    fn aura_or_equipment() -> TargetFilter {
+        TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::default().subtype("Aura".to_string())),
+                TargetFilter::Typed(TypedFilter::default().subtype("Equipment".to_string())),
+            ],
+        }
+    }
+
+    fn enchanted_creature() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]))
+    }
+
+    /// CR 303.4b + CR 608.2c: the classification selects exactly the two
+    /// shapes whose own words name the host, and nothing else.
+    #[test]
+    fn entry_host_source_classifies_only_the_named_host_shapes() {
+        assert_eq!(
+            entry_host_source(&attached_entry(
+                aura_or_equipment(),
+                TargetFilter::ParentTarget
+            )),
+            Some(EntryHostSource::PriorInstructionResult)
+        );
+        assert_eq!(
+            entry_host_source(&attached_entry(aura_or_equipment(), enchanted_creature())),
+            Some(EntryHostSource::SourceAttachment)
+        );
+
+        // A search put-step: its `Any` target is the found card.
+        let search_put = attached_entry(TargetFilter::Any, TargetFilter::ParentTarget);
+        // An "if you do" / optional Attach.
+        let mut optional = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        optional.sub_ability.as_deref_mut().unwrap().optional = true;
+        // A conditional Attach.
+        let mut conditional = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        conditional.sub_ability.as_deref_mut().unwrap().condition =
+            Some(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Battlefield),
+                arrival_controller: None,
+            });
+        // A head whose targets are chosen while it resolves (no stack declaration).
+        let mut resolution_timed = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        resolution_timed.target_choice_timing = TargetChoiceTiming::Resolution;
+        // "Return this card ... attached to that creature": no declared target.
+        let self_ref = attached_entry(TargetFilter::SelfRef, TargetFilter::ParentTarget);
+        // A plain described creature host.
+        let typed_host = attached_entry(
+            aura_or_equipment(),
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        // Not a forwarded result.
+        let mut unforwarded = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        unforwarded.forward_result = false;
+        for (label, ability) in [
+            ("search put-step", &search_put),
+            ("optional attach", &optional),
+            ("conditional attach", &conditional),
+            ("resolution-timed head", &resolution_timed),
+            ("self-ref head", &self_ref),
+            ("typed host", &typed_host),
+            ("no forward result", &unforwarded),
+        ] {
+            assert_eq!(entry_host_source(ability), None, "{label}");
+        }
+    }
+
+    /// CR 608.2c: for the two named-host shapes, the instruction's own rule
+    /// beats a host installed by an enclosing drain, through every caller;
+    /// a legacy shape still takes the installed host, and a named host that
+    /// binds nothing is undefined (CR 303.4i).
+    #[test]
+    fn named_entry_host_beats_an_installed_continuation_host() {
+        use crate::types::proposed_event::TokenHostRequest;
+        let mut state = GameState::new_two_player(42);
+        let installed = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Installed".to_string(),
+            Zone::Battlefield,
+        );
+        let returned = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Returned creature".to_string(),
+            Zone::Battlefield,
+        );
+        let enchanted = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Enchanted creature".to_string(),
+            Zone::Battlefield,
+        );
+        let source = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Source Aura".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&source).unwrap().attached_to = Some(AttachTarget::Object(enchanted));
+        state.resolving_continuation_attach_host = Some(AttachTarget::Object(installed));
+
+        let mut that_creature = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        that_creature.source_id = source;
+        let unbound = that_creature.clone();
+        that_creature.context.forwarded_result_context = Some(Box::new(
+            crate::types::ability::ForwardedResultContext::from_object_ids(&state, &[returned]),
+        ));
+        let mut enchanted_host = attached_entry(aura_or_equipment(), enchanted_creature());
+        enchanted_host.source_id = source;
+        let mut legacy = attached_entry(
+            aura_or_equipment(),
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        legacy.source_id = source;
+
+        for (label, ability, expected) in [
+            ("that creature", &that_creature, returned),
+            ("enchanted creature", &enchanted_host, enchanted),
+        ] {
+            assert_eq!(
+                forward_result_entry_host_request(&state, ability),
+                TokenHostRequest::Bound(AttachTarget::Object(expected)),
+                "{label}"
+            );
+            assert_eq!(
+                forward_result_search_attach_host(&state, ability),
+                Some(AttachTarget::Object(expected)),
+                "{label}"
+            );
+            assert_eq!(
+                resolve_search_continuation_attach_host(&state, ability),
+                Some(AttachTarget::Object(expected)),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            forward_result_entry_host_request(&state, &legacy),
+            TokenHostRequest::Bound(AttachTarget::Object(installed)),
+            "reach: a legacy shape keeps the installed host"
+        );
+        assert_eq!(
+            forward_result_entry_host_request(&state, &unbound),
+            TokenHostRequest::Unbound,
+            "a named host with nothing to bind is undefined"
+        );
     }
 
     use super::*;
@@ -4968,6 +6029,146 @@ mod tests {
         assert_eq!(
             exact_scoped_graveyard_exile_is_infeasible(&state, &ability),
             Some(false)
+        );
+    }
+
+    /// A mandatory resolution-time counted exile from `origin`, shaped like the
+    /// printed class ("exile two cards from their hand/graveyard"): the owner
+    /// chooses from the named zone, `ScopedPlayer` bound to its controller.
+    fn counted_zone_exile_ability(origin: Zone, optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(origin),
+                destination: Zone::Exile,
+                target: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer,
+                    },
+                    FilterProp::InZone { zone: origin },
+                ])),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 3 }));
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        ability.set_scoped_player_recursive(PlayerId(0));
+        ability
+    }
+
+    fn hand_cards(state: &mut GameState, count: usize) -> Vec<ObjectId> {
+        (0..count)
+            .map(|index| {
+                create_object(
+                    state,
+                    CardId(index as u64 + 1),
+                    PlayerId(0),
+                    format!("Hand Card {index}"),
+                    Zone::Hand,
+                )
+            })
+            .collect()
+    }
+
+    /// CR 609.3 + CR 402.3: a mandatory hand pick takes what exists. Three or
+    /// two eligible cards ask for exactly that many; one eligible card takes
+    /// the prompt-free single-eligible shortcut. Reverted, the exact-3 spec
+    /// errors at every population below three and nothing is exiled.
+    #[test]
+    fn counted_mandatory_hand_exile_takes_what_exists() {
+        for (eligible, expected) in [(3, 3), (2, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let cards = hand_cards(&mut state, eligible);
+            let ability = counted_zone_exile_ability(Zone::Hand, false);
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+            let WaitingFor::EffectZoneChoice {
+                player,
+                cards: offered,
+                count,
+                min_count,
+                up_to,
+                zone,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!(
+                    "{eligible} eligible cards must open a hand pick, got {:?}",
+                    state.waiting_for
+                );
+            };
+            assert_eq!(
+                (*player, *count, *min_count, *up_to, *zone),
+                (PlayerId(0), expected, expected, false, Zone::Hand),
+                "{eligible} eligible cards"
+            );
+            let mut offered_now = offered.to_vec();
+            let mut expected_cards = cards.clone();
+            offered_now.sort();
+            expected_cards.sort();
+            assert_eq!(offered_now, expected_cards, "the hand is the whole offer");
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let only = hand_cards(&mut state, 1)[0];
+        let ability = counted_zone_exile_ability(Zone::Hand, false);
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
+            "one eligible card takes the single-eligible shortcut, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(state.objects[&only].zone, Zone::Exile);
+        assert!(!state.cost_payment_failed_flag);
+    }
+
+    /// CR 609.3 + CR 402.3: the clamp predicate is scoped to the mandatory,
+    /// rider-free hand-origin exile. A graveyard origin and the optional and
+    /// outcome-reading rider shapes are outside this change's scope, so each
+    /// row asserts only that [`hand_pick_takes_what_exists`] is false for it,
+    /// not what those shapes should do.
+    #[test]
+    fn hand_pick_clamp_predicate_declines_graveyard_optional_and_rider_shapes() {
+        assert!(
+            hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, false)),
+            "the mandatory hand pick is the clamp's subject"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Graveyard, false)),
+            "a graveyard origin is outside the hand class"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, true)),
+            "an optional hand pick keeps its own offer gate"
+        );
+
+        // Hand with an "if you can't" rider: the rider reads the outcome.
+        let mut ridered = counted_zone_exile_ability(Zone::Hand, false);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+        rider.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Exile),
+                arrival_controller: None,
+            }),
+        });
+        ridered.sub_ability = Some(Box::new(rider));
+        assert!(
+            !hand_pick_takes_what_exists(&ridered),
+            "a rider that reads the pick's outcome keeps its own gate"
         );
     }
 
@@ -5315,6 +6516,7 @@ mod tests {
             face_down_in_exile: Default::default(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -5560,19 +6762,19 @@ mod tests {
         assert!(state.battlefield.contains(&entering));
         assert_eq!(
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
             "entering creature must have one +1/+1 counter from the active static, got {:?}",
-            state.objects[&entering].counters
+            state.objects[&entering].counters(Reader::Outside)
         );
 
         // CR 613.7: the static's own source ("Other") must not have received a
         // counter from its own static.
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             None,
@@ -5636,7 +6838,7 @@ mod tests {
             resolve(&mut state, &ability, &mut events).unwrap();
             assert!(state.battlefield.contains(&entering));
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -5710,12 +6912,12 @@ mod tests {
         assert!(state.battlefield.contains(&entering));
         assert_eq!(
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             None,
             "entering creature must not apply its own newly-functioning static, got {:?}",
-            state.objects[&entering].counters
+            state.objects[&entering].counters(Reader::Outside)
         );
     }
 
@@ -6173,21 +7375,28 @@ mod tests {
             creature_ids.push(id);
         }
 
-        // A creature host on the battlefield for the Aura to attach to.
-        let host = create_object(
-            &mut state,
-            CardId(30),
-            PlayerId(0),
-            "Host".to_string(),
-            Zone::Battlefield,
-        );
-        state
-            .objects
-            .get_mut(&host)
-            .unwrap()
-            .card_types
-            .core_types
-            .push(CoreType::Creature);
+        // Two creatures on the battlefield before the move, so the Aura's host is
+        // a choice: CR 303.4f + CR 614.12, the creatures entering with it are
+        // never hosts, so only these two are offered.
+        let board_creature = |state: &mut GameState, card: u64, name: &str| {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+            id
+        };
+        let host = board_creature(&mut state, 30, "Host");
+        let other_host = board_creature(&mut state, 31, "Other Host");
 
         let ability = ResolvedAbility::new(
             Effect::ChangeZoneAll {
@@ -6199,10 +7408,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -6214,10 +7425,14 @@ mod tests {
 
         // The mass move paused on the Aura's host choice and stashed the
         // unprocessed members for resume (pre-fix this stash never happened).
-        assert!(matches!(
-            state.waiting_for,
-            WaitingFor::ReturnAsAuraTarget { .. }
-        ));
+        let WaitingFor::ReturnAsAuraTarget { legal_targets, .. } = &state.waiting_for else {
+            panic!("the Aura's host is a choice, got {:?}", state.waiting_for);
+        };
+        assert_eq!(
+            legal_targets,
+            &vec![TargetRef::Object(host), TargetRef::Object(other_host)],
+            "only the creatures on the battlefield before the move are hosts"
+        );
         assert!(
             staged_change_zone(&state).is_some(),
             "remaining members must be stashed so the mass move can resume"
@@ -6812,10 +8027,12 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -7243,6 +8460,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7267,7 +8485,7 @@ mod tests {
             assert_eq!(state.objects[&id].zone, Zone::Battlefield);
             assert_eq!(
                 state.objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7291,10 +8509,10 @@ mod tests {
         obj.card_types.core_types = core_types.to_vec();
         obj.base_card_types = obj.card_types.clone();
         if !core_types.contains(&CoreType::Creature) {
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
         }
     }
 
@@ -7336,7 +8554,7 @@ mod tests {
 
     fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -7572,6 +8790,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7781,8 +9000,8 @@ mod tests {
                 let pt = 1 + i32::try_from(plus_one_counters(state, artifact)).unwrap();
                 assert_eq!(
                     (
-                        state.objects[&artifact].power,
-                        state.objects[&artifact].toughness
+                        state.objects[&artifact].power(Reader::Outside),
+                        state.objects[&artifact].toughness(Reader::Outside)
                     ),
                     (Some(pt), Some(pt)),
                     "{row}: reach — March makes the artifact a 1/1 creature after the event"
@@ -8160,6 +9379,7 @@ mod tests {
                 moved_count: None,
                 face_down_profile: None,
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: owner.library_placement,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 enter_attached_to: None,
@@ -9200,7 +10420,7 @@ mod tests {
             .get(&obj_id)
             .expect("object should still exist post-exile");
         let egg = obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("egg".to_string()))
             .copied()
             .unwrap_or(0);
@@ -9373,10 +10593,14 @@ mod tests {
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 toughness: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 types: vec!["Creature".to_string(), "Illusion".to_string()],
                 colors: vec![],
@@ -9687,10 +10911,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -9742,10 +10968,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -9836,10 +11064,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -9857,6 +11087,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -9914,10 +11145,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(100),
@@ -9984,10 +11217,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -10062,10 +11297,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(500),
@@ -10099,10 +11336,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(500),
@@ -10177,10 +11416,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -10257,6 +11498,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             exiled_id: exiled2,
@@ -10264,6 +11506,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         // Link from a different source — should not be consumed
         state.exile_links.push(ExileLink {
@@ -10272,6 +11515,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
 
         // CR 607.2a + CR 406.6: ChangeZoneAll with ExiledBySource moves linked cards to graveyard.
@@ -10285,10 +11529,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -10624,11 +11870,11 @@ mod tests {
         let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), P0);
         ability.reads_return_result = Some((
             result,
-            ReturnResultReadSpec {
+            crate::types::ability::InstructionResultRead::ZoneChanges(ReturnResultReadSpec {
                 noun: TargetFilter::Any,
                 destination: Zone::Graveyard,
                 recipient: ControllerRef::You,
-            },
+            }),
         ));
         // CR 117.2e: Starfall offers the return during uninterrupted
         // resolution, so model the stale-result edge at the candidate reader.
@@ -10784,10 +12030,12 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(200),
@@ -11202,10 +12450,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(900),
@@ -11264,10 +12514,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source_id,
@@ -11735,6 +12987,7 @@ mod tests {
                 candidates,
                 ability,
                 purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+                ..
             } => (*player, candidates.clone(), ability.source_id),
             other => panic!("expected a substitute-arranger election, got {other:?}"),
         }
@@ -12307,6 +13560,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -12327,7 +13581,7 @@ mod tests {
                 .objects
                 .get(&hero)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -12339,7 +13593,7 @@ mod tests {
                 .objects
                 .get(&soldier)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -12397,6 +13651,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -12413,7 +13668,7 @@ mod tests {
         assert_eq!(state.objects[&soldier].zone, Zone::Battlefield);
         assert_eq!(
             state.objects[&hero]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -12422,7 +13677,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&soldier]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -13116,10 +14371,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(500),
@@ -13259,10 +14516,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -13315,10 +14574,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -13427,10 +14688,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             // Parent target supplies the "that name" referent.
             vec![TargetRef::Object(seed)],
@@ -13530,10 +14793,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Object(seed)],
             ObjectId(100),
@@ -13668,10 +14933,12 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![TargetRef::Object(seed)],
                 ObjectId(100),
@@ -13883,10 +15150,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -13955,10 +15224,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14041,10 +15312,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14119,6 +15392,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile {
                     power: Some(2),
                     toughness: Some(2),
@@ -14131,6 +15405,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14144,8 +15419,8 @@ mod tests {
             assert_eq!(obj.zone, Zone::Battlefield, "creature card must enter");
             assert!(obj.face_down, "must be face down (CR 708.3)");
             assert_eq!(obj.controller, PlayerId(0), "CR 110.2a: under controller");
-            assert_eq!(obj.power, Some(2));
-            assert_eq!(obj.toughness, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
             assert_eq!(
                 obj.card_types.core_types,
                 vec![CoreType::Creature, CoreType::Artifact]
@@ -14206,10 +15481,12 @@ mod tests {
                 enter_tapped: EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14281,10 +15558,12 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14324,10 +15603,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile::vanilla_2_2()),
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -14405,7 +15686,7 @@ mod tests {
                 .objects
                 .get(&hero)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -14461,8 +15742,8 @@ mod tests {
             obj.face_down,
             "singular ChangeZone must turn the card face down"
         );
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
     }
 
@@ -14864,7 +16145,7 @@ mod tests {
             assert_eq!(state.objects[&object_id].zone, Zone::Battlefield);
             assert!(
                 state.objects[&object_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or_default()
@@ -15056,10 +16337,10 @@ mod tests {
                 obj.card_types
             );
             assert!(
-                obj.power.is_none() && obj.toughness.is_none(),
+                obj.power(Reader::Outside).is_none() && obj.toughness(Reader::Outside).is_none(),
                 "a face-down Forest land has no power/toughness, got {:?}/{:?}",
-                obj.power,
-                obj.toughness
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside)
             );
         }
 
@@ -15101,10 +16382,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -15115,13 +16398,12 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         // CR 101.4c: the sweep consulted both matches, so P0 holds both
-        // decisions and chooses the order; announcement order (shock_b is on
-        // top of the library) keeps the original sequence.
+        // decisions and chooses the order.
         assert!(
             staged_change_zone(&state).is_some(),
             "resolve_all must stash remaining library matches on NeedsChoice"
         );
-        answer_decision_order(&mut state, PlayerId(0), &[shock_b, shock_a], shock_b);
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_b);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "expected first ReplacementChoice, got {:?}",
@@ -15298,10 +16580,12 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(9700),
@@ -15573,6 +16857,144 @@ mod tests {
         );
     }
 
+    /// CR 701.23b + CR 609.3 + CR 608.2c: after a search that found nothing, an inherited
+    /// object's put step (`Any` from no zone or the library, `TrackedSet`) moves nothing and
+    /// hands the miss on only to a targetless, not-illegal sub of a put without
+    /// `forward_result`; every other filter, origin, reason or binding moves its object.
+    #[test]
+    fn empty_search_put_moves_nothing_and_hands_the_miss_to_its_own_continuation() {
+        use crate::types::ability::TargetReadOrigin;
+        use ParentTargetMissingReason as R;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Sub {
+            None,
+            Targetless,
+            Own,
+            Illegal,
+        }
+        for (filter, slot) in [
+            (TargetFilter::Any, false),
+            (
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                false,
+            ),
+            (TargetFilter::Typed(TypedFilter::default()), true),
+        ] {
+            let effect = performer_test_pick_exile(
+                None,
+                filter,
+                PlayerId(0),
+                LibraryInstructionActor::Controller,
+            )
+            .effect;
+            assert_eq!(
+                crate::types::ability::extract_target_filter_from_effect(&effect).is_some(),
+                slot
+            );
+        }
+        let tracked = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let s = Some(R::SearchLibrary);
+        // (filter, origin, reason, inherited object bound, the object moves)
+        let cases = [
+            (TargetFilter::Any, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Library), s, true, false),
+            (tracked.clone(), None, s, true, false),
+            (TargetFilter::ParentTarget, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Hand), s, true, true),
+            (TargetFilter::Any, Some(Zone::Battlefield), s, true, true),
+            (TargetFilter::Any, None, None, true, true),
+            (TargetFilter::Any, Some(Zone::Library), None, true, true),
+            (TargetFilter::Any, None, Some(R::Dig), true, true),
+            (TargetFilter::Any, None, Some(R::ChooseFromZone), true, true),
+            (TargetFilter::Any, None, Some(R::ExileTop), true, true),
+            (TargetFilter::Any, None, Some(R::RevealUntil), true, true),
+            (
+                TargetFilter::Any,
+                None,
+                Some(R::RevealHandChoice),
+                true,
+                true,
+            ),
+            (tracked.clone(), None, Some(R::Dig), true, true),
+            (tracked.clone(), None, None, true, true),
+            (tracked.clone(), None, s, false, true),
+            (TargetFilter::ParentTarget, None, None, true, true),
+        ];
+        for (filter, origin, reason, bound, moves) in cases {
+            for (sub, forward) in [
+                (Sub::None, false),
+                (Sub::Targetless, false),
+                (Sub::Targetless, true),
+                (Sub::Own, false),
+                (Sub::Illegal, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let card = create_object(
+                    &mut state,
+                    CardId(9750),
+                    PlayerId(0),
+                    "Bound".to_string(),
+                    origin.unwrap_or(Zone::Graveyard),
+                );
+                let set = TrackedSetId(state.next_tracked_set_id);
+                state.next_tracked_set_id += 1;
+                state
+                    .tracked_object_sets
+                    .insert(set, if bound { vec![] } else { vec![card] });
+                state.chain_tracked_set_id = Some(set);
+                let mut ability = performer_test_pick_exile(
+                    origin,
+                    filter.clone(),
+                    PlayerId(0),
+                    LibraryInstructionActor::Controller,
+                );
+                ability.targets = if bound {
+                    vec![TargetRef::Object(card)]
+                } else {
+                    vec![]
+                };
+                ability.parent_target_missing_reason = reason;
+                ability.forward_result = forward;
+                if sub != Sub::None {
+                    let targets = if sub == Sub::Own {
+                        vec![TargetRef::Player(PlayerId(1))]
+                    } else {
+                        vec![]
+                    };
+                    let mut child =
+                        ResolvedAbility::new(Effect::NoOp, targets, ObjectId(9701), PlayerId(0));
+                    if sub == Sub::Illegal {
+                        child.parent_target_missing_reason = Some(R::IllegalAnnouncement {
+                            origin: TargetReadOrigin::OwnAnnouncement,
+                        });
+                        assert!(child.has_authoritative_empty_binding());
+                    }
+                    ability.sub_ability = Some(Box::new(child));
+                }
+                resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                let ctx =
+                    format!("{filter:?} {origin:?} {reason:?} bound={bound} {sub:?} fwd={forward}");
+                assert_eq!(state.objects[&card].zone == Zone::Exile, moves, "{ctx}");
+                let handed_on = sub == Sub::Targetless
+                    && !forward
+                    && !moves
+                    && filter != TargetFilter::ParentTarget;
+                assert_eq!(
+                    state.last_parent_target_missing_reason,
+                    handed_on.then_some(R::SearchLibrary),
+                    "{ctx}"
+                );
+                if !moves {
+                    assert_eq!(state.last_effect_count, Some(0), "{ctx}");
+                }
+            }
+        }
+    }
+
     /// CR 608.2c + CR 108.3: an `actor` naming the parent target's owner ("its
     /// owner shuffles it into their library": Blink, Deglamer, Inferno
     /// Hellion) credits that owner, not the controller of the moved object or
@@ -15750,10 +17172,12 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::TerminalShuffle,
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(9500),
@@ -16810,6 +18234,7 @@ mod tests {
         // canonical card that emits this exact prompt with both shocks
         // present, so the test drives the resume path directly.
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![shock_a, shock_b, graveyard_land],
@@ -17267,7 +18692,7 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Vampire".to_string()],
             };
-            obj.loyalty = None;
+            obj.set_loyalty(None);
             obj.base_characteristics_initialized = true;
             // Back face: Sorin, Ravenous Neonate — planeswalker with loyalty 3
             obj.back_face = Some(BackFaceData {
@@ -17336,7 +18761,7 @@ mod tests {
         );
         assert!(obj.transformed, "Sorin must show back face");
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied()
                 .unwrap_or(0),
@@ -17344,7 +18769,7 @@ mod tests {
             "back-face loyalty counters must be seeded (issue #2382)"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(3),
             "layer-derived loyalty must equal the seeded loyalty counters"
         );
@@ -17555,10 +18980,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -17904,10 +19331,12 @@ mod exile_card_population_tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             SOURCE,
@@ -18107,5 +19536,94 @@ mod exile_card_population_tests {
             Some(vec![Zone::Graveyard]),
             "the reader finds the component and routes to its zone"
         );
+    }
+}
+
+/// CR 303.4i + CR 608.2c: the take side of a paused untargeted pick's host
+/// carrier. No card text is exercised here: these pin the marker gate the
+/// integration rows in `aura_explicit_host_entry_legality.rs` drive end to end.
+/// Nearest printed card: Liberated Livestock ("For each of those tokens, you may
+/// put an Aura card from your hand and/or graveyard onto the battlefield
+/// attached to it."), whose end-to-end rows (RS1-RS4 in
+/// `liberated_livestock_token_run.rs`) run on its parse.
+#[cfg(test)]
+mod paused_pick_attach_host_tests {
+    use super::take_paused_pick_attach_host;
+    use crate::game::game_object::AttachTarget;
+    use crate::types::ability::{
+        Effect, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility, TargetFilter,
+    };
+    use crate::types::game_state::{GameState, PendingContinuation};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+
+    const PICK: ObjectId = ObjectId(7);
+    const HOST: AttachTarget = AttachTarget::Object(ObjectId(11));
+
+    /// Park a frame whose chain head carries `producer`'s forwarded-result
+    /// marker (none for `None`) and `host`.
+    fn park(state: &mut GameState, producer: Option<ObjectId>, host: Option<AttachTarget>) {
+        let mut chain = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            PICK,
+            PlayerId(0),
+        );
+        chain.context.pending_forwarded_zone_result =
+            producer.map(|producer| PendingForwardedZoneResult {
+                producer,
+                producer_effect: None,
+                selected: None,
+                group: None,
+            });
+        let mut pending = PendingContinuation::new(Box::new(chain), state);
+        pending.search_attach_host = host;
+        state.park_ability_continuation(pending);
+    }
+
+    fn active_host(state: &GameState) -> Option<AttachTarget> {
+        state
+            .active_ability_continuation()
+            .and_then(|pending| pending.search_attach_host)
+    }
+
+    /// No frame: nothing to take.
+    #[test]
+    fn no_frame_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+    }
+
+    /// A marker naming another producer is not this pick's frame: its host
+    /// is left where it is.
+    #[test]
+    fn another_producers_marker_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, Some(ObjectId(8)), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), Some(HOST));
+    }
+
+    /// A host-carrying frame with no marker belongs to another authority (a
+    /// search continuation): never taken by a pick's answer.
+    #[test]
+    fn unmarked_host_carrying_frame_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, None, Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), Some(HOST));
+    }
+
+    /// The pick's own frame: its host is taken once, then is gone.
+    #[test]
+    fn matching_producer_takes_the_host_once() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, Some(PICK), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), None);
     }
 }

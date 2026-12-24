@@ -229,8 +229,8 @@ pub(crate) fn answer_branch(
     if pool.is_empty() {
         return Ok(record_and_walk(state, SimultaneousUnlessAnswer::Declined));
     }
-    let pending_effect = Box::new(seat_instruction(carrier, seat));
-    state.waiting_for = match branch {
+    let pending_effect = Box::new(seat_instruction(carrier, seat).into());
+    state.set_waiting_for(match branch {
         SingleChoicePayment::SacrificeOne { .. } => WaitingFor::WardSacrificeChoice {
             player: seat,
             permanents: pool,
@@ -246,10 +246,11 @@ pub(crate) fn answer_branch(
             player: seat,
             cards: pool,
             pending_effect,
+            trigger_event: None,
             remaining: 1,
             filter: None,
         },
-    };
+    });
     Ok(WalkOutcome::Prompted)
 }
 
@@ -396,16 +397,23 @@ fn walk_seats(state: &mut GameState) -> WalkOutcome {
             continue;
         }
         let prompt = {
-            let carrier = state
-                .pending_simultaneous_unless
-                .as_deref()
-                .expect("checked above");
-            let collection = carrier.collection().expect("checked above");
-            seat_prompt(state, carrier, collection)
+            let choice = {
+                let carrier = state
+                    .pending_simultaneous_unless
+                    .as_deref()
+                    .expect("checked above");
+                let collection = carrier.collection().expect("checked above");
+                seat_branch_choice(state, carrier, collection)
+            };
+            choice.map(|(seat, bound, cost)| {
+                // The carrier owns seat sequencing, so the prompt names no
+                // later payer.
+                super::unless_payment_prompt(state, &bound, seat, &[], cost, None)
+            })
         };
         match prompt {
             Some(prompt) => {
-                state.waiting_for = prompt;
+                state.set_waiting_for(prompt);
                 return WalkOutcome::Prompted;
             }
             // CR 608.2d + CR 118.3: no branch can be paid, so the only
@@ -426,15 +434,17 @@ fn walk_seats(state: &mut GameState) -> WalkOutcome {
     }
 }
 
-/// CR 118.12a: the current seat's unless prompt over the branches it can still
-/// pay, or `None` when it can pay none. A branch is available when its live
-/// pool is non-empty and the generic dispatch's CR 614.17b and spoken-phrase
-/// filters admit it. Declining is always offered.
-fn seat_prompt(
+/// CR 118.12a: the branches the current seat can still pay, reduced to the
+/// prompt's cost shape, or `None` when it can pay none. A branch is available
+/// when its live pool is non-empty and the generic dispatch's CR 614.17b and
+/// spoken-phrase filters admit it. Declining is always offered. Split from the
+/// prompt build so the carrier's borrow ends before the prompt authority takes
+/// its `&mut GameState` (it arms the spoken-payment instance).
+fn seat_branch_choice(
     state: &GameState,
     carrier: &PendingSimultaneousUnless,
     collection: &SimultaneousUnlessCollection,
-) -> Option<WaitingFor> {
+) -> Option<(PlayerId, ResolvedAbility, AbilityCost)> {
     let seat = collection.current_player;
     let bound = seat_instruction(carrier, seat);
     let mut available = available_branches(state, carrier, collection, &bound);
@@ -443,15 +453,7 @@ fn seat_prompt(
         1 => available.remove(0),
         _ => AbilityCost::OneOf { costs: available },
     };
-    // The carrier owns seat sequencing, so the prompt names no later payer.
-    Some(super::unless_payment_prompt(
-        state,
-        &bound,
-        seat,
-        &[],
-        cost,
-        None,
-    ))
+    Some((seat, bound, cost))
 }
 
 /// CR 118.3 + CR 118.12a: the branches of the unless cost the current seat can
@@ -1016,14 +1018,16 @@ fn refresh_live_prompt(state: &mut GameState) -> Option<SimultaneousUnlessReconc
     }?;
     match stale {
         StalePrompt::Pick(live) if !live.is_empty() => {
-            if let WaitingFor::WardSacrificeChoice {
-                permanents: offered,
-                ..
-            }
-            | WaitingFor::WardDiscardChoice { cards: offered, .. } = &mut state.waiting_for
-            {
-                *offered = live;
-            }
+            state.edit_waiting_for(|prompt| {
+                if let WaitingFor::WardSacrificeChoice {
+                    permanents: offered,
+                    ..
+                }
+                | WaitingFor::WardDiscardChoice { cards: offered, .. } = prompt
+                {
+                    *offered = live;
+                }
+            });
             Some(SimultaneousUnlessReconciliation::Prompted(chooser))
         }
         // An emptied pick: the chooser's "pay this branch" was never recorded,
@@ -1098,7 +1102,7 @@ fn retire_after_controller_left(state: &mut GameState) {
         // the active player receives priority, or the next player in turn order
         // still in the game if the active player has left.
         let seat = crate::game::engine::living_priority_seat(state);
-        state.waiting_for = WaitingFor::Priority { player: seat };
+        state.set_waiting_for(WaitingFor::Priority { player: seat });
         state.priority_player = seat;
     }
 }

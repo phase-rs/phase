@@ -1,10 +1,13 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, WaitingFor } from "../../../adapter/types.ts";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayer } from "../../../test/factories/gameStateFactory.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { DigRestSplitModal } from "../cardChoice/libraryModals.tsx";
 
 const dispatchMock = vi.fn();
@@ -85,7 +88,7 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
 
     // Move "Bravo" (index 1, bottom pile) one slot earlier — across the
     // boundary and onto the top.
-    fireEvent.click(screen.getByRole("button", { name: "Move Bravo earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Bravo at position 2 earlier" }));
     expect(submittedArrangement()).toEqual([42, 41]);
   });
 
@@ -103,7 +106,7 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
     });
 
     // Focus lives on a per-card control; ArrowRight moves that card later.
-    const cosmoEarlier = screen.getByRole("button", { name: "Move Cosmo earlier" });
+    const cosmoEarlier = screen.getByRole("button", { name: "Move Cosmo at position 3 earlier" });
     fireEvent.keyDown(cosmoEarlier, { key: "ArrowLeft" });
     expect(submittedArrangement()).toEqual([41, 43, 42]);
   });
@@ -123,12 +126,12 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
     });
 
     // Bravo is the first BOTTOM card; moving it earlier would put it on top.
-    expect(screen.getByRole("button", { name: "Move Bravo earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Bravo at position 2 earlier" })).toBeDisabled();
     // Alpha is the only TOP card; moving it later would push it to the bottom.
-    expect(screen.getByRole("button", { name: "Move Alpha later" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Alpha at position 1 later" })).toBeDisabled();
 
     // Within the bottom pile the owner's CR 401.4 choice is still live.
-    fireEvent.click(screen.getByRole("button", { name: "Move Cosmo earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Cosmo at position 3 earlier" }));
     expect(submittedArrangement()).toEqual([41, 43, 42]);
   });
 
@@ -147,5 +150,70 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
       source_id: 99,
     });
     expect(screen.getByText(/the other 7 go on the bottom/i)).toBeInTheDocument();
+  });
+});
+
+vi.mock("../../card/CardImage", () => ({
+  CardImage: ({ cardName }: { cardName: string }) => <img alt={cardName} />,
+}));
+
+vi.mock("../../card/CardPreview.tsx", () => ({
+  CardPreview: ({ cardName }: { cardName: string | null }) =>
+    <output aria-label="Inspected card">{cardName}</output>,
+}));
+
+describe("DigRestSplitModal graveyard arrival inspection", () => {
+  afterEach(() => {
+    cleanup();
+    useUiStore.getState().dismissPreview();
+    useGameStore.setState({ gameState: null });
+    vi.useRealTimers();
+  });
+
+  it.each(["hover", "long-press"])("previews both masked arrivals on %s", (gesture) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const data: Extract<WaitingFor, { type: "DigRestSplitChoice" }>["data"] = {
+      player: 0,
+      library_owner: 0,
+      cards: [41, 42],
+      top_count: 0,
+      bottom_count: 2,
+      scope: "order_only",
+      source_id: 99,
+    };
+    const waitingFor: WaitingFor = { type: "DigRestSplitChoice", data };
+    const gameState = buildGameState({
+      objects: {
+        41: { ...makeObject(41, "Hidden Card"), face_down: true, display_visible_to_viewer: false },
+        42: { ...makeObject(42, "Hidden Card"), face_down: true, display_visible_to_viewer: false },
+      },
+      waiting_for: waitingFor,
+      derived: {
+        arrangement_destination: "Graveyard",
+        graveyard_arrangement_names: { 41: "Island", 42: "Mountain" },
+      },
+    });
+    useGameStore.setState({ gameState, waitingFor });
+    render(<><DigRestSplitModal data={data} /><GameCardPreview /></>);
+
+    for (const name of ["Island", "Mountain"]) {
+      const tile = screen.getByRole("img", { name });
+      if (gesture === "hover") {
+        fireEvent.pointerOver(tile, { pointerType: "mouse" });
+      } else {
+        const touch = { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 };
+        fireEvent.pointerDown(tile, touch);
+        act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+        fireEvent.pointerUp(tile, touch);
+        expect(useUiStore.getState().previewSticky).toBe(true);
+      }
+      expect(screen.getByLabelText("Inspected card").textContent).toBe(name);
+    }
+
+    act(() => useGameStore.setState({
+      gameState: { ...gameState, waiting_for: { type: "Priority", data: { player: 0 } }, derived: {} },
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    }));
+    expect(screen.getByLabelText("Inspected card")).toBeEmptyDOMElement();
   });
 });

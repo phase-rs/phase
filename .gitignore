@@ -37,6 +37,7 @@ client/src/wasm/*.wasm.d.ts
 
 # Build output
 client/dist/
+client/dist-settlement/
 client/bootstrap/dist/
 client/storybook-static/
 
@@ -56,6 +57,8 @@ client/public/coverage-summary.json
 client/public/scryfall-data.json
 client/public/scryfall-images.*.json
 client/public/scryfall-printings.json
+client/public/scryfall-printings-singletons.json
+client/public/scryfall-printings-shard-*.json
 client/public/scryfall-sets.json
 client/public/scryfall-token-images.json
 client/public/set-list.json

@@ -33,7 +33,7 @@
     "commandZone": "統率領域",
     "autoPass": "自動パス",
     "skipLowUsePriorityWindows": "使用頻度の低い優先権ウィンドウをスキップ（実験的）",
-    "skipLowUsePriorityWindowsDescription": "スタックが空のとき、自分のアップキープ・ドロー・終了ステップの優先権を自動でパスします。フェイズ停止とフルコントロールの設定は優先されます。",
+    "skipLowUsePriorityWindowsDescription": "スタックが空なら、どのターンでもアップキープ、ドロー、終了ステップをパスします。インスタントを唱えられる場合や能力を使える場合も同様です。フェイズ停止とフル操作では引き続き一時停止します。",
     "priorityAlerts": "優先権の通知",
     "priorityAlertVisual": "発光",
     "priorityAlertSound": "通知音",
@@ -41,6 +41,9 @@
     "unCardActions": "Un-card actions",
     "unCardActionsToggle": "Play Un-card actions",
     "unCardActionsDescription": "Join in the silly parts of Unglued, Unhinged, Unstable and Unfinity cards: say-it prompts (Rod of Spanking), the Gotcha! button, and a menu of gestures. Off by default. Prompts and menu entries only appear when a card in the game uses them.",
+    "confirmActivations": "能力の確認",
+    "confirmActivationsToggle": "能力を起動する前に確認する",
+    "confirmActivationsDescription": "カード自身の能力（忠誠度能力、印刷された装備、手札からの計画を含む）や忍術を起動する前に確認します。初期設定はオフです。マナ能力や土地のタップに手順は増えません。他のカードから与えられた能力は、確認されないことがあります。搭乗・搭載・騎乗は、それぞれのクリーチャー選択のままです。",
     "priorityAlertsDescription": "待機のあとで優先権が戻ってきたときに通知します。通知音は、別のタブやウィンドウを見ているとき、または対戦相手のターン中のウィンドウが{{seconds}}秒間対応されないままのときに鳴り、そのとき光も強くなります。「発光」がオンの間は、あなたが判断する番のあいだ「あなたの優先権」の枠が明滅します。オフにすると枠は点灯したままになります。",
     "logDockSide": "ゲームログの位置",
     "spellPayment": "呪文の支払い",
@@ -121,6 +124,9 @@
     "cardPreviewFooter": "プレビュー情報",
     "showCardPreviewFooter": "カードプレビューの下に情報を表示",
     "cardPreviewFooterHint": "カード名、使用可能な起動型能力、キーボードヒントを表示します。非表示でもAltで解析詳細を開けます。",
+    "foilCards": "フォイルカード",
+    "showFoilEffects": "フォイル効果を表示",
+    "foilEffectsHint": "オフにすると、フォイルカードは効果なしで表示されます。動きを減らす設定では、フォイル効果は表示されたまま動きません。",
     "ownerCardArt": "オーナーのカードアート",
     "showOwnerPrintings": "オーナーが選んだカードアートで表示",
     "ownerPrintingsHint": "各カードのオーナーが選んだアートがあれば使用します。オフにすると、自分のカードアート設定を使用します。",
@@ -472,6 +478,15 @@
       "coreVisuals": "カード裏面とマナシンボル",
       "nativeEngine": "ネイティブエンジン"
     },
+    "nativeEngineFailures": {
+      "download": "ダウンロードが完了しませんでした。接続を確認して、もう一度準備してください。",
+      "manifest": "このバージョン用のサーバーが見つからないか、その情報を読み取れませんでした。",
+      "verification": "サーバーのファイルを検証できなかったため、使用されませんでした。",
+      "storage": "ファイルを保存できませんでした。空き容量と権限を確認してください。",
+      "spawn": "ローカルサーバーを起動できませんでした。",
+      "health": "ローカルサーバーが応答しないか、別のバージョンがまだ実行中です。アプリを再起動して、もう一度準備してください。",
+      "other": "ネイティブエンジンを準備できませんでした。"
+    },
     "capabilityStates": {
       "ready": "準備完了",
       "not-ready": "未準備",
@@ -558,6 +573,48 @@
       "timedOut": "エンドポイントから時間内に応答がありませんでした。",
       "unreachable": "エンドポイントに接続できませんでした。URLと、プロバイダーがブラウザーからのリクエストを許可しているかを確認してください。",
       "oversized": "エンドポイントから、チャット応答としては大きすぎるデータが返されました。"
+    }
+  },
+  "deckBuilder": {
+    "saveFailed": "レイアウトを保存できませんでした。",
+    "title": "デッキ構築",
+    "wideLayout": "デスクトップとタブレットの配置",
+    "phoneLayout": "スマートフォンの配置",
+    "layouts": {
+      "rail": {
+        "label": "デッキ列",
+        "description": "カードプールが画面いっぱいに表示され、デッキは右側の細い列になります。"
+      },
+      "boards": {
+        "label": "ボード",
+        "description": "デッキが横幅いっぱいに表示され、その下に折りたためる小さなカードプールがあります。"
+      },
+      "columns": {
+        "label": "列",
+        "description": "カードプールはデッキの上にある横スクロールの1列になります。"
+      },
+      "stacks": {
+        "label": "スタック",
+        "description": "クリーチャーとその他の呪文をマナ総量ごとに重ね、土地はサイドの列、プールはトレイに表示します。"
+      },
+      "list": {
+        "label": "リスト",
+        "description": "カードプールが画面いっぱいに表示され、デッキは右側のテキストリストになります。"
+      },
+      "inspector": {
+        "label": "インスペクター",
+        "description": "左にフィルター、中央にプール、右に指しているカードとデッキを表示します。"
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "タブ",
+        "description": "プールとデッキのリストを切り替えます。"
+      },
+      "drawer": {
+        "label": "ドロワー",
+        "description": "プールをカードのグリッドで表示し、デッキは下部のドロワーに表示します。"
+      }
     }
   }
 }

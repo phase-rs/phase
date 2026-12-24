@@ -11,6 +11,14 @@ use serde::{Deserialize, Serialize};
 pub struct CardDataProvenance {
     pub source_corpus_sha256: String,
     pub card_data_sha256: String,
+    /// True when the export is the complete unfiltered catalog for its
+    /// corpus vintage. oracle-gen only writes sidecars for unfiltered runs,
+    /// so a present-and-true value certifies completeness; sidecars written
+    /// before this field existed (including ones for filtered exports)
+    /// deserialize as false and must not be treated as completeness
+    /// evidence. Byte-identity consumers ignore this field.
+    #[serde(default)]
+    pub unfiltered: bool,
 }
 
 impl CardDataProvenance {
@@ -74,6 +82,7 @@ mod tests {
         CardDataProvenance {
             source_corpus_sha256: source.to_string(),
             card_data_sha256: card_data.to_string(),
+            unfiltered: true,
         }
     }
 
@@ -130,6 +139,25 @@ mod tests {
 
         fs::write(&path, format!(r#"{{"source_corpus_sha256":"{hash}"}}"#)).unwrap();
         assert!(CardDataProvenance::read(&path).is_err());
+    }
+
+    #[test]
+    fn read_defaults_legacy_sidecar_to_filtered() {
+        // Sidecars written before the unfiltered attestation existed keep
+        // parsing (byte-identity consumers still accept them) but must not
+        // certify completeness.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("card-data.provenance.json");
+        let hash = "a".repeat(64);
+
+        fs::write(
+            &path,
+            format!(r#"{{"source_corpus_sha256":"{hash}","card_data_sha256":"{hash}"}}"#),
+        )
+        .unwrap();
+        let provenance = CardDataProvenance::read(&path).unwrap();
+        assert!(!provenance.unfiltered);
+        assert!(provenance.hashes_are_well_formed());
     }
 
     #[test]

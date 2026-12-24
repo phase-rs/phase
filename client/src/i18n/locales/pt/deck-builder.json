@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks adicionais",
+    "section": "Seção",
+    "attraction_deck": "Atrações",
+    "contraption_deck": "Engenhocas",
+    "sticker_sheets": "Folhas de adesivos",
+    "chooseEntry": "Escolha uma entrada",
+    "add": "Adicionar"
+  },
   "search": {
     "title": "Buscar",
     "subtitle": "Adicione cartas à lista atual.",
@@ -74,6 +83,9 @@
     "saveMine": "Salvar minha versão"
   },
   "card": {
+    "finishFoil": "Metalizado",
+    "finishEtched": "Metalizado gravado",
+    "finishSurge": "Metalizado Surge",
     "moveToSideboard": "Mover um {{name}} para o sideboard",
     "moveToMain": "Mover um {{name}} para o deck principal",
     "removeOne": "Remover um {{name}}",
@@ -88,6 +100,8 @@
     "unsupportedExpand_other": "{{count}} mecânicas não suportadas; expandir detalhes",
     "unsupportedTitle_one": "{{count}} mecânica não suportada — clique para expandir",
     "unsupportedTitle_other": "{{count}} mecânicas não suportadas — clique para expandir",
+    "unsupportedReasonsHeading": "Por que esta carta não é suportada",
+    "parseItemUnsupported": "Não suportado",
     "moveToTarget": "Mover um {{name}} para {{target}}"
   },
   "grid": {
@@ -259,6 +273,10 @@
     "restricted": "Restrito",
     "notLegal": "Não Válido"
   },
+  "finish": {
+    "label": "Acabamento",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Escolher Arte…",
     "noAlternates": "Sem impressões alternativas",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} permite até {{allowed}}; este deck tem {{observed}}.",
         "cardRuleNone": "B{{tier}} não permite nenhuma; este deck tem {{observed}}.",
-        "comboStandalone": "B1 e B2 não permitem combos infinitos de duas cartas intencionais.",
+        "comboStandalone": "B1–B3 não permitem combos de duas cartas que criem um loop, uma trava ou uma vitória.",
         "comboEarly": "B3 só permite combos de duas cartas se eles se completarem tarde (mais de {{ceiling}} de mana).",
         "ownerAnswer": "A phase não consegue verificar esta resposta; ela usa o que você informou. Altere na pergunta sobre combos acima."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Adicione um comandante para ver sua estimativa de bracket.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Negação em massa de terrenos",
       "extraTurns": "Turnos extras",
       "efficientTutors": "Tutores eficientes"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinito de duas cartas",
-    "question": "Combo infinito intencional de duas cartas?",
+    "ariaLabel": "Combo de duas cartas que cria um loop, uma trava ou uma vitória",
+    "question": "Combo intencional de duas cartas que cria um loop, uma trava ou uma vitória?",
     "undeclared": "Sem resposta",
     "noneIntended": "Nenhum intencional",
-    "intended": "Intencional",
-    "windowAriaLabel": "Quando pode ser montado?",
-    "windowUnstated": "Não especificado",
-    "windowEarly": "Início de jogo",
-    "windowLate": "Apenas no fim do jogo"
+    "intended": "Intencional"
   },
   "warnings": {
     "commanderCount": "O deck tem {{count}} cartas (precisa de exatamente {{expected}})",

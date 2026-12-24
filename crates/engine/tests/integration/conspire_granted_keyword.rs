@@ -137,6 +137,7 @@ fn wort_grants_conspire_offers_cost_and_copies_when_paid() {
                 cost,
                 engine::types::ability::AdditionalCost::Optional {
                     cost: engine::types::ability::AbilityCost::TapCreatures { ref requirement, .. },
+                    printed_additional_cost_ordinal: None,
                     repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
                 } if requirement.fixed_count() == Some(2)
             ),

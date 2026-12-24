@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 
+use draft_core::types::AcceptedPhysicalCopy;
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::bracket_estimate::estimate_bracket;
 use engine::game::deck_loading::{
-    normalize_deck_printings, round_trip_name, DeckEntry, PlayerDeckPayload,
+    normalize_deck_printings, resolve_accepted_limited_registration, round_trip_name,
+    AcceptedLimitedCopy, AcceptedLimitedRegistration, AcceptedLimitedSlot, DeckEntry,
+    PlayerDeckPayload,
 };
 use engine::game::ComboDeclaration;
+use engine::types::format::FormatConfig;
 use tracing::warn;
 
 use crate::protocol::DeckData;
@@ -61,6 +65,16 @@ pub fn resolve_deck(
     combos: &ComboTable,
     deck: &DeckData,
 ) -> Result<PlayerDeckPayload, String> {
+    let mut payload = resolve_deck_entries(db, combos, deck)?;
+    normalize_deck_printings(db, &mut payload);
+    Ok(payload)
+}
+
+fn resolve_deck_entries(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    deck: &DeckData,
+) -> Result<PlayerDeckPayload, String> {
     let list = engine::game::deck_loading::PlayerDeckList::from(deck.clone());
     let estimated_bracket_tier = estimate_bracket(&list, db, combos).map(|estimate| estimate.tier);
     let (main_deck, mut missing) = resolve_entries(db, &deck.main_deck, "main");
@@ -93,7 +107,7 @@ pub fn resolve_deck(
         return Err(format!("Unresolvable card names: {}", missing.join(", ")));
     }
 
-    let mut payload = PlayerDeckPayload {
+    Ok(PlayerDeckPayload {
         main_deck,
         sideboard,
         commander,
@@ -107,10 +121,44 @@ pub fn resolve_deck(
         bracket_tier: deck.bracket_tier,
         estimated_bracket_tier,
         printings: deck.printings.clone(),
+        sleeve: deck.sleeve,
         printing_entry_names: Vec::new(),
+    })
+}
+
+/// Resolve trusted Limited slots in submitted order. The inclusive sideboard
+/// still backs the designation at load, but printing ordinals describe its residual copies.
+pub fn resolve_deck_with_trusted_printings(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    deck: &DeckData,
+    main_slots: &[Option<AcceptedPhysicalCopy>],
+    sideboard_slots: &[AcceptedPhysicalCopy],
+    companion_index: Option<usize>,
+    format: &FormatConfig,
+) -> Result<PlayerDeckPayload, String> {
+    let to_copy = |copy: &AcceptedPhysicalCopy| AcceptedLimitedCopy {
+        name: copy.name.clone(),
+        printing: copy.printing.clone(),
     };
-    normalize_deck_printings(db, &mut payload);
-    Ok(payload)
+    let registration = AcceptedLimitedRegistration {
+        main_slots: main_slots
+            .iter()
+            .map(|slot| match slot {
+                Some(copy) => AcceptedLimitedSlot::Physical(to_copy(copy)),
+                None => AcceptedLimitedSlot::Virtual,
+            })
+            .collect(),
+        sideboard: sideboard_slots.iter().map(to_copy).collect(),
+        companion_index,
+    };
+    resolve_accepted_limited_registration(
+        db,
+        combos,
+        &mut deck.clone().into(),
+        format,
+        &registration,
+    )
 }
 
 fn expand_entries(db: &CardDatabase, entries: &[DeckEntry]) -> Vec<String> {
@@ -141,9 +189,7 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         scheme_deck: expand_entries(db, &payload.scheme_deck),
         contraption_deck: expand_entries(db, &payload.contraption_deck),
         signature_spell: expand_entries(db, &payload.signature_spell),
-        // CR 123.2c: a player has access to only the stickers on the chosen
-        // sheets, so dropping this changes which stickers a restored player may
-        // use. Reaches `engine::game::stickers::set_player_sticker_sheets`.
+        // Preserve the full registration for the engine's pregame sheet selection.
         sticker_sheets: payload.sticker_sheets.clone(),
         // Decides `validate_cedh_bracket`, which `start_game` runs whenever an
         // AI seat is at cEDH difficulty.
@@ -154,8 +200,96 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         combo_declaration: ComboDeclaration::Undeclared,
         // Display-only (CR 203.1 + CR 206.1): carried so a restored or re-paired
         // seat keeps the owner's printing choices.
+        sleeve: payload.sleeve,
         printings: payload.printings.clone(),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn purchase_test_companion(
+    state: engine::types::game_state::GameState,
+    owner: engine::types::player::PlayerId,
+    name: &str,
+) -> engine::types::card_printing::CardPrinting {
+    use engine::game::{apply, scenario::GameRunner};
+    use engine::types::{
+        actions::{GameAction, MulliganChoice},
+        game_state::{CompanionChoiceSource, CompanionDeclaration, WaitingFor},
+        identifiers::ObjectId,
+        mana::{ManaType, ManaUnit},
+        phase::Phase,
+        zones::Zone,
+    };
+
+    let mut runner = GameRunner::from_state(state);
+    let WaitingFor::CompanionReveal {
+        player,
+        eligible_companions,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a dedicated companion offer");
+    };
+    assert_eq!(*player, owner);
+    let offered = eligible_companions
+        .iter()
+        .find(|choice| choice.name == name && choice.source == CompanionChoiceSource::Dedicated)
+        .expect("eligible dedicated companion")
+        .clone();
+    runner
+        .act(GameAction::DeclareCompanion {
+            choice: CompanionDeclaration::Reveal(offered),
+        })
+        .unwrap();
+    for player in runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.id)
+        .collect::<Vec<_>>()
+    {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::MulliganDecision { ref pending, .. } if pending.iter().any(|entry| entry.player == player))
+        );
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+        )
+        .unwrap();
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == owner)
+    );
+    for _ in 0..3 {
+        runner.state_mut().players[owner.0 as usize]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::White, ObjectId(999), false, vec![]));
+    }
+    assert!(engine::game::companion::can_activate_companion(
+        runner.state(),
+        owner
+    ));
+    let incoming = ObjectId(runner.state().next_object_id);
+    runner.act(GameAction::CompanionToHand).unwrap();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == owner)
+    );
+    assert!(runner.state().stack.is_empty());
+    let object = &runner.state().objects[&incoming];
+    assert_eq!(
+        (object.owner, object.zone, object.name.as_str()),
+        (owner, Zone::Hand, name)
+    );
+    let printing = object
+        .printing
+        .get()
+        .as_deref()
+        .expect("purchased companion stamp");
+    assert_eq!(object.base_printing.get().as_deref(), Some(printing));
+    printing.clone()
 }
 
 #[cfg(test)]
@@ -168,7 +302,9 @@ mod tests {
         ComboProvenance, ComboRelevance, ComboResource, ComboSetup, ComboTableDoc,
     };
     use engine::game::bracket_estimate::CommanderBracketTier;
+    use engine::game::deck_loading::{bind_trusted_deck_printings, TrustedPrintingPosition};
     use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
+    use engine::types::format::CompanionSlot;
     use serde_json::{json, Value};
 
     fn deck(main: &[&str], sideboard: &[&str], commander: &[&str]) -> DeckData {
@@ -181,6 +317,349 @@ mod tests {
             commander: v(commander),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn trusted_companion_position_uses_the_designated_physical_occurrence() {
+        use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::game::start_game_with_starting_player;
+        use engine::types::card_printing::{CardFinish, FoilTreatment};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::GameState;
+        use engine::types::player::PlayerId;
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let combos = ComboTable::default();
+        let source = DeckData {
+            main_deck: vec!["Forest".into(); 40],
+            sideboard: vec![GYRUDA.into(); 2],
+            companion: vec![GYRUDA.into()],
+            ..Default::default()
+        };
+        let finishes = [
+            CardFinish::Foil(FoilTreatment::Standard),
+            CardFinish::Nonfoil,
+        ];
+        let prints = finishes.map(|finish| {
+            let mut printing = CardPrinting::owner("IKO", "221");
+            printing.finish = Some(json!(finish));
+            printing
+        });
+        let copies = std::array::from_fn::<_, 2, _>(|index| AcceptedPhysicalCopy {
+            instance_id: format!("gyruda-{index}"),
+            name: GYRUDA.into(),
+            printing: Some(prints[index].clone()),
+        });
+        let main_slots = vec![None; 40];
+        let opponent = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &DeckData {
+                main_deck: vec!["Forest".into(); 40],
+                ..Default::default()
+            },
+            &main_slots,
+            &[],
+            None,
+            &FormatConfig::limited(),
+        )
+        .unwrap();
+        for designated in [0, 1] {
+            let player = resolve_deck_with_trusted_printings(
+                &db,
+                &combos,
+                &source,
+                &main_slots,
+                &copies,
+                Some(designated),
+                &FormatConfig::limited(),
+            )
+            .unwrap();
+            let mut state = GameState::new(FormatConfig::limited(), 2, 42);
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player,
+                    opponent: opponent.clone(),
+                    ..Default::default()
+                },
+            );
+            let pool = &state.deck_pools[0];
+            let record = pool.printings.get().as_deref().unwrap();
+            let [dedicated] = pool.current_companion.as_slice() else {
+                panic!("the accepted index reserves one dedicated entry");
+            };
+            let [residual] = pool.current_sideboard.as_slice() else {
+                panic!("the other copy remains in the sideboard");
+            };
+            assert_eq!(dedicated.count, 1);
+            assert_eq!(residual.count, 1);
+            assert_eq!(
+                record.printing_of(DeckSection::Companion, &dedicated.card, 0),
+                Some(&prints[designated])
+            );
+            let residual = record
+                .printing_of(DeckSection::Sideboard, &residual.card, 0)
+                .expect("the opposite twin remains stamped");
+            assert_eq!(
+                serde_json::to_value(residual).unwrap()["resolved_finish"],
+                json!(finishes[1 - designated])
+            );
+            assert_eq!(residual, &prints[1 - designated]);
+            state.waiting_for =
+                start_game_with_starting_player(&mut state, PlayerId(0)).waiting_for;
+            let purchased = purchase_test_companion(state, PlayerId(0), GYRUDA);
+            assert_eq!(
+                serde_json::to_value(&purchased).unwrap()["resolved_finish"],
+                json!(finishes[designated])
+            );
+            assert_eq!(purchased, prints[designated]);
+        }
+        assert!(resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &source,
+            &main_slots,
+            &copies,
+            Some(2),
+            &FormatConfig::limited(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn trusted_slot_rows_bind_only_canonical_and_uncovered_capacity() {
+        use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::types::{
+            format::FormatConfig,
+            game_state::{GameState, RandomDraw},
+            player::PlayerId,
+        };
+
+        let basic = |name: &str, oracle_id: &str| {
+            let mut face = card(name);
+            face["mana_cost"] = json!({"type": "NoCost"});
+            face["card_type"] = json!({
+                "supertypes": ["Basic"], "core_types": ["Land"], "subtypes": [name],
+            });
+            face["scryfall_oracle_id"] = json!(oracle_id);
+            face
+        };
+        let db = db_from_values(&[
+            (
+                "forest",
+                basic("Forest", "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6"),
+            ),
+            (
+                "island",
+                basic("Island", "b2c6aa39-2d2a-459c-a555-fb48ba993373"),
+            ),
+        ]);
+        let combos = ComboTable::default();
+        let main = DeckSection::MainDeck;
+        let mut foil = CardPrinting::owner("otj", "276");
+        foil.finish = Some(json!({"foil": "standard"}));
+        let art = CardPrinting::owner("m21", "274");
+        let physical = AcceptedPhysicalCopy {
+            instance_id: "opened-forest".into(),
+            name: "Forest".into(),
+            printing: Some(foil.clone()),
+        };
+        let mut source = deck(&["Forest", "forest", "Forest"], &[], &[]);
+        let mut forged = DeckPrinting {
+            section: main,
+            name: "Forest".into(),
+            count: 1,
+            printing: art.clone(),
+        };
+        forged.printing.finish = Some(json!("etched"));
+        source.printings = vec![
+            DeckPrinting {
+                name: "Unresolvable".into(),
+                ..forged.clone()
+            },
+            forged,
+            DeckPrinting {
+                section: main,
+                name: "Forest".into(),
+                count: 4,
+                printing: CardPrinting::owner("m21", "272"),
+            },
+        ];
+
+        use rand::seq::SliceRandom;
+
+        let stamps = |payload: PlayerDeckPayload| {
+            let mut placement = [0, 1, 2];
+            let mut placement_state = GameState::new(FormatConfig::freeform(), 2, 4910);
+            placement.shuffle(placement_state.rng.draw(RandomDraw::Placement));
+            let mut state = GameState::new(FormatConfig::freeform(), 2, 4910);
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player: payload,
+                    ..Default::default()
+                },
+            );
+            let mut objects: Vec<_> = state
+                .objects
+                .values()
+                .filter(|object| object.owner == PlayerId(0) && object.name == "Forest")
+                .collect();
+            objects.sort_by_key(|object| object.id.0);
+            assert_eq!(objects.len(), placement.len());
+            let mut stamps = [None, None, None];
+            for (object, ordinal) in objects.into_iter().zip(placement) {
+                assert_eq!(object.printing.get(), object.base_printing.get());
+                let printing = object
+                    .printing
+                    .get()
+                    .as_deref()
+                    .expect("Forest has automatic art");
+                if printing.automatic_art_catalog_version.is_none() {
+                    stamps[ordinal] = Some(printing.clone());
+                }
+            }
+            stamps
+        };
+        let legacy_art = CardPrinting::owner("m21", "272");
+        for foil_slot in [0, 2] {
+            let mut slots = [None, None, None];
+            slots[foil_slot] = Some(physical.clone());
+
+            let resolve = |source: &DeckData| {
+                resolve_deck_with_trusted_printings(
+                    &db,
+                    &combos,
+                    source,
+                    &slots,
+                    &[],
+                    None,
+                    &FormatConfig::limited(),
+                )
+                .unwrap()
+            };
+            let mut expected = [Some(art.clone()), Some(legacy_art.clone()), None];
+            if foil_slot == 0 {
+                expected.rotate_right(1);
+            }
+            expected[foil_slot] = Some(foil.clone());
+            assert_eq!(
+                stamps(resolve(&source)),
+                expected,
+                "canonical foil and residual owner art must follow submitted slots"
+            );
+
+            let bare = DeckData {
+                printings: vec![],
+                ..source.clone()
+            };
+            let actual = stamps(resolve(&bare));
+            let mut expected = [None, None, None];
+            expected[foil_slot] = Some(foil.clone());
+            assert_eq!(actual, expected, "holes preserve original ordinals");
+
+            let position = |entry_index, ordinal, section, name: &str| TrustedPrintingPosition {
+                entry_index,
+                ordinal,
+                row: DeckPrinting {
+                    section,
+                    name: name.into(),
+                    count: 1,
+                    printing: foil.clone(),
+                },
+            };
+            let mut resolved = resolve_deck_entries(&db, &combos, &bare).unwrap();
+            for invalid in [
+                vec![position(2, 0, main, "Forest")],
+                vec![position(0, 2, main, "Forest")],
+                vec![position(0, 0, DeckSection::Unknown, "Forest")],
+                vec![position(0, 0, main, "Island")],
+                vec![
+                    position(0, 0, main, "Forest"),
+                    position(0, 0, main, "Forest"),
+                ],
+            ] {
+                assert!(bind_trusted_deck_printings(
+                    &db,
+                    &mut resolved,
+                    CompanionSlot::LimitedPool,
+                    invalid
+                )
+                .is_err());
+            }
+        }
+
+        let sideboard_source = DeckData {
+            sideboard: vec!["Forest".into(), "Forest".into()],
+            ..source.clone()
+        };
+        let sideboard_slots = [
+            AcceptedPhysicalCopy {
+                instance_id: "bare-forest".into(),
+                printing: None,
+                ..physical.clone()
+            },
+            physical,
+        ];
+        let payload = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &sideboard_source,
+            &[None, None, None],
+            &sideboard_slots,
+            None,
+            &FormatConfig::limited(),
+        )
+        .unwrap();
+        let mut state = GameState::new(FormatConfig::limited(), 2, 4910);
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: payload,
+                ..Default::default()
+            },
+        );
+        let pool = &state.deck_pools[0];
+        assert_eq!(pool.current_sideboard[0].count, 2);
+        let record = pool.printings.get().as_ref().unwrap();
+        let side = DeckSection::Sideboard;
+        let face = &pool.current_sideboard[0].card;
+        assert_eq!(record.printing_of(side, face, 1), Some(&foil));
+        assert_eq!(record.printing_of(side, face, 0), None);
+
+        let virtual_payload = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &source,
+            &[None, None, None],
+            &[],
+            None,
+            &FormatConfig::limited(),
+        )
+        .unwrap();
+        assert_eq!(
+            stamps(virtual_payload),
+            [
+                Some(art.clone()),
+                Some(legacy_art.clone()),
+                Some(legacy_art.clone())
+            ]
+        );
+
+        source.printings = vec![DeckPrinting {
+            section: main,
+            name: "Forest".into(),
+            count: 1,
+            printing: art.clone(),
+        }];
+        let dense = resolve_deck(&db, &combos, &source).unwrap();
+        assert!(dense
+            .printing_entry_names
+            .iter()
+            .all(|binding| binding.row_positions.is_none()));
+        assert_eq!(stamps(dense), [Some(art), None, None]);
     }
 
     // Pre-existing P1 measured on fb7d812da, seed 4910, before loader edits.
@@ -282,6 +761,7 @@ mod tests {
                     ..Default::default()
                 };
                 let header = ReplayHeader {
+                    accepted_registrations: None,
                     format_config: FormatConfig::freeform(),
                     match_config: Default::default(),
                     player_count: 2,
@@ -482,11 +962,11 @@ mod tests {
     /// A well-formed element whose object key is serde_json's private raw-value
     /// token never fails the deck. This lives in server-core, not the engine test
     /// binary, on purpose: `lobby-broker` turns on `serde_json/raw_value`, and
-    /// cargo unifies it into every server-core build, while the engine-only graph
-    /// has it off, so the row would be vacuous there. With `raw_value` on,
-    /// `serde_json::Value`'s own `Deserialize` re-parses such an object as an
-    /// embedded raw document and fails the deck; the decoder's own element
-    /// materialiser never consults the token.
+    /// cargo unifies it into every server-core build, and the engine enables it
+    /// too, so the row is placed beside the decoder it exercises. With
+    /// `raw_value` on, `serde_json::Value`'s own `Deserialize` re-parses such an
+    /// object as an embedded raw document and fails the deck; the decoder's own
+    /// element materialiser never consults the token.
     #[test]
     fn a_raw_value_token_key_inside_an_element_never_fails_the_deck() {
         let frame = r#"{"main_deck":["Forest"],"printings":[
@@ -901,6 +1381,266 @@ mod tests {
     }
 
     #[test]
+    fn commander_draft_aliases_bind_dense_printings_at_placement() {
+        use engine::types::format::FormatConfig;
+
+        const ROGRAKH: &str = "Rograkh, Son of Rohgahh";
+        const ALIAS: &str = "ROGRAKH, SON OF ROHGAHH";
+        let db = CardDatabase::from_json_str(r#"{
+  "rograkh, son of rohgahh": {
+    "name": "Rograkh, Son of Rohgahh",
+    "mana_cost": {
+      "type": "Cost",
+      "shards": [],
+      "generic": 0
+    },
+    "card_type": {
+      "supertypes": [
+        "Legendary"
+      ],
+      "core_types": [
+        "Creature"
+      ],
+      "subtypes": [
+        "Kobold",
+        "Warrior"
+      ]
+    },
+    "power": {
+      "type": "Fixed",
+      "value": 0
+    },
+    "toughness": {
+      "type": "Fixed",
+      "value": 1
+    },
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "First strike, menace, trample\nPartner (You can have two commanders if both have partner.)",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [
+      "FirstStrike",
+      "Menace",
+      {
+        "Partner": {
+          "type": "Generic"
+        }
+      },
+      "Trample"
+    ],
+    "abilities": [],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": [
+      "Red"
+    ],
+    "color_identity": [
+      "Red"
+    ],
+    "scryfall_oracle_id": "584cee10-f18c-4633-95cc-f2e7a11841ac",
+    "brawl_commander": true,
+    "is_commander": true,
+    "metadata": {
+      "source_printing_ids": [
+        "465d0ef9-3dbc-4b80-a061-54db2f3ecefc",
+        "a4fab67f-00c2-4125-9262-d21a29411797",
+        "bb16341a-f793-4b0e-b4ef-3fc56aae3807",
+        "c7e7c27a-47e4-47d1-90b3-88a936839cbc"
+      ]
+    },
+    "legalities": {
+      "commander": "legal",
+      "duel": "restricted",
+      "legacy": "legal",
+      "oathbreaker": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "CMR",
+      "PF25",
+      "PLST",
+      "PRM",
+      "SLD"
+    ],
+    "rulings": [
+      {
+        "date": "2020-11-10",
+        "text": "An effect that checks whether you control your commander is satisfied if you control one or both of your two commanders."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "Both commanders start in the command zone, and the remaining 98 cards (or 58 cards in a Commander Draft game) of your deck are shuffled to become your library."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "If something refers to your commander while you have two commanders, it refers to one of them of your choice. If you are instructed to perform an action on your commander (e.g. put it from the command zone into your hand due to Command Beacon), you choose one of your commanders at the time the effect happens."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "If your Commander deck has two commanders, you can only include cards whose own color identities are also found in your commanders' combined color identities. If Falthis and Kediss are your commanders, your deck may contain cards with black and/or red in their color identity, but not cards with green, white, or blue."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "Once the game begins, your two commanders are tracked separately. If you cast one, you won't have to pay an additional {2} the first time you cast the other. A player loses the game after having been dealt 21 damage from any one of them, not from both of them combined."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "To have two commanders, both must have the partner ability as the game begins. Losing the ability during the game doesn't cause either to cease to be your commander."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "You can choose two commanders with partner that are the same color or colors. In Commander Draft, you can even choose two of the same commander with partner if you drafted them. If you do this, make sure you keep the number of times you've cast each from the command zone clear for \"commander tax\" purposes."
+      }
+    ],
+    "rarities": [
+      "uncommon",
+      "rare"
+    ]
+  },
+  "mountain": {
+    "name": "Mountain",
+    "mana_cost": {
+      "type": "NoCost"
+    },
+    "card_type": {
+      "supertypes": [
+        "Basic"
+      ],
+      "core_types": [
+        "Land"
+      ],
+      "subtypes": [
+        "Mountain"
+      ]
+    },
+    "power": null,
+    "toughness": null,
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "({T}: Add {R}.)",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [],
+    "abilities": [
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Mana",
+          "produced": {
+            "type": "Fixed",
+            "colors": [
+              "Red"
+            ]
+          }
+        },
+        "cost": {
+          "type": "Tap"
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "is_mana_ability": true
+      }
+    ],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": null,
+    "color_identity": [
+      "Red"
+    ],
+    "scryfall_oracle_id": "a3fb7228-e76b-4e96-a40e-20b5fed75685",
+    "legalities": {
+      "brawl": "legal",
+      "commander": "legal",
+      "duel": "legal",
+      "historic": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "pauper": "legal",
+      "paupercommander": "legal",
+      "pioneer": "legal",
+      "premodern": "legal",
+      "standard": "legal",
+      "standardbrawl": "legal",
+      "timeless": "legal",
+      "vintage": "legal"
+    },
+    "rarities": [
+      "common",
+      "rare"
+    ]
+  }
+}"#)
+            .expect("real Rograkh and Mountain records parse");
+        for name in [ALIAS, ROGRAKH] {
+            let face = db.get_face_by_name(name).expect("both spellings resolve");
+            assert_eq!(face.name, ROGRAKH);
+            assert_eq!(round_trip_name(&db, face), ROGRAKH);
+        }
+
+        let mut etched = CardPrinting::owner("cmr", "575");
+        etched.finish = Some(json!("etched"));
+        let canonical = CardPrinting::owner("cmr", "197");
+        let dense = [&canonical, &etched];
+        for expected in [&dense[..], &[]] {
+            let mut source = deck(&["Mountain"; 58], &[], &[ALIAS, ROGRAKH]);
+            source.printings = expected
+                .iter()
+                .map(|printing| DeckPrinting {
+                    section: DeckSection::Commander,
+                    name: ROGRAKH.into(),
+                    count: 1,
+                    printing: (*printing).clone(),
+                })
+                .collect();
+            let seat = resolve_deck(&db, &ComboTable::default(), &source).expect("native resolves");
+            assert_eq!(
+                seat.commander
+                    .iter()
+                    .map(|entry| entry.count)
+                    .collect::<Vec<_>>(),
+                [1, 1]
+            );
+            let mut game =
+                engine::types::game_state::GameState::new(FormatConfig::commander_draft(), 3, 4910);
+            let payload = engine::game::deck_loading::DeckPayload {
+                player: seat.clone(),
+                opponent: seat.clone(),
+                ai_decks: vec![seat],
+                ..Default::default()
+            };
+            engine::game::deck_loading::load_and_hydrate_decks(&mut game, &payload, Some(&db));
+            let objects: Vec<_> = game
+                .command_zone
+                .iter()
+                .filter_map(|id| game.objects.get(id))
+                .filter(|object| object.owner.0 == 0 && object.is_commander)
+                .collect();
+            assert_eq!(objects.len(), 2);
+            for (index, object) in objects.iter().enumerate() {
+                assert_eq!(object.name, ROGRAKH);
+                assert_eq!(
+                    object.printing.get().as_deref(),
+                    expected.get(index).copied()
+                );
+                assert_eq!(
+                    object.base_printing.get().as_deref(),
+                    expected.get(index).copied()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn homonym_printings_survive_inverse_and_database_free_loading() {
         use engine::types::format::FormatConfig;
         let mut winner = card("Twin");
@@ -1177,7 +1917,7 @@ mod tests {
         let measured = resolve_deck(&db, &combos, &deck).expect("measured deck resolves");
         assert_eq!(
             measured.estimated_bracket_tier,
-            Some(CommanderBracketTier::Upgraded)
+            Some(CommanderBracketTier::Optimized)
         );
 
         let unmeasured =

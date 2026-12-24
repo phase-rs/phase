@@ -18,6 +18,7 @@ import {
   defaultScoringForArity,
   dropFromTournamentOver,
   endTournamentOver,
+  claimHostedSeatOver,
   getTournamentOver,
   joinTournamentOver,
   matchTypeNeedsCapability,
@@ -374,6 +375,130 @@ describe("matchTypeNeedsCapability", () => {
     expect(matchTypeNeedsCapability(2, null)).toBe(false);
     expect(matchTypeNeedsCapability(2, undefined)).toBe(false);
     expect(matchTypeNeedsCapability(4, null)).toBe(false);
+  });
+});
+
+describe("claimHostedSeatOver", () => {
+  const grant = {
+    code: CODE,
+    pairing_id: 3,
+    game_code: "GAME42",
+    full_key: { game_code: "GAME42", generation: 7 },
+    player_token: "seat-secret",
+    your_player: 1,
+  };
+  /** Another claim's answer: every field differs, so settling on it shows. */
+  const otherGrant = {
+    code: CODE,
+    pairing_id: 9,
+    game_code: "GAME99",
+    full_key: { game_code: "GAME99", generation: 2 },
+    player_token: "other-secret",
+    your_player: 0,
+  };
+
+  /** The correlator of the `call`-th frame this socket sent. */
+  function claimId(ws: MockWebSocket, call: number): number {
+    const frame = JSON.parse(ws.send.mock.calls[call][0] as string) as {
+      type: string;
+      data: { request_id?: unknown };
+    };
+    expect(frame.type).toBe("ClaimHostedSeat");
+    expect(typeof frame.data.request_id).toBe("number");
+    return frame.data.request_id as number;
+  }
+
+  function granted(id: number, seat: typeof grant): string {
+    return JSON.stringify({ type: "HostedSeatGranted", data: { request_id: id, ...seat } });
+  }
+
+  function refused(id: number, reason: string): string {
+    return JSON.stringify({ type: "HostedSeatRefused", data: { request_id: id, code: CODE, reason } });
+  }
+
+  it("sends a correlated ClaimHostedSeat and settles only on its own grant", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    const id = claimId(ws, 0);
+    expect(ws.send).toHaveBeenCalledWith(
+      `{"type":"ClaimHostedSeat","data":{"code":"${CODE}","player_token":"tok","request_id":${id}}}`,
+    );
+    // Another claim's grant and refusal, and a malformed grant, are ignored.
+    ws.deliver(granted(id + 1000, otherGrant));
+    ws.deliver(refused(id + 1000, "someone else's refusal"));
+    ws.deliver(granted(id, { ...grant, full_key: null } as unknown as typeof grant));
+    expect(ws.listenerCount("message")).toBe(1);
+
+    ws.deliver(granted(id, grant));
+    await expect(promise).resolves.toEqual({
+      ok: true,
+      value: { kind: "granted", grant },
+    });
+    expect(ws.listenerCount("message")).toBe(0);
+  });
+
+  it("settles refused, not failed, on its own HostedSeatRefused", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    ws.deliver(refused(claimId(ws, 0), "No hosted game"));
+    await expect(promise).resolves.toEqual({
+      ok: true,
+      value: { kind: "refused", reason: "No hosted game" },
+    });
+  });
+
+  it("settles overlapping same-code claims independently, whatever the reply order", async () => {
+    const ws = new MockWebSocket();
+    const socket = makePhaseSocket(ws);
+    const first = claimHostedSeatOver(socket, CODE, "tok");
+    const second = claimHostedSeatOver(socket, CODE, "tok");
+    const [firstId, secondId] = [claimId(ws, 0), claimId(ws, 1)];
+    expect(firstId).not.toBe(secondId);
+
+    ws.deliver(granted(secondId, grant));
+    ws.deliver(refused(firstId, "No hosted game"));
+    await expect(second).resolves.toEqual({ ok: true, value: { kind: "granted", grant } });
+    await expect(first).resolves.toEqual({
+      ok: true,
+      value: { kind: "refused", reason: "No hosted game" },
+    });
+  });
+
+  it("does not let an aborted claim's late reply settle a retry", async () => {
+    const ws = new MockWebSocket();
+    const socket = makePhaseSocket(ws);
+    const controller = new AbortController();
+    const aborted = claimHostedSeatOver(socket, CODE, "tok", { signal: controller.signal });
+    const abortedId = claimId(ws, 0);
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ ok: false, reason: "aborted" });
+
+    const retry = claimHostedSeatOver(socket, CODE, "tok");
+    const retryId = claimId(ws, 1);
+    ws.deliver(granted(abortedId, otherGrant));
+    ws.deliver(refused(abortedId, "late refusal"));
+    expect(ws.listenerCount("message")).toBe(1);
+    ws.deliver(granted(retryId, grant));
+    await expect(retry).resolves.toEqual({ ok: true, value: { kind: "granted", grant } });
+  });
+
+  it("settles rejected on its own bounds refusal and ignores a bare Error", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    const id = claimId(ws, 0);
+    ws.deliver(JSON.stringify({ type: "Error", data: { message: "unrelated failure" } }));
+    expect(ws.listenerCount("message")).toBe(1);
+    ws.deliver(
+      JSON.stringify({
+        type: "TournamentActionRejected",
+        data: { request_id: id, message: "player_token is too long" },
+      }),
+    );
+    await expect(promise).resolves.toEqual({
+      ok: false,
+      reason: "rejected",
+      message: "player_token is too long",
+    });
   });
 });
 

@@ -74,7 +74,10 @@
     "label": "Détecteur de combos (expérimental)",
     "title": "Détecter les boucles infinies : terminer automatiquement les boucles obligatoires, proposer des raccourcis pour les boucles qu'un joueur contrôle et afficher les ressources ∞ (désactivé par défaut)",
     "off": "Désactivé",
-    "interactive": "Interactif"
+    "interactive": "Interactif",
+    "tournament": "Tournoi",
+    "interactiveTitle": "Les boucles obligatoires se terminent automatiquement ; des raccourcis sont proposés pour les boucles qu'un joueur contrôle.",
+    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action de votre boucle jusqu'à la résolution de sa dernière étape ; seules les boucles que vous jouez pendant ce temps vous sont proposées. Les boucles obligatoires ne se terminent automatiquement que lorsqu'un joueur maintient la touche. Un joueur IA la maintient pendant chacun de ses propres tours."
   },
   "gameMenu": {
     "sections": {
@@ -132,6 +135,8 @@
     "waiting": "En attente…",
     "seatLabel": "Siège {{id}}",
     "addAi": "Ajouter une IA",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Retirer",
     "human": "Humain",
     "kick": "Exclure",
@@ -146,6 +151,8 @@
     "startGame": "Démarrer la partie",
     "startNow": "Démarrer maintenant",
     "fillWithAi": "Compléter avec des IA",
+    "hordeNeedsAiSeat": "Il ne reste aucun siège IA pour la Horde, donc Démarrer échouera. Remplacez un joueur par une IA, ou réhébergez avec un siège supplémentaire pour l'IA.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Lien d'invitation copié",
     "copyJoinLink": "Copier le lien d'invitation : {{joinShare}}"
   },
@@ -226,8 +233,8 @@
         "body": "Résoudre signifie que vous passez la priorité afin que le sort ou la capacité du dessus de la pile puisse se résoudre si tout le monde passe aussi."
       },
       "passToEnd": {
-        "title": "Passer jusqu'à la fin",
-        "body": "Passer jusqu'à la fin continue de passer la priorité pour le tour sauf si un choix, un arrêt ou le Contrôle total interrompt."
+        "title": "Finir le tour / Tout passer",
+        "body": "« Finir le tour » pendant votre tour, ou « Tout passer » pendant le tour d'un autre joueur, continue de passer la priorité jusqu'à la fin du tour en cours, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre."
       },
       "manaPayment": {
         "title": "Paiement du mana",
@@ -302,6 +309,8 @@
     "versus": "VS",
     "skip": "Toucher pour passer",
     "continue": "Toucher pour continuer",
+    "skipClick": "Cliquer pour passer",
+    "continueClick": "Cliquer pour continuer",
     "you": "Vous",
     "youWonRoll": "Vous avez gagné le tirage",
     "playerWonRoll": "{{name}} a gagné le tirage",
@@ -455,5 +464,66 @@
   },
   "savedDeckChanged": {
     "description": "Ce deck a changé avant l'exécution de votre action, donc rien n'a été modifié. Vérifiez le deck et réessayez."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Renommer {{name}}",
+    "custom": "Image personnalisée {{number}}",
+    "library": "Pochettes personnalisées",
+    "uploadImages": "Importer des images personnalisées dans Paramètres → Données",
+    "manageImages": "Gérer les images personnalisées dans Paramètres → Données",
+    "delete": "Supprimer",
+    "deleteNamed": "Supprimer {{name}}",
+    "deleteTitle": "Supprimer la pochette personnalisée ?",
+    "deleteMessage": "Supprimer cette image de cet appareil ?",
+    "deleteUsed": "Cette image est utilisée par {{uses}}. Les sélections concernées utiliseront un autre dos de carte.",
+    "upload": "Importer une image pour la pochette",
+    "saving": "Enregistrement de la pochette…",
+    "errors": {
+      "secureContext": "Les pochettes personnalisées nécessitent une connexion sécurisée (HTTPS ou localhost).",
+      "limit": "Vous pouvez conserver jusqu’à 3 images personnalisées. Supprimez-en une avant d’en ajouter une autre.",
+      "type": "Choisissez une image PNG, JPEG ou WebP.",
+      "size": "Choisissez une image de 5 Mo maximum.",
+      "dimensions": "Choisissez une image de 4096 pixels maximum par côté.",
+      "decode": "Impossible de lire cette image ou de la convertir en WebP.",
+      "storage": "Impossible d’enregistrer la pochette sur cet appareil."
+    },
+    "title": "Protège-cartes",
+    "deck": "Protège-cartes du deck",
+    "profile": "Protège-cartes du profil",
+    "inherit": "Utiliser le choix du profil",
+    "default": "Dos de carte par défaut",
+    "showOpponents": "Afficher les protège-cartes adverses",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Ardoise",
+      "coral": "Corail",
+      "lagoon": "Lagon",
+      "moss": "Mousse",
+      "dune": "Dune",
+      "frost": "Givre",
+      "orbit": "Orbite",
+      "lattice": "Treillis"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

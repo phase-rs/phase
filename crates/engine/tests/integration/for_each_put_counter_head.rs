@@ -7,6 +7,7 @@
 //! has. Before the fix the arm read its first word as a counter type and put
 //! "foo" counters on the chosen creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::Effect;
 use engine::types::counter::CounterType;
@@ -63,9 +64,11 @@ fn for_each_put_counter_head_runtime() {
     // Revert-failing assertion: a verb-less clause is not a put instruction,
     // so no counter of any kind lands on the creature it names.
     assert!(
-        outcome.state().objects[&victim].counters.is_empty(),
+        outcome.state().objects[&victim]
+            .counters(Reader::Outside)
+            .is_empty(),
         "a verb-less clause must not put counters: {:?}, events: {:?}",
-        outcome.state().objects[&victim].counters,
+        outcome.state().objects[&victim].counters(Reader::Outside),
         outcome.events()
     );
     assert!(
@@ -77,7 +80,12 @@ fn for_each_put_counter_head_runtime() {
         outcome.events()
     );
     // The token keeps exactly its three +1/+1 counters.
-    assert_eq!(outcome.state().objects[&token].counters.len(), 1);
+    assert_eq!(
+        outcome.state().objects[&token]
+            .counters(Reader::Outside)
+            .len(),
+        1
+    );
     outcome.assert_counters(token, CounterType::Plus1Plus1, 3);
 
     // The unsupported clause stays an honest gap rather than a wrong effect.

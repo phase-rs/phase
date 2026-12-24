@@ -448,6 +448,44 @@ pub(crate) enum SelectionTiming {
     },
 }
 
+/// Whether `seat`'s prompt admits an ordinary selection when core observes
+/// `observed_now_ms`: its clock is absent, or running with its deadline still
+/// ahead. A selection at or past the deadline is refused as expired, which
+/// core's expiry takes instead, and one on a frozen clock as stale. The one
+/// rule `select_fifo` and every reader that asks whether a prompt is open now
+/// share.
+pub fn prompt_admits_selection(
+    session: &DraftSession,
+    seat: u8,
+    observed_now_ms: u64,
+) -> Result<(), DraftError> {
+    let prompt = session
+        .fifo_ref()?
+        .seats
+        .get(usize::from(seat))
+        .and_then(|seat_state| seat_state.prompt.as_ref())
+        .ok_or(DraftError::StalePrompt)?;
+    match prompt.clock.as_ref().map(|clock| clock.state) {
+        None => Ok(()),
+        Some(DraftClockState::Running { deadline_ms }) if observed_now_ms < deadline_ms => Ok(()),
+        Some(DraftClockState::Running { .. }) => Err(DraftError::ExpiredPrompt),
+        Some(DraftClockState::Frozen { .. }) => Err(DraftError::StalePrompt),
+    }
+}
+
+/// [`legal_auto_selection`] for a head whose prompt admits a selection when
+/// core observes `observed_now_ms` ([`prompt_admits_selection`]), and `None`
+/// for one it does not. Expiry takes [`legal_auto_selection`] directly: it acts
+/// on a head past its deadline, which this refuses.
+pub fn legal_auto_selection_at(
+    session: &DraftSession,
+    seat: u8,
+    observed_now_ms: u64,
+) -> Option<DraftAction> {
+    prompt_admits_selection(session, seat, observed_now_ms).ok()?;
+    legal_auto_selection(session, seat)
+}
+
 /// Runs only inside apply_at's staged transaction. Expiry carries its captured
 /// deadline/head authority through the same validation and card-movement path.
 #[allow(clippy::too_many_arguments)]
@@ -485,21 +523,17 @@ pub(crate) fn select_fifo(
     {
         return Err(DraftError::StalePrompt);
     }
-    let deadline = match prompt.clock.as_ref().map(|clock| clock.state) {
-        Some(DraftClockState::Running { deadline_ms }) => Some(deadline_ms),
-        Some(DraftClockState::Frozen { .. }) => return Err(DraftError::StalePrompt),
-        None => None,
-    };
     match timing {
-        SelectionTiming::Human => {
-            if deadline.is_some_and(|deadline| fifo.last_now_ms >= deadline) {
-                return Err(DraftError::ExpiredPrompt);
-            }
-        }
+        SelectionTiming::Human => prompt_admits_selection(session, seat, fifo.last_now_ms)?,
         SelectionTiming::Expiry {
             pack_id,
             deadline_ms,
         } => {
+            let deadline = match prompt.clock.as_ref().map(|clock| clock.state) {
+                Some(DraftClockState::Running { deadline_ms }) => Some(deadline_ms),
+                Some(DraftClockState::Frozen { .. }) => return Err(DraftError::StalePrompt),
+                None => None,
+            };
             if pack_id != head.pack_id
                 || deadline != Some(deadline_ms)
                 || fifo.last_now_ms < deadline_ms
@@ -777,6 +811,7 @@ mod tests {
             name: "Cogwork Librarian".to_string(),
             set_code: "CNS".to_string(),
             collector_number: "58".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: Vec::new(),
             cmc: 4,

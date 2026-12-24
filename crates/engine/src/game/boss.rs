@@ -24,10 +24,11 @@
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
 use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{
     GameState, HeroEventAnswer, HeroEventApplyStep, HeroEventDepartureCarry, HeroEventKind,
-    PendingHeroEvent, WaitingFor,
+    PendingContinuation, PendingHeroEvent, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -193,10 +194,10 @@ fn create_boss_deck_card(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -1147,6 +1148,7 @@ pub(crate) enum HeroEventProgress {
 /// `PendingDiscardBatchOutcome`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeroEventDrainOutcome {
+    InvalidDamageContinuation,
     Idle,
     PausedForReplacement,
     Completed,
@@ -1236,17 +1238,17 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
         .iter()
         .flat_map(|hero| hero_creatures(state, *hero))
         .collect();
-    let max = pool
-        .iter()
-        .filter_map(|id| state.objects.get(id).and_then(|o| o.power))
-        .max()
-        .unwrap_or(0);
+    let max = crate::game::extremum::greatest(
+        pool.iter()
+            .filter_map(|id| state.objects.get(id).and_then(|o| o.power(Reader::Ability))),
+    )
+    .unwrap_or(0);
     pool.into_iter()
         .filter(|id| {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.power.unwrap_or(0) == max)
+                .is_some_and(|o| o.power(Reader::Ability).unwrap_or(0) == max)
         })
         .collect()
 }
@@ -1435,7 +1437,7 @@ fn advance_hero_event_queue(
                 min,
             } => {
                 queue.remove(0);
-                state.waiting_for = WaitingFor::HeroEventChoice {
+                state.set_waiting_for(WaitingFor::HeroEventChoice {
                     player: hero,
                     event: kind,
                     event_id,
@@ -1447,7 +1449,7 @@ fn advance_hero_event_queue(
                     answers,
                     copies_pending,
                     fired_baxters,
-                };
+                });
                 return HeroEventProgress::Prompted;
             }
         }
@@ -1554,7 +1556,7 @@ fn build_answer_steps(
                 let power = state
                     .objects
                     .get(card)
-                    .and_then(|o| o.power)
+                    .and_then(|o| o.power(Reader::Ability))
                     .unwrap_or(0)
                     .max(0);
                 steps.push(HeroEventApplyStep::Destroy { card: *card });
@@ -1672,7 +1674,8 @@ fn apply_hero_event_steps(
     events: &mut Vec<crate::types::events::GameEvent>,
     departure_carry: HeroEventDepartureCarry,
 ) -> HeroEventProgress {
-    for (index, step) in steps.iter().enumerate() {
+    let mut index = 0;
+    while let Some(step) = steps.get(index) {
         // Stepping runs under Priority (fresh dispatch, funnel resume), the
         // consumed HeroEventChoice prompt (queue drain — still set), or
         // whatever state a trigger chain dispatches from (Savanti's
@@ -1681,8 +1684,17 @@ fn apply_hero_event_steps(
         // (regeneration, Library of Leng) moves the variant; an untouched
         // state continues regardless of which variant it holds.
         let before = std::mem::discriminant(&state.waiting_for);
-        apply_one_hero_event_step(state, horde, event_id, step, events);
-        if std::mem::discriminant(&state.waiting_for) != before
+        let (consumed, damage_owner) =
+            apply_hero_damage_group(state, event_id, &steps[index..], events).unwrap_or_else(
+                || {
+                    (
+                        1,
+                        apply_one_hero_event_step(state, horde, event_id, step, events),
+                    )
+                },
+            );
+        index += consumed;
+        if (damage_owner.is_some() || std::mem::discriminant(&state.waiting_for) != before)
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
             // The parking step's own departure (if any) completes through the
@@ -1690,7 +1702,7 @@ fn apply_hero_event_steps(
             // names candidates through the parking step while indices cover
             // only the delivered prefix.
             let mut ids = departure_carry.ids;
-            ids.extend(hero_event_departure_candidates(&steps[..=index]));
+            ids.extend(hero_event_departure_candidates(&steps[..index]));
             let mut record_indices = departure_carry.record_indices;
             // Re-pause: the previous parking step left `steps` at the first
             // park, but its departure emitted into THIS segment's buffer
@@ -1704,8 +1716,9 @@ fn apply_hero_event_steps(
             state.pending_hero_event = Some(Box::new(PendingHeroEvent {
                 event_id,
                 horde,
-                steps: steps[index + 1..].to_vec(),
+                steps: steps[index..].to_vec(),
                 copies_pending,
+                damage_owner,
                 departure_carry: HeroEventDepartureCarry {
                     ids,
                     record_indices,
@@ -1734,6 +1747,42 @@ fn apply_hero_event_steps(
     }
 }
 
+/// CR 120.4b + CR 615.12: Rampage's consecutive damage steps are one damage
+/// instruction. If its replacements can select an additional action, finish
+/// every hit under the same owner before running that action.
+fn apply_hero_damage_group(
+    state: &mut GameState,
+    event_id: ObjectId,
+    steps: &[HeroEventApplyStep],
+    events: &mut Vec<crate::types::events::GameEvent>,
+) -> Option<(
+    usize,
+    Option<crate::types::identifiers::DamageDeliveryOwnerId>,
+)> {
+    use crate::game::effects::deal_damage::{resolve_internal_damage_group, DamageContext};
+    use crate::types::ability::TargetRef;
+
+    if !matches!(steps.first(), Some(HeroEventApplyStep::Damage { .. }))
+        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id, None)
+    {
+        return None;
+    }
+    let ctx = DamageContext::from_source(state, event_id)?;
+    let targets: Vec<_> = steps
+        .iter()
+        .map_while(|step| match step {
+            HeroEventApplyStep::Damage { card, amount } => {
+                Some((TargetRef::Object(*card), *amount))
+            }
+            _ => None,
+        })
+        .collect();
+    let consumed = targets.len();
+    let owner = resolve_internal_damage_group(state, ctx, targets, events)
+        .expect("Hero Event damage has a valid owned continuation");
+    Some((consumed, owner))
+}
+
 /// One step through its existing single-object applier. Every applier is the
 /// same function the equivalent spell instruction uses, so replacements,
 /// restrictions, and triggers behave identically; outcomes fold to unit
@@ -1744,7 +1793,7 @@ fn apply_one_hero_event_step(
     event_id: ObjectId,
     step: &HeroEventApplyStep,
     events: &mut Vec<crate::types::events::GameEvent>,
-) {
+) -> Option<crate::types::identifiers::DamageDeliveryOwnerId> {
     match step {
         HeroEventApplyStep::Sacrifice { hero, card } => {
             let _ = crate::game::sacrifice::sacrifice_permanent(state, *card, *hero, events);
@@ -1793,17 +1842,17 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::life::resolve_gain(state, &ability, events);
         }
         HeroEventApplyStep::Damage { card, amount } => {
-            use crate::game::effects::deal_damage::{apply_damage_to_target, DamageContext};
+            use crate::game::effects::deal_damage::{resolve_internal_damage_step, DamageContext};
             use crate::types::ability::TargetRef;
             if let Some(ctx) = DamageContext::from_source(state, event_id) {
-                let _ = apply_damage_to_target(
+                return resolve_internal_damage_step(
                     state,
-                    &ctx,
+                    ctx,
                     TargetRef::Object(*card),
                     *amount,
-                    false,
                     events,
-                );
+                )
+                .expect("a Hero Event damage step has a valid owned continuation");
             }
         }
         HeroEventApplyStep::ZoneMove { card, dest } => {
@@ -1816,12 +1865,12 @@ fn apply_one_hero_event_step(
             let Some(from) = state.objects.get(card).map(|o| o.zone) else {
                 // Built from live objects; a missing card means an earlier
                 // step consumed it — nothing to move.
-                return;
+                return None;
             };
             if from == *dest {
                 // Already there: a same-zone "move" is a non-event — no
                 // prompt, no delivery.
-                return;
+                return None;
             }
             match execute_zone_move(
                 state,
@@ -1843,8 +1892,9 @@ fn apply_one_hero_event_step(
             ) {
                 ZoneMoveResult::Done => {}
                 ZoneMoveResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                 }
                 // ZoneMove producers move non-Aura cards (Ninjas, Events);
                 // no Aura attachment choice can arise.
@@ -1899,8 +1949,9 @@ fn apply_one_hero_event_step(
                 ) {
                     ZoneMoveResult::Done => {}
                     ZoneMoveResult::NeedsChoice(player) => {
-                        state.waiting_for =
-                            crate::game::replacement::replacement_choice_waiting_for(player, state);
+                        state.set_waiting_for(
+                            crate::game::replacement::replacement_choice_waiting_for(player, state),
+                        );
                         break;
                     }
                     // Graveyard destination: no Aura attachment choice can arise.
@@ -1956,6 +2007,26 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::bounce::resolve(state, &ability, events);
         }
     }
+    None
+}
+
+/// The generic frame drain can settle this batch's children; the Hero Event
+/// driver resumes the batch itself and advances the rest of the Event.
+pub(crate) fn hero_event_owns_damage_batch(
+    state: &GameState,
+    continuation: &PendingContinuation,
+) -> bool {
+    state
+        .pending_hero_event
+        .as_ref()
+        .and_then(|pending| pending.damage_owner)
+        .is_some_and(|owner| {
+            continuation.chain.context.damage_delivery_owner == Some(owner)
+                && matches!(
+                    continuation.chain.effect,
+                    crate::types::ability::Effect::ResumeDamageBatch { .. }
+                )
+        })
 }
 
 /// Resume a hero-event batch parked by a nested replacement prompt, through
@@ -1965,9 +2036,76 @@ pub(crate) fn drain_pending_hero_event(
     state: &mut GameState,
     events: &mut Vec<crate::types::events::GameEvent>,
 ) -> HeroEventDrainOutcome {
-    let Some(pending) = state.pending_hero_event.take() else {
+    let Some(pending) = state.pending_hero_event.as_ref() else {
         return HeroEventDrainOutcome::Idle;
     };
+    if pending.damage_owner.is_some() {
+        use crate::game::effects::resume_resolution_frames;
+        use crate::types::resolution::ResolutionFrame;
+
+        let rider_subtree = {
+            let mut frames = state.resolution_stack.iter();
+            frames.by_ref().any(|frame| {
+                matches!(frame, ResolutionFrame::AbilityContinuation(frame)
+                    if hero_event_owns_damage_batch(state, &frame.pending))
+            }) && frames.all(|frame| {
+                matches!(
+                    frame,
+                    ResolutionFrame::PostReplacement(_)
+                        | ResolutionFrame::RepeatFor(_)
+                        | ResolutionFrame::CounterAdditions(_)
+                )
+            })
+        };
+        if !rider_subtree {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        // CR 615.5 + CR 608.2c: Test of Faith's paused dispatch can own
+        // further counter work or another iteration. Settle this subtree
+        // through its usual typed authorities while the Hero Event still
+        // holds its exact damage batch on the stack.
+        while !state
+            .active_ability_continuation()
+            .is_some_and(|frame| hero_event_owns_damage_batch(state, frame))
+        {
+            let before = state.resolution_stack.position();
+            resume_resolution_frames(state, events);
+            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                return HeroEventDrainOutcome::PausedForReplacement;
+            }
+            if !state
+                .resolution_stack
+                .position()
+                .is_strictly_inside(&before)
+            {
+                return HeroEventDrainOutcome::InvalidDamageContinuation;
+            }
+        }
+    }
+
+    let mut pending = state.pending_hero_event.take().unwrap();
+    if let Some(owner) = pending.damage_owner {
+        use crate::game::effects::{
+            deal_damage::resolve_resume_damage_batch, resume_damage_delivery,
+        };
+
+        let Ok(Some(frame)) = state.take_active_ability_continuation() else {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        };
+        if resume_damage_delivery(state, Some(owner), |state| {
+            resolve_resume_damage_batch(state, &frame.pending.chain, events)
+        })
+        .is_err()
+        {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::PausedForReplacement;
+        }
+        pending.damage_owner = None;
+    }
     match apply_hero_event_steps(
         state,
         pending.horde,
@@ -2648,7 +2786,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(4), Some(2)),
             "a 2/2 Ninja gets +2/+0 with two bosses deployed — the graft-time \
              count (1) must not stick"
@@ -2672,7 +2813,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "with Chrome Dome gone the Ninja falls back to base P/T"
         );
@@ -2759,10 +2903,10 @@ mod tests {
             obj.card_types.subtypes.push((*subtype).to_string());
         }
         obj.keywords.extend(keywords.iter().cloned());
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -3089,7 +3233,11 @@ mod tests {
                         .find(|id| state.objects.get(id).is_some_and(|o| o.name == "Hero Bear"))
                         .expect("the Bear survives to carry damage");
                     assert_eq!(
-                        state.objects.get(&bear).expect("bear").damage_marked,
+                        state
+                            .objects
+                            .get(&bear)
+                            .expect("bear")
+                            .damage_marked(Reader::Outside),
                         2,
                         "Rampage deals 2 to each hero creature"
                     );
@@ -3392,8 +3540,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3441,7 +3589,10 @@ mod tests {
         let obj = state.objects.get(&bear).expect("bear");
         assert!(obj.tapped, "the pick taps");
         assert_eq!(
-            obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Stun)
+                .copied()
+                .unwrap_or(0),
             bosses as u32,
             "one stun counter per boss"
         );
@@ -3450,7 +3601,9 @@ mod tests {
             .get(&find_battlefield(&state, "Hero Griffin"))
             .expect("griffin");
         assert!(!griffin.tapped);
-        assert!(!griffin.counters.contains_key(&CounterType::Stun));
+        assert!(!griffin
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
     }
 
     /// Savanti Romero's Curse bounces each hero's pick to its owner's hand.
@@ -3500,8 +3653,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3582,7 +3735,11 @@ mod tests {
         for name in ["Hero Bear", "Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             assert_eq!(
-                state.objects.get(&id).expect("creature").damage_marked,
+                state
+                    .objects
+                    .get(&id)
+                    .expect("creature")
+                    .damage_marked(Reader::Outside),
                 4,
                 "Rampage resolved twice (2 + 2)"
             );

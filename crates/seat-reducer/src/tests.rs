@@ -474,6 +474,97 @@ fn remove_rejects_claimed_human_seat() {
     assert_eq!(err, SeatError::SeatClaimed);
 }
 
+/// A Horde ruleset whose survivor pool is 1 for two survivors (base 0, +1 per
+/// extra survivor) is admitted at three seats, but one survivor would be
+/// dealt a pool of 0. Removing a seat must be refused before the roster
+/// changes, because the session rebuild panics on an invalid survivor pool.
+fn horde_with_pool_below_one_at_one_survivor() -> FormatConfig {
+    let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+    ruleset.combined_base_life = 0;
+    ruleset.per_extra_survivor_life_delta = 1;
+    FormatConfig::horde(ruleset)
+}
+
+fn horde_ai() -> SeatKind {
+    SeatKind::Ai {
+        difficulty: phase_ai::config::AiDifficulty::Medium,
+        deck: DeckChoice::Random,
+    }
+}
+
+#[test]
+fn remove_refuses_a_roster_the_horde_ruleset_cannot_deal() {
+    // The Horde AI sits in seat 2, so the two other seats are survivors.
+    let mut format = horde_with_pool_below_one_at_one_survivor();
+    format.archenemy_player = Some(engine::types::player::PlayerId(2));
+    format
+        .validate_restored_for_player_count(3)
+        .expect("two survivors have a pool of 1, so three seats are admitted");
+    let mut state = SeatState {
+        seats: vec![SeatKind::HostHuman, SeatKind::WaitingHuman, horde_ai()],
+        tokens: vec!["host".to_string(), String::new(), String::new()],
+        format,
+        game_started: false,
+    };
+    let (seats_before, tokens_before) = (state.seats.clone(), state.tokens.clone());
+    let err = crate::apply(&mut state, SeatMutation::Remove { seat_index: 1 }, &ctx()).unwrap_err();
+    // The refusal is the pool of 0 for one survivor, not a stale Horde seat.
+    assert!(
+        matches!(&err, SeatError::InvalidRoster(reason) if reason.contains("Horde starting totals")),
+        "{err:?}"
+    );
+    assert_eq!(
+        state.seats, seats_before,
+        "a refused removal keeps every seat"
+    );
+    assert_eq!(state.tokens, tokens_before);
+
+    // An unremovable seat keeps its own refusal; the roster check never masks it.
+    state.seats[1] = SeatKind::JoinedHuman;
+    let err = crate::apply(&mut state, SeatMutation::Remove { seat_index: 1 }, &ctx()).unwrap_err();
+    assert_eq!(err, SeatError::SeatClaimed);
+}
+
+/// Removing a lower seat moves the Horde AI down with it, and the session
+/// rebuild repoints the Horde at its new seat. The check must read that
+/// rebuilt roster, not the Horde's old seat number: in a four-seat room with
+/// the AI in seat 3, removing the empty seat 2 leaves a valid three-seat room
+/// with the AI in seat 2.
+#[test]
+fn remove_checks_the_roster_the_session_rebuilds_with_the_horde_moved_down() {
+    let mut format = engine::types::format::FormatConfig::horde(
+        engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset(),
+    );
+    format.archenemy_player = Some(engine::types::player::PlayerId(3));
+    format
+        .validate_restored_for_player_count(4)
+        .expect("the four-seat room is admitted");
+    let mut state = SeatState {
+        seats: vec![
+            SeatKind::HostHuman,
+            SeatKind::WaitingHuman,
+            SeatKind::WaitingHuman,
+            horde_ai(),
+        ],
+        tokens: vec![
+            "host".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+        format,
+        game_started: false,
+    };
+    let delta = crate::apply(&mut state, SeatMutation::Remove { seat_index: 2 }, &ctx())
+        .expect("the removal works on main and must still work");
+    assert_eq!(state.seats.len(), 3);
+    assert!(
+        matches!(state.seats[2], SeatKind::Ai { .. }),
+        "the AI is now seat 2"
+    );
+    assert_eq!(delta.renumbering.unwrap().remapping, vec![(3, 2)]);
+}
+
 /// The `SetKind` the client sends for an AI seat holding `deck_data`, spelled
 /// the way the client spells it (`expandParsedDeck`'s key order).
 fn client_set_kind(deck_data: &str) -> String {

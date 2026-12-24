@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::functioning_abilities::active_trigger_definitions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -46,7 +47,12 @@ fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -77,7 +83,8 @@ fn drive_until_source_triggers_are_stacked(
             .iter()
             .filter(|entry| entry.source_id == source)
             .count();
-        if count == expected_count {
+        if count != 0 {
+            assert_eq!(count, expected_count, "number of stacked damage triggers");
             return;
         }
 
@@ -202,6 +209,50 @@ fn malcolm_still_creates_treasure_per_distinct_damaged_opponent() {
 }
 
 #[test]
+fn malcolm_batches_lightning_rig_crew_damage_into_one_trigger() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let malcolm = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Malcolm, Keen-Eyed Navigator",
+            2,
+            2,
+            "Flying\nWhenever one or more Pirates you control deal damage to your opponents, you create a Treasure token for each opponent dealt damage. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")\nPartner (You can have two commanders if both have partner.)",
+        )
+        .as_legendary()
+        .with_subtypes(vec!["Siren", "Pirate"])
+        .id();
+    let crew = scenario.add_real_card(P0, "Lightning-Rig Crew", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: crew,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("Lightning-Rig Crew activation should be legal");
+    drive_until_source_triggers_are_stacked(&mut runner, malcolm, 1);
+
+    assert_eq!(runner.life(P1), 19);
+    assert_eq!(runner.life(P2), 19);
+    assert_eq!(count_treasures(&runner), 0);
+    runner.resolve_top();
+    assert_eq!(
+        count_treasures(&runner),
+        2,
+        "one trigger counts both opponents"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
 fn francisco_explores_once_for_each_noncombat_player_damage_recipient() {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new_n_player(4, 42);
@@ -318,8 +369,8 @@ fn quartzwood_tokens(runner: &GameRunner) -> Vec<ObjectId> {
 fn assert_quartzwood_token(runner: &GameRunner, token: ObjectId, damage: i32) {
     let token = &runner.state().objects[&token];
     assert_eq!(token.controller, P0);
-    assert_eq!(token.power, Some(damage));
-    assert_eq!(token.toughness, Some(damage));
+    assert_eq!(token.power(Reader::Outside), Some(damage));
+    assert_eq!(token.toughness(Reader::Outside), Some(damage));
     assert_eq!(token.color, [ManaColor::Green]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.keywords.contains(&Keyword::Trample));

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameObject gains entry_group (CR 613.7m): the simultaneous battlefield entry a permanent took part in, so the hand-size composition can tell permanents that entered together from separate entries on later turns. An older peer drops the field and loses the pairing, falling back to timestamp order; the resolution wire version is unchanged."
+}

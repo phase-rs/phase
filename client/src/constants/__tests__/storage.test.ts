@@ -93,6 +93,22 @@ it("preserves all three Forest printings through save and reload", () => {
   expect(loadSavedDeck("Split Forests")?.main).toEqual(main);
 });
 
+it("reopens a mixed commander list and keeps the source bytes unchanged", () => {
+  const key = STORAGE_KEY_PREFIX + "Printed Partners";
+  const ardenn = { name: "Ardenn, Intrepid Archaeologist", sourcePrinting: { setCode: "cmr", collectorNumber: "549" }, finishIntent: "etched" };
+  const main = [{ count: 98, name: "Mountain" }];
+  const commander = [ardenn, "Rograkh, Son of Rohgahh"];
+  const raw = JSON.stringify({ main, sideboard: [], commander, format: "Commander" });
+  localStorage.setItem(key, raw);
+  const loaded = loadSavedDeck("Printed Partners");
+  expect(loaded?.commander).toEqual(commander);
+  expect(JSON.stringify(loaded?.main)).toBe(JSON.stringify(main));
+  expect(expandParsedDeck(loaded!).commander).toEqual([ardenn.name, commander[1]]);
+  expect(localStorage.getItem(key)).toBe(raw);
+  localStorage.setItem(key, JSON.stringify({ main, sideboard: [], commander: [null] }));
+  expect(loadSavedDeck("Printed Partners")).toBeNull();
+});
+
 describe("saved-deck bracket sidecar", () => {
   it("reads the persisted deck format without projecting deck data", () => {
     localStorage.setItem(

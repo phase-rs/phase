@@ -1,5 +1,5 @@
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import { deduplicateEntries, type DeckEntry, type ParsedDeck } from "./deckParser";
+import { commanderNames, deduplicateEntries, isCommanderEntryArray, type DeckEntry, type ParsedDeck } from "./deckParser";
 
 export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -21,10 +21,12 @@ function isOptionalStringArray(v: unknown): boolean {
 export function isCanonicalizableDeck(value: unknown): value is ParsedDeck & Record<string, unknown> {
   if (!isObject(value)) return false;
   if (!isNameEntryArray(value.main) || !isNameEntryArray(value.sideboard)) return false;
-  if (!isOptionalStringArray(value.commander)) return false;
+  if (value.commander !== undefined && !isCommanderEntryArray(value.commander)) return false;
   if (!isOptionalStringArray(value.signature_spell)) return false;
   if (!isOptionalStringArray(value.planar_deck)) return false;
   if (!isOptionalStringArray(value.scheme_deck)) return false;
+  if (!isOptionalStringArray(value.attraction_deck)) return false;
+  if (!isOptionalStringArray(value.contraption_deck)) return false;
   if (!isOptionalStringArray(value.sticker_sheets)) return false;
   if (value.companion !== undefined && typeof value.companion !== "string") return false;
   return true;
@@ -35,12 +37,13 @@ export function deckCardNames(deck: ParsedDeck): string[] {
   return [
     ...deck.main.map((entry) => entry.name),
     ...deck.sideboard.map((entry) => entry.name),
-    ...(deck.commander ?? []),
+    ...commanderNames(deck.commander),
     ...(deck.companion !== undefined ? [deck.companion] : []),
     ...(deck.signature_spell ?? []),
     ...(deck.planar_deck ?? []),
     ...(deck.scheme_deck ?? []),
-    ...(deck.sticker_sheets ?? []),
+    ...(deck.attraction_deck ?? []),
+    ...(deck.contraption_deck ?? []),
   ];
 }
 
@@ -109,12 +112,15 @@ export function applyCanonicalNames(
     main: renameEntries(deck.main),
     sideboard: renameEntries(deck.sideboard),
   };
-  if (deck.commander) next.commander = deck.commander.map(rename);
+  if (deck.commander) next.commander = deck.commander.map((entry) =>
+    typeof entry === "string" ? rename(entry) : { ...entry, name: rename(entry.name) },
+  );
   if (deck.companion !== undefined) next.companion = rename(deck.companion);
   if (deck.signature_spell) next.signature_spell = deck.signature_spell.map(rename);
   if (deck.planar_deck) next.planar_deck = deck.planar_deck.map(rename);
   if (deck.scheme_deck) next.scheme_deck = deck.scheme_deck.map(rename);
-  if (deck.sticker_sheets) next.sticker_sheets = deck.sticker_sheets.map(rename);
+  if (deck.attraction_deck) next.attraction_deck = deck.attraction_deck.map(rename);
+  if (deck.contraption_deck) next.contraption_deck = deck.contraption_deck.map(rename);
   return next;
 }
 

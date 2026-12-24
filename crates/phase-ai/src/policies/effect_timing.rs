@@ -787,6 +787,7 @@ Wilson, Subtle Bear can't be blocked.
                 filter: TargetFilter::Typed(
                     TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
                 ),
+                direction: engine::types::ability::TapStateChange::Tap,
             },
         )
     }
@@ -854,6 +855,7 @@ Wilson, Subtle Bear can't be blocked.
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal_targets,
+                repair: None,
             },
         };
     }
@@ -2175,6 +2177,7 @@ Wilson, Subtle Bear can't be blocked.
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: targets,
+                repair: None,
             },
         };
         let candidate = CandidateAction {
@@ -2296,8 +2299,8 @@ Wilson, Subtle Bear can't be blocked.
         obj.mana_cost = ManaCost::generic(mana_value);
         if let Some((power, toughness)) = pt {
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(toughness));
         }
         let ability = ResolvedAbility::new(effect, targets, source_id, controller);
         let id = source_id;
@@ -2633,8 +2636,8 @@ Wilson, Subtle Bear can't be blocked.
             .card_types
             .core_types
             .push(engine::types::card_type::CoreType::Creature);
-        victim_obj.power = Some(3);
-        victim_obj.toughness = Some(3);
+        victim_obj.set_power(Some(3));
+        victim_obj.set_toughness(Some(3));
 
         // A two-mode spell on the stack: gain life, or destroy a creature.
         let spell_id = create_object(
@@ -2788,8 +2791,8 @@ Wilson, Subtle Bear can't be blocked.
         let abilities = parsed(oracle_text, name, "Creature");
         let id = creature(state, controller, name);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.summoning_sick = false;
         obj.abilities = std::sync::Arc::new(abilities);
         id

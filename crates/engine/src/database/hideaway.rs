@@ -94,6 +94,9 @@ fn hideaway_trigger(n: u32) -> TriggerDefinition {
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
+            constraint: None,
         },
     )
     // CR 608.2c: continuation — conceal the just-exiled card (ParentTarget).

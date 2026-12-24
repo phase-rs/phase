@@ -30,44 +30,134 @@ maximum expression. A checkpoint containing a numeric Blight count resumes
 with that fixed amount. Fresh Oracle parsing supplies bounded X to newly
 created card definitions.
 
-### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4`
+### `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`
 
-- **Covers** saved Conspire offers and tap selections recorded under the generic `Other` payment origin. Restore recognizes the exact Conspire cost and gives it a separate payment record before the cast resumes.
-- **Added in** 0.134.0.
-- **Removal trigger** the compile-time tripwire fires after 0.148.x.
-- **Source** `crates/engine/src/game/casting_costs.rs:2812`.
+- **Covers:** the activated-ability cost of Daniels, Temporal Agent ("{2},
+  Put this card from your graveyard on the bottom of your library: You gain 2
+  life.") as the v0.139.0–v0.143.0 card exports wrote it:
+  `EffectCost{PutAtLibraryPosition{SelfRef, Fixed 1, Bottom}}` with no origin,
+  the shape of Timestream Navigator's battlefield cost. `AbilityDefinition`'s
+  decoder rewrites that exact description-and-cost pair to the current
+  strict-failure leg. So a `card-data.json` kept on a data volume, a restored
+  save, or a copy's serialized abilities cannot pay it from the battlefield
+  (CR 113.6m).
+- **Added in:** 0.144.0.
+- **Removal trigger:** the compile-time check fails after 0.158.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs:41116`
+  (`_LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`).
 
-### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
+### `LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`
 
-- **Grep token:** `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
-- **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage` (Wayta,
-  Trainer Prodigy's doubler cause) written before the "creature you control"
-  doubler causes were parameterized into `TriggerCause::ControlledCreature {
-  event: ControlledCreatureEvent }`. `TriggerCauseWire` (the
-  `#[serde(from)]` deserialize mirror of `TriggerCause`) maps it to
-  `ControlledCreature { event: DealtDamage }`, so persisted games and older
-  card exports still load.
-- **Added in:** 0.126.0.
-- **Removal trigger:** the tripwire fails to compile once the workspace
-  version exceeds 0.140.x. Remove the legacy arm (or the whole
-  `TriggerCauseWire` mirror and `#[serde(from)]`) and the tripwire.
-- **Source:** `crates/phase-ast/src/types/statics.rs:870`
-  (`_LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`).
+- **Covers:** the `ManaProduction` tags merged into `AnyProduceableBy`
+  (#11883). `"type":"OpponentLandColors"` reads as `AnyProduceableBy` with
+  `measure: Colors` over "a land an opponent controls";
+  `"type":"AnyTypeProduceableBy"` reads as `AnyProduceableBy` with
+  `measure: Types` and its own `land_filter`.
+- **Added in:** 0.142.0.
+- **Removal trigger:** the compile-time check fails after 0.156.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
+  carry the old tags; rewrite them in place when the shim is removed.
 
-### `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`
+### `LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`
 
-- **Covers:** the pre-`TurnWindow` serialized `QuantityRef` shapes: the unit tag
-  `SpellsCastLastTurn` (read as `SpellsCast { scope: All, filter: None, window: LastTurn }`
-  by `quantity_ref_from_value`, at all ten serialized `QuantityRef` positions), and the
-  `SpellsCastThisTurn` / `LifeLostThisTurn` tags (serde aliases onto `SpellsCast` / `LifeLost`,
-  `window` defaulting to `ThisTurn`). Separately, a saved `GameState` carrying a nonzero
-  table-wide `spells_cast_last_turn` is refused at restore (`GameStateDecode`,
-  `LEGACY_SPELLS_CAST_LAST_TURN_ERROR`): the per-player split of that turn cannot be recovered.
-- **Added in:** 0.127.
-- **Removal trigger:** the tripwire const fails the build once the workspace minor version passes 0.140.
-- **Source:** `crates/phase-ast/src/types/ability.rs` (`_LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`).
+- **Covers:** the entering cause of trigger doublers and ability-triggered
+  observers as it was written before it carried its entrant as one filter:
+  `{"EntersBattlefield":{"core_types":[...]}}`. `TriggerCauseWire` (the
+  `#[serde(try_from)]` deserialize mirror of `TriggerCause`) reads `[]` as
+  `entrant_filter: Typed(Permanent)`, one type `T` as `Typed(T)`, and several
+  as `Typed(AnyOf[...])`: the meaning the list had when it was saved. Restore
+  then re-applies each printed card's face from current card data
+  (`rehydrate_game_from_card_db`), so a printed Traveling Chocobo or Naban, Dean
+  of Iteration plays today's filter after restore. A copy saved in the old shape
+  keeps the old doubling (lands only, and every permanent): a token copy's
+  characteristics and a copy effect's latched copiable values are not
+  re-derived on restore. A list holding a type the old parser never wrote is
+  refused. Frozen
+  `.json.gz` saves carry the old shape; committed integration-card fixtures
+  were regenerated to `entrant_filter`.
+- **Added in:** 0.149.0.
+- **Removal trigger:** the compile-time check fails after 0.162.x. Remove the
+  legacy `core_types` arm (or the whole `TriggerCauseWire` mirror and
+  `#[serde(try_from)]`) and the tripwire, and rewrite the committed dumps in
+  place.
+- **Source:** `crates/phase-ast/src/types/statics.rs:972`
+  (`_LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`).
+
+### `LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`
+
+- **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,
+  read as `AssignDamageFrom { basis: Toughness }`; the legacy
+  `assigns_damage_from_toughness: true` object field, read as
+  `damage_assignment_basis: Some(Toughness)`. Frozen `.json.gz` saves and
+  scenarios carry the old tag/bool; committed integration-card fixtures were
+  regenerated to the typed form.
+- **Added in:** 0.147.0.
+- **Removal trigger:** the compile-time check fails after 0.161.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`) and
+  `crates/engine/src/game/game_object.rs` (`damage_assignment_basis_serde`).
 
 ## Removed shims
+
+### `LEGACY_TAP_COUNT_X_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
+  ability definitions and resolution `PayCost` effects, read as an announced
+  X or a resolution selection according to the owning field.
+- **Added in:** 0.136.0 (first released in v0.137.0).
+- **Removed after:** 0.149.0. `normalize_legacy_tap_count`,
+  `is_legacy_tap_count_x`, their calls in `AbilityDefinition` and
+  `deserialize_pay_cost_compat`, the checkpoint check for a legacy count on a
+  saved activation, and the tripwire were deleted. A tap count of `u32::MAX`
+  now fails to decode wherever it appears. Committed fixtures were rewritten
+  in place, in either key order: a count of `4294967295` became
+  `"requirement":{"requirement":"announced_x"}` on activated costs
+  (`sprout_witherbloom_realistic_lands_4p`, `witherbloom_sprout_lumaret_simple_4p`,
+  `combo_infinite_pile_4p_offer`, `mycoloth_devour_wedge_turn20`) and
+  `"requirement":{"requirement":"resolution_x"}` on Myr Battlesphere's
+  resolution cost (`sprout_swarm_upkeep_turn20_4p`,
+  `vanquish_the_horde_manapayment_4p`).
+- **Kept:** the checkpoint check that a saved variable tap prompt sits beside
+  a payment authority that binds its count, and that every saved tap prompt
+  names its selection mode. Both refuse a shape rather than accept one, so no
+  deadline applies.
+
+### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** saved Conspire offers and tap selections recorded under the
+  generic `Other` payment origin.
+- **Added in:** 0.135.0 (first released in v0.136.0).
+- **Removed after:** 0.149.0, whose release tripped the tripwire.
+  `restore_conspire_payment_origin`, its call in `finalize_persisted_restore`,
+  and the tripwire were deleted. No committed fixture carried the old form.
+
+### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0
+
+- **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage`, read as
+  `ControlledCreature { event: DealtDamage }`.
+- **Added in:** 0.130.0 (first released in v0.131.0).
+- **Removed after:** 0.141.0, whose release tripped the tripwire. The
+  `TriggerCauseWire` deserialize mirror, its `#[serde(from)]`, and the tripwire
+  were deleted. Committed fixtures were rewritten in place:
+  `"cause":"ControlledCreatureDealtDamage"` →
+  `"cause":{"ControlledCreature":{"event":"DealtDamage"}}`.
+
+### `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` — REMOVED after v0.141.0
+
+- **Covers:** the unit tag `SpellsCastLastTurn` and the `SpellsCastThisTurn` /
+  `LifeLostThisTurn` tags.
+- **Added in:** 0.128.0 (first released in v0.129.0).
+- **Removed after:** 0.141.0. The `SpellsCastLastTurn` arm of
+  `quantity_ref_from_value`, the two serde aliases on `QuantityRef`, and the
+  tripwire were deleted. Committed fixtures were rewritten in place:
+  `"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`,
+  `"type":"LifeLostThisTurn"` → `"type":"LifeLost"` (no committed fixture
+  carried `SpellsCastLastTurn`). A `scripts/migrate-dump-fixture.sh --control`
+  run on a fixture it produced now differs by these tags.
+- **Kept:** the `GameStateDecode` refusal of a nonzero table-wide
+  `spells_cast_last_turn` (`LEGACY_SPELLS_CAST_LAST_TURN_ERROR`). It refuses a
+  shape rather than accepting one, so no deadline applies.
 
 ### `LEGACY_DESER_ETB_CONTROLLER_2026Q2` — REMOVED in v0.1.54
 

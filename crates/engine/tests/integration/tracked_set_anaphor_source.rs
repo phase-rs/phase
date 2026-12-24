@@ -23,6 +23,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::{
     resolve_quantity, resolve_quantity_with_ctx, resolve_quantity_with_targets, QuantityContext,
 };
@@ -768,7 +769,10 @@ fn danse_macabre_modifier_reads_modified_toughness_from_departure_lki() {
     // the modification and a 3 reads the reverted base.
     let pumped = runner.state().objects.get(&oak).expect("Oak stands");
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(5), Some(6)),
         "Giant Growth must resolve to 5/6 before Danse is cast"
     );
@@ -816,7 +820,10 @@ fn danse_macabre_modifier_ignores_other_players_modified_toughness() {
     runner.cast(growth).target_objects(&[elm]).resolve();
     let pumped = runner.state().objects.get(&elm).expect("Elm stands");
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(4), Some(10)),
         "Giant Growth must resolve to 4/10 before Danse is cast"
     );
@@ -1174,8 +1181,8 @@ fn targeted_objects_power_reads_departure_lki_after_battlefield_exit() {
     );
     {
         let obj = state.objects.get_mut(&brute).expect("brute exists");
-        obj.power = Some(5);
-        obj.toughness = Some(6);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(6));
     }
     let mut events = Vec::new();
     engine::game::zones::move_to_zone(&mut state, brute, Zone::Graveyard, &mut events);
@@ -1189,7 +1196,7 @@ fn targeted_objects_power_reads_departure_lki_after_battlefield_exit() {
     );
     let live = state.objects.get(&brute).expect("retained entry exists");
     assert_eq!(
-        (live.power, live.toughness),
+        (live.power(Reader::Outside), live.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "reach guard: the retained entry reverts to base 2/2"
     );
@@ -1199,7 +1206,10 @@ fn targeted_objects_power_reads_departure_lki_after_battlefield_exit() {
         .and_then(|history| history.get(&pin.incarnation))
         .expect("departure LKI captured under the pinned incarnation");
     assert_eq!(
-        (history.power, history.toughness),
+        (
+            history.power.read(Reader::Outside),
+            history.toughness.read(Reader::Outside)
+        ),
         (Some(5), Some(6)),
         "reach guard: departure LKI captures the 5/6 body"
     );
@@ -1376,16 +1386,8 @@ fn scoped_player_member_filter_follows_the_resolution_scope() {
         ),
     };
     let ctx_with = |scoped_player| QuantityContext {
-        entering: None,
-        source: oak,
-        trigger_source: None,
-        stack_trigger_context: None,
-        recipient: None,
         scoped_player,
-        damage_source: None,
-        spell: None,
-        event_amount: None,
-        granting_object: None,
+        ..QuantityContext::new(oak)
     };
 
     assert_eq!(

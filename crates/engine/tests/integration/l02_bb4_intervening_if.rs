@@ -13,6 +13,7 @@
 //! pipeline. Oracle text is verbatim from Scryfall.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
@@ -225,7 +226,8 @@ fn sharp_eyed_condition_is_entering_pt_vs_source_disjunction() {
                             comparator: Comparator::GT,
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: ObjectScope::Source
+                                    scope: ObjectScope::Source,
+                                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                                 }
                             },
                         },
@@ -450,7 +452,11 @@ fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -703,10 +709,10 @@ fn sharp_eyed_source_pumped_after_fire_declines_at_resolution() {
     // and current P/T so a layer recompute during resolution cannot revert it.
     {
         let src = runner.state_mut().objects.get_mut(&source).unwrap();
-        src.power = Some(4);
-        src.toughness = Some(4);
-        src.base_power = Some(4);
-        src.base_toughness = Some(4);
+        src.set_power(Some(4));
+        src.set_toughness(Some(4));
+        src.set_copiable_base_power(Some(4));
+        src.set_copiable_base_toughness(Some(4));
     }
 
     runner.advance_until_stack_empty();

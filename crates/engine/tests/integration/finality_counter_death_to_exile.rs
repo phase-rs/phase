@@ -264,8 +264,8 @@ fn run_zero_toughness(with_finality: bool) -> (GameState, ObjectId) {
             .objects
             .get_mut(&bear)
             .expect("creature exists");
-        obj.toughness = Some(0);
-        obj.base_toughness = Some(0);
+        obj.set_toughness(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
     }
 
     let mut events = Vec::new();

@@ -1,6 +1,7 @@
 //! CR 732.2a INTERPOSITION acceptance: an observer on the combo board does not refuse the
 //! loop-shortcut offer, since CR 732.2b gives every other player the deviation mechanism.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::zones::create_object;
@@ -641,7 +642,7 @@ fn pinned_mill_base() -> GameState {
         obj.abilities = Arc::new(Vec::new());
         obj.base_abilities = Arc::new(Vec::new());
         obj.keywords.clear();
-        obj.counters.clear();
+        obj.counters_mut(Reader::Outside).clear();
     }
     state
 }
@@ -1138,8 +1139,8 @@ fn a_milled_cards_own_window_and_permanent_type_reach_the_drive_through_neither_
 // ─────────────────────────────────────────────────────────────────────────────────────────
 // THE ACCEPT PATH
 //
-// Every row above stops at the OFFER. These go past it: the route the mill period takes once
-// accepted, what the collapse at the CR 500.5 boundary delivers, and how much of it.
+// Every row above stops at the OFFER. These go past it: what the take of the mill period delivers
+// once accepted, and how much of it.
 //
 // Magnitude is pinned on `pinned_mill_base()`, whose non-caster libraries carry no definition
 // that could interpose, so a decline shorter than the accepted count has exactly one cause.
@@ -1152,21 +1153,6 @@ use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
 use engine::game::scenario::GameRunner;
 use engine::types::actions::GameAction;
-use engine::types::game_state::PersistentAxisMaterialization;
-
-/// Everything P0's accept registered. The stash is the observable of the route from outside the
-/// engine crate: the batched route registers its items, a performed take registers nothing.
-fn registered(state: &GameState) -> &[PersistentAxisMaterialization] {
-    state
-        .pending_unbounded_materialization
-        .get(&P0)
-        .map_or(&[], Vec::as_slice)
-}
-
-/// Whether P0's take performed the period rather than standing on the batched mark.
-fn took_the_replay(state: &GameState) -> bool {
-    registered(state).is_empty()
-}
 
 /// The board driven by one real buyback+convoke recast to its CR 732.2a offer.
 pub(crate) fn offer_state(state: GameState) -> GameState {
@@ -1211,68 +1197,17 @@ fn library_sizes(state: &GameState) -> Vec<(PlayerId, usize)> {
         .collect()
 }
 
-/// **Adding the mill flips the accepted route to the concrete replay, on a board whose
-/// batched payload is NOT empty.** Written as ONE test so the arms are inseparable: the
-/// Altar arm alone is satisfiable by a blanket route change, the Altar-free arm alone by
-/// never wiring the mill conjunct at all.
+/// **An accepted mill take MOVES cards and shows the mill badge.** The first row in this module that
+/// goes past the offer, and the one the offer rows cannot substitute for: a take that failed to
+/// deliver the `LibraryDelta` would move zero cards, and every assertion above would still pass.
 ///
-/// ALTAR-FREE (the discriminator): the untouched combo board grows only Saprolings, so its
-/// accept keeps the O(1) batched mint. ALTAR: the same board plus one real Altar of the Brood
-/// publishes a `LibraryDelta` axis for which no batched item exists, and the accept switches
-/// to the replay — while STILL registering a token axis on the batched arm, which is what
-/// makes this the non-empty-`batched` population rather than the pure-mill one.
-///
-/// REVERT PROBE: delete the `unbatchable_deferred` disjunct at the `game::engine` route seam
-/// ⇒ the Altar arm falls back to the batched mint and reds; the Altar-free arm stays green.
-#[test]
-fn the_mill_flips_a_non_empty_batched_period_onto_the_replay() {
-    let mut altar_free = offer_state(load_realistic_dump());
-    declare_and_accept_all(&mut altar_free, 2);
-    assert!(
-        !took_the_replay(&altar_free),
-        "the Altar-free board's only growth is batchable, so its accept keeps the batched mint"
-    );
-    assert!(
-        registered(&altar_free)
-            .iter()
-            .any(|m| matches!(m, PersistentAxisMaterialization::Tokens(_))),
-        "reach-guard: the batched payload carries a token axis, so the Altar arm below \
-         differs from this one by the MILL and not by an empty payload"
-    );
-
-    let mut milling = offer_state(mill_base());
-    let before = library_sizes(&milling);
-    declare_and_accept_all(&mut milling, 2);
-    assert!(
-        took_the_replay(&milling),
-        "CR 732.2c: the accepted proposal promises a library decline no batched item can \
-         deliver, so the same period — token growth included — must route to the replay"
-    );
-    assert!(
-        library_sizes(&milling)
-            .iter()
-            .zip(&before)
-            .any(|((id, after), (_, before))| *id != P0 && after < before),
-        "reach-guard: the take milled an opponent"
-    );
-}
-
-/// **An accepted mill take MOVES cards and leaves no mark.** The first row in this module that
-/// goes past the offer, and the one the offer rows cannot substitute for: a Replay arm that failed
-/// to deliver the `LibraryDelta` would move zero cards, and every assertion above would still
-/// pass.
-///
-/// Direction only — a NONZERO decline per victim and an absent mark. This row stays
-/// direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep their real
-/// definitions, so a magnitude asserted here would be asserting the absence of an interposer
-/// nobody enumerated. Magnitude is pinned on the interposer-free `pinned_mill_base()` by
+/// Direction only — a NONZERO decline per victim and the victims' `LibraryDelta` badges (CR 732.2a).
+/// This row stays direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep
+/// their real definitions, so a magnitude asserted here would be asserting the absence of an
+/// interposer nobody enumerated. Magnitude is pinned on the interposer-free `pinned_mill_base()` by
 /// `an_interposer_free_mill_collapse_declines_in_proportion_to_the_accepted_count`.
-///
-/// REVERT PROBE: delete the `unbatchable_deferred` disjunct at the `game::engine` route seam
-/// ⇒ the accept routes to the batched mint, which carries no `LibraryDelta`, so no opponent
-/// library declines and P0 keeps its `LibraryDelta` marks ⇒ **FAILS**.
 #[test]
-fn an_accepted_mill_take_moves_cards_and_leaves_no_mark() {
+fn an_accepted_mill_take_moves_cards_and_shows_the_mill_badge() {
     const N: u32 = 3;
 
     let mut state = offer_state(mill_base());
@@ -1314,22 +1249,20 @@ fn an_accepted_mill_take_moves_cards_and_leaves_no_mark() {
         .unwrap_or_default();
     for victim in &victims {
         assert!(
-            !surviving.contains(&ResourceAxis::LibraryDelta(*victim)),
-            "CR 732.2c: the take DELIVERED {victim:?}'s library decline, so no infinite-mill \
-             badge stands"
+            surviving.contains(&ResourceAxis::LibraryDelta(*victim)),
+            "CR 732.2a: the delivered take shows {victim:?}'s library as ∞, got {surviving:?}"
         );
     }
 }
 
 /// **An interposer-free mill collapse declines IN PROPORTION to the accepted count.** The
-/// magnitude row the direction-only row above cannot substitute for: a drive that truncated at
-/// a fixed prefix, or one that silently fell back to the O(1) batched mint, moves cards and
-/// retires marks exactly as that row asserts.
+/// magnitude row the direction-only row above cannot substitute for: a drive that truncated at a
+/// fixed prefix moves cards and retires marks exactly as that row asserts.
 ///
 /// No magic constant: the same board is run at two counts and the declines are compared to each
-/// other. A fixed-prefix truncation makes the two declines EQUAL; a batched fallback makes both
-/// ZERO; only a drive that replays the accepted number of periods makes the larger run decline
-/// strictly more, in the ratio of the counts.
+/// other. A fixed-prefix truncation makes the two declines EQUAL; only a drive that replays the
+/// accepted number of periods makes the larger run decline strictly more, in the ratio of the
+/// counts.
 ///
 /// `pinned_mill_base()` is the right base and `mill_base()` is not — the pin rewrites every
 /// non-caster library card to a definition-free Instant, so the only thing that could shorten a
@@ -1344,11 +1277,6 @@ fn an_interposer_free_mill_collapse_declines_in_proportion_to_the_accepted_count
         let mut state = offer_state(pinned_mill_base());
         let before = library_sizes(&state);
         declare_and_accept_all(&mut state, n);
-        assert!(
-            took_the_replay(&state),
-            "reach-guard: the accepted period must take the REPLAY, or a decline of zero is \
-             the batched mint's silence rather than a delivered count"
-        );
         let after = library_sizes(&state);
         for (id, size) in &after {
             if *id != P0 {
@@ -1498,11 +1426,6 @@ fn collapse_with_interposer(
          abort below is the undetermined choice, not a replayed one"
     );
     declare_and_accept_all(&mut state, n);
-    assert!(
-        took_the_replay(&state),
-        "reach-guard: the accepted period took the REPLAY, so a short decline below is a \
-         truncation rather than the batched mint never milling at all"
-    );
     (state, interposer, before)
 }
 
@@ -1511,7 +1434,7 @@ fn truncated_by_interposer(n: u32, depth: usize) -> (GameState, ObjectId, Vec<(P
     collapse_with_interposer(n, depth, graft_narcomoeba)
 }
 
-/// The uniform CR 732.2a terminal-beat assertion every `LoopCollapse` collapse row shares: some
+/// The uniform CR 732.2a terminal-beat assertion the take rows share: some
 /// seat's production legal-action surface is non-empty at the beat the submit arm returned, that
 /// seat's FIRST candidate is accepted through `apply()`, and the game is at `Priority` afterwards.
 ///
@@ -1555,8 +1478,8 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
     answered
 }
 
-/// **An interposer the replay reaches truncates the collapse to a WHOLE-PERIOD PREFIX, rolls
-/// the aborted iteration back entire, and leaves no stale ∞ mark.**
+/// **An interposer the replay reaches truncates the collapse to a WHOLE-PERIOD PREFIX, performs
+/// the iteration that reached it until it is public, and leaves no stale ∞ mark.**
 ///
 /// CR 732.2a: a shortcut proposal may not "include conditional actions, where the outcome of a
 /// game event determines the next action a player takes", and its ending point "must be a place
@@ -1566,7 +1489,8 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
 ///
 /// The graft sits at POST-cast depth 1, so the replay reaches it only after one complete
 /// period — which is what makes the delivered prefix strictly interior to `[0, N]` rather than
-/// the degenerate 0 that a depth-0 interposer would produce.
+/// the degenerate 0 that a depth-0 interposer would produce. CR 401.2: the iteration that mills it
+/// is performed until the Narcomoeba is public, to a priority with its trigger on the stack.
 #[test]
 fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
     const N: u32 = 3;
@@ -1595,18 +1519,20 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
         "the drive commits WHOLE periods, so every victim declines by the same prefix: \
          {declines:?}"
     );
-
-    // The aborted iteration is rolled back ENTIRE: same object, same zone, by id.
     assert_eq!(
-        state.objects.get(&narcomoeba).map(|o| o.zone),
-        Some(Zone::Library),
-        "the iteration that reached the interposer is rolled back whole, so the Narcomoeba is \
-         still in a library"
+        first, 2,
+        "one whole period, and the one that mills the Narcomoeba"
     );
+
+    // The iteration that reached the interposer is performed until it is public, by id.
     assert!(
-        library_ids(&state, P1).contains(&narcomoeba),
-        "rolled back to ITS OWN library, identified by ObjectId — the drive works on a clone, \
-         so identity is preserved by construction rather than by a re-find"
+        state.players[1].graveyard.contains(&narcomoeba),
+        "the Narcomoeba is milled into ITS OWN graveyard, identified by ObjectId"
+    );
+    assert_eq!(
+        state.stack.last().map(|entry| entry.source_id),
+        Some(narcomoeba),
+        "its trigger waits on the stack"
     );
 
     // CR 732.2a: the ending point is a place where a player has priority.
@@ -1632,7 +1558,7 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
 /// `depth = 1` arm; a drive that ignores interposers makes them equal and reds the `depth = 0`
 /// arm.
 ///
-/// **The `depth = 0` arm pins CR 732.2a's ending point at ZERO delivery**: a taken shortcut's
+/// **The `depth = 0` arm pins CR 732.2a's ending point at ZERO whole periods**: a taken shortcut's
 /// ending point must "be a place where a player has priority", and the granted seat can act there.
 #[test]
 fn the_delivered_prefix_tracks_the_interposers_depth() {
@@ -1659,15 +1585,14 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     );
     for (victim, decline) in &zero {
         assert_eq!(
-            *decline, 0,
-            "CR 732.2a: an interposer on TOP aborts before the first iteration commits, so \
-             {victim:?} declines nothing"
+            *decline, 1,
+            "CR 732.2a + CR 401.2: an interposer on TOP stops the first iteration once it is \
+             public, so {victim:?} declines only that iteration's mill"
         );
     }
     assert!(
-        library_ids(&empty, P1).contains(&narcomoeba),
-        "the aborted iteration is rolled back whole, so the interposer is still in P1's own \
-         library, by ObjectId"
+        empty.players[1].graveyard.contains(&narcomoeba),
+        "the interposer is milled into P1's own graveyard, by ObjectId"
     );
     let granted = empty.priority_player;
     assert!(
@@ -1813,7 +1738,17 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
     };
 
     // ── Beat 3: the window, its seat, and its answer ──
-    let (state, narcomoeba, _) = truncated_by_interposer(N, 1);
+    let (state, narcomoeba, at_offer) = truncated_by_interposer(N, 1);
+    assert!(
+        lookup(&library_sizes(&state), P1) < lookup(&at_offer, P1),
+        "reach: the first take delivered"
+    );
+    assert!(
+        engine::game::derived_views::derive_views(&state, Some(P0))
+            .unbounded_families
+            .is_empty(),
+        "CR 732.2a: a take that stopped short of its count shows no ∞ badge"
+    );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "the truncation beat carries NO offer — that is the absent half of the re-arm pair, \
@@ -1933,11 +1868,6 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
     // ── Negative arm: the identical driver, on a board with no interposer ──
     let mut clean = offer_state(pinned_mill_base());
     declare_and_accept_all(&mut clean, N);
-    assert!(
-        took_the_replay(&clean),
-        "reach-guard: the interposer-free accept takes the SAME replay route, so the arms differ \
-         only by the graft"
-    );
     let mut runner = GameRunner::from_state(clean);
     cast_one_sprout(&mut runner, "the interposer-free period");
     let end = step_to_decision(&mut runner, "the interposer-free period");

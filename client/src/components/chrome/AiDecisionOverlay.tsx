@@ -60,7 +60,10 @@ export function AiDecisionOverlay({
 
   return (
     <div ref={constraintsRef} className="pointer-events-none fixed inset-0 z-[9998]">
+      {/* A floating, closable panel over a live board: a non-modal dialog, so
+          useKeyboardShortcuts leaves Enter/Space to its controls. */}
       <motion.aside
+        role="dialog"
         drag
         dragControls={dragControls}
         dragListener={false}

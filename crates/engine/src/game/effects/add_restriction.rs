@@ -1,11 +1,12 @@
 use crate::types::ability::{
     Effect, EffectError, EffectKind, FilterProp, GameRestriction, PossessionAxis,
-    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, TargetFilter,
+    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, RestrictionPlayerScope,
+    RestrictionScope, TargetFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 
-/// CR 614.16: Add a game-level restriction to the game state.
+/// Add a game-level restriction to the game state (including CR 615.12).
 /// The restriction modifies how rules are applied (e.g., disabling damage prevention).
 pub fn resolve(
     state: &mut GameState,
@@ -13,9 +14,13 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     if let Effect::AddRestriction { restriction } = &ability.effect {
-        for mut restriction in expand_per_opponent_next_turn(state, restriction.clone(), ability) {
-            fill_runtime_fields(state, &mut restriction, ability);
-            state.restrictions.push(restriction);
+        for mut restriction in expand_per_opponent(state, restriction, ability) {
+            // A granted-turn anaphor with no singular grant installs nothing
+            // (CR 608.2c): skip the push rather than install a placeholder.
+            if !fill_runtime_fields(state, &mut restriction, ability) {
+                continue;
+            }
+            state.append_restriction(restriction);
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::AddRestriction,
@@ -41,19 +46,17 @@ pub fn resolve(
 /// and a controller-anchored marker stays dormant through every opponent's turn
 /// (`casting.rs` skips a still-pre-armed `UntilEndOfNextTurnOf`) and only arms on
 /// the controller's own next turn — when no opponent has a turn — so the ban
-/// never takes force. Splitting per opponent lets each marker arm on its own
-/// player's untap step (`turns.rs`).
+/// never takes force. Splitting per opponent lets each marker arm at the start
+/// of its own player's turn (`turns.rs::begin_next_turn`).
 ///
-/// Only the `OpponentsOfSourceController` + next-turn combination is fanned out;
-/// every other shape (including Kang's `AllPlayers` self-anchored power-up ban,
-/// which correctly anchors on the controller's own extra turn) passes through as
-/// a single-element vec.
-fn expand_per_opponent_next_turn(
+/// CR 109.5 + CR 611.2a: A blocker cap likewise binds each opponent at
+/// resolution and remains in force for its stated duration.
+fn expand_per_opponent(
     state: &GameState,
-    restriction: GameRestriction,
+    restriction: &GameRestriction,
     ability: &ResolvedAbility,
 ) -> Vec<GameRestriction> {
-    use crate::types::ability::{Duration, PlayerScope, RestrictionPlayerScope};
+    use crate::types::ability::{Duration, PlayerScope};
 
     let is_next_turn = matches!(
         ability.duration,
@@ -61,39 +64,41 @@ fn expand_per_opponent_next_turn(
             player: PlayerScope::Controller,
         })
     );
-    if is_next_turn {
-        if let GameRestriction::ProhibitActivity {
-            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
-            ..
-        } = &restriction
-        {
+    if let GameRestriction::ProhibitActivity {
+        source,
+        affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+        expiry,
+        activity,
+    } = restriction
+    {
+        let is_blocker_cap = matches!(activity, ProhibitedActivity::BlockWithMoreThan { .. });
+        if is_next_turn || is_blocker_cap {
             let opponents = crate::game::players::opponents(state, ability.controller);
-            if !opponents.is_empty() {
+            if is_blocker_cap || !opponents.is_empty() {
                 return opponents
                     .into_iter()
-                    .map(|opponent| {
-                        let mut per_opponent = restriction.clone();
-                        if let GameRestriction::ProhibitActivity {
-                            affected_players, ..
-                        } = &mut per_opponent
-                        {
-                            *affected_players = RestrictionPlayerScope::SpecificPlayer(opponent);
-                        }
-                        per_opponent
+                    .map(|opponent| GameRestriction::ProhibitActivity {
+                        source: *source,
+                        affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
+                        expiry: expiry.clone(),
+                        activity: activity.clone(),
                     })
                     .collect();
             }
         }
     }
-    vec![restriction]
+    vec![restriction.clone()]
 }
 
 /// Fill runtime-bound fields of a restriction using the resolving ability context.
+///
+/// Returns `false` when the restriction's anaphor has no valid antecedent and
+/// therefore must not be installed at all (`resolve` skips the push).
 fn fill_runtime_fields(
     state: &GameState,
     restriction: &mut GameRestriction,
     ability: &ResolvedAbility,
-) {
+) -> bool {
     // CR 109.5: "you" in a triggered ability remains the controller when it
     // triggered, even if the source later changes controller or leaves play.
     let original_controller = ability.original_controller.unwrap_or(ability.controller);
@@ -104,6 +109,17 @@ fn fill_runtime_fields(
         | GameRestriction::CantEnterBattlefieldFrom { source, .. } => {
             *source = ability.source_id;
         }
+    }
+
+    // CR 608.2c + CR 615.12: "The damage can't be prevented." names the damage the
+    // resolving source deals; the parser emits the source scope with a placeholder
+    // id, bound here to that source.
+    if let GameRestriction::DamagePreventionDisabled {
+        scope: Some(RestrictionScope::SpecificSource(source)),
+        ..
+    } = restriction
+    {
+        *source = ability.source_id;
     }
 
     // CR 201.2a + CR 608.2h: capture the target's names while the resolving
@@ -151,18 +167,21 @@ fn fill_runtime_fields(
                 // CR 508.5 / CR 508.5a: capture the defending player as the
                 // restriction is created — they are fixed once attackers are
                 // declared (Xantid Swarm's "defending player can't cast spells").
-                // If the source has left combat before the trigger resolves,
-                // read the trigger event per CR 508.5.
+                // The attacker's current relation answers first (a reselected
+                // attack's new player, or the one recorded when it was removed
+                // from combat; CR 508.5), then the trigger event.
                 RestrictionPlayerScope::DefendingPlayer => {
-                    if let Some(defender) =
-                        crate::game::combat::resolve_defending_player(state, ability.source_id)
-                            .or_else(|| {
-                                super::myriad::defending_player_from_attack_event(
-                                    state.current_trigger_event.as_ref(),
-                                    ability.source_id,
-                                )
-                            })
-                    {
+                    if let Some(defender) = crate::game::combat::ability_defending_player(
+                        state,
+                        ability,
+                        crate::types::ability::AttackRelationReading::Current,
+                    )
+                    .or_else(|| {
+                        super::myriad::defending_player_from_attack_event(
+                            state.current_trigger_event.as_ref(),
+                            ability.source_id,
+                        )
+                    }) {
                         *affected_players = RestrictionPlayerScope::SpecificPlayer(defender);
                     }
                 }
@@ -245,14 +264,18 @@ fn fill_runtime_fields(
             // installer (fail-closed toward "you").
             Some(RestrictionPlayerScope::DefendingPlayer) => {
                 *protected_player = Some(
-                    crate::game::combat::resolve_defending_player(state, ability.source_id)
-                        .or_else(|| {
-                            super::myriad::defending_player_from_attack_event(
-                                state.current_trigger_event.as_ref(),
-                                ability.source_id,
-                            )
-                        })
-                        .unwrap_or(original_controller),
+                    crate::game::combat::ability_defending_player(
+                        state,
+                        ability,
+                        crate::types::ability::AttackRelationReading::Current,
+                    )
+                    .or_else(|| {
+                        super::myriad::defending_player_from_attack_event(
+                            state.current_trigger_event.as_ref(),
+                            ability.source_id,
+                        )
+                    })
+                    .unwrap_or(original_controller),
                 );
             }
             // CR 109.5 + CR 118.12: the per-iteration scoped player, as
@@ -323,10 +346,11 @@ fn fill_runtime_fields(
                     };
                 }
                 // CR 514.2 + CR 500.7: "during [the controller's] next turn …"
-                // (Kang) persists through that entire turn and expires at its
-                // cleanup. Lower to the pre-armed `UntilEndOfNextTurnOf` marker,
-                // which the untap step converts to `EndOfTurn` (mirroring
-                // `prune_until_next_turn_effects`) so the existing cleanup prune
+                // (Sphinx's Decree, Azor, Willie Lumpkin) persists through that
+                // entire turn and expires at its cleanup. Lower to the
+                // pre-armed `UntilEndOfNextTurnOf` marker, which the start of
+                // that player's next turn converts to `EndOfTurn`
+                // (`turns.rs::begin_next_turn`) so the existing cleanup prune
                 // ends it at THAT turn's cleanup.
                 Some(Duration::UntilEndOfNextTurnOf {
                     player: PlayerScope::Controller,
@@ -335,9 +359,23 @@ fn fill_runtime_fields(
                         // CR 109.5 + CR 514.2: a player-targeted prohibition
                         // ("during their next turn") anchors on the restricted
                         // player; fall back to the controller for grants with no
-                        // resolved specific player (Kang's self-controller form).
+                        // resolved specific player.
                         player: restricted_player.unwrap_or(original_controller),
                     };
+                }
+                // CR 608.2c + CR 500.7: "that turn" names the extra turn the
+                // preceding instruction of this resolution granted
+                // (`last_granted_extra_turn_ids`, populated by
+                // `ExtraTurn::resolve` in printed order). No grant (no
+                // recipient, a count of zero) leaves no antecedent, and the
+                // anaphor is singular, so several grants are not a reading
+                // either; both install nothing (fail-closed), exactly like
+                // `effects::effect::bind_transient_effect`.
+                Some(Duration::UntilEndOfGrantedTurn { .. }) => {
+                    let [granted] = state.last_granted_extra_turn_ids.as_slice() else {
+                        return false;
+                    };
+                    *expiry = RestrictionExpiry::UntilEndOfGrantedTurn { turn: *granted };
                 }
                 _ => {}
             }
@@ -348,6 +386,7 @@ fn fill_runtime_fields(
         GameRestriction::DamagePreventionDisabled { .. }
         | GameRestriction::CantEnterBattlefieldFrom { .. } => {}
     }
+    true
 }
 
 #[cfg(test)]
@@ -748,6 +787,73 @@ mod tests {
                     protected_player: Some(PlayerId(0)),
                     protected_scope: None,
                 },
+            }
+        ));
+    }
+
+    /// CR 608.2c + CR 500.7: Kang's "that turn" prohibition installs only from a
+    /// SINGULAR grant made by the same resolution. No grant (no recipient, count
+    /// zero) and two grants leave no antecedent; exactly one binds that turn's
+    /// minted id.
+    #[test]
+    fn granted_turn_prohibition_binds_only_a_singular_grant() {
+        use crate::types::identifiers::ExtraTurnId;
+
+        let prohibition = || {
+            ResolvedAbility::new(
+                Effect::AddRestriction {
+                    restriction: GameRestriction::ProhibitActivity {
+                        source: ObjectId(0),
+                        affected_players: RestrictionPlayerScope::AllPlayers,
+                        expiry: RestrictionExpiry::EndOfTurn,
+                        activity: ProhibitedActivity::ActivateAbilities {
+                            exemption: crate::types::statics::ActivationExemption::None,
+                            only_tag: Some(crate::types::ability::AbilityTag::PowerUp),
+                        },
+                    },
+                },
+                vec![],
+                ObjectId(7),
+                PlayerId(0),
+            )
+            .duration(Duration::UntilEndOfGrantedTurn { turn: None })
+        };
+
+        // No grant: no antecedent, so nothing is installed.
+        let mut state = GameState::new_two_player(42);
+        let mut events = Vec::new();
+        resolve(&mut state, &prohibition(), &mut events)
+            .expect("the unbound restriction resolves as a no-op");
+        assert!(state.restrictions.is_empty(), "no grant installs nothing");
+
+        // Two grants: the anaphor is singular, so this is not a reading either.
+        let mut state = GameState::new_two_player(42);
+        state.last_granted_extra_turn_ids = vec![ExtraTurnId(1), ExtraTurnId(2)];
+        let mut events = Vec::new();
+        resolve(&mut state, &prohibition(), &mut events)
+            .expect("the ambiguous restriction resolves as a no-op");
+        assert!(
+            state.restrictions.is_empty(),
+            "two grants install nothing (the anaphor is singular)"
+        );
+
+        // Positive control: a singular grant binds exactly that turn's identity.
+        let mut state = GameState::new_two_player(42);
+        state.last_granted_extra_turn_ids = vec![ExtraTurnId(7)];
+        let mut events = Vec::new();
+        resolve(&mut state, &prohibition(), &mut events).expect("the bound restriction resolves");
+        assert_eq!(
+            state.restrictions.len(),
+            1,
+            "a singular grant installs exactly one restriction"
+        );
+        assert!(matches!(
+            &state.restrictions[0],
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilEndOfGrantedTurn {
+                    turn: ExtraTurnId(7)
+                },
+                ..
             }
         ));
     }

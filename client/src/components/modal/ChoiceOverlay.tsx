@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { MotionProps } from "framer-motion";
@@ -85,7 +85,7 @@ type ChoiceOverlayProps = {
   maxWidthClassName?: string;
 } & (
   | {
-      subtitle: string;
+      subtitle?: string;
       footer?: React.ReactNode;
       headerActions?: never;
     }
@@ -115,6 +115,7 @@ export function ChoiceOverlay({
   maxWidthClassName = "max-w-6xl",
 }: ChoiceOverlayProps) {
   const { t } = useTranslation("game");
+  const titleId = useId();
   const contentRef = useRef<HTMLDivElement>(null);
   const peek = useOptionalDialogPeek();
   const scrollEdges = useScrollEdges(contentRef, children);
@@ -125,7 +126,15 @@ export function ChoiceOverlay({
       data-card-preview-dock="side"
     >
       <div className="absolute inset-0 bg-black/68" />
-      <div className={`relative flex h-full flex-col lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}>
+      {/* A dialog, like DialogShell's wrapper, so useKeyboardShortcuts leaves
+          Enter and Space on a focused control here to that control. Like
+          DialogShell it sets no aria-modal: it doesn't contain focus, and while
+          peeked the board behind it stays live. */}
+      <div
+        role="dialog"
+        aria-labelledby={titleId}
+        className={`relative flex h-full flex-col lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
+      >
         <motion.div
           className="card-scale-reset relative flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:rounded-[12px] lg:border"
           initial={{ opacity: 0, y: 18, scale: 0.98 }}
@@ -138,7 +147,7 @@ export function ChoiceOverlay({
               // phone's rounded corner cuts into under `viewport-fit=cover`, so
               // the line keeps clear of the safe-area insets (0 elsewhere).
               <div className="flex items-center gap-3 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
-                <h2 className="min-w-0 flex-1 font-semibold text-white">
+                <h2 id={titleId} className="min-w-0 flex-1 font-semibold text-white">
                   {title}
                 </h2>
                 <div className="flex shrink-0 items-center gap-2">
@@ -151,24 +160,33 @@ export function ChoiceOverlay({
                   {t("choiceOverlay.eyebrow")}
                 </div>
                 <div className="lg:flex lg:items-baseline lg:gap-3">
-                  <h2 className="shrink-0 font-semibold text-white">
+                  <h2 id={titleId} className="shrink-0 font-semibold text-white">
                     {title}
                   </h2>
-                  <p className="modal-subtitle text-slate-400 lg:mt-0">
-                    {subtitle}
-                  </p>
+                  {subtitle !== undefined && (
+                    <p className="modal-subtitle text-slate-400 lg:mt-0">
+                      {subtitle}
+                    </p>
+                  )}
                 </div>
               </>
             )}
           </div>
-          {/* When the peek tab is mounted it overlaps the card's right edge (~24px),
-              so reserve right clearance to keep edge-aligned interactive content
-              (e.g. the rightmost color symbol) selectable instead of under the tab. */}
+          {/* When the peek tab is mounted it covers the card's right edge: 24px
+              from `lg` up, where it hangs 12px into the gutter; below it, 36px
+              less the 12px it hangs into any gutter, and the 8px its touch box
+              adds inward when the card reaches the screen edge. Reserve the
+              worst case (36 + 8) so edge-aligned interactive content (e.g. the
+              rightmost color symbol) stays selectable instead of under the tab.
+              Below `lg` the tab also keeps inside the right safe-area inset, so the
+              reserve grows by it.
+              The footer takes the same reserve on a narrow, short screen, where it
+              stacks full-width buttons that can sit level with the tab. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={contentRef}
               className={`thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pl-2 pt-3 pb-2 lg:pl-5 lg:pt-5 lg:pb-5 ${
-                peek ? "pr-10 lg:pr-12" : "pr-2 lg:pr-5"
+                peek ? "pr-[calc(max(44px,2.75rem)_+_env(safe-area-inset-right,0px))] lg:pr-[max(3rem,32px)]" : "pr-2 lg:pr-5"
               }`}
             >
               {children}
@@ -176,12 +194,20 @@ export function ChoiceOverlay({
             <ScrollEdgeFades {...scrollEdges} />
           </div>
           {footer && (
-            <div className="shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2">
+            // On a short screen the open peek tab is level with the footer. The right padding keeps a
+            // footer capped at 576px (`max-w-xl`) clear of it and its inset, and is no more than that
+            // needs: a centred footer on a wide screen does not move.
+            <div
+              data-testid="choice-footer"
+              className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2 ${
+                peek ? "max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(max(44px,2.75rem)_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
+              }`}
+            >
               {footer}
             </div>
           )}
         </motion.div>
-        {peek ? <PeekButton onClick={peek.togglePeek} /> : null}
+        {peek ? <PeekButton onClick={peek.togglePeek} placement="choice" /> : null}
       </div>
     </div>
   );
@@ -230,6 +256,10 @@ export function ScrollableCardStrip({
       el.removeEventListener("scroll", updateScrollState);
     };
   }, [updateScrollState, stripRef]);
+
+  // Adding or removing cards changes how far the strip scrolls without resizing
+  // or scrolling it, so neither listener above reports it.
+  useEffect(updateScrollState, [children, updateScrollState]);
 
   const scroll = useCallback(
     (direction: -1 | 1) => {

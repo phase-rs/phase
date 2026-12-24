@@ -36,6 +36,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{AbilityKind, ResolvedAbility};
@@ -358,7 +359,10 @@ fn tracked_entry_counter_token_receives_discarded_count_counters() {
         .get(&new_tokens[0])
         .expect("token object exists");
     assert_eq!(
-        token.counters.get(&CounterType::Plus1Plus1).copied(),
+        token
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2),
         "the token must enter with one +1/+1 counter per discarded card (2), \
          not zero — zero means the discard never published its tracked set"

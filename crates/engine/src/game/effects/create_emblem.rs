@@ -41,7 +41,10 @@ pub fn grant_emblem(
 
     // CR 114.1: Create emblem in command zone owned by `owner`.
     let emblem_id = create_object(state, CardId(0), owner, "Emblem".to_string(), Zone::Command);
+    // CR 613.7d: the emblem's zone-entry timestamp orders its rule-changing statics.
+    let timestamp = state.next_timestamp();
     let obj = state.objects.get_mut(&emblem_id).unwrap();
+    obj.timestamp = timestamp;
     // CR 114.5: An emblem is neither a card nor a permanent. Setting `is_emblem`
     // BEFORE installing ability definitions is load-bearing:
     // `functioning_abilities::object_functions` uses this flag to admit

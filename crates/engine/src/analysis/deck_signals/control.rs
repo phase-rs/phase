@@ -456,6 +456,9 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint: None,
             },
         ));
         let deck = vec![entry(face, 4)];
@@ -488,6 +491,9 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint: None,
             },
         ));
         let deck = vec![entry(face, 4)];

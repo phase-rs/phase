@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Ring-bearer and referenced-object-color protection qualities extend serialized ability ASTs, protection candidate rids and last-known-information snapshots."
+}

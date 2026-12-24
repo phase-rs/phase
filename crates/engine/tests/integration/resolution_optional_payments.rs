@@ -1387,7 +1387,7 @@ fn stale_replacement_prompt_abandons_real_carrier_and_settles_completed_prefix()
             .chain(&own_move.events)
             .filter(|event| matches!(
                 event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         1,
@@ -2089,7 +2089,7 @@ fn the_resolution_net_finishes_an_owed_spell_above_the_spell_below_before_it_res
     assert!(
         !passed.events.iter().any(|event| matches!(
             event,
-            engine::types::events::GameEvent::StackResolved { object_id } if *object_id == below
+            engine::types::events::GameEvent::StackResolved { object_id, .. } if *object_id == below
         )),
         "the spell below does not begin to resolve in this pass"
     );
@@ -2178,7 +2178,7 @@ fn the_resolution_nets_final_part_batch_collects_a_delayed_death_trigger() {
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let others: Vec<PlayerId> = [P1, PlayerId(2)]
         .into_iter()
         .filter(|player| !runner.state().players[player.0 as usize].is_eliminated)

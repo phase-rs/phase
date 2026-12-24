@@ -5,6 +5,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3265
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::phase::Phase;
@@ -21,7 +22,7 @@ fn plus_one_counters(runner: &GameRunner, id: engine::types::identifiers::Object
         .state()
         .objects
         .get(&id)?
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
 }

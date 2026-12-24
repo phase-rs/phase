@@ -15,7 +15,7 @@ type EachPlayerCopyChosenSelection = Extract<
 >;
 
 // CR 101.4 + CR 707.2 + CR 122.1: EachPlayerCopyChosen — the choosing player
-// picks an ordered 1..=max objects they control. Order is load-bearing: the
+// picks an ordered 1..=max objects from the eligible pool. Order is load-bearing: the
 // first pick is copied; a second pick (only when `max >= 2`) scales the copy.
 // Pure display: the engine owns eligibility (`data.eligible`) and all rules;
 // this modal only assembles the ordered selection and dispatches `SelectTargets`.
@@ -60,11 +60,16 @@ export function EachPlayerCopyChosenModal({
 
   const canConfirm =
     selected.length >= data.min && selected.length <= data.max;
+  const singlePick = data.max === 1;
 
   return (
     <ChoiceOverlay
-      title={t("cardChoice.eachPlayerCopyChosen.title")}
-      subtitle={t("cardChoice.eachPlayerCopyChosen.prompt")}
+      title={t(singlePick
+        ? "cardChoice.eachPlayerCopyChosen.singleTitle"
+        : "cardChoice.eachPlayerCopyChosen.title")}
+      subtitle={t(singlePick
+        ? "cardChoice.eachPlayerCopyChosen.singlePrompt"
+        : "cardChoice.eachPlayerCopyChosen.prompt")}
       footer={
         <ConfirmButton
           onClick={handleConfirm}

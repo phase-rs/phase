@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DamageReceivedGrouping::PerPlayerRecipient serializes as PerRecipient and now covers object recipients"
+}

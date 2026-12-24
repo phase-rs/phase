@@ -3,7 +3,12 @@ use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
+use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
+
+/// CR 701.54c: The Ring emblem's highest tier. `ring_level` stops here, so it
+/// is not the number of completed temptations (`ring_tempt_count`).
+pub(crate) const RING_LEVEL_CAP: u8 = 4;
 
 /// CR 701.54: The Ring tempts you.
 ///
@@ -11,18 +16,23 @@ use crate::types::zones::Zone;
 /// That creature becomes your Ring-bearer.
 ///
 /// CR 701.54c: Each time the Ring tempts you, your ring level increases by one
-/// (to a maximum of four levels, 0-indexed as 0–3).
+/// (to a maximum tier of four).
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let controller = ability.controller;
+    // CR 609.3 + CR 800.4a: A remaining instruction cannot tempt a player
+    // who has left the game.
+    if !crate::game::players::is_alive(state, controller) {
+        return Ok(());
+    }
 
-    // CR 701.54b: Increment ring level, capping at 4 (the ring has 4 tiers).
+    // CR 701.54c: Increment ring level, capping at 4 (the ring has 4 tiers).
     // Level 0 = never tempted (no abilities). Levels 1–4 unlock progressive tiers.
     let level = state.ring_level.entry(controller).or_insert(0);
-    if *level < 4 {
+    if *level < RING_LEVEL_CAP {
         *level += 1;
     }
 
@@ -57,42 +67,51 @@ pub fn resolve(
     });
 
     if candidates.is_empty() {
-        // No creatures — ring tempts but no ring-bearer selection (CR 701.54a).
-        // The temptation is still complete: emit the trigger-visible event with
-        // no chosen bearer.
-        events.push(GameEvent::RingTemptsYou {
-            player_id: controller,
-            chosen_bearer: None,
-        });
+        complete_temptation(state, controller, None, events);
         return Ok(());
     }
 
-    if candidates.len() == 1 {
-        // Only one creature — auto-select as ring-bearer. The temptation's
-        // actions are complete here, so the event carries the choice.
-        state.ring_bearer.insert(controller, Some(candidates[0]));
-        crate::game::layers::mark_layers_full(state);
-        events.push(GameEvent::RingTemptsYou {
-            player_id: controller,
-            chosen_bearer: Some(candidates[0]),
-        });
+    if let [bearer] = candidates.as_slice() {
+        complete_temptation(state, controller, Some(*bearer), events);
         return Ok(());
     }
 
     // Multiple candidates — ask the player to choose.
-    state.waiting_for = WaitingFor::ChooseRingBearer {
+    state.set_waiting_for(WaitingFor::ChooseRingBearer {
         player: controller,
         candidates,
-    };
+    });
 
     Ok(())
+}
+
+/// CR 701.54a + CR 701.54d: Count and emit the temptation once its choice
+/// has been made, or immediately if choosing was impossible. The event carries
+/// the chosen bearer so a bearer-dependent intervening-if (CR 603.4) reads this
+/// record at collection and at resolution, not the mutable designation.
+pub(crate) fn complete_temptation(
+    state: &mut GameState,
+    player: PlayerId,
+    chosen_bearer: Option<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) {
+    if let Some(bearer) = chosen_bearer {
+        state.ring_bearer.insert(player, Some(bearer));
+        crate::game::layers::mark_layers_full(state);
+    }
+    let count = state.ring_tempt_count.entry(player).or_default();
+    *count = count.saturating_add(1);
+    events.push(GameEvent::RingTemptsYou {
+        player_id: player,
+        chosen_bearer,
+    });
 }
 
 /// CR 701.54e: A player's Ring-bearer designation is valid only while that
 /// creature remains on the battlefield under that player's control.
 pub(crate) fn is_current_ring_bearer(
     state: &GameState,
-    player: crate::types::player::PlayerId,
+    player: PlayerId,
     object_id: ObjectId,
 ) -> bool {
     if state.ring_bearer.get(&player).copied().flatten() != Some(object_id) {
@@ -196,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn ring_level_caps_at_four() {
+    fn ring_level_caps_at_four_but_count_does_not() {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(Effect::RingTemptsYou, vec![], ObjectId(1), PlayerId(0));
 
@@ -207,6 +226,7 @@ mod tests {
         }
 
         assert_eq!(state.ring_level[&PlayerId(0)], 4);
+        assert_eq!(state.ring_tempt_count[&PlayerId(0)], 5);
     }
 
     #[test]
@@ -240,6 +260,76 @@ mod tests {
             state.waiting_for,
             WaitingFor::ChooseRingBearer { .. }
         ));
+        assert!(state.ring_tempt_count.is_empty());
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::RingTemptsYou { .. })));
+
+        state.ring_level.insert(PlayerId(1), 3);
+        let mut saved = serde_json::to_value(&state).unwrap();
+        saved.as_object_mut().unwrap().remove("ring_tempt_count");
+        let mut restored: GameState = serde_json::from_value(saved).unwrap();
+        assert!(!restored.ring_tempt_count.contains_key(&PlayerId(0)));
+        assert_eq!(restored.ring_tempt_count[&PlayerId(1)], 3);
+        let target = match &restored.waiting_for {
+            WaitingFor::ChooseRingBearer { candidates, .. } => candidates[0],
+            waiting => panic!("expected restored Ring-bearer choice, got {waiting:?}"),
+        };
+        let action = crate::types::actions::GameAction::ChooseRingBearer { target };
+        let result = crate::game::engine::apply(&mut restored, PlayerId(0), action).unwrap();
+        assert_eq!(restored.ring_tempt_count[&PlayerId(0)], 1);
+        assert!(result.events.iter().any(|event| matches!(
+            event,
+            GameEvent::RingTemptsYou { player_id: PlayerId(0), chosen_bearer: Some(id) }
+                if *id == target
+        )));
+    }
+
+    #[test]
+    fn legacy_save_below_cap_migrates_the_level() {
+        let mut state = GameState::new_two_player(42);
+        state.ring_level.insert(PlayerId(0), 2);
+        state.ring_level.insert(PlayerId(1), 0);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+
+        let mut saved = serde_json::to_value(&state).unwrap();
+        saved.as_object_mut().unwrap().remove("ring_tempt_count");
+        let restored: GameState = serde_json::from_value(saved).unwrap();
+
+        assert_eq!(restored.ring_tempt_count.get(&PlayerId(0)), Some(&2));
+        assert!(!restored.ring_tempt_count.contains_key(&PlayerId(1)));
+    }
+
+    /// CR 701.54c + CR 701.54d: at the tier cap an old save can't say how many
+    /// temptations completed, with or without a pending fifth bearer choice.
+    #[test]
+    fn legacy_save_at_the_cap_is_refused() {
+        let legacy_json = |state: &GameState| {
+            let mut saved = serde_json::to_value(state).unwrap();
+            saved.as_object_mut().unwrap().remove("ring_tempt_count");
+            saved
+        };
+        let mut state = GameState::new_two_player(42);
+        state.ring_level.insert(PlayerId(0), RING_LEVEL_CAP);
+        let error = serde_json::from_value::<GameState>(legacy_json(&state)).unwrap_err();
+        assert!(error.to_string().contains("Ring level"), "{error}");
+
+        make_creature(&mut state, 1, PlayerId(0));
+        make_creature(&mut state, 2, PlayerId(0));
+        let ability =
+            ResolvedAbility::new(Effect::RingTemptsYou, vec![], ObjectId(99), PlayerId(0));
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ChooseRingBearer { .. }
+        ));
+        assert!(serde_json::from_value::<GameState>(legacy_json(&state)).is_err());
+
+        // A current save at the cap keeps its exact count.
+        state.ring_tempt_count.insert(PlayerId(0), 4);
+        let restored: GameState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(restored.ring_tempt_count[&PlayerId(0)], 4);
     }
 
     #[test]
@@ -275,14 +365,14 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let attacker = make_creature(&mut state, 1, PlayerId(0));
         let blocker = make_creature(&mut state, 2, PlayerId(1));
-        state.objects.get_mut(&attacker).unwrap().power = Some(2);
-        state.objects.get_mut(&blocker).unwrap().power = Some(3);
+        state.objects.get_mut(&attacker).unwrap().set_power(Some(2));
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(3));
         state.ring_level.insert(PlayerId(0), 1);
         state.ring_bearer.insert(PlayerId(0), Some(attacker));
 
         assert!(!combat::can_block_pair(&state, blocker, attacker));
 
-        state.objects.get_mut(&blocker).unwrap().power = Some(2);
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(2));
         assert!(combat::can_block_pair(&state, blocker, attacker));
     }
 
@@ -336,6 +426,7 @@ mod tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker, bearer)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 

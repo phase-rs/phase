@@ -230,3 +230,24 @@ describe("evaluateDeckCompatibility — draft session minimum deck size", () => 
     expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
   });
 });
+
+it.each(["attraction_deck", "contraption_deck", "sticker_sheets"] as const)(
+  "separates pending and cached registrations by %s",
+  async (section) => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+    const first = { ...DECK, [section]: ["first"] };
+    const second = { ...DECK, [section]: ["second"] };
+    const options = { selectedFormat: "Freeform" } as const;
+    const full = evaluateDeckCompatibility(first, options);
+    const shared = evaluateDeckCompatibility(first, { ...options, summaryOnly: true });
+    const different = evaluateDeckCompatibility(second, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenLastCalledWith(expect.objectContaining({ [section]: ["second"] }));
+    await Promise.all([full, shared, different]);
+    await evaluateDeckCompatibility(first, options);
+    await evaluateDeckCompatibility(second, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+    await evaluateDeckCompatibility({ ...DECK, [section]: [] }, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(3);
+  },
+);

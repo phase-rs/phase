@@ -1,6 +1,6 @@
-import type { ChallengeDeck, GameFormat, MatchType } from "../adapter/types";
+import type { ChallengeDeck, GameFormat, ManaColor, MatchType } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import { expandParsedDeck, type ParsedDeck } from "./deckParser";
+import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
 
 export interface CompatibilityCheck {
   compatible: boolean;
@@ -18,12 +18,28 @@ export interface ParsedItem {
   children?: ParsedItem[];
 }
 
+/** One engine-authored reason a card is unsupported: a gap-kind handler
+ *  label (e.g. "Misparse:wrong_object") plus the printed clause or feature
+ *  that produced it, when the engine sends one. Extra engine fields are
+ *  ignored. */
+export interface GapDetail {
+  handler: string;
+  source_text?: string;
+}
+
 export interface UnsupportedCard {
   name: string;
   gaps: string[];
   copies?: number;
   oracle_text?: string;
   parse_details?: ParsedItem[];
+  /** Per-gap detail (handler + clause) from newer engines; older builds omit it. */
+  gap_details?: GapDetail[];
+  /** Every deck-request spelling that resolves to this card, in engine order
+   *  (sorted, byte-exact as requested). Deck rows are matched only through the
+   *  engine-provided resolved name and these `entry_names`; older builds that
+   *  omit the field match only the resolved name. */
+  entry_names?: string[];
 }
 
 export interface DeckCoverage {
@@ -50,6 +66,12 @@ export interface DeckCompatibilityResult {
   selected_format_reasons: string[];
   /** Combined color identity of all cards in the deck, in WUBRG order (e.g. ["W", "U", "R"]). */
   color_identity: string[];
+  /**
+   * CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order, as the engine's
+   * commander validators check it: their printed identities plus a color the deck fixes for a
+   * pre-game choice (The Prismatic Piper, Clara Oswald). Empty for a deck with no commander.
+   */
+  commander_color_identity?: ManaColor[];
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */
@@ -58,15 +80,7 @@ export interface DeckCompatibilityResult {
   format_legality?: Record<string, string>;
 }
 
-interface DeckCompatibilityRequest {
-  main_deck: string[];
-  sideboard: string[];
-  commander: string[];
-  planar_deck: string[];
-  scheme_deck: string[];
-  /** Oathbreaker RC: signature spell card name (empty for non-Oathbreaker formats). */
-  signature_spell: string[];
-  companion: string[];
+interface DeckCompatibilityRequest extends ExpandedDeck {
   /** CR 903.13f(3): set codes the draft contained, latched by the draft session. */
   draft_set_codes: string[];
   /**
@@ -101,6 +115,18 @@ interface EvaluateOptions {
   playerCount?: number;
 }
 
+/** Plain-text one-liner for tooltips: joins engine-authored gap strings
+ *  verbatim — no game logic. Uses gap_details (clause + handler) when the
+ *  engine sent it, falling back to the plain handler labels in `gaps`. */
+export function describeUnsupportedGaps(card: UnsupportedCard): string {
+  if (card.gap_details && card.gap_details.length > 0) {
+    return card.gap_details
+      .map((gap) => (gap.source_text ? `${gap.source_text} [${gap.handler}]` : `[${gap.handler}]`))
+      .join("; ");
+  }
+  return card.gaps.join(", ");
+}
+
 const fullCompatibilityCache = new Map<string, DeckCompatibilityResult>();
 const summaryCompatibilityCache = new Map<string, DeckCompatibilityResult>();
 const fullCompatibilityInflight = new Map<string, Promise<DeckCompatibilityResult>>();
@@ -126,6 +152,9 @@ function compatibilityCacheKey(request: DeckCompatibilityRequest): string {
     commander: request.commander,
     planar_deck: request.planar_deck,
     scheme_deck: request.scheme_deck,
+    attraction_deck: request.attraction_deck,
+    contraption_deck: request.contraption_deck,
+    sticker_sheets: request.sticker_sheets,
     signature_spell: request.signature_spell,
     companion: request.companion,
     selected_format: request.selected_format ?? null,
@@ -183,6 +212,18 @@ export async function evaluateDeckCompatibility(
   });
   inflightMap.set(cacheKey, promise);
   return promise;
+}
+
+/**
+ * The engine's enforcing deck/format gate (`evaluate_deck_format_gate`): the same
+ * `validate_deck_for_format` that game creation runs, so a verdict here agrees with launch.
+ * UI legality hints keep using `evaluateDeckCompatibility`.
+ */
+export async function evaluateDeckFormatGate(
+  deck: ParsedDeck,
+  options: Pick<EvaluateOptions, "selectedFormat" | "selectedMatchType" | "playerCount">,
+): Promise<CompatibilityCheck> {
+  return await getSharedAdapter().evaluateDeckFormatGate(buildRequest(deck, options)) as CompatibilityCheck;
 }
 
 async function evaluateDeckCompatibilityUncached(

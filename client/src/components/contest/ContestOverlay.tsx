@@ -9,10 +9,24 @@ import type {
   GameLogEntry,
   PlayerId,
 } from "../../adapter/types.ts";
+import { announcedSince, arrivedNow, type EventArrival } from "../../animation/announcedEvents.ts";
+import { handleOwnedLocalEngineFailure, isEnginePanic } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { CONTEST_RESULT_BANNER_MS, useContestStore } from "../../stores/contestStore.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { currentEngineClaim, isEngineRecovering, isStateLostError } from "../../stores/engineRecoveryGate.ts";
+import {
+  captureLocalMutation,
+  getLocalGameBinding,
+  isAuthorityRemote,
+  localMutationRejection,
+  publishLocalMutation,
+  retryLocalMutationRead,
+  submitLocalMutation,
+  useGameStore,
+  waitForLocalPublication,
+  type LocalMutationWitness,
+} from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { StaringStage } from "./StaringStage.tsx";
 import { localContestSeats } from "./staring.ts";
@@ -367,8 +381,10 @@ function ResultBannerBody({
       aria-live="polite"
       // Below the eye of a staring contest, whose closing beat plays under this.
       className={[
-        "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
-        announcement.kind === "Staring" ? "bottom-24" : "top-24",
+        "pointer-events-none fixed z-50 flex justify-center px-4",
+        // The staring result sits under the eye of the full-screen stage, so it
+        // stays on the window; the breath-holding result is a live board cue.
+        announcement.kind === "Staring" ? "inset-x-0 bottom-24" : "game-board-x top-24",
       ].join(" ")}
     >
       <p className="rounded-xl border border-white/30 bg-slate-900/95 px-5 py-3 text-lg font-bold text-white shadow-xl">
@@ -399,18 +415,30 @@ function useLocalContestHost(active: boolean) {
     // next drive reports NotInContest), so nothing can recreate their events: they are
     // kept until a commit lands, in order and exactly once, and delivered before the
     // engine is driven any further.
-    let owed: { generation: number; events: GameEvent[]; logEntries: GameLogEntry[] } | null = null;
+    let owed: { generation: number; claim: number; events: GameEvent[]; arrivals: EventArrival[]; logEntries: GameLogEntry[] } | null = null;
     const commitOwed = async (): Promise<boolean> => {
       if (!owed) return true;
       const snapshot = await adapter.getSnapshot();
       const current = useGameStore.getState();
-      if (stopped || current.adapter !== adapter || current.gameSessionGeneration !== owed.generation) {
-        // A reset or new game replaced this session: the transition belongs to a game
-        // that is gone, and committing it would overwrite the new one.
+      if (
+        stopped
+        || current.adapter !== adapter
+        || current.gameSessionGeneration !== owed.generation
+        || currentEngineClaim() !== owed.claim
+      ) {
+        // A reset, new game, restore or import replaced this session: the transition
+        // belongs to a game that is gone, and committing it would overwrite the new one.
         owed = null;
         return false;
       }
-      current.commitEngineSnapshot(snapshot, { events: owed.events, logEntries: owed.logEntries });
+      // A recovery is replacing the board: keep the transition until its commit
+      // settles which game it belongs to.
+      if (isEngineRecovering(current)) return false;
+      current.commitEngineSnapshot(snapshot, {
+        events: owed.events,
+        announcedEvents: announcedSince(...owed.arrivals),
+        logEntries: owed.logEntries,
+      });
       owed = null;
       return true;
     };
@@ -420,10 +448,51 @@ function useLocalContestHost(active: boolean) {
       try {
         // The session this tick belongs to: a reset or new game while the engine call
         // is in flight must not have this tick's snapshot committed over it.
-        const { gameSessionGeneration: generation, aiSeatIds } = useGameStore.getState();
-        if (owed && owed.generation !== generation) owed = null;
+        const tickStore = useGameStore.getState();
+        const { gameSessionGeneration: generation, aiSeatIds } = tickStore;
+        // The engine is being refilled from a save: drive nothing until it ends.
+        if (isEngineRecovering(tickStore)) return;
+        const claim = currentEngineClaim();
+        if (owed && (owed.generation !== generation || owed.claim !== claim)) owed = null;
         if (owed && !(await commitOwed())) return;
+        const binding = getLocalGameBinding();
+        if (!binding && adapter.mutateLocal && !isAuthorityRemote(useGameStore.getState().gameMode)) return;
         const clicks = useContestStore.getState().drainClicks();
+        if (binding) {
+          const witness: LocalMutationWitness = {};
+          let receipt;
+          try {
+            receipt = await submitLocalMutation(binding, {
+              kind: "contest", nowMs: performance.now(), aiPlayers: aiSeatIds, awayPlayers: [], clicks,
+            }, false, undefined, witness);
+          } catch (error) {
+            if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLostError(error))) {
+              await handleOwnedLocalEngineFailure(error, binding, "contest", false, witness.sentClaim);
+              return;
+            }
+            if (!stopped && getLocalGameBinding() === binding && !isEngineRecovering(useGameStore.getState())) {
+              useContestStore.getState().restoreClicks(clicks);
+              await handleOwnedLocalEngineFailure(error, binding, "contest");
+            }
+            throw error;
+          }
+          if (receipt.kind === "notApplied") {
+            if (receipt.disposition === "lost" && witness.sentClaim !== undefined) {
+              await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "contest", false, witness.sentClaim);
+            } else if (!stopped && getLocalGameBinding() === binding && !isEngineRecovering(useGameStore.getState())) {
+              useContestStore.getState().restoreClicks(clicks);
+            }
+            return;
+          }
+          if (receipt.outcome.status !== "contest"
+            || (receipt.outcome.result.step !== "Updated" && receipt.outcome.result.step !== "Settled")) return;
+          if (!await waitForLocalPublication(binding)) return;
+          if (receipt.pair?.kind === "read") {
+            const turn = await captureLocalMutation(binding, receipt);
+            if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
+          } else retryLocalMutationRead(binding, receipt);
+          return;
+        }
         // The seats the engine clicks for are the established AI seat bindings
         // (empty in human hotseat); a P2P host replaces them with its pregame seats.
         let result;
@@ -445,7 +514,9 @@ function useLocalContestHost(active: boolean) {
         }
         owed = {
           generation,
+          claim,
           events: [...(owed?.events ?? []), ...result.events],
+          arrivals: [...(owed?.arrivals ?? []), arrivedNow(result.events)],
           logEntries: [...(owed?.logEntries ?? []), ...result.log_entries],
         };
         await commitOwed();

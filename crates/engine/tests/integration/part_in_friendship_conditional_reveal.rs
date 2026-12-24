@@ -34,6 +34,7 @@
 //!      already-spent trigger).
 
 use super::rules::{GameScenario, Phase, P0};
+use engine::game::object_reads::Reader;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
@@ -442,7 +443,7 @@ fn part_in_friendship_battlefield_hit_receives_chained_tracked_set_counter() {
     );
     assert_eq!(
         s.objects[&cheap_creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -490,7 +491,7 @@ fn part_in_friendship_hand_hit_receives_chained_tracked_set_counter() {
     );
     assert_eq!(
         s.objects[&expensive_creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

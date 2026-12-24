@@ -1,3 +1,4 @@
+import { projectWorkspacePartition } from "../../components/draft/workspace/workspaceProjection";
 /**
  * Tests for multiplayerDraftStore Zustand store.
  *
@@ -5,13 +6,16 @@
  * adapters are mocked — this layer tests the Zustand projection.
  */
 
+import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DraftDeckNotSubmittedError,
   draftPodScreen,
   isMultiplayerDraftPodLive,
   useMultiplayerDraftStore,
@@ -19,7 +23,14 @@ import {
   type HostedDraftRecoveryOutcome,
   type MultiplayerDraftPhase,
 } from "../multiplayerDraftStore";
-import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import {
+  clearDraftSettlementOutbox, draftMatchGameId, loadDraftSettlementOutbox,
+  publishDraftHostLocator, restoreDraftHostLocator,
+  type PersistedDraftGuestSession,
+  type PersistedDraftHostSession,
+} from "../../services/draftPersistence";
+import { clearGame, loadP2PHostSessionStrict, saveDraftRoomHostStrict } from "../../services/gamePersistence";
+import { clearP2PTerminalResult, commitP2PTerminalResult } from "../../services/p2pTerminalResult";
 import {
   createDefaultDraftWorkspacePreferences,
   setArrivingCardBoardPreferences,
@@ -31,10 +42,15 @@ import {
   uninstallWebLocks,
 } from "../../test/helpers/webLocks";
 import { setSavedDeckTxnLockWaitForTests, withSavedDeckLibrary } from "../../services/savedDeckTransaction";
-import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
+import {
+  DraftPodHostAdapter,
+  type DraftPodHostConfig,
+  type DraftPodHostInstallation,
+  type DraftPodHostStatus,
+} from "../../adapter/draftPodHostAdapter";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { draftViewPresentation, type DraftPlayerView } from "../../adapter/draft-adapter";
-import type { ActionRejection, EngineAdapter } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, EngineSnapshot, GameState } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { ACTIVE_DRAFT_GUEST_KEY, ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { DraftPauseReason, type DraftMatchLaunch } from "../../network/draftProtocol";
@@ -47,8 +63,13 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { useConnectivityStore } from "../connectivityStore";
 import { usePreferencesStore } from "../preferencesStore";
+import { useEffectivePriorityPassingMode } from "../effectivePriorityPassingMode";
+import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
+import { useMultiplayerStore } from "../multiplayerStore";
+import { clearP2PSession, saveP2PSessionStrict } from "../../services/p2pSession";
 import { detectAndParseDeck, expandParsedDeck } from "../../services/deckParser";
 import type { PrintingEntry } from "../../services/scryfall";
+import type * as DispatchModule from "../../game/dispatch";
 import type * as Scryfall from "../../services/scryfall";
 import type { SubmissionDeck } from "../../services/deckSubmission";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -75,7 +96,39 @@ const submissionIo = vi.hoisted(() => ({
   face: vi.fn(), printings: vi.fn(), bounds: vi.fn(),
   hostDestroy: vi.fn(), guestDestroy: vi.fn(),
 }));
+const hostRoomFull = vi.hoisted(() => vi.fn(() => true));
+/** Whether a host adapter finds a saved board to resume; a fresh room has none. */
+const hostResume = vi.hoisted(() => ({ restored: true }));
+/** The gameplay preference sender. The real dispatch layer needs a live engine. */
+const preferenceDispatch = vi.hoisted(() => ({
+  send: vi.fn(async (_action: unknown, _adapter: unknown, _generation?: number) => true),
+}));
+const dispatchActionMock = vi.hoisted(() => vi.fn(async (_action: unknown) => {}));
 
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof DispatchModule>()),
+  dispatchActionForGameSession: preferenceDispatch.send,
+  dispatchAction: dispatchActionMock,
+}));
+
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+// A test may hand back a controlled policy answer instead (`workspacePolicyCourier`).
+const workspacePolicyCourier = vi.hoisted(() => ({
+  answer: null as null | ((request: import("../../adapter/draft-adapter").DraftWorkspacePolicyRequest) => unknown),
+  requests: [] as unknown[],
+}));
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
+  const fake = (await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports;
+  return {
+    ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+    ...fake,
+    resolveWorkspacePolicy: (request: import("../../adapter/draft-adapter").DraftWorkspacePolicyRequest) => {
+      workspacePolicyCourier.requests.push(request);
+      return workspacePolicyCourier.answer?.(request) ?? fake.resolveWorkspacePolicy(request);
+    },
+  };
+});
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: submissionIo.printings,
@@ -96,8 +149,10 @@ vi.mock("../../adapter/p2p-adapter", () => ({
     let listener: ((event: unknown) => void) | undefined;
     return {
       onEvent: (next: (event: unknown) => void) => { listener = next; return () => {}; },
-      initialize: vi.fn(async () => { listener?.({ type: "roomFull" }); }),
+      initialize: vi.fn(async () => { if (hostRoomFull()) listener?.({ type: "roomFull" }); }),
       startPregameGame: vi.fn(async () => ({ log_entries: [] })),
+      isDraftRoomUnavailable: vi.fn(() => false),
+      resumeRestoredGameState: vi.fn(async () => hostResume.restored),
       getSnapshot: wasmMatchAdapterMock.adapter.getSnapshot,
       terminateGame: vi.fn(async () => {}),
       dispose: vi.fn(),
@@ -114,17 +169,49 @@ vi.mock("../../adapter/p2p-adapter", () => ({
   }),
 }));
 
+async function runMockHostInstallation(
+  config: DraftPodHostConfig,
+  installation: DraftPodHostInstallation,
+  status: DraftPodHostStatus = mockHostAdapter.status,
+): Promise<void> {
+  const release = await installation.enter();
+  try {
+    if (!installation.isPreparingCurrent()) {
+      throw new Error("Draft host installation superseded");
+    }
+    const prepared = installation.prepare({
+      roomCode: config.preferredRoomCode ?? mockHostAdapter.roomCode ?? "",
+      status,
+      view: null,
+      workspaceState: null,
+    });
+    if (prepared.locator) {
+      await publishDraftHostLocator(prepared.locator);
+    }
+    if (!installation.isPublishedCurrent(prepared.locator)) {
+      if (prepared.locator) await restoreDraftHostLocator(prepared.locator);
+      throw new Error("Draft host installation publication superseded");
+    }
+    const notify = prepared.commit();
+    notify();
+  } finally {
+    release();
+  }
+}
+
 const mockHostAdapter = {
   onEvent: vi.fn((handler: (event: unknown) => void) => {
     capturedHostEventHandler = handler;
     return vi.fn();
   }),
-  initialize: vi.fn(async () => {}),
+  initialize: vi.fn(async (config: DraftPodHostConfig, installation: DraftPodHostInstallation) => {
+    await runMockHostInstallation(config, installation);
+  }),
   startDraft: vi.fn(async () => {}),
   submitPick: vi.fn(async () => mockView("Drafting")),
   submitPickWithDraftEffect: vi.fn(async () => mockView("Drafting")),
   submitSharedStackDecision: vi.fn(async () => mockView("Drafting")),
-  submitDeck: vi.fn(async () => mockView("Deckbuilding")),
+  submitDeck: vi.fn<DraftPodHostAdapter["submitDeck"]>(async () => mockView("Deckbuilding")),
   suggestLands: vi.fn(async () => ({})),
   updateWorkspace: vi.fn(async () => {}),
   getHostView: vi.fn(async () => mockView("Lobby")),
@@ -132,6 +219,8 @@ const mockHostAdapter = {
   requestPause: vi.fn(),
   requestResume: vi.fn(),
   overrideMatchResult: vi.fn(async () => {}),
+  advanceRound: vi.fn(async () => {}),
+  replaceSeatWithBot: vi.fn(async () => {}),
   submitMatchSettlement: vi.fn(async () => {}),
   submitAuthorized: vi.fn(),
   dispose: vi.fn(async () => {}),
@@ -151,11 +240,12 @@ const mockGuestAdapter = {
   submitPick: vi.fn(async () => {}),
   submitPickWithDraftEffect: vi.fn(async () => {}),
   submitSharedStackDecision: vi.fn(async () => {}),
-  submitDeck: vi.fn(async () => {}),
+  submitDeck: vi.fn<DraftPodGuestAdapter["submitDeck"]>(async () => {}),
   suggestLands: vi.fn(async () => ({})),
   updateWorkspace: vi.fn(async () => {}),
   submitAuthorized: vi.fn(),
   acknowledgeAuthorized: vi.fn(),
+  sendMatchSettlement: vi.fn(),
   dispose: vi.fn(async () => {}),
   status: "idle" as const,
   seatIndex: null,
@@ -207,6 +297,7 @@ const matchLoopMock = vi.hoisted(() => ({
 }));
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return { ...mockHostAdapter };
   }),
@@ -245,6 +336,7 @@ vi.mock("../../game/controllers/gameLoopController", () => ({
 function mockView(status: string): DraftPlayerView {
   return {
     status: status as DraftPlayerView["status"],
+    deck_submission_open: status === "Deckbuilding",
     kind: "Premier",
     launch_capability: "None",
     distribution: "PickAndPass",
@@ -366,20 +458,57 @@ function card(instanceId: string, name = instanceId): DraftPlayerView["pool"][nu
   };
 }
 
+function mockAcceptedDecks(role: "host" | "guest", view: DraftPlayerView, count = 1): void {
+  const seat = role === "host" ? 0 : 1;
+  if (role === "guest") capturedGuestEventHandler!({ type: "reconnected", seatIndex: seat });
+  const publish = (revision: number, mainDeck: string[], commanders: string[], companion?: string | null,
+    intent?: Parameters<DraftPodHostAdapter["submitDeck"]>[3]) => {
+    const selected = intent?.copySelection;
+    const sideboard = selected
+      ? view.pool.filter((entry) => !selected.includes(entry.instance_id)).map((entry) => entry.instance_id)
+      : undefined;
+    const acceptedDeckOwner = { seat, revision, mainDeck, commanders, companion: companion ?? null, ...intent,
+      ...(sideboard ? { sideboardCopyIds: sideboard } : {}),
+    };
+    if (role === "host") {
+      capturedHostEventHandler!({ type: "deckOwnerAccepted", view, acceptedDeckOwner });
+    } else {
+      capturedGuestEventHandler!({ type: "viewUpdated", view, acceptedDeckOwner });
+    }
+  };
+  for (let revision = 1; revision <= count; revision++) {
+    if (role === "host") {
+      mockHostAdapter.submitDeck.mockImplementationOnce(async (mainDeck, commanders, companion, intent) => {
+        publish(revision, mainDeck, commanders, companion, intent);
+        return view;
+      });
+    } else {
+      mockGuestAdapter.submitDeck.mockImplementationOnce(async (mainDeck, commanders, companion, intent) => {
+        publish(revision, mainDeck, commanders, companion, intent);
+      });
+    }
+  }
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────
 
 describe("multiplayerDraftStore", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
     mockHostAdapter.updateWorkspace.mockResolvedValue(undefined);
     mockGuestAdapter.updateWorkspace.mockResolvedValue(undefined);
     capturedHostEventHandler = null;
     capturedGuestEventHandler = null;
     guestRecovery.inspect.mockReturnValue({ type: "absent" });
     guestRecovery.loadSession.mockResolvedValue(null);
+    hostResume.restored = true;
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-    setArrivingCardBoardPreferences(createDefaultDraftWorkspacePreferences().deck);
+    setArrivingCardBoardPreferences({
+      ...createDefaultDraftWorkspacePreferences().sideboard,
+      sort: "cmc",
+      order: "none",
+    });
     useMultiplayerDraftStore.getState().reset();
     useAppNotificationStore.setState({ notification: null, expiresAt: 0 });
     wasmMatchAdapterMock.reset();
@@ -408,6 +537,43 @@ describe("multiplayerDraftStore", () => {
       expect(isMultiplayerDraftPodLive({ role: "host", phase: "roundComplete" })).toBe(true);
       expect(isMultiplayerDraftPodLive({ role: null, phase: "lobby" })).toBe(false);
       expect(isMultiplayerDraftPodLive({ role: "guest", phase: "complete" })).toBe(false);
+    });
+  });
+
+  describe("P2P host controls", () => {
+    it("routes a P2P host's controls to its host adapter", async () => {
+      await enterPodRole("host");
+      // Reach: a P2P host is installed.
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", transport: "p2p" });
+      const store = useMultiplayerDraftStore.getState();
+      store.replaceSeatWithBot(2);
+      store.advanceRound();
+      store.overrideMatchResult("m1", 3);
+      store.requestPause();
+      store.requestResume();
+      store.kickPlayer(4);
+      expect(mockHostAdapter.replaceSeatWithBot).toHaveBeenCalledWith(2);
+      expect(mockHostAdapter.advanceRound).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.overrideMatchResult).toHaveBeenCalledWith("m1", 3);
+      expect(mockHostAdapter.requestPause).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.requestResume).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.kickPlayer).toHaveBeenCalledWith(4, undefined);
+    });
+
+    // A P2P cube pod is created at Start, so the engine's refusal of a cube
+    // (here, more custom addable cards than any guest admits -- thrown by the
+    // draft WASM as a plain string) is the lobby's error, with its count and
+    // limit, and the Start press settles instead of rejecting unhandled.
+    it.each([
+      ["a WASM string", (message: string) => message],
+      ["an Error", (message: string) => new Error(message)],
+    ])("keeps a refused start (%s) as the lobby's error", async (_label, thrown) => {
+      const message = "Failed to resolve addable cards: too many custom addable cards: 1001 (at most 1000)";
+      await enterPodRole("host");
+      mockHostAdapter.startDraft.mockRejectedValueOnce(thrown(message));
+      await expect(useMultiplayerDraftStore.getState().startDraft()).resolves.toBeUndefined();
+      expect(mockHostAdapter.startDraft).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().error).toBe(message);
     });
   });
 
@@ -745,9 +911,12 @@ describe("multiplayerDraftStore", () => {
 
     it("disposes a superseded in-flight host after its late initialization resolves", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
 
       const first = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -767,9 +936,12 @@ describe("multiplayerDraftStore", () => {
 
     it("keeps a host initialization that began online when connectivity changes before success", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
 
       const hosting = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -786,9 +958,12 @@ describe("multiplayerDraftStore", () => {
 
     it("releases an in-flight host when its owning route aborts", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
       const controller = new AbortController();
       const hosting = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -1084,7 +1259,7 @@ describe("multiplayerDraftStore", () => {
 
       expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledTimes(1);
       expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledWith(expect.objectContaining({
-        placements: { new: expect.objectContaining({ zone: "deck" }) },
+        placements: { new: expect.objectContaining({ zone: "sideboard" }) },
       }));
     });
 
@@ -1247,6 +1422,8 @@ describe("multiplayerDraftStore", () => {
 
       const assignments: { value: "null" | "owner"; owner: string }[] = [];
       const installCalls: string[] = [];
+      const hostConstructions: string[] = [];
+      const hostInitCalls: { owner: string; argCount: number }[] = [];
       const roles: string[] = [];
       let installDeclared = false;
       // `owner` is the enclosing function declaration or store action.
@@ -1268,6 +1445,17 @@ describe("multiplayerDraftStore", () => {
         }
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "installDraftOwner") {
           installCalls.push(next);
+        }
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "DraftPodHostAdapter") {
+          hostConstructions.push(next);
+        }
+        if (
+          ts.isCallExpression(node)
+          && ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === "initialize"
+          && (next === "installP2PHostThroughTransaction" || next === "hostDraft" || next === "resumeHostedDraft")
+        ) {
+          hostInitCalls.push({ owner: next, argCount: node.arguments.length });
         }
         if (ts.isTypeAliasDeclaration(node) && node.name.text === "InstalledDraftOwner" && ts.isUnionTypeNode(node.type)) {
           for (const member of node.type.types) {
@@ -1305,7 +1493,14 @@ describe("multiplayerDraftStore", () => {
       expect(assignments.filter(({ value, owner }) => value === "owner" && owner !== "installDraftOwner")).toEqual([]);
       expect(assignments.filter(({ value, owner }) => value === "null" && owner !== "detachInstalledDraftOwner")).toEqual([]);
       expect(assignments.some(({ value }) => value === "null")).toBe(true);
-      expect([...installCalls].sort()).toEqual(["hostDraft", "joinDraft", "openNativeOwner", "resumeHostedDraft", "resumeNativeDraft"]);
+      expect([...installCalls].sort()).toEqual([
+        "installP2PHostThroughTransaction",
+        "joinDraft",
+        "openNativeOwner",
+        "resumeNativeDraft",
+      ]);
+      expect(hostConstructions).toEqual(["installP2PHostThroughTransaction"]);
+      expect(hostInitCalls).toEqual([{ owner: "installP2PHostThroughTransaction", argCount: 2 }]);
       // Hostile: none of the retired slots survives under its old name.
       for (const slot of retiredOwnerSlots) expect(text).not.toMatch(new RegExp(`\\b${slot}\\b`));
     });
@@ -1810,7 +2005,7 @@ describe("multiplayerDraftStore", () => {
 
       await useMultiplayerDraftStore.getState().leave();
 
-      expect(mockGuestAdapter.dispose).toHaveBeenCalledWith({ preserveRecovery: false });
+      expect(mockGuestAdapter.dispose).toHaveBeenCalledWith(expect.objectContaining({ preserveRecovery: false }));
     });
 
     it("keeps the guest lifecycle live when an acknowledged leave cannot complete", async () => {
@@ -1903,9 +2098,9 @@ describe("multiplayerDraftStore", () => {
     });
 
     // THE discriminating case for the sibling: a non-final decline adds ZERO
-    // cards to the pool, so `performPick`'s `exactAddedIds` predicate can never
-    // acknowledge it (and its zero-length id guard would refuse the call
-    // outright). Only the engine's decisions counter can.
+    // cards to the pool and names no ids, so `performPick`'s zero-length id
+    // guard refuses the call outright, and a pool delta could not tell an
+    // applied decline from a refused one. Only the engine's decisions counter can.
     it("acknowledges a decline that adds no card to the pool", async () => {
       await hostWinstonPod();
       mockHostAdapter.submitSharedStackDecision.mockResolvedValueOnce(winstonView(5));
@@ -1949,7 +2144,7 @@ describe("multiplayerDraftStore", () => {
     // only if the "color" preference really reached the placement.
     it("sorts arriving cards by the board preference the page published", () => {
       setArrivingCardBoardPreferences({
-        sort: "color",
+        sort: "color", order: "none",
         columnCount: 7,
         rows: "one",
         showHeaders: true,
@@ -2017,7 +2212,7 @@ describe("multiplayerDraftStore", () => {
       ];
 
       setArrivingCardBoardPreferences({
-        sort: "color",
+        sort: "color", order: "none",
         columnCount: 7,
         rows: "one",
         showHeaders: true,
@@ -2232,11 +2427,13 @@ describe("multiplayerDraftStore", () => {
         workspaceState: { schemaVersion: 1, placements, virtualBasics },
       });
       capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-      mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+      mockAcceptedDecks("host", deckbuildingView);
 
       await useMultiplayerDraftStore.getState().submitDeck();
 
-      expect(mockHostAdapter.submitDeck).toHaveBeenCalledWith(expected, []);
+      expect(mockHostAdapter.submitDeck).toHaveBeenCalledWith(expected, [], undefined, expect.objectContaining({
+        copySelection: expected.map((name) => name === "Spell" ? "spell" : null),
+      }));
       expect(useMultiplayerDraftStore.getState()).toMatchObject({
         submittedDeck: expected,
         submittedPartition: { mainDeck: expected },
@@ -2267,14 +2464,16 @@ describe("multiplayerDraftStore", () => {
       });
       capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuildingView });
 
+      mockAcceptedDecks("guest", deckbuildingView);
       await useMultiplayerDraftStore.getState().submitDeck();
 
-      expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell", "Plains"], []);
+      expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell", "Plains"], [], undefined,
+        expect.objectContaining({ copySelection: ["spell", null] }));
       expect(useMultiplayerDraftStore.getState()).toMatchObject({
         submittedDeck: ["Spell", "Plains"],
         submittedPartition: {
           mainDeck: ["Spell", "Plains"],
-          sideboard: ["Island"],
+          sideboard: [],
         },
       });
     });
@@ -2305,6 +2504,7 @@ describe("multiplayerDraftStore", () => {
           });
           capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuildingView });
         }
+        mockAcceptedDecks(role, deckbuildingView, 3);
         expect(useMultiplayerDraftStore.getState().submittedCompanion).toBeNull();
 
         await useMultiplayerDraftStore.getState().submitDeck([], "Lurrus of the Dream-Den");
@@ -2348,16 +2548,17 @@ describe("multiplayerDraftStore", () => {
         capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuildingView });
         expect(useMultiplayerDraftStore.getState().submittedCompanion).toBeNull();
 
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 1 });
         capturedGuestEventHandler!({
-          type: "recoveredDeckSubmissionAccepted",
-          mainDeck: ["Spell"],
-          commanders: [],
-          ...(companion === undefined ? {} : { companion }),
+          type: "viewUpdated",
+          acceptedDeckOwner: {
+            seat: 1, revision: 1, mainDeck: ["Spell"], commanders: [], companion: companion ?? null,
+          },
           view: deckbuildingView,
         });
         capturedGuestEventHandler!({
           type: "viewUpdated",
-          view: { ...mockView("RoundComplete"), pod_policy: "Casual", pool: [card("spell", "Spell")] },
+          view: { ...mockView("RoundComplete"), deck_submission_open: true, pod_policy: "Casual", pool: [card("spell", "Spell")] },
         });
         // The reopened builder's unchanged confirmation: what DraftPodPage does
         // with `submittedCompanion` as its `initialCompanion`.
@@ -2369,14 +2570,16 @@ describe("multiplayerDraftStore", () => {
       it("restores the accepted companion, so an unchanged resubmit keeps it", async () => {
         const reopened = await recoverAndReopen("Lurrus of the Dream-Den");
         expect(reopened).toBe("Lurrus of the Dream-Den");
-        expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell"], [], "Lurrus of the Dream-Den");
+        expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell"], [], "Lurrus of the Dream-Den",
+          expect.objectContaining({ copySelection: ["spell"] }));
         expect(useMultiplayerDraftStore.getState().submittedCompanion).toBe("Lurrus of the Dream-Den");
       });
 
       it("keeps a recovered acceptance with no companion at null", async () => {
         const reopened = await recoverAndReopen(undefined);
         expect(reopened).toBeNull();
-        expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell"], []);
+        expect(mockGuestAdapter.submitDeck).toHaveBeenCalledWith(["Spell"], [], undefined,
+          expect.objectContaining({ copySelection: ["spell"] }));
         expect(useMultiplayerDraftStore.getState().submittedCompanion).toBeNull();
       });
     });
@@ -2463,7 +2666,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
@@ -2472,7 +2675,7 @@ describe("multiplayerDraftStore", () => {
         expect(getDeckMeta("[Autosave] Premier Draft")?.autosaveSlot).toBe("Premier");
       });
 
-      it("saves a guest submission once, when the host acknowledges it", async () => {
+      it("saves a guest submission once, when the host projects it", async () => {
         await useMultiplayerDraftStore.getState().joinDraft({
           kind: "new",
           roomCode: "ABCDE",
@@ -2492,6 +2695,7 @@ describe("multiplayerDraftStore", () => {
         });
         capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuildingView });
 
+        mockAcceptedDecks("guest", deckbuildingView);
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
 
@@ -2522,7 +2726,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
@@ -2557,7 +2761,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         await useMultiplayerDraftStore.getState().submitDeck(["Cmdr"]);
         await awaitSavedDeckLibraryIdle();
@@ -2571,7 +2775,7 @@ describe("multiplayerDraftStore", () => {
         expect(raw.main).toEqual([{ name: "Spell", count: 1 }]);
       });
 
-      it("autosaves a recovered guest submission from the adapter event, and a bare ack alone does not", async () => {
+      it("autosaves the authoritative owner projection after ignoring recovered receipt names", async () => {
         await useMultiplayerDraftStore.getState().joinDraft({
           kind: "new",
           roomCode: "ABCDE",
@@ -2603,9 +2807,309 @@ describe("multiplayerDraftStore", () => {
           view: winstonView,
         });
 
+        expect(loadSavedDeck("[Autosave] Winston Draft")).toBeNull();
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 1 });
+        capturedGuestEventHandler!({
+          type: "viewUpdated", view: winstonView,
+          acceptedDeckOwner: { seat: 1, revision: 1, mainDeck: ["Spell"], commanders: [], companion: null },
+        });
+
         await vi.waitFor(() =>
           expect(loadSavedDeck("[Autosave] Winston Draft")?.main).toEqual([{ name: "Spell", count: 1 }]),
         );
+      });
+
+      const twinView = () => ({
+        ...mockView("RoundComplete"), kind: "Premier" as const, deck_submission_open: true,
+        pool: ["isd-nonfoil", "isd-foil"].map((id) => ({
+          ...card(id, "Typhoid Rats"), set_code: "ISD", collector_number: "120",
+          printing: { set_code: "ISD", collector_number: "120",
+            finish: id === "isd-foil" ? { foil: "standard" } : "nonfoil" },
+        })),
+      });
+
+      it.each(["host", "guest"] as const)("submits the later foil from an open RoundComplete as %s", async (role) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        const view = twinView();
+        receive({ type: "viewUpdated", view: { ...view, deck_submission_open: false } });
+        const closed = await useMultiplayerDraftStore.getState().submitDeck().then(() => "fulfilled" as const, (error: unknown) => error);
+        expect(closed).not.toBe("fulfilled");
+        expect(closed).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(submit).not.toHaveBeenCalled();
+
+        receive({ type: "viewUpdated", view });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-nonfoil", {
+          zone: "sideboard", row: 0, column: 0, order: 0,
+        });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-foil", {
+          zone: "deck", row: 0, column: 0, order: 0,
+        });
+        useMultiplayerDraftStore.getState().addBasicLand("Forest");
+        await useMultiplayerDraftStore.getState().submitDeck();
+
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          ["Typhoid Rats", "Forest"], [], undefined, expect.objectContaining({ copySelection: ["isd-foil", null] }),
+        );
+      });
+
+      const refusal = () => useMultiplayerDraftStore.getState().submitDeck()
+        .then(() => "fulfilled" as const, (error: unknown) => error);
+
+      it.each([
+        ["host", "exact"], ["guest", "exact"], ["host", "names-only"], ["guest", "names-only"],
+      ] as const)("refuses a deck confirmation made while the interaction lock is held, as %s on the %s route", async (role, route) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        receive({
+          type: "viewUpdated",
+          view: route === "exact" ? twinView() : { ...twinView(), p2p_deck_submission: "NamesOnly" },
+        });
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: true });
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(submit).not.toHaveBeenCalled();
+
+        // Reach guard: the same confirmation reaches the adapter once the lock clears.
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: false });
+        await useMultiplayerDraftStore.getState().submitDeck();
+        expect(submit).toHaveBeenCalledOnce();
+      });
+
+      it.each(["host", "guest"] as const)("refuses a deck confirmation whose session ended before the confirmation, as %s", async (role) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        receive({ type: "viewUpdated", view: twinView() });
+        // Reach guard: the confirmation is open while a view and an adapter stand.
+        expect(useMultiplayerDraftStore.getState().view).not.toBeNull();
+        useMultiplayerDraftStore.getState().reset();
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(submit).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation whose owner is replaced while its art resolves", async () => {
+        await enterPodRole("host");
+        capturedHostEventHandler!({ type: "viewUpdated", view: twinView() });
+        const chain = { type: "set" as const, setCode: "bbb", label: "B" };
+        usePreferencesStore.setState({ artChain: [chain], artOverrides: {} });
+        submissionIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+        submissionIo.bounds.mockResolvedValue(undefined);
+        let resolveMetadata!: (printings: PrintingEntry[]) => void;
+        submissionIo.printings.mockReturnValue(new Promise<PrintingEntry[]>((resolve) => { resolveMetadata = resolve; }));
+
+        const pending = refusal();
+        await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
+        // The session ends after the confirmation was dispatched.
+        useMultiplayerDraftStore.getState().reset();
+        resolveMetadata([]);
+
+        const outcome = await pending;
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockHostAdapter.submitDeck).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation whose recovery takes the lock while its art resolves", async () => {
+        await enterPodRole("host");
+        capturedHostEventHandler!({ type: "viewUpdated", view: twinView() });
+        usePreferencesStore.setState({ artChain: [{ type: "set" as const, setCode: "bbb", label: "B" }], artOverrides: {} });
+        submissionIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+        submissionIo.bounds.mockResolvedValue(undefined);
+        let resolveMetadata!: (printings: PrintingEntry[]) => void;
+        submissionIo.printings.mockReturnValue(new Promise<PrintingEntry[]>((resolve) => { resolveMetadata = resolve; }));
+
+        const pending = refusal();
+        await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
+        // Reach: the confirmation passed its guard and is awaiting metadata, unlocked.
+        expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(false);
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: true });
+        resolveMetadata([]);
+
+        const outcome = await pending;
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockHostAdapter.submitDeck).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation from a guest whose host has left, because no adapter is installed any more", async () => {
+        await enterPodRole("guest");
+        capturedGuestEventHandler!({ type: "viewUpdated", view: twinView() });
+        // Reach: the guest stands on a view and its role before the host leaves.
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest" });
+        expect(useMultiplayerDraftStore.getState().view).not.toBeNull();
+        capturedGuestEventHandler!({ type: "hostLeft", reason: "Host left the draft" });
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockGuestAdapter.submitDeck).not.toHaveBeenCalled();
+      });
+
+      it.each(["host", "guest"] as const)("submits a restored Premier Cube deck by name as %s", async (role) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        receive({ type: "viewUpdated", view: { ...twinView(), p2p_deck_submission: "NamesOnly" } });
+        const store = useMultiplayerDraftStore.getState();
+        store.setWorkspacePlacement("isd-nonfoil", { zone: "sideboard", row: 0, column: 0, order: 0 });
+        store.setWorkspacePlacement("isd-foil", { zone: "deck", row: 0, column: 0, order: 0 });
+        store.addBasicLand("Forest");
+        await store.submitDeck();
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          ["Typhoid Rats", "Forest"], [], undefined, undefined, expect.any(Function),
+        );
+      });
+
+      it("restores twin B in a fresh guest and ignores stale receipts and owner revisions", async () => {
+        await useMultiplayerDraftStore.getState().joinDraft({
+          kind: "new", roomCode: "ABCDE", displayName: "Alice",
+        });
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 2 });
+        const view = twinView();
+        const latest = {
+          seat: 2, revision: 2, mainDeck: ["Typhoid Rats", "Forest"], commanders: [],
+          companion: null, copySelection: ["isd-foil", null], sideboardCopyIds: ["isd-nonfoil"],
+        };
+        const projections: Array<Array<string | undefined>> = [];
+        const stop = useMultiplayerDraftStore.subscribe((state) => {
+          if (state.view !== view) return;
+          projections.push([
+            state.workspaceState?.placements["isd-foil"]?.zone,
+            state.workspaceState?.placements["isd-nonfoil"]?.zone,
+            state.submittedWorkspaceState?.placements["isd-foil"]?.zone,
+            state.submittedWorkspaceState?.placements["isd-nonfoil"]?.zone,
+          ]);
+        });
+        try {
+          capturedGuestEventHandler!({ type: "viewUpdated", view, acceptedDeckOwner: latest });
+        } finally {
+          stop();
+        }
+        expect(projections).toEqual([["deck", "sideboard", "deck", "sideboard"]]);
+        expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["isd-foil"]?.zone)
+          .toBe("deck");
+        await awaitSavedDeckLibraryIdle();
+        const saved = loadSavedDeck("[Autosave] Premier Draft");
+        expect(saved?.main).toEqual([{ name: "Typhoid Rats", count: 1 }, { name: "Forest", count: 1 }]);
+
+        capturedGuestEventHandler!({
+          type: "viewUpdated", view: { ...view, current_round: 2 },
+          acceptedDeckOwner: { ...latest, revision: 1, copySelection: ["isd-nonfoil", null] },
+        });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-foil", {
+          zone: "sideboard", row: 0, column: 0, order: 0,
+        });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-nonfoil", {
+          zone: "deck", row: 0, column: 0, order: 0,
+        });
+        capturedGuestEventHandler!({
+          type: "recoveredDeckSubmissionAccepted", mainDeck: latest.mainDeck, commanders: [],
+          companion: "Gyruda, Doom of Depths", view,
+        });
+        await awaitSavedDeckLibraryIdle();
+        expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["isd-foil"]?.zone)
+          .toBe("deck");
+        expect(useMultiplayerDraftStore.getState().submittedCompanion).toBeNull();
+        expect(loadSavedDeck("[Autosave] Premier Draft")).toEqual(saved);
+
+        const { copySelection: _copies, sideboardCopyIds: _sideboard, ...legacy } = latest;
+        capturedGuestEventHandler!({ type: "viewUpdated", view, acceptedDeckOwner: { ...legacy, revision: 3 } });
+        expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(latest.mainDeck);
+        expect(useMultiplayerDraftStore.getState().submittedWorkspaceState).toBeNull();
+        capturedGuestEventHandler!({ type: "viewUpdated", view, acceptedDeckOwner: latest });
+        expect(useMultiplayerDraftStore.getState().submittedWorkspaceState).toBeNull();
+      });
+
+      it("restores the accepted commander from an owner projection after guest recovery", async () => {
+        await enterPodRole("guest");
+        const receive = capturedGuestEventHandler!;
+        const commander = "The Prismatic Piper";
+        const view = {
+          ...mockView("RoundComplete"), kind: "CommanderDraft" as const, commanders_required: 1,
+          pool: [card("piper", commander)],
+        };
+        receive({ type: "reconnected", seatIndex: 1 });
+        receive({ type: "workspaceRestored", workspaceState: {
+          schemaVersion: 1,
+          placements: { piper: { zone: "deck", row: 0, column: 0, order: 0 } },
+          virtualBasics: [],
+        } });
+        receive({ type: "viewUpdated", view, acceptedDeckOwner: {
+          seat: 1, revision: 1, mainDeck: [commander], commanders: [commander], companion: null,
+        } });
+        expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual([commander]);
+        await vi.waitFor(() => expect(loadSavedDeck("[Autosave] Commander Draft")?.commander).toEqual([commander]));
+      });
+
+      it("keeps seat zero's owner projection when an older submission caller resumes", async () => {
+        await useMultiplayerDraftStore.getState().hostDraft({
+          poolInput: { type: "Set", data: { set_pool_json: "{}" } }, kind: "Premier",
+          podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Casual",
+        });
+        const view = twinView();
+        capturedHostEventHandler!({ type: "viewUpdated", view });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-foil", {
+          zone: "sideboard", row: 0, column: 0, order: 0,
+        });
+        useMultiplayerDraftStore.getState().setWorkspacePlacement("isd-nonfoil", {
+          zone: "deck", row: 0, column: 0, order: 0,
+        });
+        let resolve!: (view: DraftPlayerView) => void;
+        mockHostAdapter.submitDeck.mockReturnValueOnce(new Promise<DraftPlayerView>((done) => { resolve = done; }));
+        const older = useMultiplayerDraftStore.getState().submitDeck();
+        await vi.waitFor(() => expect(mockHostAdapter.submitDeck).toHaveBeenLastCalledWith(
+          ["Typhoid Rats"], [], undefined, expect.objectContaining({ copySelection: ["isd-nonfoil"] }),
+        ));
+        capturedHostEventHandler!({
+          type: "viewUpdated", view: { ...view, current_round: 2 },
+          acceptedDeckOwner: {
+            seat: 0, revision: 2, mainDeck: ["Typhoid Rats", "Forest"], commanders: [],
+            companion: null, copySelection: ["isd-foil", null], sideboardCopyIds: ["isd-nonfoil"],
+          },
+        });
+        resolve(view);
+        await older;
+        await awaitSavedDeckLibraryIdle();
+        expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["isd-foil"]?.zone)
+          .toBe("deck");
+        expect(loadSavedDeck("[Autosave] Premier Draft")?.main)
+          .toContainEqual({ name: "Forest", count: 1 });
+      });
+
+      it("fences a delayed submission and owner projection after reset and replacement", async () => {
+        const config = { kind: "new" as const, roomCode: "ABCDE", displayName: "Alice" };
+        await useMultiplayerDraftStore.getState().joinDraft(config);
+        const oldEvents = capturedGuestEventHandler!;
+        const view = twinView();
+        oldEvents({ type: "reconnected", seatIndex: 2 });
+        oldEvents({ type: "viewUpdated", view });
+        let resolve!: () => void;
+        mockGuestAdapter.submitDeck.mockReturnValueOnce(new Promise<void>((done) => { resolve = done; }));
+        const pending = useMultiplayerDraftStore.getState().submitDeck();
+        await vi.waitFor(() => expect(mockGuestAdapter.submitDeck).toHaveBeenCalled());
+        useMultiplayerDraftStore.getState().reset();
+        await useMultiplayerDraftStore.getState().joinDraft(config);
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 2 });
+        oldEvents({
+          type: "viewUpdated", view,
+          acceptedDeckOwner: {
+            seat: 2, revision: 4, mainDeck: ["Typhoid Rats"], commanders: [],
+            companion: null, copySelection: ["isd-foil"], sideboardCopyIds: ["isd-nonfoil"],
+          },
+        });
+        resolve();
+        await pending;
+        await awaitSavedDeckLibraryIdle();
+        expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual([]);
+        expect(loadSavedDeck("[Autosave] Premier Draft")).toBeNull();
       });
 
       // Shared fixture for the rows below: a drafted Plains (`dplains`) in the
@@ -2642,7 +3146,7 @@ describe("multiplayerDraftStore", () => {
         });
         capturedHostEventHandler!({ type: "workspaceRestored", workspaceState: sharedWorkspace() });
         capturedHostEventHandler!({ type: "viewUpdated", view: sharedPremierView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(sharedPremierView);
+        mockAcceptedDecks("host", sharedPremierView);
 
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
@@ -2659,13 +3163,19 @@ describe("multiplayerDraftStore", () => {
         capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: sharedWorkspace() });
         capturedGuestEventHandler!({ type: "viewUpdated", view: sharedPremierView });
 
+        mockAcceptedDecks("guest", sharedPremierView);
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
 
         expectSharedFixtureSaved();
       });
 
-      it("keeps a drafted sideboard card in a recovered guest submission when a virtual card of the same name is in the main deck", async () => {
+      // Fix review F1, CR 100.4b: a revision without copies registered its
+      // main deck by NAME, and the host launches it with the pool minus that
+      // main deck (`sideboardFromPool`): its main-deck Plains accounts for
+      // the drafted one. The saved deck is that registration, so no Plains
+      // stays in its sideboard -- unlike the exact-copy rows above.
+      it("saves a names-only guest revision with a same-name addition as the host registers it", async () => {
         await useMultiplayerDraftStore.getState().joinDraft({
           kind: "new",
           roomCode: "ABCDE",
@@ -2674,14 +3184,23 @@ describe("multiplayerDraftStore", () => {
         capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: sharedWorkspace() });
         capturedGuestEventHandler!({ type: "viewUpdated", view: sharedPremierView });
 
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 1 });
         capturedGuestEventHandler!({
-          type: "recoveredDeckSubmissionAccepted",
-          mainDeck: ["Spell", "Plains"],
-          commanders: [],
-          view: sharedPremierView,
+          type: "viewUpdated", view: sharedPremierView,
+          acceptedDeckOwner: {
+            seat: 1, revision: 1, mainDeck: ["Spell", "Plains"], commanders: [], companion: null,
+          },
         });
 
-        await vi.waitFor(expectSharedFixtureSaved);
+        await vi.waitFor(() => {
+          const saved = loadSavedDeck("[Autosave] Premier Draft");
+          expect(saved?.main).toEqual(expect.arrayContaining([
+            { name: "Spell", count: 1 }, { name: "Plains", count: 1 },
+          ]));
+          expect(saved?.sideboard ?? []).toEqual([]);
+        });
+        expect(useMultiplayerDraftStore.getState().submittedPartition)
+          .toEqual({ mainDeck: ["Spell", "Plains"], sideboard: [] });
       });
 
       it("writes no autosave for a recovered submission when the restored workspace no longer matches the accepted main deck", async () => {
@@ -2767,7 +3286,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         let releaseHolder!: () => void;
         const held = new Promise<void>((resolve) => {
@@ -2818,6 +3337,7 @@ describe("multiplayerDraftStore", () => {
         });
 
         let settled = false;
+        mockAcceptedDecks("guest", deckbuildingView);
         void useMultiplayerDraftStore.getState().submitDeck().then(() => {
           settled = true;
         });
@@ -2849,7 +3369,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         let releaseHolder!: () => void;
         const held = new Promise<void>((resolve) => {
@@ -2894,7 +3414,7 @@ describe("multiplayerDraftStore", () => {
           },
         });
         capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
-        mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
+        mockAcceptedDecks("host", deckbuildingView);
 
         await useMultiplayerDraftStore.getState().submitDeck();
         await awaitSavedDeckLibraryIdle();
@@ -2918,7 +3438,8 @@ describe("multiplayerDraftStore", () => {
       capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
       mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
 
-      const before = { ...mockView("Drafting"), pool: [] };
+      // Core's answer: the effect card leaves the pool for the pack.
+      const before = { ...mockView("Drafting"), pool: [card("cogwork-1", "Cogwork Librarian")] };
       const after = { ...mockView("Drafting"), pool: [card("card-1"), card("card-2")] };
       capturedHostEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedHostEventHandler!({ type: "viewUpdated", view: before });
@@ -2949,7 +3470,11 @@ describe("multiplayerDraftStore", () => {
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
       });
-      capturedHostEventHandler!({ type: "viewUpdated", view: { ...mockView("Drafting"), pool: [] } });
+      // Core's answer: the effect card leaves the pool for the pack.
+      capturedHostEventHandler!({
+        type: "viewUpdated",
+        view: { ...mockView("Drafting"), pool: [card("cogwork-1", "Cogwork Librarian")] },
+      });
       mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce({
         ...mockView("Drafting"), pool: [card("card-1"), card("card-2"), card("card-3")],
       });
@@ -2988,11 +3513,10 @@ describe("multiplayerDraftStore", () => {
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
       });
-      // Two fixture choices, each measured by breaking it: drop the effect card
-      // from the pre-pick pool and `exactAddedIds` counts three additions
-      // against two requested ids, so the pick settles `rejected`
-      // `"unacknowledged"`; give it the pair's cmc 1 instead of 5 and it shares
-      // their column, so their `order` values start at 1 rather than 0.
+      // Core's answer: the effect card is in the pre-pick pool and leaves it
+      // for the pack. Keep it in the post-pick pool, or drop it from the
+      // pre-pick one, and the acknowledgement fails: the pick settles
+      // `rejected` `"unacknowledged"`.
       const effect = { ...card("effect"), cmc: 5 };
       capturedHostEventHandler!({
         type: "viewUpdated",
@@ -3000,7 +3524,7 @@ describe("multiplayerDraftStore", () => {
       });
       mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce({
         ...mockView("Drafting"),
-        pool: [effect, card("first"), card("second")],
+        pool: [card("first"), card("second")],
       });
 
       await expect(useMultiplayerDraftStore.getState().submitPickWithDraftEffect(
@@ -3011,6 +3535,45 @@ describe("multiplayerDraftStore", () => {
       expect(placements.second.order).toBe(0);
       expect(placements.first.order).toBe(1);
     });
+
+    // Cogwork Librarian: "As you draft a card, you may draft an additional card
+    // from that booster pack. If you do, put this card into that booster pack."
+    // Core's legacy reducer removes the Librarian from the pool and pushes it
+    // into the pack, so the acknowledged pool gains the picked pair and loses it.
+    for (const role of ["host", "guest"] as const) {
+      it(`acknowledges a ${role}'s Cogwork Librarian pick whose answer returns the Librarian to the pack`, async () => {
+        await enterPodRole(role);
+        const librarian = card("cogwork-1", "Cogwork Librarian");
+        const kept = card("kept");
+        const answer = (pool: DraftPlayerView["pool"]) => ({ ...mockView("Drafting"), pool });
+        const submit = async (pool: DraftPlayerView["pool"]) => {
+          deliverRoleView(role, answer([kept, librarian]));
+          roleWorkspaceAdapter(role).submitPickWithDraftEffect.mockClear();
+          if (role === "host") {
+            mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce(answer(pool));
+            return useMultiplayerDraftStore.getState().submitPickWithDraftEffect("cogwork-1", ["first", "second"]);
+          }
+          const outcome = useMultiplayerDraftStore.getState().submitPickWithDraftEffect("cogwork-1", ["first", "second"]);
+          await vi.waitFor(() => expect(mockGuestAdapter.submitPickWithDraftEffect).toHaveBeenCalled());
+          capturedGuestEventHandler!({ type: "pickAcknowledged", view: answer(pool) });
+          return outcome;
+        };
+
+        // Hostile: an answer that keeps the Librarian, or adds a third card.
+        await expect(submit([kept, librarian, card("first"), card("second")]))
+          .resolves.toEqual({ status: "rejected", reason: "unacknowledged" });
+        await expect(submit([kept, card("first"), card("second"), card("third")]))
+          .resolves.toEqual({ status: "rejected", reason: "unacknowledged" });
+
+        await expect(submit([kept, card("first"), card("second")])).resolves.toEqual({ status: "acknowledged" });
+        // Reach: the pick was applied once, with the effect card and both ids.
+        expect(roleWorkspaceAdapter(role).submitPickWithDraftEffect)
+          .toHaveBeenCalledExactlyOnceWith("cogwork-1", ["first", "second"]);
+        const state = useMultiplayerDraftStore.getState();
+        expect(state.view?.pool.map((entry) => entry.instance_id)).toEqual(["kept", "first", "second"]);
+        expect(Object.keys(state.workspaceState!.placements).sort()).toEqual(["first", "kept", "second"]);
+      });
+    }
 
     it("appends_an_acknowledged_host_pick_to_its_resolved_target_stack", async () => {
       await useMultiplayerDraftStore.getState().hostDraft({
@@ -3040,16 +3603,50 @@ describe("multiplayerDraftStore", () => {
       expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledTimes(1);
     });
 
+    it("submits a re-added grant by name while retaining its separately drafted Pool copy", async () => {
+      await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { set_pool_json: "{}" } }, kind: "CommanderDraft",
+        podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Competitive",
+      });
+      const name = "The Prismatic Piper";
+      const draftView = {
+        ...mockView("Deckbuilding"), kind: "CommanderDraft" as const, commanders_required: 1,
+        pool: [card("drafted-piper", name)],
+        grantable_commander_fillers: [{ card_name: name, max_copies: 1 }],
+      };
+      const placement = { zone: "sideboard", row: 1, column: 3, order: 4 } as const;
+      capturedHostEventHandler!({ type: "workspaceRestored", workspaceState: {
+        schemaVersion: 1, placements: { "drafted-piper": placement, old: { ...placement, order: 5 } },
+        virtualBasics: [{ instanceId: "old", name }],
+      } });
+      capturedHostEventHandler!({ type: "viewUpdated", view: draftView });
+      const store = useMultiplayerDraftStore.getState();
+      expect(store.workspaceState?.placements).toEqual({ "drafted-piper": placement });
+      expect(mockHostAdapter.updateWorkspace).toHaveBeenLastCalledWith(store.workspaceState);
+
+      store.addBasicLand(name);
+      const next = useMultiplayerDraftStore.getState().workspaceState!;
+      expect(next.virtualBasics).toHaveLength(1);
+      expect(next.virtualBasics[0].instanceId).not.toBe("old");
+      expect(next.placements[next.virtualBasics[0].instanceId].zone).toBe("deck");
+      expect(next.placements["drafted-piper"]).toEqual(placement);
+      expect(projectWorkspacePartition(next, draftView.pool)).toEqual({ mainDeck: [name], sideboard: [name] });
+
+      mockHostAdapter.submitDeck.mockResolvedValueOnce(draftView);
+      await useMultiplayerDraftStore.getState().submitDeck([name]);
+      expect(mockHostAdapter.submitDeck).toHaveBeenCalledWith([name], [name]);
+    });
+
     it("forwards an ordered duplicate commander designation through the host adapter", async () => {
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
-        kind: "Premier",
+        kind: "CommanderDraft",
         podSize: 8,
         hostDisplayName: "Host",
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
       });
-      const deckbuildingView = { ...mockView("Deckbuilding"), pool: [] };
+      const deckbuildingView = { ...mockView("Deckbuilding"), kind: "CommanderDraft" as const, pool: [] };
       capturedHostEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
       mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
@@ -3074,7 +3671,7 @@ describe("multiplayerDraftStore", () => {
         roomCode: "ABCDE",
         displayName: "Alice",
       });
-      const deckbuildingView = { ...mockView("Deckbuilding"), pool: [] };
+      const deckbuildingView = { ...mockView("Deckbuilding"), kind: "CommanderDraft" as const, pool: [] };
       capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuildingView });
 
@@ -3128,7 +3725,7 @@ describe("multiplayerDraftStore", () => {
         pool: [picked],
       });
 
-      await expect(useMultiplayerDraftStore.getState().submitPick("costly", "deck"))
+      await expect(useMultiplayerDraftStore.getState().submitPick("costly"))
         .resolves.toEqual({ status: "acknowledged" });
 
       // The seeded default sort is by mana value, so a five-drop belongs in
@@ -3165,11 +3762,11 @@ describe("multiplayerDraftStore", () => {
 
     // The pod half of the same seam: `performPick` reads the geometry through
     // `getArrivingCardBoardPreferences`. A six-drop clamps to column 2 under
-    // three columns and column 6 under the seven-column default, so the
+    // three columns and column 5 under the six-column Pool default, so the
     // assertion cannot be satisfied by any default.
     it("places a pick against the columns the page published, not the module default", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 3, rows: "one", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -3185,19 +3782,14 @@ describe("multiplayerDraftStore", () => {
         pool: [{ ...card("costly"), cmc: 6 }],
       });
 
-      await expect(useMultiplayerDraftStore.getState().submitPick("costly", "deck"))
+      await expect(useMultiplayerDraftStore.getState().submitPick("costly"))
         .resolves.toEqual({ status: "acknowledged" });
 
       expect(useMultiplayerDraftStore.getState().workspaceState!.placements.costly.column)
         .toBe(2);
     });
 
-    // The sibling of the solo store's
-    // `leaves_a_hint_less_sideboard_pick_in_the_first_column`. The arriving pass
-    // is deck-only, so a sideboard-bound pick must be excluded from it: left in,
-    // it would carry a column from the DECK's seven-column geometry into the
-    // six-column sideboard, to be clamped at render to that zone's last column.
-    it("leaves a hint-less sideboard pick in the first column", async () => {
+    it("leaves a hint-less explicit Deck pick in the first column", async () => {
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
         kind: "Premier",
@@ -3216,11 +3808,11 @@ describe("multiplayerDraftStore", () => {
         pool: [{ ...card("costly"), cmc: 6 }],
       });
 
-      await expect(useMultiplayerDraftStore.getState().submitPick("costly", "sideboard"))
+      await expect(useMultiplayerDraftStore.getState().submitPick("costly", "deck"))
         .resolves.toEqual({ status: "acknowledged" });
 
       const placement = useMultiplayerDraftStore.getState().workspaceState!.placements.costly;
-      expect(placement.zone).toBe("sideboard");
+      expect(placement.zone).toBe("deck");
       expect(placement.column).toBe(0);
     });
 
@@ -3233,7 +3825,7 @@ describe("multiplayerDraftStore", () => {
     // classification and the drop lands somewhere the player did not choose.
     it("leaves a row-less hint on a two-row board in the reconcile default row", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 7, rows: "two", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 7, rows: "two", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -3310,7 +3902,7 @@ describe("multiplayerDraftStore", () => {
 
       expect(mockHostAdapter.submitPick).toHaveBeenCalledWith(["card-123"]);
       expect(useMultiplayerDraftStore.getState().workspaceState?.placements["card-123"])
-        .toMatchObject({ zone: "deck", column: 3, row: 1 });
+        .toMatchObject({ zone: "sideboard", column: 3, row: 1 });
     });
 
     // The pod twin of the solo store's
@@ -3320,7 +3912,7 @@ describe("multiplayerDraftStore", () => {
     // still keep the arriving pass off that card's row.
     it("leaves a row-less auto-pick hint on a two-row board in the reconcile default row", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 7, rows: "two", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 7, rows: "two", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -3410,10 +4002,10 @@ describe("multiplayerDraftStore", () => {
         },
       });
       useMultiplayerDraftStore.getState().setWorkspacePlacement("auto-first-target", {
-        zone: "deck", column: 0, row: 0, order: 0,
+        zone: "sideboard", column: 0, row: 0, order: 0,
       });
       useMultiplayerDraftStore.getState().setWorkspacePlacement("auto-second-target", {
-        zone: "deck", column: 4, row: 1, order: 0,
+        zone: "sideboard", column: 4, row: 1, order: 0,
       });
       mockHostAdapter.submitPick.mockResolvedValueOnce({
         ...mockView("Drafting"),
@@ -3427,10 +4019,40 @@ describe("multiplayerDraftStore", () => {
       });
 
       const placements = useMultiplayerDraftStore.getState().workspaceState?.placements;
-      expect(placements?.["auto-first-target"]).toEqual({ zone: "deck", column: 0, row: 0, order: 0 });
-      expect(placements?.["auto-first"]).toEqual({ zone: "deck", column: 0, row: 0, order: 1 });
-      expect(placements?.["auto-second-target"]).toEqual({ zone: "deck", column: 4, row: 1, order: 0 });
-      expect(placements?.["auto-second"]).toEqual({ zone: "deck", column: 4, row: 1, order: 1 });
+      expect(placements?.["auto-first-target"]).toEqual({ zone: "sideboard", column: 0, row: 0, order: 0 });
+      expect(placements?.["auto-first"]).toEqual({ zone: "sideboard", column: 0, row: 0, order: 1 });
+      expect(placements?.["auto-second-target"]).toEqual({ zone: "sideboard", column: 4, row: 1, order: 0 });
+      expect(placements?.["auto-second"]).toEqual({ zone: "sideboard", column: 4, row: 1, order: 1 });
+    });
+
+    it("admits only published additions and counts Commander grants independently of drafted copies", async () => {
+      await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { set_pool_json: "{}" } }, kind: "CommanderDraft",
+        podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Competitive",
+      });
+      const piper = "The Prismatic Piper";
+      capturedHostEventHandler!({ type: "viewUpdated", view: {
+        ...mockView("Deckbuilding"), kind: "CommanderDraft", commanders_required: 1,
+        pool: [card("drafted-grant-name", piper), card("drafted-wastes", "Wastes")],
+        addable_cards: ["Plains"], grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
+      } });
+      const store = useMultiplayerDraftStore.getState();
+      const before = store.workspaceState;
+      mockHostAdapter.updateWorkspace.mockClear();
+      store.addBasicLand("Wastes");
+      expect(useMultiplayerDraftStore.getState().workspaceState).toBe(before);
+      expect(mockHostAdapter.updateWorkspace).not.toHaveBeenCalled();
+      store.addBasicLand("Plains");
+      store.addBasicLand(piper);
+      store.addBasicLand(piper);
+      const accepted = useMultiplayerDraftStore.getState().workspaceState!;
+      expect(accepted.placements["drafted-grant-name"].zone).toBe("sideboard");
+      expect(accepted.virtualBasics.map(({ name }) => name)).toEqual(["Plains", piper, piper]);
+      const publications = mockHostAdapter.updateWorkspace.mock.calls.length;
+      expect(publications).toBe(3);
+      store.addBasicLand(piper);
+      expect(useMultiplayerDraftStore.getState().workspaceState).toBe(accepted);
+      expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledTimes(publications);
     });
 
     it("waits_for_guest_acknowledgement_before_committing_the_pick", async () => {
@@ -3464,7 +4086,7 @@ describe("multiplayerDraftStore", () => {
       expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledTimes(1);
     });
 
-    it("settles_a_real_guest_pick_as_adapter_rejected_only_after_the_ordinary_compatibility_error", async () => {
+    it("settles_a_real_guest_pick_as_adapter_rejected_on_typed_terminal_incompatibility", async () => {
       await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
       capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedGuestEventHandler!({ type: "viewUpdated", view: mockView("Drafting") });
@@ -3473,16 +4095,12 @@ describe("multiplayerDraftStore", () => {
       await Promise.resolve();
       expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
 
-      // A typed incompatibility changes recovery state, but the existing
-      // pending-pick bridge is intentionally the ordinary error event.
+      // The typed outcome releases the pending pick even though retirement
+      // stops delivery of the adapter's subsequent ordinary error event.
       capturedGuestEventHandler!({
         type: "reconnectFailed",
         failure: { kind: "incompatible", message: "Draft27 cannot accept FIFO delivery" },
       });
-      expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
-
-      capturedGuestEventHandler!({ type: "error", message: "Draft27 cannot accept FIFO delivery" });
-      await expect(rejected).resolves.toEqual({ status: "rejected", reason: "adapter" });
       expect(useMultiplayerDraftStore.getState()).toMatchObject({
         pendingPickIntent: null,
         pickInteractionLocked: false,
@@ -3491,9 +4109,12 @@ describe("multiplayerDraftStore", () => {
           message: "Draft27 cannot accept FIFO delivery",
         },
       });
+      await expect(rejected).resolves.toEqual({ status: "rejected", reason: "adapter" });
 
-      // Paired legacy reach guard: an actual pending pick still settles from
-      // its normal acknowledgement path rather than this rejection bridge.
+      // A fresh admitted owner still settles picks through their normal ACK.
+      await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+      capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
+      capturedGuestEventHandler!({ type: "viewUpdated", view: mockView("Drafting") });
       const acknowledged = useMultiplayerDraftStore.getState().submitPick("guest-card");
       await Promise.resolve();
       capturedGuestEventHandler!({
@@ -3581,9 +4202,153 @@ describe("multiplayerDraftStore", () => {
       expect(mockHostAdapter.suggestLands).toHaveBeenCalledOnce();
       expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledOnce();
       expect(workspace.placements.spell?.zone).toBe("deck");
+      // The unchanged Island keeps its identity; the custom addition stays;
+      // only the new Mountains are materialized, in name order.
       expect(workspace.virtualBasics.map((basic) => basic.name)).toEqual([
-        "Custom Basin", "Island", "Mountain", "Mountain",
+        "Island", "Custom Basin", "Mountain", "Mountain",
       ]);
+      expect(workspace.virtualBasics[0].instanceId).toBe("island");
+    });
+
+    // R11 seam: a guest's restored legacy workspace is repaired by the
+    // ENGINE's answer -- whatever it names -- and published once.
+    it("publishes the engine's repair of a restored guest workspace exactly once", async () => {
+      workspacePolicyCourier.answer = (request) => ({
+        addable: [],
+        remaining_materialization: 1000 - request.virtual_copies.length,
+        virtual_deck_only_ids: [],
+        // An ordinary Island in the Deck: no client rule would remove it.
+        remove_virtual_ids: ["island"],
+      });
+      try {
+        await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+        const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+        capturedGuestEventHandler!({
+          type: "workspaceRestored",
+          workspaceState: {
+            schemaVersion: 1,
+            placements: { spell: deck, island: { ...deck, order: 1 }, kept: { ...deck, order: 2 } },
+            virtualBasics: [{ instanceId: "island", name: "Island" }, { instanceId: "kept", name: "Plains" }],
+          },
+        });
+        mockGuestAdapter.updateWorkspace.mockClear();
+        workspacePolicyCourier.requests.length = 0;
+        const deckbuilding = { ...mockView("Deckbuilding"), pool: [card("spell", "Spell")] };
+        capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuilding });
+
+        expect(workspacePolicyCourier.requests[0]).toMatchObject({
+          virtual_copies: [
+            { instance_id: "island", name: "Island", zone: "deck" },
+            { instance_id: "kept", name: "Plains", zone: "deck" },
+          ],
+        });
+        const workspace = useMultiplayerDraftStore.getState().workspaceState!;
+        expect(workspace.virtualBasics).toEqual([{ instanceId: "kept", name: "Plains" }]);
+        expect(workspace.placements).not.toHaveProperty("island");
+        expect(workspace.placements.spell.zone).toBe("deck");
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledWith(workspace);
+
+        // The same view again finds nothing to repair: no echo publication.
+        workspacePolicyCourier.answer = null;
+        capturedGuestEventHandler!({ type: "viewUpdated", view: { ...deckbuilding } });
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+      } finally {
+        workspacePolicyCourier.answer = null;
+      }
+    });
+
+    // R4: a CustomOnly cube authorizes Island, not Plains; the guest's and the
+    // host's suggestions install only authorized names, keeping custom copies.
+    it.each(["host", "guest"] as const)("drops unauthorized suggested names as the %s", async (role) => {
+      if (role === "host") {
+        await useMultiplayerDraftStore.getState().hostDraft({
+          poolInput: { type: "Set", data: { set_pool_json: "{}" } },
+          kind: "Premier",
+          podSize: 8,
+          hostDisplayName: "Host",
+          tournamentFormat: "Swiss",
+          podPolicy: "Competitive",
+        });
+      } else {
+        await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+      }
+      const handler = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+      const adapter = role === "host" ? mockHostAdapter : mockGuestAdapter;
+      handler({
+        type: "workspaceRestored",
+        workspaceState: {
+          schemaVersion: 1,
+          placements: { ruins: { zone: "deck", row: 0, column: 0, order: 0 } },
+          virtualBasics: [{ instanceId: "ruins", name: "Academy Ruins" }],
+        },
+      });
+      handler({ type: "viewUpdated", view: { ...mockView("Deckbuilding"), addable_cards: ["Island", "Academy Ruins"] } });
+      adapter.updateWorkspace.mockClear();
+      // Review F2: a suggestion naming a basic the event does not authorize
+      // (Plains, with no Snow-Covered Plains either) has no replacement for
+      // white, so the Deck keeps its lands and nothing is published.
+      const before = useMultiplayerDraftStore.getState().workspaceState;
+      adapter.suggestLands.mockResolvedValueOnce({ Plains: 7, Island: 9 });
+      await useMultiplayerDraftStore.getState().autoSuggestLands();
+      expect(useMultiplayerDraftStore.getState().workspaceState).toBe(before);
+      expect(adapter.updateWorkspace).not.toHaveBeenCalled();
+
+      // The suggester resolves against the event's authority, so it names only
+      // authorized sources; those install.
+      adapter.suggestLands.mockResolvedValueOnce({ Island: 9 });
+      await useMultiplayerDraftStore.getState().autoSuggestLands();
+
+      const names = useMultiplayerDraftStore.getState().workspaceState!.virtualBasics.map(({ name }) => name);
+      expect(adapter.suggestLands).toHaveBeenCalledTimes(2);
+      expect(names).not.toContain("Plains");
+      expect(names.filter((name) => name === "Island")).toHaveLength(9);
+      expect(names).toContain("Academy Ruins");
+      expect(adapter.updateWorkspace).toHaveBeenCalledOnce();
+      const published = (adapter.updateWorkspace.mock.calls as unknown as [DraftWorkspaceState][])[0][0];
+      expect(published.virtualBasics.map(({ name }) => name)).not.toContain("Plains");
+    });
+
+    // R9: the exact-cap replacement is read on the repaired workspace and
+    // published with the repair, once.
+    it("publishes a grant replacement together with the repair it needed", async () => {
+      const piper = "The Prismatic Piper";
+      await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+      capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
+      const grantView = {
+        ...mockView("Deckbuilding"),
+        kind: "CommanderDraft" as const,
+        pool: [card("drafted", piper)],
+        grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
+      };
+      capturedGuestEventHandler!({ type: "viewUpdated", view: grantView });
+      // An unreconciled snapshot, as a legacy store state would hold.
+      useMultiplayerDraftStore.setState({
+        workspaceState: {
+          schemaVersion: 1,
+          placements: {
+            drafted: { zone: "sideboard", row: 0, column: 0, order: 0 },
+            kept: { zone: "deck", row: 0, column: 0, order: 0 },
+            displaced: { zone: "sideboard", row: 0, column: 0, order: 1 },
+          },
+          virtualBasics: [{ instanceId: "kept", name: piper }, { instanceId: "displaced", name: piper }],
+        },
+      });
+      mockGuestAdapter.updateWorkspace.mockClear();
+
+      useMultiplayerDraftStore.getState().addBasicLand(piper);
+
+      const workspace = useMultiplayerDraftStore.getState().workspaceState!;
+      const ids = workspace.virtualBasics.map(({ instanceId }) => instanceId);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBe("kept");
+      expect(ids).not.toContain("displaced");
+      expect(workspace.placements).not.toHaveProperty("displaced");
+      expect(workspace.placements.drafted.zone).toBe("sideboard");
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledWith(workspace);
+      useMultiplayerDraftStore.getState().addBasicLand(piper);
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
     });
 
     it("routes an Auto Lands request through the guest adapter", async () => {
@@ -3774,6 +4539,330 @@ describe("multiplayerDraftStore", () => {
     });
   });
 
+  describe("exact draft room recovery", () => {
+    function frozenRoom(podId: string, localSeat = 0, opponentSeat = 1) {
+      const matchId = "r1-t0";
+      const binding = {
+        podId, matchId, round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0,
+        matchAuthoritySeat: localSeat,
+      };
+      const deck = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      return {
+        type: "HumanHost" as const, matchId, round: 1, localSeat, opponentSeat,
+        matchRoomCode: "MATCH", matchHostPeerId: "phase2-MATCH", opponentName: "Opponent",
+        matchConfig: { match_type: "Bo1" as const }, binding,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+        roomAdmission: {
+          binding: {
+            route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
+            lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+            gameToPod: [localSeat, opponentSeat] as [number, number],
+            podToGame: { [localSeat]: 0 as const, [opponentSeat]: 1 as const },
+          },
+          guestVerifier: crypto.randomUUID(),
+          registrations: [null, null] as [null, null],
+        },
+      };
+    }
+
+    function retainedHost(launch: ReturnType<typeof frozenRoom>) {
+      return {
+        gameId: draftMatchGameId(launch), roomCode: launch.matchRoomCode,
+        sessionKey: crypto.randomUUID(), useBroker: false, playerTokens: {}, guestDecks: {},
+        kickedTokens: [], eliminatedSeats: [], playerCount: 2, hostDeckData: launch.deckPayload,
+        gameStarted: true,
+        draftRoom: { admission: launch.roomAdmission, recoverUntil: Date.now() + 60_000 },
+      };
+    }
+
+    /** The board an engine hands a match adapter; its seat modes are the load's saved ones. */
+    function matchBoard(seq: number, state: Partial<GameState>): EngineSnapshot {
+      return {
+        seq,
+        state: { waiting_for: { type: "Priority", data: {} }, ...state },
+        legalResult: {
+          actions: [], autoPassRecommended: false, endContinuousEffectOffers: [],
+          manaPaymentShortcutActions: [], spellCosts: {}, legalActionsByObject: {},
+        },
+      } as unknown as EngineSnapshot;
+    }
+    /** The base modes the preference sync sent to the match adapter, in order. */
+    function modeSends(): Array<string | undefined> {
+      return preferenceDispatch.send.mock.calls.flatMap(([action]) => {
+        const preference = action as { type?: string; data?: { mode?: string } };
+        return preference.type === "SetPriorityPassingMode" ? [preference.data?.mode] : [];
+      });
+    }
+    /** Both hooks the expiry is observed through, mounted together. */
+    function renderPreferenceHooks() {
+      return renderHook(() => {
+        useGameplayPreferencesSync();
+        return useEffectivePriorityPassingMode();
+      });
+    }
+    const holdPreference = () => {
+      const priorSeq = useGameStore.getState().lastCommittedSeq;
+      submissionIo.face.mockResolvedValue(null);
+      submissionIo.printings.mockResolvedValue([]);
+      submissionIo.bounds.mockResolvedValue(undefined);
+      usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+      return priorSeq;
+    };
+    const releasePreference = async (priorSeq: number, cleanupGame: () => Promise<void> | void) => {
+      cleanup();
+      usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+      useMultiplayerStore.getState().setActivePlayerId(null);
+      useGameStore.setState({ lastCommittedSeq: priorSeq });
+      submissionIo.face.mockReset();
+      submissionIo.printings.mockReset();
+      submissionIo.bounds.mockReset();
+      await cleanupGame();
+    };
+
+    it("opens the same table in a second pod and resumes its own checkpoint", async () => {
+      submissionIo.face.mockResolvedValue(null);
+      submissionIo.bounds.mockResolvedValue(undefined);
+      const first = frozenRoom("first-pod");
+      const second = frozenRoom("second-pod");
+      const firstHost = retainedHost(first);
+      const secondHost = retainedHost(second);
+      const store = useMultiplayerDraftStore.getState();
+      const recover = () => store.recoverDraftMatch(secondHost.gameId, new AbortController().signal);
+      const install = async (launch: typeof first) => {
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+      };
+      try {
+        await install(first);
+        expect(await store.startMatch()).toBe(firstHost.gameId);
+        await saveDraftRoomHostStrict({
+          ...firstHost, draftRoom: { ...firstHost.draftRoom, closed: true },
+        }, () => true);
+        store.reset();
+
+        await install(second);
+        expect(await store.startMatch()).toBe(secondHost.gameId);
+        expect(secondHost.gameId).not.toBe(firstHost.gameId);
+        expect((await loadP2PHostSessionStrict(firstHost.gameId))?.draftRoom?.closed).toBe(true);
+        expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
+          gameId: secondHost.gameId, roomCode: second.matchRoomCode,
+          prepareDraftHostDeck: expect.any(Function),
+          draftRoomClock: { monotonic: expect.any(Number), wall: expect.any(Number) },
+        });
+
+        const checkpoint = (await wasmMatchAdapterMock.adapter.getSnapshot()).state as unknown as GameState;
+        await saveDraftRoomHostStrict(secondHost, () => true, checkpoint);
+        store.reset();
+        await install(second);
+        expect(await recover()).toEqual({ status: "started", gameId: secondHost.gameId });
+        expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toEqual({
+          gameId: secondHost.gameId, roomCode: second.matchRoomCode,
+          prepareDraftHostDeck: expect.any(Function),
+          draftRoomClock: { monotonic: expect.any(Number), wall: expect.any(Number) },
+        });
+      } finally {
+        await clearGame(firstHost.gameId);
+        await clearGame(secondHost.gameId);
+      }
+    });
+
+    it("publishes a checkpoint recovered by the host adapter without waiting for roomFull", async () => {
+      const launch = frozenRoom("late-start-pod");
+      const saved = { ...retainedHost(launch), gameStarted: false };
+      const store = useMultiplayerDraftStore.getState();
+      await saveDraftRoomHostStrict(saved, () => true);
+      try {
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+        // The adapter acquired the lease and restored the predecessor's start
+        // commit, so it returns a resume and emits no pregame readiness event.
+        hostRoomFull.mockReturnValueOnce(false);
+        const abort = new AbortController();
+        const timeout = setTimeout(() => abort.abort(), 500);
+        try {
+          expect(await store.startMatch(abort.signal)).toBe(saved.gameId);
+        } finally {
+          clearTimeout(timeout);
+        }
+        const adapter = vi.mocked(P2PHostAdapter).mock.results.at(-1)?.value;
+        expect(adapter.resumeRestoredGameState).toHaveBeenCalledOnce();
+        expect(adapter.startPregameGame).not.toHaveBeenCalled();
+      } finally {
+        await clearGame(saved.gameId);
+      }
+    });
+
+    it("settles a replayed nonzero pairing from the committed game result with an empty outbox", async () => {
+      const launch = frozenRoom("crashed-pod", 2, 3);
+      const saved = retainedHost(launch);
+      await saveDraftRoomHostStrict(saved, () => true);
+      const terminalId = crypto.randomUUID();
+      try {
+        expect(await commitP2PTerminalResult({
+          key: saved.sessionKey, lease: { sessionKey: saved.sessionKey, hostIncarnation: crypto.randomUUID() },
+          recipient: 0, revision: 5, terminalId, finalStateCommitment: "sha256:checkpoint",
+          display: { winner: 1, reason: "Concede" },
+        })).toBe(true);
+        expect(await loadDraftSettlementOutbox(launch.binding)).toBeNull();
+        await enterPodRole("guest");
+        capturedGuestEventHandler!({ type: "reconnected", seatIndex: 2 });
+        deliverRoleView("guest", mockView("MatchInProgress"));
+        capturedGuestEventHandler!({ type: "matchStart", launch });
+        const expected = { binding: launch.binding, receiptId: terminalId, winnerSeat: 3 };
+        await vi.waitFor(() => expect(mockGuestAdapter.sendMatchSettlement).toHaveBeenCalledExactlyOnceWith(expected));
+        expect(await loadDraftSettlementOutbox(launch.binding)).toEqual(expected);
+        expect(await useMultiplayerDraftStore.getState().startMatch()).toBeNull();
+        expect(P2PHostAdapter).not.toHaveBeenCalled();
+      } finally {
+        await clearDraftSettlementOutbox(launch.binding);
+        await clearP2PTerminalResult(saved.sessionKey);
+        await clearGame(saved.gameId);
+      }
+    });
+
+    it("adopts the saved return mode of a recovered host board for seat 0", async () => {
+      const launch = frozenRoom("return-mode-pod");
+      const saved = retainedHost(launch);
+      const priorSeq = holdPreference();
+      useMultiplayerStore.getState().setActivePlayerId(0);
+      wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
+        priority_passing_modes: { 0: "AutoPass" },
+        priority_passing_returns: { 0: "FullControl" },
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        await saveDraftRoomHostStrict(saved, () => true);
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+
+        expect(await useMultiplayerDraftStore.getState().recoverDraftMatch(
+          saved.gameId, new AbortController().signal,
+        )).toEqual({ status: "started", gameId: saved.gameId });
+        // The saved board holds the load's live Auto-pass until the expiry ends it.
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+
+        act(() => {
+          // The engine ended the Auto-pass at this player's next turn start and
+          // gave back the saved base mode. The sync must not now install Standard.
+          useGameStore.getState().commitEngineSnapshot(matchBoard(priorSeq + 2, {
+            priority_passing_modes: { 0: "FullControl" },
+          }), {});
+        });
+        await waitFor(() => expect(view.result.current).toBe("FullControl"));
+        await waitFor(() => expect(modeSends()).toEqual(["FullControl"]));
+        expect(modeSends()).not.toContain("Standard");
+      } finally {
+        await releasePreference(priorSeq, () => clearGame(saved.gameId));
+      }
+    });
+
+    /** The player changes the mode and changes it back: the value is unchanged. */
+    const pickAndRevert = () => {
+      const { setPriorityPassingMode } = usePreferencesStore.getState();
+      setPriorityPassingMode("SkipLowUseWindows");
+      setPriorityPassingMode("Standard");
+    };
+
+    it.each([
+      ["adopts the saved return mode of a rejoined guest board for its seat", undefined, "FullControl"],
+      ["keeps a mode picked again while a guest rejoins", pickAndRevert, "Standard"],
+    ] as const)("%s", async (_title, duringRejoin, expected) => {
+      const hostRoom = frozenRoom("guest-return-mode-pod");
+      const binding = hostRoom.roomAdmission.binding;
+      const launch: DraftMatchLaunch = {
+        type: "HumanGuest", matchId: hostRoom.matchId, matchRoomCode: hostRoom.matchRoomCode,
+        round: hostRoom.round, localSeat: 1, opponentSeat: 0, opponentName: "Host",
+        matchHostPeerId: hostRoom.matchHostPeerId, localDeck: hostRoom.deckPayload.player,
+        roomAdmission: { binding, credential: crypto.randomUUID() },
+        matchConfig: hostRoom.matchConfig, binding: hostRoom.binding,
+      };
+      const gameId = draftMatchGameId(launch);
+      const session: PersistedDraftGuestSession = {
+        hostPeerId: launch.matchHostPeerId, draftToken: crypto.randomUUID(), seatIndex: 1,
+        draftCode: "ABCDE", roomCode: launch.matchRoomCode, displayName: "Guest",
+        timestamp: Date.now(), capabilityId: crypto.randomUUID(),
+      };
+      const tokenKey = `${session.capabilityId}:${gameId}:${binding.lifetime}`;
+      await saveP2PSessionStrict(tokenKey, {
+        playerToken: "retained-player-token", playerId: 1,
+        authority: { sessionKey: binding.match.sessionKey, hostIncarnation: crypto.randomUUID() },
+      });
+      // The retained-guest attempt reads the active locator and its own retained
+      // capability; that pair is what makes `existing` find the token.
+      const locator = {
+        roomCode: launch.matchRoomCode, displayName: session.displayName,
+        hostPeerId: session.hostPeerId, timestamp: 1,
+      };
+      guestRecovery.inspect.mockReturnValue({ type: "present", meta: locator, capture: locator });
+      guestRecovery.loadSession.mockResolvedValue(session);
+      const priorSeq = holdPreference();
+      useMultiplayerStore.getState().setActivePlayerId(1);
+      useMultiplayerDraftStore.setState({ matchPairing: launch, seatIndex: 1, phase: "pairing" });
+      wasmMatchAdapterMock.adapter.getSnapshot.mockImplementationOnce((async () => {
+        duringRejoin?.();
+        return matchBoard(priorSeq + 1, {
+          priority_passing_modes: { 1: "AutoPass" },
+          priority_passing_returns: { 1: "FullControl" },
+        });
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        expect(await useMultiplayerDraftStore.getState().startMatchAttempt(
+          new AbortController().signal, { seat: session, source: "retainedGuest" },
+        )).toEqual({ status: "started", gameId });
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe(expected);
+
+        act(() => {
+          useGameStore.getState().commitEngineSnapshot(matchBoard(priorSeq + 2, {
+            priority_passing_modes: { 1: "FullControl" },
+          }), {});
+        });
+        await waitFor(() => expect(view.result.current).toBe(expected));
+        await waitFor(() => expect(modeSends()).toEqual([expected]));
+      } finally {
+        guestRecovery.inspect.mockReturnValue({ type: "absent" });
+        guestRecovery.loadSession.mockResolvedValue(null);
+        await releasePreference(priorSeq, async () => {
+          await clearP2PSession(tokenKey);
+          await clearGame(gameId);
+        });
+      }
+    });
+
+    it("leaves the preference alone when the host starts a fresh pregame", async () => {
+      const launch = frozenRoom("fresh-start-pod");
+      const priorSeq = holdPreference();
+      hostResume.restored = false;
+      useMultiplayerStore.getState().setActivePlayerId(0);
+      wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
+        priority_passing_modes: { 0: "AutoPass" },
+        priority_passing_returns: { 0: "FullControl" },
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+
+        expect(await useMultiplayerDraftStore.getState().startMatch()).toBe(draftMatchGameId(launch));
+        // A fresh pregame is not a load: the saved return mode of a board it
+        // never had is not the player's preference.
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+      } finally {
+        hostResume.restored = true;
+        await releasePreference(priorSeq, () => clearGame(draftMatchGameId(launch)));
+      }
+    });
+  });
+
   describe("owner printing at the 1v1 handover (V9)", () => {
     const catalog: PrintingEntry[] = ["aaa", "bbb", "ccc", "tst"].map((set, index) => ({
       id: set, set, set_name: set, collector_number: `00${index + 1}`,
@@ -3853,7 +4942,9 @@ describe("multiplayerDraftStore", () => {
       const { chain, pin } = preferences();
       const metadata = held<PrintingEntry[]>();
       submissionIo.printings.mockReturnValue(metadata.promise);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
       const started = useMultiplayerDraftStore.getState().startMatch();
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
       // Capture must precede even the transport module import, not merely metadata.
       usePreferencesStore.setState({ artChain: [{ type: "set", setCode: "ccc", label: "C" }], artOverrides: {} });
       await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
@@ -3865,6 +4956,9 @@ describe("multiplayerDraftStore", () => {
       // The mock handover retains the real adapter payload, including optional AI seats.
       const payload = outgoing(type) as { player: SubmissionDeck; opponent?: SubmissionDeck; ai_decks?: SubmissionDeck[] };
       expect(payload.player.printings, `${type} player owner rows`).toEqual(rows);
+      expect(payload.player.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+      expect(payload.opponent?.sleeve).toBeUndefined();
+      expect(payload.ai_decks?.every((deck) => !deck.sleeve) ?? true).toBe(true);
       if (type === "HumanHost" && launch.type === "HumanHost") {
         expect(payload.opponent, "HumanHost guest payload stays name-only").toEqual(launch.deckPayload.opponent);
         expect(payload.opponent).not.toHaveProperty("printings");
@@ -3940,8 +5034,6 @@ describe("multiplayerDraftStore", () => {
     });
 
     it("binds the pod match concession through startMatch and concedes the local game seat", async () => {
-      const dispatch = vi.fn(async () => []);
-      useGameStore.setState({ dispatch });
       useMultiplayerDraftStore.setState({
         matchPairing: {
           type: "Bot",
@@ -3968,11 +5060,10 @@ describe("multiplayerDraftStore", () => {
 
       expect(wasmMatchAdapterMock.adapter.supportsMatchConcede).toBe(true);
       wasmMatchAdapterMock.adapter.sendMatchConcede?.();
-      expect(dispatch).toHaveBeenCalledWith({ type: "Concede", data: { player_id: 0 } });
+      expect(dispatchActionMock).toHaveBeenCalledWith({ type: "Concede", data: { player_id: 0 } });
     });
 
     it("bot arm: leave() while initializeGame is parked disposes the adapter and publishes nothing", async () => {
-      useGameStore.setState({ dispatch: vi.fn(async () => []) });
       useMultiplayerDraftStore.setState({
         matchPairing: {
           type: "Bot", matchId: "bot-match-1", round: 1, localSeat: 0, botSeat: 4, botName: "Chandra",

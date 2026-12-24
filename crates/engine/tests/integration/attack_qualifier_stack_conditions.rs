@@ -6,7 +6,9 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{AttackersDeclaredCountSubject, Comparator, TriggerCondition};
+use engine::types::ability::{
+    AttackersDeclaredCountSubject, CoAttackerScope, Comparator, TriggerCondition,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -192,7 +194,7 @@ fn hydra_shape_and_lone_attacker_trigger_strips_min_co_attackers() {
     assert!(matches!(
         trigger.condition.as_ref(),
         Some(TriggerCondition::Not { ref condition })
-            if matches!(condition.as_ref(), TriggerCondition::MinCoAttackers { minimum: 1, filter: None })
+            if matches!(condition.as_ref(), TriggerCondition::MinCoAttackers { minimum: 1, filter: None, scope: CoAttackerScope::Any })
     ));
 
     let mut scenario = GameScenario::new_n_player(3, 42);

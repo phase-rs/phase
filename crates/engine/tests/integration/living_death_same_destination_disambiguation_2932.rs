@@ -82,6 +82,6 @@ fn mark_creature(state: &mut engine::types::game_state::GameState, id: ObjectId)
     if !obj.card_types.core_types.contains(&CoreType::Creature) {
         obj.card_types.core_types.push(CoreType::Creature);
     }
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
 }

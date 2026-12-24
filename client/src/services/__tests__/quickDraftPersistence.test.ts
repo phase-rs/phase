@@ -28,10 +28,11 @@ import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } 
 import { EMPTY_DRAFT_POOL_GROUPS, type DraftCardInstance, type DraftPoolGroups } from "../../adapter/draft-adapter";
 import {
   createDraftWorkspaceState,
+  deliveredGroupsProjection,
   moveWorkspaceInstance,
   rebuildWorkspaceZone,
-  reconcileWorkspaceState,
   resolveWorkspacePickPlacement,
+  NO_DECK_ONLY_IDS,
 } from "../../components/draft/workspace/workspacePlacement";
 import type { DraftBoardPreferences } from "../../components/draft/workspace/workspacePreferences";
 
@@ -65,6 +66,36 @@ describe("quick draft persistence coordinator", () => {
     })).resolves.toBeUndefined();
     expect(idb.records.has(`${DRAFT_RUN_KEY_PREFIX}next`)).toBe(true);
   });
+
+  it.each([
+    { playerMainPrintings: undefined },
+    { playerMainPrintings: [] },
+    { playerMainPrintings: [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126", finish: { foil: "standard" } },
+    }] },
+  ] satisfies Array<Pick<DraftRunState, "playerMainPrintings">>)(
+    "keeps the accepted player sidecar's presence and rows across a result write (%j)",
+    async ({ playerMainPrintings }) => {
+      const draftId = "accepted";
+      const gameId = "first";
+      const meta = { id: draftId, setCode: "ISD", difficulty: 2, phase: "playing" as const, pickCount: 4,
+        updatedAt: Date.now(), currentGameId: gameId };
+      const run: DraftRunState = {
+        format: "run", results: [], playerDeck: ["Walking Corpse"], opponentDeck: ["Forest"],
+        usedBotSeats: [1], lastOpponentSeat: 1,
+        activeMatch: { draftId, gameId, format: "run", resultCountAtLaunch: 0, botSeat: 1, opponentDeck: ["Forest"] },
+        ...(playerMainPrintings === undefined ? {} : { playerMainPrintings }),
+      };
+      localStorage.setItem(ACTIVE_QUICK_DRAFT_KEY, JSON.stringify(meta));
+      await saveDraftRun(draftId, run);
+      await recordDraftMatchResult({ draftId, gameId, result: "win", makeMeta: () => meta });
+      const saved = await loadDraftRun(draftId);
+      expect(saved?.results).toEqual([{ gameId, result: "win" }]);
+      expect(Object.hasOwn(saved!, "playerMainPrintings")).toBe(playerMainPrintings !== undefined);
+      expect(saved?.playerMainPrintings).toEqual(playerMainPrintings);
+    },
+  );
 
   it("keeps expired records during the synchronous compatibility read", async () => {
     const meta = {
@@ -152,14 +183,21 @@ describe("quick draft persistence coordinator", () => {
         kind: kinds[index], total: 1, cards: [{ card, count: 1, instance_ids: [card.instance_id] }],
       })),
     };
-    const preferences: DraftBoardPreferences = { sort: "color", columnCount: 2, rows: "one", showHeaders: true };
-    const initial = reconcileWorkspaceState(createDraftWorkspaceState(), pool);
-    const sorted = rebuildWorkspaceZone(initial, "deck", pool, poolGroups, preferences);
+    const preferences: DraftBoardPreferences = { sort: "color", order: "none", columnCount: 2, rows: "one", showHeaders: true };
+    const initial = {
+      ...createDraftWorkspaceState(),
+      placements: Object.fromEntries(pool.map(({ instance_id }, order) => [
+        instance_id, { zone: "deck" as const, row: 0, column: 0, order },
+      ])),
+    };
+    const sorted = rebuildWorkspaceZone(
+      initial, "deck", pool, poolGroups, preferences, deliveredGroupsProjection("color", poolGroups),
+    );
     expect(pool.map(({ instance_id }) => sorted.placements[instance_id].column)).toEqual([0, 1, 1]);
 
     const workspace = moveWorkspaceInstance(
       sorted, pool, poolGroups, { deck: preferences, sideboard: preferences }, manalith.instance_id,
-      { zone: "sideboard", column: 0, beforeInstanceId: null },
+      { zone: "sideboard", column: 0, beforeInstanceId: null }, NO_DECK_ONLY_IDS,
     );
     expect(workspace.placements[manalith.instance_id].zone).toBe("sideboard");
     expect(resolveWorkspacePickPlacement(manalith, "deck", pool, poolGroups, workspace, preferences).column)
@@ -221,12 +259,17 @@ describe("quick draft persistence coordinator", () => {
     expect(idb.set).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["draft", "deck", "seat"])("does not infer a legacy seat from a mismatching stage %s", async (mismatch) => {
+  it.each(["draft", "deck", "seat", "finish"])("does not infer a legacy seat from a mismatching stage %s", async (mismatch) => {
+    const opponentDeck = ["Walking Corpse"];
+    const row = { section: "main_deck" as const, name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126" } };
     const run: DraftRunState = { format: "run", results: [], playerDeck: ["Player"],
-      opponentDeck: ["Latest Bot"], usedBotSeats: [1, 4],
+      opponentDeck, usedBotSeats: [1, 4], opponentMainPrintings: [row],
       activeMatch: { draftId: mismatch === "draft" ? "other" : "draft", gameId: "game",
         format: "run", resultCountAtLaunch: 0, botSeat: mismatch === "seat" ? 7 : 4,
-        opponentDeck: mismatch === "deck" ? ["Other Bot"] : ["Latest Bot"] } };
+        opponentDeck: mismatch === "deck" ? ["Forest"] : opponentDeck,
+        opponentMainPrintings: mismatch === "finish"
+          ? [{ ...row, printing: { ...row.printing, finish: { foil: "standard" } } }] : [row] } };
     await saveDraftRun("draft", run);
     const result = await recordDraftMatchResult({ draftId: "draft", gameId: "game", result: "draw",
       makeMeta: () => ({ id: "draft", setCode: "TST", difficulty: 2, phase: "playing", pickCount: 0, updatedAt: Date.now() }) });

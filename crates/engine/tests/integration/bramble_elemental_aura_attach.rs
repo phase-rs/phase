@@ -10,6 +10,7 @@
 //! "becomes attached" trigger event) on an actual host transition.
 
 use engine::game::game_object::{AttachTarget, GameObject};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -84,8 +85,8 @@ fn bramble_elemental_creates_saprolings_when_aura_attaches() {
     );
     for token in &tokens {
         assert_eq!(token.zone, Zone::Battlefield);
-        assert_eq!(token.power, Some(1));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(1));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
     }
 }
 

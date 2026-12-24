@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
@@ -18,21 +18,34 @@ const ADAPTER_FILES = [
   "index.ts",
 ];
 
-function tsUnionVariantTypes(source: string, typeName: string, followingHeader: string): string[] {
-  const unionStart = source.indexOf(`export type ${typeName} =`);
-  expect(unionStart, `${typeName} union should exist`).toBeGreaterThanOrEqual(0);
-
-  const unionEnd = source.indexOf(followingHeader, unionStart);
-  expect(unionEnd, `${typeName} union should end before ${followingHeader}`).toBeGreaterThan(
-    unionStart,
+function tsUnionVariantTypes(source: string, typeName: string): string[] {
+  const file = ts.createSourceFile("types.ts", source, ts.ScriptTarget.Latest, true);
+  const declaration = file.statements.find(
+    (statement): statement is ts.TypeAliasDeclaration =>
+      ts.isTypeAliasDeclaration(statement) && statement.name.text === typeName,
   );
+  if (!declaration || !ts.isUnionTypeNode(declaration.type)) {
+    throw new Error(`${typeName} union should exist`);
+  }
 
-  return Array.from(
-    source
-      .slice(unionStart, unionEnd)
-      .matchAll(/^ {2}\| \{(?: type:|\n {6}type:) "([A-Z][A-Za-z0-9]+)"/gm),
-    (match) => match[1],
-  );
+  // Read only this union's direct discriminants. Nearby aliases and nested
+  // payload unions are not variants, regardless of formatting or comments.
+  return declaration.type.types.map((member) => {
+    if (!ts.isTypeLiteralNode(member)) {
+      throw new Error(`${typeName} variant should be an object type`);
+    }
+    const discriminant = member.members.find(
+      (property): property is ts.PropertySignature =>
+        ts.isPropertySignature(property)
+        && ((ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          && property.name.text === "type"),
+    )?.type;
+    if (!discriminant || !ts.isLiteralTypeNode(discriminant)
+      || !ts.isStringLiteral(discriminant.literal)) {
+      throw new Error(`${typeName} variant should have a string-literal type`);
+    }
+    return discriminant.literal.text;
+  });
 }
 
 function alternativeCastKeywordTypes(source: string): string[] {
@@ -134,8 +147,8 @@ describe("adapter boundary guardrails", () => {
   it("keeps one engine instance per tab", () => {
     // Each runtime load of `@wasm/engine` outside the worker is a second engine
     // in the tab: another 40 MB module compile and, once it loads the card
-    // database, ~540 MB more WASM memory. That is past iOS Safari's ceiling, so
-    // the tab is killed (#9696 did this from the Play setup screen). UI code asks
+    // database, a second resident copy of it in WASM memory. On iOS Safari that
+    // got the tab killed (#9696 did this from the Play setup screen). UI code asks
     // the engine through `getSharedAdapter()`, or `services/engineRuntime`,
     // which routes there. The main-thread fallback allocates that second
     // instance too, so only the adapter may load it, and only when no worker
@@ -146,9 +159,11 @@ describe("adapter boundary guardrails", () => {
     ]);
 
     const srcDir = resolve(repoRoot(), "client/src");
-    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter(
-      (file) => /\.tsx?$/.test(file) && !/(^|\/)__tests__\//.test(file) && !file.startsWith("wasm/"),
-    );
+    // `readdirSync` yields the platform separator (`\` on Windows); every
+    // comparison below uses `/`.
+    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+      .map((file) => file.split(sep).join("/"))
+      .filter((file) => /\.tsx?$/.test(file) && !/(^|\/)__tests__\//.test(file) && !file.startsWith("wasm/"));
     expect(sources.length).toBeGreaterThan(100);
 
     const importers = new Map([...allowedImporters.keys()].map((target) => [target, [] as string[]]));
@@ -175,7 +190,7 @@ describe("adapter boundary guardrails", () => {
     const tsSource = readFileSync(resolve(root, "client/src/adapter/types.ts"), "utf8");
 
     const rustVariants = rustEnumVariants(rustSource, "WaitingFor");
-    const tsVariants = tsUnionVariantTypes(tsSource, "WaitingFor", "// ── Learn");
+    const tsVariants = tsUnionVariantTypes(tsSource, "WaitingFor");
 
     expect(new Set(tsVariants)).toEqual(new Set(rustVariants));
   });
@@ -214,6 +229,15 @@ describe("adapter boundary guardrails", () => {
     const waitingFor: WaitingFor = {
       type: "PopulateChoice",
       data: { player: 0, source_id: 1, valid_tokens: [10, 11] },
+    };
+
+    expect(isWaitingForHandled(waitingFor)).toBe(true);
+  });
+
+  it("handles the entry blocking attacker choice waiting payload", () => {
+    const waitingFor: WaitingFor = {
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
     };
 
     expect(isWaitingForHandled(waitingFor)).toBe(true);
@@ -268,7 +292,7 @@ describe("adapter boundary guardrails", () => {
     const tsSource = readFileSync(resolve(root, "client/src/adapter/types.ts"), "utf8");
 
     const rustVariants = rustEnumVariants(rustSource, "GameAction");
-    const tsVariants = tsUnionVariantTypes(tsSource, "GameAction", "// CR 605.3b");
+    const tsVariants = tsUnionVariantTypes(tsSource, "GameAction");
 
     expect(new Set(tsVariants)).toEqual(new Set(rustVariants));
   });

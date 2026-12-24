@@ -403,3 +403,360 @@ fn overload_with_empty_graveyard_resolves_and_self_exiles() {
         "overloaded Mizzix's Mastery with an empty graveyard still exiles itself"
     );
 }
+
+const UNMOORED_EGO: &str = "Choose a card name. Search target opponent's graveyard, hand, and library for up to four cards with that name and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.";
+
+/// CR 707.12: Mizzix's Mastery casts a copy of Unmoored Ego, which pauses at
+/// "Choose a card name." The engine records the cast through `finalize_cast`,
+/// which populates `resolving_stack_paid_facts`. With resolving metadata
+/// stripped as a legacy v0.137 save, checked restore still refuses this cast
+/// copy (`legacy_resolving_spell_paid_record` rejects `(is_copy, cast_occurrence)`).
+#[test]
+fn legacy_duel_save_at_resolving_cast_copy_is_refused() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mizzix = add_mizzix(&mut scenario);
+    let ego = scenario
+        .add_spell_to_graveyard(P0, "Unmoored Ego", false)
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![
+                engine::types::mana::ManaCostShard::Blue,
+                engine::types::mana::ManaCostShard::Black,
+            ],
+            generic: 1,
+        })
+        .from_oracle_text(UNMOORED_EGO)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);
+    with_p0_priority(&mut runner);
+
+    cast_normal_to_copy_choice(&mut runner, mizzix, ego);
+    runner
+        .act(GameAction::SelectCards { cards: vec![ego] })
+        .expect("cast the copy of Unmoored Ego");
+    for _ in 0..20 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::NamedChoice { .. } => break,
+            WaitingFor::TargetSelection { .. } | WaitingFor::CopyRetarget { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(engine::game::scenario::P1)),
+                    })
+                    .expect("the copy targets P1");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+
+    let state = runner.state();
+    let copy = state
+        .resolving_stack_entry
+        .as_ref()
+        .map(|entry| entry.id)
+        .expect("reach guard: a spell is paused at its card-name prompt");
+    assert_ne!(copy, ego);
+    assert!(
+        state.objects[&copy].is_copy && state.objects[&copy].cast_occurrence.is_some(),
+        "reach guard: the resolving spell is the cast copy"
+    );
+    let state_json = serde_json::to_value(state).expect("state serializes");
+    assert!(
+        state_json["resolving_stack_metadata"]["paid_facts"].is_object(),
+        "finalize_cast populates the paid snapshot carried into resolving_stack_metadata"
+    );
+
+    let err = crate::support::strip_resolving_stack_metadata_as_v0137(state)
+        .into_game_state()
+        .expect_err("a legacy duel save at a resolving cast copy is refused");
+    assert!(
+        matches!(
+            err,
+            engine::types::game_state::PersistedRestoreError::MissingResolutionMetadata
+        ),
+        "expected MissingResolutionMetadata, got {err:?}"
+    );
+}
+
+const SHOCK: &str = "Shock deals 2 damage to any target.";
+const THRILL_OF_POSSIBILITY: &str =
+    "As an additional cost to cast this spell, discard a card.\nDraw two cards.";
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+
+/// CR 608.2c + CR 608.2g + CR 707.12 (B2): Pausing on ANY casting prompt
+/// returned by `initiate_resolution_election` (`TargetSelection`, `PayCost`, or
+/// `CancelCast` at `PayCost`) must preserve and run Mizzix's Mastery's trailing
+/// `"Exile Mizzix's Mastery"` sub_ability after the copy cast finishes.
+#[test]
+fn mizzixs_mastery_self_exiles_after_paused_target_and_pay_cost_copies() {
+    // Part A: targeted copy (Shock) pausing at WaitingFor::TargetSelection.
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mizzix = add_mizzix(&mut scenario);
+        let bear1 = scenario
+            .add_creature(engine::game::scenario::P1, "Grizzly Bears", 2, 2)
+            .id();
+        let _bear2 = scenario
+            .add_creature(engine::game::scenario::P1, "Hill Giant", 3, 3)
+            .id();
+        let shock = scenario
+            .add_spell_to_graveyard(P0, "Shock", true)
+            .with_mana_cost(engine::types::mana::ManaCost::Cost {
+                shards: vec![engine::types::mana::ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text(SHOCK)
+            .id();
+        let mut runner = scenario.build();
+        with_p0_priority(&mut runner);
+
+        cast_normal_to_copy_choice(&mut runner, mizzix, shock);
+        runner
+            .act(GameAction::SelectCards { cards: vec![shock] })
+            .expect("cast Shock copy");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "expected TargetSelection for Shock copy, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bear1)),
+            })
+            .expect("target Grizzly Bears with Shock copy");
+        settle(&mut runner);
+
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            zone_of(&runner, bear1),
+            Some(Zone::Graveyard),
+            "Shock copy dealt 2 lethal damage to Grizzly Bears"
+        );
+        assert_eq!(
+            zone_of(&runner, mizzix),
+            Some(Zone::Exile),
+            "Mizzix's Mastery must still self-exile after paused TargetSelection copy"
+        );
+    }
+
+    // Part B: mandatory additional-cost copy (Thrill of Possibility) pausing at PayCost
+    // when >= 2 cards are in hand (DiscardCostSelection::Prompt).
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Island", "Swamp", "Mountain"]);
+        let mizzix = add_mizzix(&mut scenario);
+        let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        let island = scenario.add_land_to_hand(P0, "Island").id();
+        let thrill = scenario
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(engine::types::mana::ManaCost::Cost {
+                shards: vec![engine::types::mana::ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = scenario.build();
+        with_p0_priority(&mut runner);
+
+        cast_normal_to_copy_choice(&mut runner, mizzix, thrill);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("cast Thrill copy");
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+            "expected PayCost for Thrill copy, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest],
+            })
+            .expect("discard Forest for Thrill");
+        settle(&mut runner);
+
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(zone_of(&runner, forest), Some(Zone::Graveyard));
+        assert_eq!(zone_of(&runner, island), Some(Zone::Hand));
+        assert_eq!(runner.state().players[0].hand.len(), 3);
+        assert_eq!(
+            zone_of(&runner, mizzix),
+            Some(Zone::Exile),
+            "Mizzix's Mastery must still self-exile after paused PayCost copy"
+        );
+    }
+
+    // Part C: CancelCast at Thrill's PayCost still runs "Exile Mizzix's Mastery".
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Island", "Swamp"]);
+        let mizzix = add_mizzix(&mut scenario);
+        let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        let island = scenario.add_land_to_hand(P0, "Island").id();
+        let thrill = scenario
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(engine::types::mana::ManaCost::Cost {
+                shards: vec![engine::types::mana::ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = scenario.build();
+        with_p0_priority(&mut runner);
+
+        cast_normal_to_copy_choice(&mut runner, mizzix, thrill);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("open PayCost for Thrill");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { .. }
+        ));
+        runner
+            .act(GameAction::CancelCast)
+            .expect("CancelCast Thrill");
+        settle(&mut runner);
+
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(zone_of(&runner, forest), Some(Zone::Hand));
+        assert_eq!(zone_of(&runner, island), Some(Zone::Hand));
+        assert!(
+            !runner.state().objects.values().any(|obj| obj.is_copy),
+            "cancelled Thrill copy must cease to exist"
+        );
+        assert_eq!(
+            zone_of(&runner, mizzix),
+            Some(Zone::Exile),
+            "Mizzix's Mastery must still self-exile after CancelCast"
+        );
+    }
+}
+
+/// CR 118.9d + CR 601.2h + CR 704.5e + CR 707.12 (R2-F1): Overloaded Mizzix's
+/// Mastery (unconstrained free copy cast) with 0 cards left in hand selecting
+/// `[Thrill of Possibility, Opt]` rejects unpayable Thrill cleanly (zero
+/// `EffectError::InvalidParam`, zero stray `is_copy` in exile, zero `SpellCast`
+/// for Thrill), still casts and resolves Opt (+1 card), and exiles Mizzix's Mastery.
+#[test]
+fn overload_rejects_unpayable_thrill_cleanly_casts_opt_and_self_exiles() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island", "Swamp"]);
+    let mizzix = add_mizzix(&mut scenario);
+    let thrill = scenario
+        .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Red],
+            generic: 1,
+        })
+        .from_oracle_text(THRILL_OF_POSSIBILITY)
+        .id();
+    let opt = scenario
+        .add_spell_to_graveyard(P0, "Opt", true)
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .from_oracle_text(OPT)
+        .id();
+    let mut runner = scenario.build();
+    with_p0_priority(&mut runner);
+    give_red(&mut runner, 8);
+
+    let card_id = runner.state().objects[&mizzix].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mizzix,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Mizzix's Mastery");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ));
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("opt into overload");
+    assert!(
+        runner.state().players[0].hand.is_empty(),
+        "reach-guard: P0 has 0 cards in hand after casting overloaded Mizzix's Mastery"
+    );
+    settle(&mut runner);
+
+    let cards = match runner.state().waiting_for.clone() {
+        WaitingFor::ChooseFromZoneChoice { cards, .. } => cards,
+        other => panic!("expected ChooseFromZoneChoice, got {other:?}"),
+    };
+    assert!(cards.contains(&thrill) && cards.contains(&opt));
+
+    let res = runner
+        .act(GameAction::SelectCards {
+            cards: vec![thrill, opt],
+        })
+        .expect(
+            "selecting [Thrill, Opt] with 0 cards in hand must reject Thrill cleanly and cast Opt",
+        );
+    assert!(
+        !res.events.iter().any(|e| matches!(
+            e,
+            engine::types::events::GameEvent::SpellCast { object_id, .. }
+                if runner.state().objects.get(object_id).is_some_and(|o| o.name == "Thrill of Possibility")
+        )),
+        "unpayable Thrill of Possibility must not emit SpellCast"
+    );
+    assert!(
+        !runner
+            .state()
+            .objects
+            .values()
+            .any(|obj| obj.is_copy && obj.zone == Zone::Exile),
+        "rejected Thrill copy must cease rather than linger in exile"
+    );
+
+    // Resolve Opt (including its Scry 1 prompt) and settle to empty stack & Priority.
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ScryChoice { cards, .. } => {
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("keep scried card on top");
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt while resolving Opt copy: {other:?}"),
+        }
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        1,
+        "Opt copy resolved and drew 1 card"
+    );
+    assert_eq!(
+        zone_of(&runner, mizzix),
+        Some(Zone::Exile),
+        "overloaded Mizzix's Mastery must end in exile"
+    );
+}

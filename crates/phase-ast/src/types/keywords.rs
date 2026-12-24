@@ -16,14 +16,13 @@ use serde::{Deserialize, Serialize};
 use super::ability::ControllerRef;
 use super::ability::{
     AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, CostObjectCount,
-    CostReduction, FilterProp, QuantityExpr, SacrificeRequirement, TargetFilter, TypeFilter,
-    TypedFilter,
+    CostReduction, FilterProp, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
 };
 use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
 use super::mana::{ManaColor, ManaCost};
 use super::player::PlayerId;
-use super::text_grammar::{parse_number, OracleError};
+use super::text_grammar::{parse_companion_creature_restriction, parse_number, OracleError};
 
 pub use super::text_grammar::craft_materials_default;
 
@@ -79,7 +78,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -95,6 +95,7 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
             tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
@@ -135,7 +136,6 @@ mod replicate_pay_energy {
 #[cfg(test)]
 mod replicate_codec_tests {
     use super::*;
-    use crate::types::ability::TapCreaturesSelectionMode;
     use crate::types::statics::StaticMode;
     use serde_json::json;
 
@@ -227,6 +227,20 @@ mod replicate_codec_tests {
     }
 
     #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
+    }
+
+    #[test]
     fn generic_tap_payment_gains_a_display_descriptor_on_round_trip() {
         let legacy = json!({
             "type": "TapCreatures",
@@ -243,20 +257,15 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_and_numeric_blight_decodable() {
-        let tap: AbilityCost = serde_json::from_value(json!({
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
+        // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
+        // X was announced or chosen at resolution, so the cost refuses it.
+        let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,
             "filter": { "type": "Typed", "type_filters": ["Creature"], "controller": "You" }
-        }))
-        .unwrap();
-        let AbilityCost::TapCreatures { requirement, .. } = tap else {
-            panic!("Expected the legacy tap cost");
-        };
-        assert_eq!(
-            requirement.selection_mode(),
-            TapCreaturesSelectionMode::VariableX
-        );
+        }));
+        assert!(tap.is_err());
         let blight: AbilityCost =
             serde_json::from_value(json!({"type": "Blight", "count": 2})).unwrap();
         assert_eq!(
@@ -450,13 +459,7 @@ pub fn is_ability_cost_supported_for_morph(cost: &AbilityCost) -> bool {
         // turn-face-up flow has no X choice for non-mana counts), so a symbolic
         // reveal count is unsupported rather than read as 0.
         AbilityCost::Reveal { count, .. } => matches!(count, QuantityExpr::Fixed { .. }),
-        AbilityCost::Sacrifice(cost) => {
-            // `u32::MAX` is the parser sentinel for "X" / "any number of".
-            matches!(
-                cost.requirement,
-                SacrificeRequirement::Count { count } if count != u32::MAX
-            )
-        }
+        AbilityCost::Sacrifice(cost) => cost.requirement.fixed_count().is_some(),
         AbilityCost::Mana { .. } => true,
         AbilityCost::ManaDynamic { .. }
         | AbilityCost::Tap
@@ -985,6 +988,12 @@ pub enum ProtectionTarget {
     /// ability per member color, expanded when the grant is applied
     /// (`game::keywords::resolve_granted_protection`).
     EachColor(ProtectionColorSet),
+    /// CR 702.16a + CR 701.54b: "protection from Ring-bearers" — the quality is
+    /// the Ring-bearer designation, which a permanent holds for a player
+    /// (`GameState::ring_bearer`), not one of its characteristics. Matched
+    /// against game state when protection is checked, so it follows the
+    /// designation as it moves (CR 701.54a).
+    RingBearers,
 }
 
 /// CR 702.16i: a set of colors that "protection from each [set]" expands over.
@@ -997,6 +1006,12 @@ pub enum ProtectionColorSet {
     /// CR 702.16i + CR 611.3a + CR 109.5: current colors of permanents
     /// controlled by the granting static ability's current controller.
     AmongPermanentsYouControl,
+    /// CR 702.16i + CR 608.2h: the colors of the object a resolving effect
+    /// refers to ("each of that creature's colors"). The referent is read once,
+    /// when the effect is applied, from its last known information if it has
+    /// left the zone it was in; a grant outside a resolving effect has no
+    /// referent and protects from nothing.
+    ColorsOf(TargetFilter),
 }
 
 /// CR 105.2 + CR 105.4 (Matt R8-F1): the resolved color-count quality of a
@@ -1060,6 +1075,8 @@ pub enum MatchedProtectionQuality {
     /// `CardSubtype`/`Filter` fingerprint precedent. The discriminant keeps
     /// the name domain disjoint from every other fingerprint domain.
     ChosenName(u64),
+    /// CR 702.16a + CR 701.54b: "protection from Ring-bearers".
+    RingBearers,
 }
 
 impl MatchedProtectionQuality {
@@ -1123,11 +1140,12 @@ impl MatchedProtectionQuality {
                 8,
             ),
             MatchedProtectionQuality::ChosenName(fingerprint) => (fingerprint, 9),
+            MatchedProtectionQuality::RingBearers => (0, 10),
         }
     }
 
     /// CR 616.1 (Matt R10-F1): the virtual-candidate rid parts for this
-    /// quality — the variant discriminant (selects one of the ten
+    /// quality — the variant discriminant (selects one of the eleven
     /// `PROTECTION_REPLACEMENT_SOURCE_*` sentinels) plus the minor word
     /// (rides whole in the rid index). Shares the ordinal table with
     /// [`sort_words`](Self::sort_words) so the two can never disagree.
@@ -1203,6 +1221,7 @@ impl MatchedProtectionQuality {
                 _ => None,
             },
             9 => Some(MatchedProtectionQuality::ChosenName(minor)),
+            10 if minor == 0 => Some(MatchedProtectionQuality::RingBearers),
             _ => None,
         }
     }
@@ -1293,6 +1312,39 @@ impl<'de> Deserialize<'de> for WardCost {
 pub enum BloodthirstValue {
     Fixed(u32),
     X,
+}
+
+/// CR 702.62a: The N of "Suspend N—[cost]", the number of time counters the card
+/// is exiled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum SuspendCount {
+    /// "Suspend 4—{U}". `Fixed(0)` is the count of a card that gains suspend with no
+    /// N or cost (Jhoira of the Ghitu) and of a bare MTGJSON keyword name: no card
+    /// prints it, and it gives no special action.
+    Fixed(u32),
+    /// CR 107.3d: "Suspend X—{X}{3}{R}". The player taking the special action chooses
+    /// X immediately before paying the cost. `min` is the lowest X the card lets
+    /// them choose ("X can't be 0.").
+    X { min: u32 },
+}
+
+impl SuspendCount {
+    /// CR 702.62a: the time counters the hand special action puts on the card, or
+    /// `None` when there is no such action to take.
+    pub fn time_counters(self) -> Option<QuantityExpr> {
+        match self {
+            Self::Fixed(0) => None,
+            Self::Fixed(count) => Some(QuantityExpr::Fixed {
+                value: i32::try_from(count).unwrap_or(i32::MAX),
+            }),
+            Self::X { .. } => Some(QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }),
+        }
+    }
 }
 
 /// CR 702.168d + CR 118.7a: A disguise cost can be fixed or carry its own
@@ -1610,7 +1662,7 @@ pub enum Keyword {
     /// CR 702.62a: Suspend N—{cost} — exile from hand with N time counters,
     /// remove one each upkeep, cast without paying when last removed.
     Suspend {
-        count: u32,
+        count: SuspendCount,
         cost: ManaCost,
     },
     Totem,
@@ -1720,8 +1772,11 @@ pub enum Keyword {
     /// per-instance additional costs during casting. Fully wired.
     Squad(ManaCost),
 
-    /// CR 702.29: Typecycling — "{subtype}cycling {cost}": discard this card and pay {cost}
-    /// to search your library for a card with the specified subtype.
+    /// CR 702.29e: Typecycling — "[Type]cycling [cost]": "[Cost], Discard this card:
+    /// Search your library for a [type] card, reveal it, and put it into your hand.
+    /// Then shuffle your library." `subtype` holds the [type]: usually one subtype
+    /// ("Plains"), or a title-cased combination of card types and/or a supertype
+    /// ("Basic Land", "Artifact Land").
     Typecycling {
         cost: ManaCost,
         subtype: String,
@@ -2914,42 +2969,45 @@ fn capitalize_first(s: &str) -> String {
 }
 
 /// CR 702.139: Parse a companion condition string from Oracle text into a typed enum.
-/// Handles the 10 known companion cards by matching on distinctive phrases.
-fn parse_companion_condition(text: &str) -> CompanionCondition {
+fn parse_companion_condition(text: &str) -> Option<CompanionCondition> {
     let lower = text.to_lowercase();
+    let (condition, ()) = companion_condition_lead(&lower).ok()?;
+    match parse_companion_creature_restriction(condition) {
+        Ok((_, subtypes)) => return Some(CompanionCondition::CreatureTypeRestriction(subtypes)),
+        Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+        Err(nom::Err::Error(_)) => {}
+    }
 
     if let Ok((_, over)) = parse_companion_deck_size_over(&lower) {
-        return CompanionCondition::MinDeckSizeOver(over);
+        return Some(CompanionCondition::MinDeckSizeOver(over));
     }
 
     if parse_companion_singleton(&lower).is_ok() {
-        return CompanionCondition::Singleton;
+        return Some(CompanionCondition::Singleton);
     }
 
-    if lower.contains("even mana value") || lower.contains("even converted mana cost") {
-        CompanionCondition::EvenManaValues
-    } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
-        CompanionCondition::OddManaValues
-    } else if lower.contains("no two nonland") || lower.contains("singleton") {
-        CompanionCondition::Singleton
-    } else if lower.contains("share a card type") {
-        CompanionCondition::SharedCardType
-    } else if lower.contains("has an activated ability") {
-        CompanionCondition::PermanentsHaveActivatedAbilities
-    } else if lower.contains("more than one of the same mana symbol") {
-        CompanionCondition::NoRepeatedManaSymbols
-    } else if lower.contains("mana value 3 or greater") {
-        CompanionCondition::MinManaValue(3)
-    } else if lower.contains("mana value 2 or less") {
-        CompanionCondition::MaxPermanentManaValue(2)
-    } else if lower.contains("cat") && lower.contains("elemental") {
-        // Kaheera: extract subtypes from the condition text
-        let subtypes = extract_companion_subtypes(&lower);
-        CompanionCondition::CreatureTypeRestriction(subtypes)
-    } else {
-        // Fallback: attempt to identify by partial matching
-        CompanionCondition::SharedCardType
-    }
+    Some(
+        if lower.contains("even mana value") || lower.contains("even converted mana cost") {
+            CompanionCondition::EvenManaValues
+        } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
+            CompanionCondition::OddManaValues
+        } else if lower.contains("no two nonland") || lower.contains("singleton") {
+            CompanionCondition::Singleton
+        } else if lower.contains("share a card type") {
+            CompanionCondition::SharedCardType
+        } else if lower.contains("has an activated ability") {
+            CompanionCondition::PermanentsHaveActivatedAbilities
+        } else if lower.contains("more than one of the same mana symbol") {
+            CompanionCondition::NoRepeatedManaSymbols
+        } else if lower.contains("mana value 3 or greater") {
+            CompanionCondition::MinManaValue(3)
+        } else if lower.contains("mana value 2 or less") {
+            CompanionCondition::MaxPermanentManaValue(2)
+        } else {
+            // Fallback: attempt to identify by partial matching
+            CompanionCondition::SharedCardType
+        },
+    )
 }
 
 /// CR 702.139a + CR 702.139b: the deck-size companion condition, written
@@ -3011,21 +3069,6 @@ fn parse_companion_singleton(input: &str) -> super::text_grammar::OracleResult<'
         ),
     ))
     .parse(rest)
-}
-
-/// Extract creature subtypes from Kaheera-style companion condition text.
-fn extract_companion_subtypes(text: &str) -> Vec<String> {
-    let known_types = ["cat", "elemental", "nightmare", "dinosaur", "beast"];
-    known_types
-        .iter()
-        .filter(|t| text.contains(**t))
-        .map(|t| {
-            let mut c = t.chars();
-            c.next()
-                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                .unwrap_or_default()
-        })
-        .collect()
 }
 
 /// Parse a mana cost string into ManaCost. Supports both MTGJSON format ({1}{W})
@@ -3101,90 +3144,28 @@ fn parse_legacy_replicate_mana(text: &str) -> Option<Keyword> {
     })))
 }
 
-/// CR 702.41a: Parse the text from "Affinity for [text]" into the permanents
-/// counted for the cost reduction.
-/// CR 205.2: Map a single (possibly plural) card-type word to its `TypeFilter`.
-/// Used by `parse_affinity_type` to recognize "affinity for planeswalkers" /
-/// "affinity for artifact creatures" as card types rather than subtypes. Returns
-/// `None` for any word that is not a card type (e.g. a creature subtype), so a
-/// multi-word phrase only becomes a type conjunction when every word is a type.
-fn affinity_card_type_word(word: &str) -> Option<super::ability::TypeFilter> {
-    use super::ability::TypeFilter;
-    // Singularize: "sorceries" → "sorcery"; otherwise strip a trailing plural 's'.
-    let singular = word
-        .strip_suffix("ies")
-        .map(|stem| format!("{stem}y"))
-        .unwrap_or_else(|| word.strip_suffix('s').unwrap_or(word).to_string());
-    Some(match singular.as_str() {
-        "artifact" => TypeFilter::Artifact,
-        "creature" => TypeFilter::Creature,
-        "land" => TypeFilter::Land,
-        "enchantment" => TypeFilter::Enchantment,
-        "planeswalker" => TypeFilter::Planeswalker,
-        "instant" => TypeFilter::Instant,
-        "sorcery" => TypeFilter::Sorcery,
-        "battle" => TypeFilter::Battle,
-        _ => return None,
-    })
-}
-
-fn parse_affinity_type(s: &str) -> Option<TypedFilter> {
-    use super::ability::TypeFilter;
-    // MTGJSON provides "Affinity for artifacts" — FromStr splits on first ':' giving
-    // param "for artifacts". Strip the "for " prefix if present.
+fn parse_affinity_type(s: &str) -> TypedFilter {
     let s = s.strip_prefix("for ").unwrap_or(s);
-    let lower = s.to_ascii_lowercase();
-    match lower.as_str() {
-        "artifacts" => Some(TypedFilter::new(TypeFilter::Artifact)),
-        "creatures" => Some(TypedFilter::creature()),
-        "lands" => Some(TypedFilter::land()),
-        "enchantments" => Some(TypedFilter::new(TypeFilter::Enchantment)),
-        "tokens" => Some(TypedFilter::creature().properties(vec![FilterProp::Token])),
-        "equipment" => {
-            Some(TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()))
-        }
-        _ => {
-            // CR 205.2 + CR 702.41a: "Affinity for <card type(s)>" — a card type
-            // ("planeswalkers", Tomik, Wielder of Law) or a type combination
-            // ("artifact creatures", Urza, Chief Artificer). Tokenize and map each
-            // singularized word to a card type; if EVERY word is a card type, build
-            // a conjunctive type filter (CR 205: all type constraints must match),
-            // not a bogus multi-word subtype. Otherwise fall through to subtype.
-            if let Some(types) = lower
-                .split_whitespace()
-                .map(affinity_card_type_word)
-                .collect::<Option<Vec<TypeFilter>>>()
-            {
-                if let Some((first, rest)) = types.split_first() {
-                    let mut filter = TypedFilter::new(first.clone());
-                    for ty in rest {
-                        filter = filter.with_type(ty.clone());
-                    }
-                    return Some(filter);
-                }
-            }
-            // CR 702.41a + CR 205.3: otherwise the text is a subtype. Use the shared
-            // subtype parser first so irregular plurals such as "Elves" are
-            // canonicalized to their rules name ("Elf"). Unknown names are still
-            // valid subtypes (for example, Daleks), so retain the generic fallback.
-            let subtype = super::text_grammar::parse_subtype(s)
-                .filter(|(_, consumed)| *consumed == s.len())
-                .map(|(subtype, _)| subtype)
-                .unwrap_or_else(|| {
-                    let capitalized = capitalize_first(s);
-                    // Unknown plural subtype words retain the legacy fallback
-                    // ("Daleks" → "Dalek"), while values returned by
-                    // `parse_subtype` above are already canonical and must not be
-                    // singularized again ("Fungus" and "Locus" stay unchanged).
-                    if capitalized.ends_with('s') && capitalized != "Plains" {
-                        capitalized[..capitalized.len() - 1].to_string()
-                    } else {
-                        capitalized
-                    }
-                });
-            Some(TypedFilter::default().subtype(subtype))
+    if let Ok((rest, filter)) = super::text_grammar::parse_affinity_payload(&s.to_lowercase()) {
+        if rest.trim().is_empty() {
+            return filter;
         }
     }
+
+    // The direct FromStr API retains its legacy open-ended subtype payload.
+    // Oracle routes call the grammar directly and check the remainder.
+    let subtype = super::text_grammar::parse_subtype(s)
+        .filter(|(_, consumed)| *consumed == s.len())
+        .map(|(subtype, _)| subtype)
+        .unwrap_or_else(|| {
+            let capitalized = capitalize_first(s);
+            if capitalized.ends_with('s') && capitalized != "Plains" {
+                capitalized[..capitalized.len() - 1].to_string()
+            } else {
+                capitalized
+            }
+        });
+    TypedFilter::default().subtype(subtype)
 }
 
 /// CR 303.4a + CR 702.5a: Parse an `Enchant <text>` MTGJSON parameter into the
@@ -3420,9 +3401,7 @@ impl FromStr for Keyword {
                         .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
                 }
                 if kw == "affinity" {
-                    if let Some(tf) = parse_affinity_type(rest) {
-                        return Ok(Keyword::Affinity(tf));
-                    }
+                    return Ok(Keyword::Affinity(parse_affinity_type(rest)));
                 }
                 // CR 702.176a: "Impending N—{cost}" — space-separated form from Oracle
                 // text and MTGJSON keyword arrays (no colon). Extract N before the em-dash.
@@ -3485,7 +3464,11 @@ impl FromStr for Keyword {
                     });
                 }
                 "partner" => return Ok(Keyword::Partner(PartnerType::With(p.clone()))),
-                "companion" => return Ok(Keyword::Companion(parse_companion_condition(p))),
+                "companion" => {
+                    return Ok(parse_companion_condition(p)
+                        .map(Keyword::Companion)
+                        .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
+                }
                 "commanderninjutsu" | "commander ninjutsu" => {
                     return Ok(Keyword::CommanderNinjutsu(parse_keyword_mana_cost(p)))
                 }
@@ -3566,10 +3549,7 @@ impl FromStr for Keyword {
                     )))
                 }
                 "affinity" => {
-                    if let Some(tf) = parse_affinity_type(p) {
-                        return Ok(Keyword::Affinity(tf));
-                    }
-                    // Fall through to Unknown for unrecognized affinity types
+                    return Ok(Keyword::Affinity(parse_affinity_type(p)));
                 }
                 "echo" => return Ok(Keyword::Echo(EchoCost::Mana(parse_keyword_mana_cost(p)))),
                 "outlast" => return Ok(Keyword::Outlast(parse_keyword_mana_cost(p))),
@@ -3894,7 +3874,7 @@ impl FromStr for Keyword {
             "splitsecond" => Ok(Keyword::SplitSecond),
             "storm" => Ok(Keyword::Storm),
             "suspend" => Ok(Keyword::Suspend {
-                count: 0,
+                count: SuspendCount::Fixed(0),
                 cost: ManaCost::default(),
             }),
             "gift" => Ok(Keyword::Gift(GiftKind::Card)),
@@ -3953,6 +3933,10 @@ impl FromStr for Keyword {
             "forestwalk" => Ok(Keyword::Landwalk("Forest".to_string())),
             "mountainwalk" => Ok(Keyword::Landwalk("Mountain".to_string())),
             "plainswalk" => Ok(Keyword::Landwalk("Plains".to_string())),
+            // CR 702.14a: "[type]walk" names the land type qualified; Desert is
+            // a land subtype (not one of the five basics), so the qualifier is
+            // carried verbatim for `is_landwalk_unblockable` to match.
+            "desertwalk" => Ok(Keyword::Landwalk("Desert".to_string())),
             // CR 702.14: Non-basic landwalk variants using supertypes/properties.
             "legendarylandwalk" => Ok(Keyword::Landwalk("Legendary".to_string())),
             "nonbasiclandwalk" => Ok(Keyword::Landwalk("Nonbasic".to_string())),
@@ -4027,6 +4011,41 @@ fn parse_hexproof_filter(s: &str) -> HexproofFilter {
     }
 }
 
+/// CR 702.16a + CR 205.2 + CR 205.3: whether the engine can match a
+/// `ProtectionTarget::CardType(quality)` string. The matcher
+/// (`game::keywords::matching_card_type_quality`) accepts a core-type word or a
+/// subtype that `parse_subtype` consumes fully, and nothing else; the parser's
+/// lowering (`lower_protection_card_type`) and the coverage fence
+/// (`keyword_is_inert_protection_grant`) read this one predicate so neither
+/// drifts from the matcher's two acceptance paths.
+pub fn protection_card_type_is_satisfiable(quality: &str) -> bool {
+    const CORE_TYPE_WORDS: [&str; 14] = [
+        "artifact",
+        "artifacts",
+        "creature",
+        "creatures",
+        "enchantment",
+        "enchantments",
+        "instant",
+        "instants",
+        "sorcery",
+        "sorceries",
+        "planeswalker",
+        "planeswalkers",
+        "land",
+        "lands",
+    ];
+    if CORE_TYPE_WORDS
+        .iter()
+        .any(|word| quality.eq_ignore_ascii_case(word))
+    {
+        return true;
+    }
+    let lowered = quality.to_ascii_lowercase();
+    super::text_grammar::parse_subtype(&lowered)
+        .is_some_and(|(_, consumed)| consumed == lowered.len())
+}
+
 pub fn parse_protection_target(s: &str) -> ProtectionTarget {
     // Lookup table on an atomic quality string (not Oracle-text dispatch) — the
     // caller has already isolated the quality token from "protection from X".
@@ -4073,6 +4092,8 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
         "that player" => ProtectionTarget::FromPlayer(super::ability::ControllerRef::TargetPlayer),
         // CR 702.16j: "protection from everything" — typed variant, not stringly-typed
         "everything" => ProtectionTarget::Everything,
+        // CR 701.54b: "protection from Ring-bearers" names a designation.
+        "ring-bearers" => ProtectionTarget::RingBearers,
         // CR 702.16k: "protection from each of your opponents" (Figure of
         // Fable's Avatar form) and its phrasings — protection from every
         // opponent of the protected permanent's controller.
@@ -4132,6 +4153,31 @@ fn parse_protection_color_set(s: &str) -> Option<ProtectionColorSet> {
     .parse(s)
     .ok()
     .map(|(_, set)| set)
+    .or_else(|| parse_protection_referent_colors(s))
+}
+
+/// CR 702.16i + CR 608.2c: "each of that creature's colors" / "each of that
+/// permanent's colors" — the colors of the object the enclosing ability
+/// already refers to, bound to the parent target. "That spell" and "its" are
+/// left untyped: they name a triggering spell or the protected object itself,
+/// which this referent does not cover. The demonstrative names an object
+/// an earlier instruction of the same ability chose, so the quality only
+/// appears inside a resolving effect, where it is latched
+/// (`effects::effect::snapshot_transient_modifications`); no printed static
+/// has such an antecedent.
+fn parse_protection_referent_colors(s: &str) -> Option<ProtectionColorSet> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    all_consuming(terminated(
+        preceded(
+            tag::<_, _, E<'_>>("each of that "),
+            terminated(alt((tag("creature"), tag("permanent"))), tag("'s colors")),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()
+    .map(|_| ProtectionColorSet::ColorsOf(TargetFilter::ParentTarget))
 }
 
 /// CR 702.16a + CR 202.3: Parse "mana value N or less/greater" into a
@@ -4233,6 +4279,15 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
             serde_json::from_value(v.clone()).map_err(|e| format!("Bloodthirst: {e}"))
         }
     }
+    // Card data and saves written before `SuspendCount` hold a bare number.
+    fn suspend_count(v: &serde_json::Value) -> Result<SuspendCount, String> {
+        match v.as_u64() {
+            Some(count) => u32::try_from(count)
+                .map(SuspendCount::Fixed)
+                .map_err(|_| "Suspend: count exceeds u32".to_string()),
+            None => serde_json::from_value(v.clone()).map_err(|e| format!("Suspend count: {e}")),
+        }
+    }
 
     match variant {
         "Flying" => Ok(Keyword::Flying),
@@ -4315,14 +4370,10 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
         "Storm" => Ok(Keyword::Storm),
         "Suspend" => {
             let object = data.as_object().ok_or("Suspend: expected object")?;
-            let count = object
-                .get("count")
-                .and_then(serde_json::Value::as_u64)
-                .ok_or("Suspend: missing count")?;
-            let count = u32::try_from(count).map_err(|_| "Suspend: count exceeds u32")?;
+            let count = object.get("count").ok_or("Suspend: missing count")?;
             let cost = object.get("cost").ok_or("Suspend: missing cost")?;
             Ok(Keyword::Suspend {
-                count,
+                count: suspend_count(count)?,
                 cost: mana(cost)?,
             })
         }
@@ -4994,7 +5045,7 @@ pub mod test_helpers {
             Keyword::Ripple(4),
             // CR 702.62a: the broken arm said `{count: 0, cost: free}`.
             Keyword::Suspend {
-                count: 2,
+                count: SuspendCount::Fixed(2),
                 cost: mc("{1}{R}"),
             },
             Keyword::Warp(mc("{2}{R}")),
@@ -5054,6 +5105,37 @@ pub mod test_helpers {
 mod tests {
     use super::test_helpers::{pay_life_cost, payload_bearing_samples};
     use super::*;
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_colon_form_accepts_an() {
+        let keyword = "Companion:Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            Keyword::from_str(keyword).unwrap(),
+            Keyword::Companion(CompanionCondition::CreatureTypeRestriction(vec![
+                "Elf".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_colon_form_rejects_malformed_conditions() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let keyword = format!("Companion:Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                keyword.parse::<Keyword>().unwrap(),
+                Keyword::Unknown(keyword)
+            );
+        }
+    }
 
     /// CR 702.16k + CR 608.2c: "protection from that player" names the player
     /// targeted by the enclosing ability, not a card type. The atomic-quality
@@ -5144,7 +5226,7 @@ mod tests {
     fn kind_identifies_ability_accepts_one_to_one_keywords() {
         for keyword in [
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: crate::types::mana::ManaCost::generic(1),
             },
             Keyword::FirstStrike,
@@ -5742,6 +5824,42 @@ mod tests {
         );
     }
 
+    /// CR 701.54b: "protection from Ring-bearers" (Lord of the Nazgûl) names
+    /// the Ring-bearer designation, not a creature type that never matches.
+    #[test]
+    fn parse_protection_target_ring_bearers_is_the_designation() {
+        assert_eq!(
+            parse_protection_target("Ring-bearers"),
+            ProtectionTarget::RingBearers
+        );
+    }
+
+    /// CR 702.16i + CR 608.2c: "each of that creature's colors" (Éowyn,
+    /// Fearless Knight) and "each of that permanent's colors" (Samite Elder)
+    /// are the colors of the parent's referent. "That spell" (Opal Titan) and
+    /// "its" (Earnest Fellowship) name other referents and stay untyped.
+    #[test]
+    fn parse_protection_target_referent_colors() {
+        let referent =
+            ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(TargetFilter::ParentTarget));
+        for quality in [
+            "each of that creature's colors",
+            "each of that permanent's colors",
+            "each of that creature's colors.",
+        ] {
+            assert_eq!(parse_protection_target(quality), referent, "{quality}");
+        }
+        for quality in ["each of that spell's colors", "each of its colors"] {
+            assert!(
+                matches!(
+                    parse_protection_target(quality),
+                    ProtectionTarget::CardType(_)
+                ),
+                "{quality}"
+            );
+        }
+    }
+
     /// CR 702.16 + CR 205.2: "the chosen card type" / "chosen card
     /// type" parse to the runtime-resolved `ChosenCardType` variant. Plus the
     /// Blocker-C regression: the `Quality`/`CardType` fallthrough arms must
@@ -5889,6 +6007,7 @@ mod tests {
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
             MatchedProtectionQuality::ChosenName(0),
             MatchedProtectionQuality::ChosenName(u64::MAX),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let (discriminant, minor) = quality.replacement_rid_parts();
             assert_eq!(
@@ -5898,7 +6017,11 @@ mod tests {
             );
         }
         assert_eq!(
-            MatchedProtectionQuality::from_replacement_parts(10, 0),
+            MatchedProtectionQuality::from_replacement_parts(11, 0),
+            None
+        );
+        assert_eq!(
+            MatchedProtectionQuality::from_replacement_parts(10, 1),
             None
         );
         assert_eq!(MatchedProtectionQuality::from_replacement_parts(0, 5), None);
@@ -6553,7 +6676,7 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: ManaCost::Cost {
                     shards: vec![crate::types::mana::ManaCostShard::Blue],
                     generic: 0,
@@ -6770,7 +6893,8 @@ mod tests {
             quantity,
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -6953,14 +7077,18 @@ mod tests {
                 },
             }
         ));
-        let sacrifice = |count| {
+        let sacrifice = |requirement| {
             AbilityCost::Sacrifice(crate::types::ability::SacrificeCost::new(
                 TargetFilter::Any,
-                crate::types::ability::SacrificeRequirement::Count { count },
+                requirement,
             ))
         };
-        assert!(is_ability_cost_supported_for_morph(&sacrifice(1)));
-        assert!(!is_ability_cost_supported_for_morph(&sacrifice(u32::MAX)));
+        assert!(is_ability_cost_supported_for_morph(&sacrifice(
+            crate::types::ability::SacrificeRequirement::count(1)
+        )));
+        assert!(!is_ability_cost_supported_for_morph(&sacrifice(
+            crate::types::ability::SacrificeRequirement::Variable
+        )));
     }
 
     /// Classifies every `Keyword` variant as payload-bearing (`Some(name)`) or
@@ -7360,10 +7488,26 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 1,
+                count: SuspendCount::Fixed(1),
                 cost: parse_keyword_mana_cost("{R}"),
             }
         );
+
+        // CR 107.3d: Detritivore — Suspend X—{X}{3}{R}, "X can't be 0."
+        let suspend_x: Keyword = serde_json::from_str(
+            r#"{"Suspend": {"count": {"type": "X", "data": {"min": 1}}, "cost": {"type": "Cost", "shards": ["X", "Red"], "generic": 3}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            suspend_x,
+            Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: parse_keyword_mana_cost("{X}{3}{R}"),
+            }
+        );
+        let round_trip: Keyword =
+            serde_json::from_value(serde_json::to_value(&suspend_x).unwrap()).unwrap();
+        assert_eq!(round_trip, suspend_x);
 
         // CR 701.57a: Discover N is a synthetic regression case: no current
         // card-data entry carries it, but the deserializer must retain N.
@@ -7454,6 +7598,8 @@ mod tests {
             r#"{"Gift": null}"#,
             r#"{"Suspend": null}"#,
             r#"{"Suspend": {"count": 1}}"#,
+            r#"{"Suspend": {"count": "X", "cost": {"type": "NoCost"}}}"#,
+            r#"{"Suspend": {"count": 4294967296, "cost": {"type": "NoCost"}}}"#,
             r#"{"Discover": null}"#,
         ] {
             let parsed: Result<Keyword, _> = serde_json::from_str(json);

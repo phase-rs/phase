@@ -13,11 +13,18 @@ import type { PrintingEntry } from "../../services/scryfall.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
+import {
+  printingFinishChoices, printingSource, useFinishPrinting,
+} from "./deckGrouping";
+import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { CardHoverHandler } from "./hoverPreview";
 
 interface PrintingPickerModalProps {
   cardName: string;
   oracleId: string;
+  entry?: DeckEntry;
+  onApplyPrinting?: (finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"]) => void;
+  onResetPrinting?: () => void;
   onCardHover?: CardHoverHandler;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
@@ -52,6 +59,7 @@ function PrintingTile({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={() => onSelect(printing)}
       onMouseEnter={() => onHover?.({ name: cardName, scryfallId: printing.id })}
       onMouseLeave={() => onHover?.(null)}
@@ -99,6 +107,9 @@ function PrintingTile({
 export function PrintingPickerModal({
   cardName,
   oracleId,
+  entry,
+  onApplyPrinting,
+  onResetPrinting,
   onCardHover,
   onClose,
   returnFocusRef,
@@ -108,6 +119,7 @@ export function PrintingPickerModal({
   const [loading, setLoading] = useState(true);
   const [visibleCount, setVisibleCount] = useState(INITIAL_PAGE_SIZE);
   const [query, setQuery] = useState("");
+  const [pendingPrintingId, setPendingPrintingId] = useState<string>();
 
   const currentOverride = usePreferencesStore((s) => s.artOverrides[oracleId]);
   const setArtOverride = usePreferencesStore((s) => s.setArtOverride);
@@ -122,20 +134,35 @@ export function PrintingPickerModal({
 
   const handleSelect = useCallback(
     (printing: PrintingEntry) => {
-      setArtOverride(oracleId, {
-        scryfallId: printing.id,
-        setCode: printing.set,
-        collectorNumber: printing.collector_number,
-      });
+      if (!onApplyPrinting) {
+        setArtOverride(oracleId, {
+          scryfallId: printing.id,
+          setCode: printing.set,
+          collectorNumber: printing.collector_number,
+        });
+        onClose();
+        return;
+      }
+      const choices = printingFinishChoices(printing);
+      if (choices.length > 1) {
+        setPendingPrintingId(printing.id);
+        return;
+      }
+      const finish = choices[0]?.finish;
+      onApplyPrinting(finish === "nonfoil" ? undefined : finish, printingSource(printing));
       onClose();
     },
-    [oracleId, setArtOverride, onClose],
+    [oracleId, setArtOverride, onApplyPrinting, onClose],
   );
 
   const handleUseDefault = useCallback(() => {
-    clearArtOverride(oracleId);
+    if (onApplyPrinting) {
+      onResetPrinting?.();
+    } else {
+      clearArtOverride(oracleId);
+    }
     onClose();
-  }, [oracleId, clearArtOverride, onClose]);
+  }, [oracleId, clearArtOverride, onApplyPrinting, onResetPrinting, onClose]);
 
   // Filter by set name, set code, or collector number. Reset pagination when
   // the query changes so results aren't hidden behind a stale visibleCount.
@@ -155,6 +182,10 @@ export function PrintingPickerModal({
     setVisibleCount(INITIAL_PAGE_SIZE);
   }, [query]);
 
+  const { art, printing: currentPrinting } = useFinishPrinting(entry, oracleId, printings);
+  const pendingPrinting = printings?.find((printing) => printing.id === pendingPrintingId);
+  const selectedPrinting = pendingPrinting ?? currentPrinting;
+  const finishChoices = printingFinishChoices(selectedPrinting);
   const visiblePrintings = filteredPrintings.slice(0, visibleCount);
   const hasMore = filteredPrintings.length > visibleCount;
 
@@ -170,6 +201,32 @@ export function PrintingPickerModal({
       {loading && (
         <div className="flex items-center justify-center py-12">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+        </div>
+      )}
+
+      {onApplyPrinting && selectedPrinting && finishChoices.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label={t("finish.label")}>
+          <span className="text-sm text-slate-300">
+            {t("finish.label")} · {selectedPrinting.set_name} #{selectedPrinting.collector_number}
+          </span>
+          {finishChoices.length === 1 ? (
+            <span className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300">
+              {t(finishChoices[0].label)}
+            </span>
+          ) : finishChoices.map(({ finish: choice, label }) => (
+            <button
+              key={choice}
+              type="button"
+              onClick={() => {
+                onApplyPrinting(choice === "nonfoil" ? undefined : choice,
+                  pendingPrinting ? printingSource(pendingPrinting) : undefined);
+                onClose();
+              }}
+              className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-slate-200 hover:bg-white/10"
+            >
+              {t(label)}
+            </button>
+          ))}
         </div>
       )}
 
@@ -196,13 +253,15 @@ export function PrintingPickerModal({
                 ? t("printingPicker.countMatching", { count: filteredPrintings.length, query: query.trim() })
                 : t("printingPicker.count", { count: filteredPrintings.length })}
             </span>
-            <button
-              type="button"
-              onClick={handleUseDefault}
-              className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10"
-            >
-              {t("printingPicker.useDefault")}
-            </button>
+            {(!onApplyPrinting || onResetPrinting) && (
+              <button
+                type="button"
+                onClick={handleUseDefault}
+                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10"
+              >
+                {t("printingPicker.useDefault")}
+              </button>
+            )}
           </div>
 
           {filteredPrintings.length === 0 && (
@@ -213,7 +272,7 @@ export function PrintingPickerModal({
 
           <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
             {visiblePrintings.map((printing) => {
-              const isSelected = currentOverride?.scryfallId === printing.id;
+              const isSelected = (onApplyPrinting ? (pendingPrinting ?? art)?.id : currentOverride?.scryfallId) === printing.id;
               return (
                 <PrintingTile
                   key={printing.id}

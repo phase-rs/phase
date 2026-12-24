@@ -301,6 +301,7 @@ fn setup_breeches_runtime(seed: u64) -> (GameState, ObjectId, ObjectId) {
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     });
 
     let parsed = parse_breeches();
@@ -616,6 +617,7 @@ fn nonmatching_reflexive_coin_flip_trigger_is_discarded_not_left_pending() {
         &[GameEvent::CoinFlipped {
             player_id: PlayerId(0),
             won: false,
+            reading: None,
         }],
     );
     assert!(
@@ -638,6 +640,7 @@ fn nonmatching_reflexive_coin_flip_trigger_is_discarded_not_left_pending() {
         &[GameEvent::CoinFlipped {
             player_id: PlayerId(0),
             won: true,
+            reading: None,
         }],
     );
     assert!(

@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "lobby"
+  ],
+  "reason": "SubmitTournamentDeck preserves admitted card finish metadata on saved tournament deck printings. Older brokers can acknowledge the same submission and discard the finish. Ordinary lobby browsing remains compatible and minimumLobby stays unchanged."
+}

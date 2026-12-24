@@ -2,6 +2,7 @@ import { Factory } from "fishery";
 
 import type {
   CopyTargetSlot,
+  DerivedViews,
   FormatConfig,
   GameAction,
   GameObject,
@@ -22,10 +23,43 @@ import type {
   TargetSelectionProgress,
   TargetSelectionSlot,
   WaitingFor,
+  ViewerInteraction,
 } from "../../adapter/types.ts";
 import { buildObjectMap } from "./gameObjectFactory.ts";
+import type { InteractionId, InteractionChoiceId } from "../../adapter/generated/interaction";
+
+/** The two derived fields a current snapshot publishes for a viewer who may pass. */
+export function buildPassOffer(
+  destination: NonNullable<DerivedViews["pass_destination"]> = { type: "Step", data: "BeginCombat" },
+): Pick<DerivedViews, "pass_destination" | "pass_submission"> {
+  return {
+    pass_destination: destination,
+    pass_submission: {
+      interactionId: "priority" as InteractionId,
+      response: { type: "choose", data: { choiceId: "pass" as InteractionChoiceId } },
+    },
+  };
+}
+
+export function recommendedPassView(token: string, actor = 0): ViewerInteraction {
+  return {
+    waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+    authorizedSubmitters: [actor], canSubmit: true, autoPassRecommended: true,
+    attachmentFans: {}, attachmentViews: {}, availability: { type: "inputRequired" },
+    opportunities: [{
+      interactionId: "priority" as InteractionId, surfaces: [],
+      progress: { selected: 0, minimum: 1, maximum: 1, aggregate: null, confirmable: true },
+      response: { type: "exactChoices", data: { choices: [{
+        id: token as InteractionChoiceId, status: { type: "available" },
+        surfaces: [{ type: "action", data: { code: "passPriority", actionId: null } }],
+      }] } },
+    }],
+  };
+}
 
 type PriorityWaitingFor = Extract<WaitingFor, { type: "Priority" }>;
+type GameOverWaitingFor = Extract<WaitingFor, { type: "GameOver" }>;
+type DeclareAttackersWaitingFor = Extract<WaitingFor, { type: "DeclareAttackers" }>;
 type ManaPaymentWaitingFor = Extract<WaitingFor, { type: "ManaPayment" }>;
 type TargetSelectionWaitingFor = Extract<WaitingFor, { type: "TargetSelection" }>;
 type TriggerTargetSelectionWaitingFor = Extract<
@@ -69,6 +103,8 @@ type EffectZoneChoiceWaitingFor = Extract<WaitingFor, { type: "EffectZoneChoice"
 type SeparatePilesPartitionWaitingFor = Extract<WaitingFor, { type: "SeparatePilesPartition" }>;
 type SeparatePilesChoiceWaitingFor = Extract<WaitingFor, { type: "SeparatePilesChoice" }>;
 type LearnChoiceWaitingFor = Extract<WaitingFor, { type: "LearnChoice" }>;
+type EachPlayerCopyChosenWaitingFor = Extract<WaitingFor, { type: "EachPlayerCopyChosenSelection" }>;
+type RemoveCountersWaitingFor = Extract<WaitingFor, { type: "RemoveCountersChoice" }>;
 type WaitingForWithData = Extract<WaitingFor, { data: object }>;
 
 /**
@@ -205,6 +241,27 @@ export const buildPriorityWaitingFor = (
   return priorityWaitingForFactory.withData(overrides.data ?? {}).build();
 };
 
+/** `GameOver` has no prompting player; `winner: null` is a draw. */
+export class GameOverWaitingForFactory extends WaitingForFactory<GameOverWaitingFor> {
+  withWinner(winner: PlayerId | null) {
+    return this.withData({ winner });
+  }
+}
+
+export const gameOverWaitingForFactory = GameOverWaitingForFactory.define((): GameOverWaitingFor => ({
+  type: "GameOver",
+  data: { winner: 0 },
+}));
+
+export class DeclareAttackersWaitingForFactory extends PlayerWaitingForFactory<DeclareAttackersWaitingFor> {}
+
+export const declareAttackersWaitingForFactory = DeclareAttackersWaitingForFactory.define(
+  (): DeclareAttackersWaitingFor => ({
+    type: "DeclareAttackers",
+    data: { player: 0, valid_attacker_ids: [] },
+  }),
+);
+
 export class ManaPaymentWaitingForFactory extends PlayerWaitingForFactory<ManaPaymentWaitingFor> {}
 
 export const manaPaymentWaitingForFactory = ManaPaymentWaitingForFactory.define((): ManaPaymentWaitingFor => ({
@@ -314,7 +371,7 @@ export const separatePilesPartitionWaitingForFactory =
       eligible: [],
       remaining_subjects: [],
       completed: [],
-      chooser: 0,
+      chooser: { kind: "Seat", player: 0 },
       source_id: 1,
     },
   }));
@@ -489,6 +546,14 @@ export const discardChoiceWaitingForFactory =
       source_id: 1,
       effect_kind: "Discard",
     },
+  }));
+
+export class RemoveCountersWaitingForFactory extends PlayerWaitingForFactory<RemoveCountersWaitingFor> {}
+
+export const removeCountersWaitingForFactory =
+  RemoveCountersWaitingForFactory.define((): RemoveCountersWaitingFor => ({
+    type: "RemoveCountersChoice",
+    data: { player: 0, available: [], pending_effect: {} },
   }));
 
 export class ConniveDiscardWaitingForFactory extends PlayerWaitingForFactory<ConniveDiscardWaitingFor> {}
@@ -851,6 +916,27 @@ interface WaitingForTransient {
   variant?: WaitingFor;
 }
 
+class EachPlayerCopyChosenWaitingForFactory extends PlayerWaitingForFactory<EachPlayerCopyChosenWaitingFor> {}
+
+const eachPlayerCopyChosenWaitingForFactory = EachPlayerCopyChosenWaitingForFactory.define(
+  (): EachPlayerCopyChosenWaitingFor => ({
+    type: "EachPlayerCopyChosenSelection",
+    data: {
+      player: 0,
+      eligible: [],
+      min: 1,
+      max: 1,
+      choose_filter: {},
+      choose_scope: { type: "Any" },
+      source_id: 1,
+      source_controller: 0,
+      remaining_players: [],
+      all_choices: [],
+      scoped_players: [0],
+    },
+  }),
+);
+
 /**
  * Convenience-method factory over the `WaitingFor` union — one method per
  * variant, defaults sourced from the per-variant factories above:
@@ -866,8 +952,16 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(priorityWaitingForFactory.forPlayer(player).build());
   }
 
+  gameOver(winner: PlayerId | null = 0) {
+    return this.variant(gameOverWaitingForFactory.withWinner(winner).build());
+  }
+
   manaPayment(player: PlayerId = 0) {
     return this.variant(manaPaymentWaitingForFactory.forPlayer(player).build());
+  }
+
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.variant(declareAttackersWaitingForFactory.withData(data).build());
   }
 
   resolutionOptionalPayment(
@@ -906,6 +1000,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(learnChoiceWaitingForFactory.withData(data).build());
   }
 
+  eachPlayerCopyChosen(data: Partial<EachPlayerCopyChosenWaitingFor["data"]> = {}) {
+    return this.variant(eachPlayerCopyChosenWaitingForFactory.withData(data).build());
+  }
+
   opponentMayChoice(data: Partial<OpponentMayChoiceWaitingFor["data"]> = {}) {
     return this.variant(opponentMayChoiceWaitingForFactory.withData(data).build());
   }
@@ -936,6 +1034,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
 
   discardChoice(data: Partial<DiscardChoiceWaitingFor["data"]> = {}) {
     return this.variant(discardChoiceWaitingForFactory.withData(data).build());
+  }
+
+  removeCounters(data: Partial<RemoveCountersWaitingFor["data"]> = {}) {
+    return this.variant(removeCountersWaitingForFactory.withData(data).build());
   }
 
   conniveDiscard(data: Partial<ConniveDiscardWaitingFor["data"]> = {}) {
@@ -1188,6 +1290,10 @@ export class GameStateFactory extends Factory<GameState> {
     });
   }
 
+  withActivationPreviewText(text: NonNullable<DerivedViews["activation_preview_text"]>) {
+    return this.params({ derived: { activation_preview_text: text } });
+  }
+
   withStack(...entries: StackEntry[]) {
     return this.params({ stack: entries });
   }
@@ -1201,8 +1307,16 @@ export class GameStateFactory extends Factory<GameState> {
     return this.waitingFor(waitingForFactory.priority(player).build());
   }
 
+  gameOver(winner: PlayerId | null = 0) {
+    return this.waitingFor(waitingForFactory.gameOver(winner).build());
+  }
+
   manaPayment(player: PlayerId = 0) {
     return this.waitingFor(waitingForFactory.manaPayment(player).build());
+  }
+
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.declareAttackers(data).build());
   }
 
   resolutionOptionalPayment(
@@ -1239,6 +1353,10 @@ export class GameStateFactory extends Factory<GameState> {
     return this.waitingFor(waitingForFactory.learnChoice(data).build());
   }
 
+  eachPlayerCopyChosen(data: Partial<EachPlayerCopyChosenWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.eachPlayerCopyChosen(data).build());
+  }
+
   opponentMayChoice(data: Partial<OpponentMayChoiceWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.opponentMayChoice(data).build());
   }
@@ -1265,6 +1383,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   discardChoice(data: Partial<DiscardChoiceWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.discardChoice(data).build());
+  }
+
+  removeCounters(data: Partial<RemoveCountersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.removeCounters(data).build());
   }
 
   conniveDiscard(data: Partial<ConniveDiscardWaitingFor["data"]> = {}) {

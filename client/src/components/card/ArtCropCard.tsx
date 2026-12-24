@@ -1,3 +1,5 @@
+import { ART_CROP_PT_INNER_PADDING, ART_CROP_PT_NUMBER_SIZE, ART_CROP_PT_OUTER_PADDING, ART_CROP_PT_OVERHANG, artCropHeaderHeight } from "./artCropGeometry.ts";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,15 +13,17 @@ import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImage
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace, toRoman } from "../../viewmodel/cardProps.ts";
+import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../viewmodel/cardProps.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
 
 interface ArtCropCardProps {
   objectId: number;
+  foilHidden?: boolean;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -28,7 +32,14 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardProps) {
+// eslint-disable-next-line react-refresh/only-export-components -- Shared with the battlefield status lane.
+export function artCropNameFontSize(isCompactHeight: boolean): string {
+  return isCompactHeight
+    ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
+    : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))";
+}
+
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -55,9 +66,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
   // A face-down permanent shows the marker token for the ability that turned it
   // face down (Morph / Manifest / A Mysterious Creature), the way paper play
   // does. Without a marker the card back is rendered exactly as before.
+  const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -85,8 +97,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
 
   if (!obj) return null;
 
-  const src = cardSrc;
-  const isLoading = renderCardBack ? false : cardLoading;
+  // A face-down tile without a marker is its back; anything else is its art once that has a source.
+  const artSrc = renderCardBack && !faceDownMarker ? null : src;
   // CR 712 vs CR 710: `back_face != null` is NOT "has a second face" — a
   // Kamigawa flip card stores its alternative half in the same slot and has no
   // face 1 to inspect. Use the engine-provided layout discriminant.
@@ -110,50 +122,31 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
     }
   }
 
-  // Genuinely still resolving art: pulse until the async lookup settles. A
-  // card re-resolving its art (a reload of the same card elsewhere, a printings
-  // fetch) keeps showing its last good image, which the hook hands back as `src`.
-  if (!renderCardBack && isLoading && !src) {
-    return (
-      <div className="relative" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
-        <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
-          <div className="w-full h-full rounded-[4.5px] bg-[#222] animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
-  const headerHeight = isCompactHeight
-    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
-    : "clamp(8px, calc(var(--art-crop-h) * 0.18), 20px)";
-  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), 6px)";
+  const headerHeight = artCropHeaderHeight(isCompactHeight);
+  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), calc(6px * var(--screen-scale)))";
   const headerStyle = {
     height: headerHeight,
     paddingInline: headerInlinePadding,
   } as CSSProperties;
-  const headerTextStyle = {
-    fontSize: isCompactHeight
-      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 11.5px)",
-  } as CSSProperties;
+  const headerTextStyle = { fontSize: artCropNameFontSize(isCompactHeight) };
   const counterStyle = {
-    width: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
-    height: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
-    fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), 9px)",
+    width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
+    height: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
+    fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), calc(9px * var(--screen-scale)))",
   } as CSSProperties;
   const ptOuterStyle = {
-    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), 2px)",
+    padding: ART_CROP_PT_OUTER_PADDING,
   } as CSSProperties;
   const ptInnerStyle = {
-    minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), 2.75rem)",
-    paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), 8px)",
-    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), 1px)",
+    minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), calc(2.75rem * var(--screen-scale)))",
+    paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), calc(8px * var(--screen-scale)))",
+    paddingBlock: ART_CROP_PT_INNER_PADDING,
   } as CSSProperties;
   const ptNumStyle = {
-    fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), 14px)",
+    fontSize: ART_CROP_PT_NUMBER_SIZE,
   } as CSSProperties;
   const ptSlashStyle = {
-    fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), 13px)",
+    fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), calc(13px * var(--screen-scale)))",
   } as CSSProperties;
 
   return (
@@ -178,8 +171,13 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
             className={`w-full flex items-center shrink-0 z-10 border-b border-black/40 shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${isToken ? 'bg-black/10' : ''}`}
             style={headerStyle}
           >
+            {/* `truncate` clips at the padding edge: the padding shows accents on
+                capitals and the tails of g, y and p, and equal negative margins keep
+                the name in place. The shortest phone bars (about 8px) still lose the
+                accents to the card frame's own clip. */}
             <span
-              className={`font-extrabold tracking-tight leading-none truncate mt-[1px] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
+              data-card-label="name"
+              className={`font-extrabold tracking-tight leading-none truncate mt-[calc(1px-0.3em)] pt-[0.3em] pb-[0.25em] -mb-[0.25em] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
               style={headerTextStyle}
             >
               {cardName}
@@ -191,24 +189,29 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
             <div className="w-full h-full relative rounded-[1.5px] overflow-hidden border border-black/80 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)] bg-black">
               {/* Issue #6156: a token with no official paper printing (Kibo,
                   Uktabi Prince's Banana) resolves to a null src, as does any
-                  card whose art fetch is rejected. Swapping only the art —
-                  rather than returning a bare tile before the frame — keeps the
-                  header name, P/T box, counters and loyalty badge on screen, so
-                  an artless permanent loses its picture but never its game
-                  state. Face-down cards instead use marker-only art followed
-                  by the shared fixed-back presentation. */}
-              {renderCardBack && (!faceDownMarker || !src) ? (
-                <CardBackFallback className="absolute inset-0 h-full w-full" />
-              ) : src ? (
-                <img
-                  src={src}
+                  card whose art fetch is rejected. Layering the art over a name
+                  tile inside the frame keeps the header name, P/T box, counters
+                  and loyalty badge on screen, so an artless permanent loses its
+                  picture but never its game state. Face-down cards layer their
+                  marker, if any, over the shared card back. */}
+              <div aria-hidden={artSrc ? true : undefined} className="absolute inset-0">
+                {renderCardBack ? (
+                  <CardBackFallback sleeve={sleeve} className="h-full w-full" />
+                ) : (
+                  <CardArtFallback name={cardName} variant="artCrop" className="h-full w-full" />
+                )}
+              </div>
+              {artSrc && (
+                <CardFoilImage
+                  ownerFace={ownerFace}
+                  foilHidden={foilHidden}
+                  foilObjectId={objectId}
+                  src={artSrc}
                   alt={cardName}
                   draggable={false}
-                  onError={() => advanceFailedSource?.(src)}
+                  onError={() => advanceFailedSource?.(artSrc)}
                   className="absolute inset-0 w-full h-full object-cover"
                 />
-              ) : (
-                <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
               )}
 
               <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-black/50 to-transparent pointer-events-none" />
@@ -246,9 +249,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
               {hasDfc && (
                 <button
                   type="button"
-                  className="absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
-                  onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, 1)}
-                  onMouseLeave={isMobile ? undefined : () => inspectObject(objectId, 0)}
+                  className="game-scaled-chrome absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
+                  onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, obj.back_face?.name)}
+                  onMouseLeave={isMobile ? undefined : () => inspectObject(objectId)}
                 >
                   {t("card.dfc")}
                 </button>
@@ -258,20 +261,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
         </div>
       </div>
 
-      {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
-      {obj.class_level != null && (
-        <div className="absolute -bottom-[3px] -left-[3px] z-20 flex items-center justify-center">
-          <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-[inset_0_1px_1px_rgba(255,255,255,0.15),0_2px_4px_rgba(0,0,0,0.8)] clip-bookmark">
-            <span className="font-serif font-bold text-amber-300 text-[10px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-              {toRoman(obj.class_level)}
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
-        <div className="absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
+        <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
           <div className="w-[18px] h-[18px] rounded-[2px] bg-gradient-to-br from-[#f2cc59] to-[#c78b1e] border border-[#4a350d] flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),inset_0_-1px_1px_rgba(0,0,0,0.3),0_2px_4px_rgba(0,0,0,0.8)]">
              <span className="font-bold text-[#1a1304] text-[12px] leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.3)] mt-[1px]">
                {devotionValue}
@@ -282,7 +274,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
 
       {/* 6. P/T BOX */}
       {ptDisplay && (
-        <div className="absolute -bottom-[3px] -right-[3px] z-20">
+        <div data-card-label="power" data-permanent-pt="" className="permanent-pt-anchor absolute -right-[3px] z-20" style={{ bottom: -ART_CROP_PT_OVERHANG }}>
           <div
             className="rounded-[6px] bg-gradient-to-b from-[#e2e4e6] to-[#888c91] shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),inset_0_-1px_1px_rgba(0,0,0,0.5),0_2px_4px_rgba(0,0,0,0.8)] border border-black/80"
             style={ptOuterStyle}
@@ -324,7 +316,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
           className="absolute z-30"
           style={{
             position: "absolute",
-            fontSize: "clamp(13px, calc(var(--art-crop-h) * 0.19), 22px)",
+            fontSize: "clamp(13px, calc(var(--art-crop-h) * 0.19), calc(22px * var(--screen-scale)))",
             bottom: "-5px",
             ...(ptDisplay ? { left: "-5px" } : { right: "-5px" }),
           }}

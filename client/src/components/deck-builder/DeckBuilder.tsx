@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { CardSearch } from "./CardSearch";
@@ -11,12 +10,16 @@ import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
 import { DeckStack } from "./DeckStack";
+import type { DeckEntry } from "../../services/deckParser";
+import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
+import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
 import { StatsPanel } from "./StatsPanel";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
 import { DeckBuilderToolbar } from "./DeckBuilderToolbar";
+import { DeckSleeveControl } from "./DeckSleeveControl";
 import { DeckBuilderTabBar } from "./DeckBuilderTabBar";
 import { panelId, tabId } from "./deckBuilderTabs";
 import { useDeckBuilder } from "./useDeckBuilder";
@@ -45,6 +48,9 @@ export function DeckBuilder({
   onResetSearch,
 }: DeckBuilderProps) {
   const {
+    sleeve,
+    sleeveEditorIdentity,
+    handleSleeveChange,
     deck,
     searchResults,
     deckName,
@@ -55,6 +61,7 @@ export function DeckBuilder({
     justSaved,
     setJustSaved,
     commanders,
+    commanderTargets,
     activeSurface,
     setActiveSurface,
     deckView,
@@ -78,6 +85,7 @@ export function DeckBuilder({
     signalsEmptyReason,
     cmcValues,
     colorDistribution,
+    commanderColorIdentity,
     cardCounts,
     warnings,
     handleListContextMenu,
@@ -89,9 +97,13 @@ export function DeckBuilder({
     handleSearchTrigger,
     handleAddCard,
     handleRemoveCard,
+    handleAddSupplementary,
+    handleRemoveSupplementary,
     handleIncrementCard,
     canIncrement,
     handleMoveCard,
+    handleChangePrinting,
+    handleResetPrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,
@@ -130,11 +142,45 @@ export function DeckBuilder({
   const filterPanelRef = useRef<HTMLDivElement>(null);
   const deckPanelRef = useRef<HTMLElement>(null);
   const listPickerReturnFocusRef = useRef<HTMLElement | SVGElement | null>(null);
+
+  // List commander rows supply their source printing. Resolve an explicit
+  // source to an image ID so a card-wide pin cannot override the preview.
+  const [listHover, setListHover] = useState<CardHoverInfo | null>(null);
+  const { scryfallId: listHoverPrintingId } = useDeckEntryPrinting({
+    name: listHover?.name ?? "",
+    count: 1,
+    sourcePrinting: listHover?.sourcePrinting,
+  });
+  // Refreshes the open menu when the card-data request it joined succeeds.
+  const listContextOracleId = useCardOracleId(listContextMenu?.cardName ?? null);
+  const listContextHasAlternates = useHasAlternatePrintings(listContextOracleId);
+  useEffect(() => {
+    if (listHover) onCardHover?.({ ...listHover, scryfallId: listHoverPrintingId });
+  }, [listHover, listHoverPrintingId, onCardHover]);
+
+  function handleListHover(card: CardHoverInfo | null) {
+    const source = card?.sourcePrinting;
+    if (card && source && "selection" in source && source.selection === "explicit" && !card.scryfallId) {
+      setListHover(card);
+    } else {
+      setListHover(null);
+      onCardHover?.(card);
+    }
+  }
+
   const openListArtPicker = useCallback(
-    (cardName: string, launcher: HTMLButtonElement) => {
+    (entry: DeckEntry, section: Exclude<DeckCardTarget["section"], "commander">, launcher: HTMLButtonElement) => {
       listPickerReturnFocusRef.current = launcher;
       launcher.focus();
-      handleOpenArtPicker(cardName);
+      handleOpenArtPicker(entry.name, { entry, section });
+    },
+    [handleOpenArtPicker],
+  );
+  const openCommanderPicker = useCallback(
+    (target: Extract<DeckCardTarget, { section: "commander" }>, launcher: HTMLButtonElement) => {
+      listPickerReturnFocusRef.current = launcher;
+      launcher.focus();
+      handleOpenArtPicker(target.entry.name, target);
     },
     [handleOpenArtPicker],
   );
@@ -391,20 +437,27 @@ export function DeckBuilder({
           tabIndex={-1}
           className={`${mainVisible} min-h-0 min-w-0 flex-1 flex-col`}
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/8 px-3 py-2">
-            <button
-              type="button"
-              onClick={() => setFiltersOpen((v) => !v)}
-              aria-pressed={filtersOpen}
-              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
-                filtersOpen || searchActive
-                  ? "border-white/18 bg-white/10 text-white"
-                  : "border-white/10 bg-black/18 text-slate-200 hover:bg-white/6"
-              }`}
-            >
-              <FunnelIcon />
-              {t("filters.search")}
-            </button>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/8 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((v) => !v)}
+                aria-pressed={filtersOpen}
+                className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
+                  filtersOpen || searchActive
+                    ? "border-white/18 bg-white/10 text-white"
+                    : "border-white/10 bg-black/18 text-slate-200 hover:bg-white/6"
+                }`}
+              >
+                <FunnelIcon />
+                {t("filters.search")}
+              </button>
+              <DeckSleeveControl
+                key={sleeveEditorIdentity}
+                value={sleeve?.choice === "profileDefault" ? null : sleeve?.choice ?? null}
+                onChange={handleSleeveChange}
+              />
+            </div>
 
             {searchActive ? (
               <div className="flex items-center gap-2">
@@ -495,6 +548,11 @@ export function DeckBuilder({
                     ))}
                   </div>
                 )}
+                <SupplementaryDeckEditor
+                  deck={deck}
+                  onAdd={handleAddSupplementary}
+                  onRemove={handleRemoveSupplementary}
+                />
                 <div className="min-h-0 flex-1 overflow-hidden">
                   {deckView === "list" ? (
                     <div className="thin-scrollbar h-full overflow-y-auto px-3 pt-3 pb-16">
@@ -505,17 +563,20 @@ export function DeckBuilder({
                         canIncrementCard={canIncrement}
                         onMoveCard={handleMoveCard}
                         onImport={handleImport}
-                        onCardHover={onCardHover}
+                        onCardHover={onCardHover && handleListHover}
                         format={format}
                         commanderInferenceFormat={isCommander ? format : undefined}
                         compatibility={compatibility}
                         cardDataCache={cardDataCache}
                         groupMode={groupMode}
-                        onChooseArt={handleListContextMenu}
+                        onChooseArt={(entry, section, x, y) => handleListContextMenu(entry.name, x, y, { entry, section })}
                         onSetAsCommander={isCommander ? handleSetCommander : undefined}
                         isCommanderEligible={isCommander ? isCommanderEligible : undefined}
                         onOpenArtPicker={openListArtPicker}
                         commanders={commanders}
+                        commanderTargets={commanderTargets}
+                        onCommanderMenu={(target, x, y) => handleListContextMenu(target.entry.name, x, y, target)}
+                        onOpenCommanderPicker={openCommanderPicker}
                         onRemoveCommander={handleRemoveCommander}
                       />
                     </div>
@@ -523,6 +584,8 @@ export function DeckBuilder({
                     <DeckStack
                       deck={deck}
                       commanders={commanders}
+                      commanderTargets={commanderTargets}
+                      onOpenCommanderPicker={openCommanderPicker}
                       cardDataCache={cardDataCache}
                       groupMode={groupMode}
                       onAddCard={(entry) => handleIncrementCard(entry, "main")}
@@ -532,6 +595,10 @@ export function DeckBuilder({
                       onRemoveCommander={handleRemoveCommander}
                       onCardHover={onCardHover}
                       format={format}
+                      onChangePrinting={handleChangePrinting}
+                      onResetPrinting={handleResetPrinting}
+                      onSetAsCommander={isCommander ? handleSetCommander : undefined}
+                      isCommanderEligible={isCommander ? isCommanderEligible : undefined}
                       pickerReturnFocusRef={deckPanelRef}
                     />
                   )}
@@ -569,6 +636,7 @@ export function DeckBuilder({
                 onRemoveCompanion={handleRemoveCompanion}
                 onCardHover={onCardHover}
                 formatValidationReasons={compatibility?.selected_format_reasons}
+                commanderColorIdentity={commanderColorIdentity}
               />
             )}
             <StatsPanel
@@ -595,8 +663,13 @@ export function DeckBuilder({
           x={listContextMenu.x}
           y={listContextMenu.y}
           cardName={listContextMenu.cardName}
-          hasOverride={!!artOverrides[resolveOracleIdSync(listContextMenu.cardName) ?? ""]}
-          hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(listContextMenu.cardName) ?? "")}
+          hasOverride={!!artOverrides[listContextOracleId ?? ""]}
+          hasAlternates={listContextHasAlternates}
+          entry={listContextMenu.target?.entry}
+          oracleId={listContextOracleId}
+          onFinish={listContextMenu.target && ((finish) => {
+            if (listContextMenu.target) handleChangePrinting(listContextMenu.target, finish);
+          })}
           onChooseArt={chooseListArtFromContextMenu}
           onClearOverride={handleListClearOverride}
           onClose={() => setListContextMenu(null)}
@@ -607,6 +680,13 @@ export function DeckBuilder({
         <PrintingPickerModal
           cardName={listPickerCard.cardName}
           oracleId={listPickerCard.oracleId}
+          entry={listPickerCard.target?.entry}
+          onApplyPrinting={listPickerCard.target && ((finish, source) => {
+            if (listPickerCard.target) handleChangePrinting(listPickerCard.target, finish, source);
+          })}
+          onResetPrinting={listPickerCard.target && (() => {
+            if (listPickerCard.target) handleResetPrinting(listPickerCard.target);
+          })}
           onCardHover={onCardHover}
           onClose={() => setListPickerCard(null)}
           returnFocusRef={listPickerReturnFocusRef}

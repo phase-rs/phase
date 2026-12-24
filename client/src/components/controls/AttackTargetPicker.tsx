@@ -1,18 +1,25 @@
 import type { TFunction } from "i18next";
-import { useCallback, useMemo, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { liveAttackKey, readAttackTargetDraft } from "../../game/choiceDraft.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { hordeLibraryCount, seatHasNoLifeTotal } from "../../hooks/useHordeClock.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
+import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
   type AttackerStack,
   attackTargetKey,
@@ -23,6 +30,7 @@ import {
 } from "../../utils/combat.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { PeekTab } from "../modal/DialogShell.tsx";
+import { PEEK_RESTORE_BESIDE_MENU, PEEK_RESTORE_TAB } from "../modal/peekTabGeometry.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import type { TooltipTouch } from "../ui/GameplayTooltip.tsx";
 
@@ -47,9 +55,23 @@ interface AttackTargetPickerProps {
    */
   validTargetsByAttacker?: Record<string, AttackTarget[]>;
   selectedAttackers: ObjectId[];
+  /**
+   * The control that opened the picker. Cancel returns focus here even when the
+   * activation never focused it (Safari does not focus a button on click);
+   * submit leaves focus alone because the rail may have repainted the same slot
+   * as a different action. Without it, Cancel restores nothing.
+   */
+  openerRef?: RefObject<HTMLButtonElement | null>;
   onConfirm: (attacks: [ObjectId, AttackTarget][]) => void;
   onCancel: () => void;
 }
+
+// The board column publishes the one corner-control scale (index.css); the
+// dialog sits outside the scaled chrome, so it reads that same value.
+const SCREEN_ZOOM = { zoom: "var(--corner-zoom, 1)" };
+
+// 44px on touch.
+const TARGET_SIZE = "pointer-coarse:min-h-11";
 
 /**
  * Attack-target selection for multiplayer / multi-defender games.
@@ -63,33 +85,93 @@ interface AttackTargetPickerProps {
  *   fill buckets fast. Confirm stays disabled until Unassigned is empty, since
  *   every declared attacker must be given a target.
  *
+ * Closing the window keeps the targets, so a player can go back to the board for another attacker,
+ * or after the engine refused the attack, and carry on (`readAttackTargetDraft`).
+ *
  * Frontend display layer only: it merely arranges the attacker→target choices
  * the player makes and hands the flat array to the engine, which validates it.
  *
  * Layout mirrors {@link DialogShell}: a `relative` wrapper hosts the `PeekTab`
  * as a sibling OUTSIDE the `overflow-hidden` card, and the card is a flex column
  * with a pinned header, a single scrollable body, and a pinned footer. Keeping
- * the tab out of the scroll container is what stops its ~12px `translate-x-1/3`
+ * the tab out of the scroll container is what stops its ~12px
  * overhang from forcing a stray horizontal scrollbar; making the body the only
  * scroll region keeps the actions on-screen and any needed scrollbar thin.
+ *
+ * It is portaled to the game board column: its caller sits inside the action
+ * rail, which a player can drag or resize, and a transformed ancestor would
+ * become what the `fixed` overlay is placed against. The column contains paint,
+ * so there the overlay covers the play area beside a docked game log.
  */
 export function AttackTargetPicker({
   validTargets,
   validTargetsByAttacker,
   selectedAttackers,
+  openerRef,
   onConfirm,
   onCancel,
 }: AttackTargetPickerProps) {
   const { t } = useTranslation(["game", "common"]);
-  const [mode, setMode] = useState<"all" | "distribute">("all");
+  const [kept] = useState(() => readAttackTargetDraft(selectedAttackers));
+  const [mode, setMode] = useState<"all" | "distribute">(kept?.mode ?? "all");
   const [peeked, setPeeked] = useState(false);
-  // Every attacker starts in the Unassigned bucket (null). Keyed by attacker
+  // Every attacker without a kept target starts in the Unassigned bucket (null). Keyed by attacker
   // ObjectId so a stack's members can land on different targets.
   const [assignments, setAssignments] = useState<AssignmentMap>(
-    () => new Map(selectedAttackers.map((id) => [id, null] as const)),
+    () => kept?.assignments ?? new Map(selectedAttackers.map((id) => [id, null] as const)),
   );
+  // The game and the board go on while the dialog is open. A creature taken out of the attack gives
+  // up its target, as it does in the kept draft, and so does one whose target the engine no longer
+  // offers it (an opponent conceded). Every other choice stays.
+  const keeps = ([id, target]: [ObjectId, AttackTarget | null]) => selectedAttackers.includes(id)
+    && (target === null || attackTargetsForAttacker(id, validTargetsByAttacker, validTargets)
+      .some((offered) => attackTargetKey(offered) === attackTargetKey(target)));
+  if (![...assignments].every(keeps)) setAssignments(new Map([...assignments].filter(keeps)));
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
+  const titleId = useId();
+  const [host] = useState(
+    () => document.querySelector("[data-game-board-column]") ?? document.body,
+  );
+  // A rail resized wider than the screen lets focus scroll the column sideways,
+  // and the column's `fixed` descendants move with it.
+  useLayoutEffect(() => {
+    host.scrollLeft = 0;
+    host.scrollTop = 0;
+  }, [host]);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRequested = useRef(false);
+  // Opening moves focus into the dialog itself, never a button, so Enter cannot
+  // act by accident. Cancel returns focus to the opener ref captured at mount,
+  // even when a pointer activation never focused it; submit leaves focus alone,
+  // since the rail may already have repainted the same slot as a different
+  // action. Either way, a player who moved focus elsewhere keeps it, and with no
+  // opener ref Cancel restores nothing.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const opener = openerRef?.current ?? null;
+    dialog?.focus({ preventScroll: true });
+    return () => {
+      if (!cancelRequested.current) return;
+      if (!(dialog?.contains(document.activeElement) || document.activeElement === document.body)) return;
+      if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [openerRef]);
+
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
+  const setAttackTargetDraft = useUiStore(s => s.setAttackTargetDraft);
+  function keepTargets() {
+    // The live key: the choices already follow whatever changed while the window was open.
+    const key = liveAttackKey();
+    setAttackTargetDraft(key === null ? null : { key, mode, assignments });
+  }
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -97,7 +179,6 @@ export function AttackTargetPicker({
   const myId = usePlayerId();
   const hoverProps = useInspectHoverProps();
   const seatOrder = gameState?.seat_order;
-  const teamBased = gameState?.format_config?.team_based ?? false;
 
   const sortTargets = useCallback(
     (targets: AttackTarget[]): AttackTarget[] => {
@@ -162,11 +243,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;
@@ -180,12 +262,24 @@ export function AttackTargetPicker({
 
   function getTargetLabel(target: AttackTarget, showProjectedLife = false): string {
     if (target.type === "Player") {
-      const readout = lifeReadout(gameState, target.data);
       const name = target.data === myId
         ? t("attackTargetPicker.you")
-        : teamBased && Math.floor(target.data / 2) === Math.floor(myId / 2)
+        : isTeammateSeat(gameState, myId, target.data)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
+      // A seat with no life total (the Horde) gets its current deck count and
+      // NO mill projection: damage mills instead of reducing life, and mill
+      // replacements (Bruvac doubles) apply in the engine pipeline after the
+      // pre-replacement preview this draft reads — so any client-side `N → M`
+      // or Lethal call can contradict the engine result. The per-target
+      // attacker/damage totals below still show (engine-previewed damage).
+      if (seatHasNoLifeTotal(gameState, target.data)) {
+        return t("attackTargetPicker.hordeTarget", {
+          name,
+          library: hordeLibraryCount(gameState, target.data),
+        });
+      }
+      const readout = lifeReadout(gameState, target.data);
       if (readout.magnitude === "Unbounded") {
         return t("attackTargetPicker.playerTarget", { name, life: formatLifeReadout(readout) });
       }
@@ -235,6 +329,7 @@ export function AttackTargetPicker({
     // `attackAllTargets` is already the intersection of every selected
     // attacker's engine-provided legal set, so any offered target is legal for
     // all of them (CR 508.1c). No client legality re-check.
+    keepTargets();
     onConfirm(selectedAttackers.map((id) => [id, target]));
   }
 
@@ -327,6 +422,13 @@ export function AttackTargetPicker({
     return stack.ids.reduce((n, id) => n + (assignments.get(id) == null ? 1 : 0), 0);
   }
 
+  /** Cancel hands focus back to the opener; submit does not (see the effect). */
+  function handleCancel() {
+    cancelRequested.current = true;
+    keepTargets();
+    onCancel();
+  }
+
   function handleDistributeConfirm() {
     // The button is disabled while anything is unassigned; guard here too so a
     // stray call can't submit an incomplete set. Target legality is the engine's
@@ -337,6 +439,7 @@ export function AttackTargetPicker({
       const target = assignments.get(id);
       return target ? [[id, target]] : [];
     });
+    keepTargets();
     onConfirm(attacks);
   }
 
@@ -344,13 +447,22 @@ export function AttackTargetPicker({
     ? { x: "calc(100vw - 32px)" }
     : { x: 0 };
 
-  const sidePadding = mode === "all" ? "px-8" : "px-4 sm:px-6";
+  // Leave 4px between a target and Peek. With the full 12px overhang
+  // this takes the drawn width (at least 36px) minus 4px. Below 452px
+  // the 420px card may have less than 16px beside it, so account for
+  // the overlay's 0.75rem gutter instead. Distribute can fill its column.
+  const sidePadding = mode === "all"
+    ? "px-8 pointer-coarse:px-[max(32px,2.25rem_-_4px)] @max-[452px]:pointer-coarse:px-[max(2.25rem,48px_-_0.75rem)]"
+    : "px-4 sm:px-6";
+  const rowPadding = mode === "all"
+    ? sidePadding
+    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)]`;
 
-  return (
+  return createPortal(
     <>
       <motion.div
-        className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-3"
-        style={{ pointerEvents: peeked ? "none" : undefined }}
+        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[calc(env(safe-area-inset-left,0px)_+_0.75rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.75rem)]`}
+        style={{ ...SCREEN_ZOOM, pointerEvents: peeked ? "none" : undefined }}
         animate={slideTransform}
         transition={
           shouldReduceMotion
@@ -360,18 +472,26 @@ export function AttackTargetPicker({
       >
         {/* Wrapper: positioning context for the PeekTab, which sits at the
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
-            (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
+            (overflow-x-hidden), so the tab's ~12px overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
-            lived inside the scroll container. Mirrors DialogShell. `w-full` +
-            `max-w-*` lets the card shrink to fit narrow phones instead of forcing
-            a fixed 420px that would overflow. */}
+            lived inside the scroll container. Mirrors DialogShell, including
+            being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
+            to the card's controls and the PeekTab. `w-full` + `max-w-*` lets the
+            card shrink to fit narrow phones instead of forcing a fixed 420px
+            that would overflow. */}
         <div
-          className={`relative w-full ${mode === "all" ? "max-w-[420px]" : "max-w-[760px]"}`}
+          // The narrow desktop-width rail makes the buttons in it 48px tall
+          // (GamePage); the dialog's keep that height.
+          ref={dialogRef}
+          tabIndex={-1}
+          className={`relative w-full outline-none tight-rail:[&_button]:!min-h-12 ${mode === "all" ? "max-w-[420px]" : "max-w-[760px]"}`}
+          role="dialog"
+          aria-labelledby={titleId}
         >
-          <div className="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
+          <div className="flex max-h-[min(100cqh,calc(85dvh/var(--corner-zoom,1)))] flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
             {/* Header — pinned, never scrolls */}
             <div className={`shrink-0 pt-5 ${sidePadding}`}>
-              <h3 className="mb-4 text-center text-lg font-bold text-gray-100">
+              <h3 id={titleId} className="mb-4 text-center text-lg font-bold text-gray-100">
                 {t("attackTargetPicker.heading")}
               </h3>
 
@@ -382,6 +502,7 @@ export function AttackTargetPicker({
                   className={gameButtonClass({
                     tone: mode === "all" ? "blue" : "slate",
                     size: "sm",
+                    className: TARGET_SIZE,
                   })}
                 >
                   {t("attackTargetPicker.attackAll")}
@@ -391,6 +512,7 @@ export function AttackTargetPicker({
                   className={gameButtonClass({
                     tone: mode === "distribute" ? "blue" : "slate",
                     size: "sm",
+                    className: TARGET_SIZE,
                   })}
                 >
                   {t("attackTargetPicker.distribute")}
@@ -398,13 +520,14 @@ export function AttackTargetPicker({
               </div>
             </div>
 
-            {/* Body — the ONLY scroll region. `overflow-x-hidden` pins the cross
-                axis so a marginally-wide child can't sprout the very horizontal
+            {/* Body — the scroll region (the card itself scrolls only on a screen
+                too short for header, one row and footer). `overflow-x-hidden`
+                pins the cross axis so a marginally-wide child can't sprout the very horizontal
                 scrollbar this layout removes (the desktop matrix keeps its own
-                `overflow-x-auto`); `overscroll-contain` stops a mobile scroll from
-                chaining to the board behind; `thin-scrollbar` keeps any needed
-                scrollbar unobtrusive. */}
-            <div className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar pb-2 pt-4 ${sidePadding}`}>
+                `overflow-x-auto`); the card's `overscroll-contain` stops a mobile
+                scroll from chaining to the board behind; `thin-scrollbar` keeps any
+                needed scrollbar unobtrusive. */}
+            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${rowPadding}`}>
               {mode === "all" ? (
                 /* Attack All mode: one button per target every selected attacker
                    can legally attack (the engine-provided intersection). */
@@ -420,7 +543,7 @@ export function AttackTargetPicker({
                         <div key={attackTargetKey(target)} className="flex flex-col gap-0.5">
                           <button
                             onClick={() => handleAttackAll(target)}
-                            className={gameButtonClass({ tone: "red", size: "md" })}
+                            className={gameButtonClass({ tone: "red", size: "md", className: TARGET_SIZE })}
                           >
                             <Trans
                               t={t}
@@ -451,14 +574,14 @@ export function AttackTargetPicker({
                       <button
                         onClick={spreadAll}
                         disabled={distributeColumns.length === 0}
-                        className={gameButtonClass({ tone: "indigo", size: "xs", disabled: distributeColumns.length === 0 })}
+                        className={gameButtonClass({ tone: "indigo", size: "xs", disabled: distributeColumns.length === 0, className: TARGET_SIZE })}
                       >
                         {t("attackTargetPicker.evenSplitAll")}
                       </button>
                       <button
                         onClick={resetAll}
                         disabled={unassignedTotal === selectedAttackers.length}
-                        className={gameButtonClass({ tone: "slate", size: "xs", disabled: unassignedTotal === selectedAttackers.length })}
+                        className={gameButtonClass({ tone: "slate", size: "xs", disabled: unassignedTotal === selectedAttackers.length, className: TARGET_SIZE })}
                       >
                         {t("attackTargetPicker.resetAssignments")}
                       </button>
@@ -516,7 +639,7 @@ export function AttackTargetPicker({
                                   <button
                                     type="button"
                                     onClick={() => allStacksToTarget(target)}
-                                    className="rounded border border-gray-600 px-1.5 py-0.5 text-[10px] font-medium text-gray-300 hover:border-gray-400 hover:bg-white/10"
+                                    className="rounded border border-gray-600 px-1.5 py-0.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11 text-[10px] font-medium text-gray-300 hover:border-gray-400 hover:bg-white/10"
                                   >
                                     {t("attackTargetPicker.allHere")}
                                   </button>
@@ -541,7 +664,7 @@ export function AttackTargetPicker({
                                     onClick={() => spreadStack(stack)}
                                     disabled={stack.targets.length === 0}
                                     title={t("attackTargetPicker.spreadEvenly")}
-                                    className="ml-auto shrink-0 rounded border border-gray-600 px-1.5 py-0.5 text-[10px] font-medium text-gray-300 hover:border-gray-400 hover:bg-white/10 disabled:opacity-30"
+                                    className="ml-auto shrink-0 rounded border border-gray-600 px-1.5 py-0.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11 text-[10px] font-medium text-gray-300 hover:border-gray-400 hover:bg-white/10 disabled:opacity-30"
                                   >
                                     {t("attackTargetPicker.spread")}
                                   </button>
@@ -604,7 +727,7 @@ export function AttackTargetPicker({
                             type="button"
                             onClick={() => setExpandedStack((cur) => (cur === stack.key ? null : stack.key))}
                             aria-expanded={expanded}
-                            className="flex w-full items-center gap-2 px-2 py-2.5 text-left hover:bg-white/5"
+                            className="flex w-full items-center gap-2 px-2 py-2.5 pointer-coarse:min-h-11 text-left hover:bg-white/5"
                           >
                             {/* Inside the expand button, so a tap expands the stack. */}
                             <StackLabel stack={stack} t={t} hoverProps={hoverProps} counterTouch="ignore" />
@@ -632,7 +755,7 @@ export function AttackTargetPicker({
                                 type="button"
                                 onClick={() => spreadStack(stack)}
                                 disabled={stack.targets.length === 0}
-                                className={`self-start ${gameButtonClass({ tone: "indigo", size: "xs", disabled: stack.targets.length === 0 })}`}
+                                className={`self-start ${gameButtonClass({ tone: "indigo", size: "xs", disabled: stack.targets.length === 0, className: TARGET_SIZE })}`}
                               >
                                 {t("attackTargetPicker.spreadEvenly")}
                               </button>
@@ -682,13 +805,13 @@ export function AttackTargetPicker({
             </div>
 
             {/* Footer — pinned actions, so Confirm/Cancel never scroll away */}
-            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${sidePadding}`}>
+            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${rowPadding}`}>
               {mode === "distribute" && (
                 <>
                   <button
                     onClick={handleDistributeConfirm}
                     disabled={unassignedTotal > 0}
-                    className={`w-full ${gameButtonClass({ tone: "emerald", size: "md", disabled: unassignedTotal > 0 })}`}
+                    className={`w-full ${gameButtonClass({ tone: "emerald", size: "md", disabled: unassignedTotal > 0, className: TARGET_SIZE })}`}
                   >
                     {unassignedTotal > 0
                       ? t("attackTargetPicker.assignRemaining", { count: unassignedTotal })
@@ -697,18 +820,26 @@ export function AttackTargetPicker({
                 </>
               )}
               <button
-                onClick={onCancel}
-                className={`w-full ${mode === "distribute" ? "mt-2" : ""} ${gameButtonClass({ tone: "slate", size: "sm" })}`}
+                onClick={handleCancel}
+                className={`w-full ${mode === "distribute" ? "mt-2" : ""} ${gameButtonClass({ tone: "slate", size: "sm", className: TARGET_SIZE })}`}
               >
                 {t("common:actions.cancel")}
               </button>
             </div>
           </div>
-          <PeekTab onClick={() => setPeeked(true)} />
+          <PeekTab onClick={() => setPeeked(true)} placement="tight" />
         </div>
       </motion.div>
-      {peeked && <RestoreTab onClick={() => setPeeked(false)} />}
-    </>
+      {/* The column's box as a size container, so the tab can tell how tall the column is below the
+          top safe-area inset and the connection banner (the padding keeps both out of the queried
+          height). */}
+      {peeked && (
+        <div className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.floatingOverlay} pt-[calc(env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] [container-type:size]`}>
+          <RestoreTab onClick={() => setPeeked(false)} />
+        </div>
+      )}
+    </>,
+    host,
   );
 }
 
@@ -723,6 +854,8 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
     <motion.button
       type="button"
       onClick={onClick}
+      style={SCREEN_ZOOM}
+      onKeyDown={keepActivationKeysLocal}
       aria-label={t("attackTargetPicker.restoreDialog")}
       title={t("attackTargetPicker.restoreDialogTitle")}
       initial={{ opacity: 0, scale: 0.9 }}
@@ -740,7 +873,8 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         scale: { delay: 0.1, duration: 0.2 },
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
-      className="fixed right-3 top-1/2 z-[60] flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white"
+      data-peek-tab=""
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl pointer-events-auto ${PEEK_RESTORE_TAB} ${PEEK_RESTORE_BESIDE_MENU} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -830,7 +964,7 @@ function StepperCell({ count, color, canInc, canDec, onDec, onInc, onAll, decTit
         disabled={!canDec}
         title={decTitle}
         aria-label={decTitle}
-        className="flex h-11 w-11 items-center justify-center rounded border border-gray-600 text-lg leading-none text-gray-200 hover:border-gray-400 hover:bg-white/10 disabled:cursor-default disabled:opacity-30 md:h-6 md:w-6 md:text-base"
+        className="flex h-11 w-11 items-center justify-center rounded border border-gray-600 text-lg leading-none text-gray-200 hover:border-gray-400 hover:bg-white/10 disabled:cursor-default disabled:opacity-30 md:h-6 md:w-6 md:text-base pointer-coarse:!h-11 pointer-coarse:!w-11"
       >
         −
       </button>
@@ -839,7 +973,7 @@ function StepperCell({ count, color, canInc, canDec, onDec, onInc, onAll, decTit
         onClick={onAll}
         title={allTitle}
         aria-label={allTitle}
-        className={`min-w-[2.75rem] rounded px-1 py-2.5 text-center text-sm font-semibold tabular-nums hover:bg-white/10 md:min-w-[1.9rem] md:py-0.5 ${count > 0 ? "text-gray-100" : "text-gray-500"}`}
+        className={`min-w-[2.75rem] rounded px-1 py-2.5 text-center text-sm font-semibold tabular-nums hover:bg-white/10 md:min-w-[1.9rem] md:py-0.5 pointer-coarse:!min-h-11 pointer-coarse:!min-w-11 ${count > 0 ? "text-gray-100" : "text-gray-500"}`}
         style={count > 0 && color ? { color } : undefined}
       >
         {count}
@@ -850,7 +984,7 @@ function StepperCell({ count, color, canInc, canDec, onDec, onInc, onAll, decTit
         disabled={!canInc}
         title={incTitle}
         aria-label={incTitle}
-        className="flex h-11 w-11 items-center justify-center rounded border border-gray-600 text-lg leading-none text-gray-200 hover:border-gray-400 hover:bg-white/10 disabled:cursor-default disabled:opacity-30 md:h-6 md:w-6 md:text-base"
+        className="flex h-11 w-11 items-center justify-center rounded border border-gray-600 text-lg leading-none text-gray-200 hover:border-gray-400 hover:bg-white/10 disabled:cursor-default disabled:opacity-30 md:h-6 md:w-6 md:text-base pointer-coarse:!h-11 pointer-coarse:!w-11"
       >
         +
       </button>

@@ -120,7 +120,7 @@ pub fn resolve(
     }
 
     let available_total = choices.iter().map(|choice| choice.count as usize).sum();
-    state.waiting_for = WaitingFor::OutsideGameChoice {
+    state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player: ability.controller,
         source_id: ability.source_id,
         count: count.min(available_total),
@@ -128,7 +128,7 @@ pub fn resolve(
         reveal: *reveal,
         up_to,
         destination: *destination,
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::SearchOutsideGame,
         source_id: ability.source_id,
@@ -147,6 +147,9 @@ fn collect_face_up_exile_candidates(
 ) -> Vec<OutsideGameChoiceEntry> {
     let controller = ability.controller;
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     // CR 406.3: A card's default face state in exile is face-up; the
     // `face_down: true` marker means the card is exiled face-down.
     // CR 108.2 + CR 109.1: the candidates are CARDS in exile, so iterate the
@@ -215,6 +218,7 @@ pub(crate) fn put_face_up_exile_into(
         // Search-from-outside brings cards in face up.
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         library_placement: None,
         library_shuffle: LibraryShuffleMode::PerObject,
         enter_attached_to: None,

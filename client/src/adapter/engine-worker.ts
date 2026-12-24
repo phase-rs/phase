@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 /**
  * Engine Web Worker — owns a dedicated WASM instance and handles all engine operations.
  *
@@ -24,6 +25,7 @@ import init, {
   get_ai_action_proposal,
   get_ai_action_proposal_with_diagnostics,
   get_ai_tactical_action_proposal,
+  get_ai_loop_key_proposal,
   get_ai_tactical_action_proposal_with_diagnostics,
   get_ai_action_proposal_from_scores,
   get_ai_action_proposal_from_scores_with_diagnostics,
@@ -35,7 +37,13 @@ import init, {
   get_legal_actions_for_viewer_js,
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
+  import_game_state,
+
+  capture_local_checkpoint,
+  eligible_local_checkpoints,
+  local_game_position,
   restore_game_state,
+  undo_to_checkpoint,
   resume_restored_game_state,
   resume_multiplayer_host_state,
   load_card_database,
@@ -44,6 +52,9 @@ import init, {
   evaluate_deck_compatibility_js,
   evaluateDeckFormatGate,
   checkDeckPrintingsBounds,
+  resolveDeckPrintingFinishes,
+  admitDeckPrintings,
+  decodeDeckSleeve,
   customFormatFromLobbyConfig,
   formatConfigForCustomRules,
   apply_seat_mutation,
@@ -71,11 +82,24 @@ import * as engineWasm from "@wasm/engine";
 
 import {
   appliedSubmitResult,
+  clearLocalInstallationInline,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   type ActionRejection,
   type AiActionProposal,
   type GameAction,
   type GameEvent,
+  resumeLocalGameInline,
+  runLocalMutationInline,
+  type LocalMutationRequest,
+  type AiProposalSubmission,
+  type LocalCaptureWire,
+  type LocalGamePosition,
+  type LocalRecoveryIntent,
+  type LocalResumePreferences,
+  type LocalSnapshotPair,
+  type RestoredStackAutomationPresentation,
+  type GameRestoreSource,
   type LlmClockReading,
 } from "./types";
 import type {
@@ -89,9 +113,19 @@ import { StateCodecRuntime } from "./state-codec-runtime";
 
 // ── Message Protocol ─────────────────────────────────────────────────────
 
+function readLocalSnapshot(viewerId: number, position?: LocalGamePosition): LocalSnapshotPair {
+  const state = get_game_state();
+  const legalResult = get_legal_actions_for_viewer_js(viewerId);
+  if (state === null || legalResult === null) {
+    throw new Error("NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");
+  }
+  const localPosition = position ?? (local_game_position() as LocalGamePosition | null);
+  return { state, legalResult, localPosition: localPosition ?? undefined };
+}
+
 type EngineRequest =
   | { type: "init"; id: number }
-  | { type: "loadCardDb"; id: number; cardDataText: string }
+  | { type: "loadCardDb"; id: number; cardData: Uint8Array }
   | {
       type: "initializeGame";
       id: number;
@@ -103,6 +137,7 @@ type EngineRequest =
       firstPlayer?: number;
       /** Present only for an accepted draft's match: selects the draft-match initializer. */
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
     }
   | {
       type: "initializeMultiplayerHostGame";
@@ -114,6 +149,8 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
+      retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
   | {
@@ -128,7 +165,7 @@ type EngineRequest =
   | { type: "respondTakeback"; id: number; actor: number; approve: boolean; aiPlayers: number[] }
   | { type: "cancelTakeback"; id: number; actor: number }
   | { type: "pendingTakeback"; id: number }
-  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission }
+  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission; atMs?: number }
   | { type: "previewManaPayment"; id: number; actor: number; action: GameAction }
   | { type: "previewInteraction"; id: number; actor: number; request: InteractionPreviewRequest }
   | { type: "getState"; id: number }
@@ -142,6 +179,7 @@ type EngineRequest =
   | { type: "getAiActionProposal"; id: number; difficulty: string; playerId: number }
   | { type: "getAiActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiTacticalActionProposal"; id: number; difficulty: string; playerId: number }
+  | { type: "getAiLoopKeyProposal"; id: number; seats: number[] }
   | { type: "getAiTacticalActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiScoredCandidates"; id: number; difficulty: string; playerId: number; seed: number }
   | { type: "getAiActionProposalFromScores"; id: number; scoresJson: string; difficulty: string; playerId: number; seed: number }
@@ -169,7 +207,11 @@ type EngineRequest =
       clock: LlmClockReading;
     }
   | { type: "llmProviderCatalog"; id: number }
-  | { type: "restoreState"; id: number; stateJson: string }
+  | { type: "restoreState"; id: number; stateJson: string; source?: GameRestoreSource }
+  | { type: "captureLocalCheckpoint"; id: number; expectedPosition?: string }
+  | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent; preferences?: LocalResumePreferences }
+  | { type: "mutateLocal"; id: number; request: LocalMutationRequest; viewerId: number }
+  | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -178,6 +220,9 @@ type EngineRequest =
   | { type: "evaluateDeckCompatibility"; id: number; request: unknown }
   | { type: "evaluateDeckFormatGate"; id: number; request: unknown }
   | { type: "checkDeckPrintingsBounds"; id: number; printings: unknown }
+  | { type: "resolveDeckPrintingFinishes"; id: number; inputs: unknown }
+  | { type: "admitDeckPrintings"; id: number; printings: unknown }
+  | { type: "decodeDeckSleeve"; id: number; sleeve: unknown }
   | { type: "customFormatFromLobbyConfig"; id: number; name: string; formatConfig: unknown }
   | { type: "formatConfigForCustomRules"; id: number; customRules: unknown }
   | { type: "getCardFaceData"; id: number; cardName: string }
@@ -185,7 +230,7 @@ type EngineRequest =
   | { type: "getCardRulings"; id: number; cardName: string }
   | { type: "canonicalCardNames"; id: number; names: string[] }
   | { type: "query"; id: number; name: EngineQueryName; args: unknown[] }
-  | { type: "resetGame"; id: number }
+  | { type: "resetGame"; id: number; expectedInstallation?: string }
   | { type: "setMultiplayerMode"; id: number; enabled: boolean }
   | { type: "ping"; id: number }
   | { type: "takeLastPanic"; id: number }
@@ -322,7 +367,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "loadCardDb": {
-        const count = load_card_database(msg.cardDataText);
+        const count = load_card_database(msg.cardData);
         cardDbLoaded = true;
         result(msg.id, count);
         break;
@@ -334,8 +379,9 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           throw new Error(
             `Failed to load card-data.json (${resp.status})`,
           );
-        const text = await resp.text();
-        const count = load_card_database(text);
+        // Bytes, never text: the bridge copies them into WASM memory, where they become the
+        // database's backing text, and nothing here keeps the buffer past the call.
+        const count = load_card_database(new Uint8Array(await resp.arrayBuffer()));
         if (count <= 0) throw new Error("Failed to load card-data.json (no cards loaded)");
         cardDbLoaded = true;
         result(msg.id, count);
@@ -387,6 +433,18 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       case "checkDeckPrintingsBounds": {
         checkDeckPrintingsBounds(msg.printings);
         result(msg.id, null);
+        break;
+      }
+      case "resolveDeckPrintingFinishes": {
+        result(msg.id, resolveDeckPrintingFinishes(msg.inputs));
+        break;
+      }
+      case "admitDeckPrintings": {
+        result(msg.id, admitDeckPrintings(msg.printings));
+        break;
+      }
+      case "decodeDeckSleeve": {
+        result(msg.id, decodeDeckSleeve(msg.sleeve));
         break;
       }
 
@@ -444,7 +502,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         await ensureComboTable();
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_game(
             msg.deckData ?? null,
             msg.seed,
@@ -460,7 +518,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -489,7 +550,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         // one synchronous handler, so no other posted message can interleave.
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_multiplayer_host_game(
             msg.deckData ?? null,
             msg.seed,
@@ -497,6 +558,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
+            msg.retainedDeckPrintings,
           )
           : initialize_draft_match_host_game(
             msg.deckData ?? null,
@@ -505,7 +567,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -579,7 +644,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "submitInteraction": {
-        const outcome = submit_interaction_js(msg.actor, msg.submission);
+        const outcome = submit_interaction_js(msg.actor, msg.submission, msg.atMs);
         if (typeof outcome === "string") {
           error(msg.id, outcome);
           break;
@@ -592,11 +657,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           rejectionError(msg.id, outcome.rejection);
           break;
         }
-        const actionResult = outcome.result as { events?: unknown[]; log_entries?: unknown[] };
-        result(msg.id, {
-          events: actionResult.events ?? [],
-          log_entries: actionResult.log_entries ?? [],
-        });
+        // The same unwrap the main-thread fallback uses, so both browser routes
+        // publish one contract: the choice's events and the engine's saying
+        // classification.
+        result(msg.id, appliedSubmitResult(outcome));
         break;
       }
 
@@ -686,13 +750,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         // `await` between the two calls below is exactly what makes the pair
         // atomic: a snapshot can never observe a half-applied action, nor
         // straddle two engine versions.
-        const state = get_game_state();
-        const legalResult = get_legal_actions_for_viewer_js(msg.viewerId);
-        if (state === null || legalResult === null) {
-          error(msg.id, "NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");
-          break;
-        }
-        result(msg.id, { state, legalResult });
+        result(msg.id, readLocalSnapshot(msg.viewerId));
         break;
       }
 
@@ -743,6 +801,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "getAiTacticalActionProposal": {
         result(msg.id, get_ai_tactical_action_proposal(msg.difficulty, msg.playerId) ?? null);
+        break;
+      }
+
+      case "getAiLoopKeyProposal": {
+        result(msg.id, get_ai_loop_key_proposal(Uint8Array.from(msg.seats)) ?? null);
         break;
       }
 
@@ -823,20 +886,59 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        restore_game_state(msg.stateJson);
+        if (msg.source === "external") import_game_state(msg.stateJson);
+        else restore_game_state(msg.stateJson);
         result(msg.id, null);
+        break;
+      }
+
+      case "captureLocalCheckpoint": {
+        const capture = capture_local_checkpoint(msg.expectedPosition) as LocalCaptureWire;
+        // Recovery can use the capture before (or without) an authorized write.
+        if (capture.kind === "captured") decodeTrustedCheckpoint(capture.json);
+        result(msg.id, capture);
+        break;
+      }
+
+      case "resumeLocalGame": {
+        result(msg.id, resumeLocalGameInline(
+          () => restore_game_state(msg.stateJson!),
+          () => resume_restored_game_state() as RestoredStackAutomationPresentation,
+          (position) => readLocalSnapshot(msg.viewerId, position),
+          () => eligible_local_checkpoints(msg.checkpoints) as number[],
+          (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          msg.recovery && {
+            intent: msg.recovery, hasTrustedState: msg.stateJson !== null,
+            position: () => local_game_position() as LocalGamePosition | null,
+          },
+          msg.preferences && { viewerId: msg.viewerId, preferences: msg.preferences, action: submit_action },
+        ));
+        break;
+      }
+
+      case "mutateLocal": {
+        result(msg.id, runLocalMutationInline(msg.request, {
+          position: () => local_game_position() as LocalGamePosition | null,
+          capture: (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          snapshot: (position) => readLocalSnapshot(msg.viewerId, position),
+          action: submit_action,
+          interaction: submit_interaction_js,
+          proposal: ({ token, actor, action }) => submit_ai_action_proposal(token, actor, action) as AiProposalSubmission,
+          contest: (command) => drive_contest_js(
+            command.nowMs, Uint8Array.from(command.aiPlayers), Uint8Array.from(command.awayPlayers), command.clicks,
+          ),
+        }));
+        break;
+      }
+
+      case "undoToCheckpoint": {
+        result(msg.id, undo_to_checkpoint(msg.stateJson, msg.scope));
         break;
       }
 
       case "resumeRestoredGameState": {
         const presentation = resume_restored_game_state();
-        result(msg.id, {
-          presentation,
-          snapshot: {
-            state: get_game_state(),
-            legalResult: get_legal_actions_for_viewer_js(msg.viewerId),
-          },
-        });
+        result(msg.id, { presentation, snapshot: readLocalSnapshot(msg.viewerId) });
         break;
       }
 
@@ -859,6 +961,14 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "resetGame": {
+        if (msg.expectedInstallation !== undefined) {
+          result(msg.id, clearLocalInstallationInline(
+            msg.expectedInstallation,
+            () => local_game_position() as LocalGamePosition | null,
+            clear_game_state,
+          ));
+          break;
+        }
         clear_game_state();
         result(msg.id, null);
         break;

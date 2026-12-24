@@ -16,6 +16,7 @@
 //! controller is not forced through CR 704.5j's `ChooseLegend` prompt while
 //! the copy's retained static is active.
 
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -142,8 +143,8 @@ fn sakashima_becomes_copy_and_retains_partner_and_legend_rule_exemption() {
     let copy = runner.state().objects.get(&copy_id).unwrap();
     // The copy target's characteristics (name, P/T) are copied normally.
     assert_eq!(copy.name, "Grizzly Bears");
-    assert_eq!(copy.power, Some(2));
-    assert_eq!(copy.toughness, Some(2));
+    assert_eq!(copy.power(Reader::Outside), Some(2));
+    assert_eq!(copy.toughness(Reader::Outside), Some(2));
     // Sakashima's own other abilities survive the copy (CR 707.9a).
     assert!(
         copy.keywords

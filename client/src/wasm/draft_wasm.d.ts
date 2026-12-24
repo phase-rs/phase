@@ -2,12 +2,26 @@
 /* eslint-disable */
 
 /**
+ * Advance the active local FIFO session's core clock to `now_ms`, expiring
+ * prompts and review timers due at entry of the sweep, then run the engine's
+ * bot seats to quiescence. Returns every delta committed, the bots' included.
+ */
+export function advance_draft_clock(owner: number, now_ms: bigint): any;
+
+/**
  * Check whether all seats with pending packs have submitted their picks.
  *
  * Returns true when the draft can advance (all seats picked or no packs pending).
  * The P2P host uses this to know when to broadcast state updates after a round.
  */
 export function all_picks_submitted(): boolean;
+
+/**
+ * The engine's classification and statistics for a workspace's Deck
+ * (`draft_core::workspace::analyze_workspace_deck`), read against the
+ * installed card database. Stateless with respect to any draft session.
+ */
+export function analyze_workspace_deck(request_json: string): any;
 
 /**
  * Apply a draft action from any seat. Used by the P2P host to forward
@@ -19,6 +33,15 @@ export function all_picks_submitted(): boolean;
  * Returns the list of DraftDeltas produced (serialized as a JS array).
  */
 export function apply_draft_action(action_json: string): any;
+
+/**
+ * Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`)
+ * at `now_ms`, then run the engine's bot seats to quiescence as a local
+ * selection does, returning every delta committed: core's for the action,
+ * then each bot selection's group in commit order. A head an LLM seat holds
+ * waits for its drafter.
+ */
+export function apply_draft_action_at(owner: number, action_json: string, now_ms: bigint): any;
 
 /**
  * Auto-pick the best card from the human's current pack using the same AI the
@@ -49,6 +72,12 @@ export function booster_pack_pool_for_game(): any;
  * when it is absent.
  */
 export function buildLlmDraftPickRequests(endpoint_json: string, set_names_json: string): any;
+
+/**
+ * Whether a card database is installed. The workspace analysis needs one; a
+ * caller loads `card-data.json` first when this is false.
+ */
+export function card_database_loaded(): boolean;
 
 /**
  * Check a saved draft session against the draft engine's legacy admission
@@ -91,24 +120,16 @@ export function companion_has_drafted_copy_outside_deck(pool_names_json: string,
  * - `seed`: RNG seed for deterministic pack generation
  * - `draft_code`: unique room identifier
  * - `difficulty`: the bot strength this pod's bot seats play at, through
- *   `map_difficulty` (0..=4, anything else is `Medium`). APPENDED LAST, and it
- *   must stay last: the client's call sites and their test mocks read this
- *   boundary positionally.
- *
- *   It is not cosmetic. `DIFFICULTY` is a per-thread `Cell` with no reset that
- *   outlives the draft that set it, and until now this entry point never wrote
- *   it — so a player who finished a Quick draft at `VeryHard` and then hosted
- *   a pod in the same tab got a `VeryHard` pod bot, silently, with no UI
- *   saying so. Every other entry point that creates a session writes this cell
- *   (`start_quick_draft`, `start_sealed_draft`, `start_quick_cube_draft`,
- *   `import_draft_session`); this one now does too, so the strength a pod
- *   plays at is the strength its host asked for.
+ *   `map_difficulty` (0..=4, anything else is `Medium`). Last required base
+ *   parameter; client call sites and test mocks read this boundary positionally.
+ * - `settings_json`: optional strict JSON object carrying multiplayer draft
+ *   settings (`selection_policy`, `review_seconds`).
  *
  * Stores the session in the same thread-local as Quick Draft (one active
  * draft at a time per WASM instance). Returns the initial DraftPlayerView
  * for seat 0.
  */
-export function create_multiplayer_draft(pool_input_json: string, seats_json: string, kind: number, seed: number, draft_code: string, tournament_format: string, pod_policy: string, difficulty: number): any;
+export function create_multiplayer_draft(pool_input_json: string, seats_json: string, kind: number, seed: number, draft_code: string, tournament_format: string, pod_policy: string, difficulty: number, settings_json?: string | null): any;
 
 /**
  * The engine-owned per-kind axes for a numeric draft kind. The display layer
@@ -138,13 +159,10 @@ export function export_draft_session(): string;
 export function export_local_fifo_session(owner: number): string;
 
 /**
- * Narrow a limited-pool listing through the ENGINE's filtering authority
- * (#7546 review): the display sends the listing and a typed `PoolFilter`;
- * it renders exactly the returned instance ids. Each instance is classified
- * inside draft-core, so wire-delivered groups (of any protocol vintage) are
- * not an input. Stateless — usable by P2P guests.
+ * Freeze the active local FIFO session's core clock at `now_ms` with the
+ * given pause reason.
  */
-export function filter_pool_listing(listing_json: string, filter_json: string): any;
+export function freeze_draft_clock(owner: number, reason_json: string, now_ms: bigint): any;
 
 /**
  * Get a bot's auto-built deck for match play.
@@ -213,17 +231,26 @@ export function import_local_fifo_session(json: string, difficulty: number): any
 export function init_panic_hook(): void;
 
 /**
+ * Compute the deterministic, ordinary (zero-effect-card) legal auto-selection
+ * for `seat` at `now_ms`, gated by core's clamped clock reading and the
+ * prompt's clock state.
+ */
+export function legal_draft_auto_selection(owner: number, seat: number, now_ms: bigint): any;
+
+/**
  * The engine-owned LLM provider catalog, mirrored here so a draft-only client
  * surface does not have to load the game engine to render the settings UI.
  */
 export function llmProviderCatalog(): any;
 
 /**
- * Load the card database from a JSON string (card-data.json contents).
+ * Load the card database from the bytes of card-data.json.
  * Required for Hard/VeryHard bot AI evaluation and accurate deck suggestion.
- * Returns the number of cards loaded.
+ * Returns the number of cards loaded. The bytes become the database's backing text without a
+ * further copy. A malformed export throws `Failed to parse card database: …`, naming the
+ * offending record's key; the previously loaded database stays installed.
  */
-export function load_card_database(json_str: string): number;
+export function load_card_database(card_data: Uint8Array): number;
 
 /**
  * Let the engine make the local human's selection on the prompt
@@ -313,10 +340,11 @@ export function local_fifo_set_llm_drafting(owner: number, drafting_json: string
  * `main_deck_json`: JSON array of card name strings. `commanders_json`: JSON
  * array of the card names designated as commander(s), `[]` for a Quick
  * draft. Both are parsed before the session is touched. `companion`: the
- * optional bare card name (not JSON) designated as companion (CR 702.139a),
- * as [`submit_deck`] takes it. Returns seat 0's view.
+ * optional bare card name (not JSON) designated as companion (CR 702.139a).
+ * `copy_selection_json` has the same ordered slot format as [`submit_deck`].
+ * Returns seat 0's view.
  */
-export function local_fifo_submit_deck(owner: number, main_deck_json: string, commanders_json: string, now_ms: bigint, companion?: string | null): any;
+export function local_fifo_submit_deck(owner: number, main_deck_json: string, commanders_json: string, now_ms: bigint, companion?: string | null, copy_selection_json?: string | null): any;
 
 /**
  * Auto-suggest a playable Limited deck from the local human's pool, as
@@ -341,12 +369,45 @@ export function local_fifo_suggest_lands(owner: number, spells_json: string): an
 export function local_fifo_view(owner: number): any;
 
 /**
+ * The exact virtual-addition edit that applies a suggestion through the
+ * workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
+ * Stateless and database-free.
+ */
+export function plan_workspace_suggestion(request_json: string): any;
+
+/**
  * The complete engine-owned filter option lists for a pool, computed from
  * the instances alone (review round 5): the stateless path a display uses
  * when its delivered view predates the option fields, so legacy controls
  * never come from the lossy exclusive presentation buckets.
  */
 export function pool_filter_options(pool_json: string): any;
+
+/**
+ * Bind the bot's ordered suggestion against its pool without submitting a deck.
+ */
+export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_selection_json: string): any;
+
+/**
+ * Project a limited-pool listing for one display request through the
+ * ENGINE's ordering and filtering authority
+ * (`draft_core::view::project_pool_listing`): the display sends the physical
+ * copies it lists and what it asks for (primary grouping, secondary order,
+ * typed filter); it renders exactly the returned groups, order and counts.
+ * Each instance is classified inside draft-core, so wire-delivered groups (of
+ * any protocol vintage) are not an input. Stateless — usable by P2P guests
+ * without a draft session.
+ */
+export function project_pool_listing(listing_json: string, request_json: string): any;
+
+/**
+ * The deck a submission registers -- its main deck, the drafted copies
+ * outside it (CR 100.4b) and, on the names route, which drafted copy each
+ * added copy registers as (`draft_core::workspace::resolve_deck_registration`).
+ * Stateless and database-free: the P2P host launches with it, and every
+ * export, saved deck and Bo3 sideboarding seed reads it.
+ */
+export function resolve_deck_registration(request_json: string): any;
 
 /**
  * Resolve every consecutive shared-stack turn owned by a bot seat, and return
@@ -359,6 +420,21 @@ export function pool_filter_options(pool_json: string): any;
  * renders what comes back, and computes nothing.
  */
 export function resolve_shared_stack_bot_turns(): any;
+
+/**
+ * The deck workspace's addition capabilities and the repair a saved workspace
+ * needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
+ * database-free, so every route -- local, P2P host and guest, native server --
+ * asks it synchronously on its own view and workspace.
+ */
+export function resolve_workspace_policy(request_json: string): any;
+
+/**
+ * Resume the active local FIFO session's core clock at `now_ms`, restoring
+ * frozen deadlines relative to `now_ms`, then run the engine's bot seats to
+ * quiescence. Returns every delta committed, the bots' included.
+ */
+export function resume_draft_clock(owner: number, now_ms: bigint): any;
 
 /**
  * Opt bots and auto-pick in or out of the built-in draft-guide pick
@@ -455,9 +531,11 @@ export function submitPickWithLlmBotPicks(card_instance_id: string, responses_js
  * non-Commander kind.
  * `companion`: the optional bare card name (not JSON) this seat designates as
  * its companion (CR 702.139a).
+ * `copy_selection_json`: optional ordered array of card instance IDs or null
+ * for virtual addable copies, with one slot per main-deck name.
  * The deck is validated against the pool via LimitedDeckValidator.
  */
-export function submit_deck(main_deck_json: string, commanders_json: string, companion?: string | null): any;
+export function submit_deck(main_deck_json: string, commanders_json: string, companion?: string | null, copy_selection_json?: string | null): any;
 
 /**
  * Submit a deck for any seat.
@@ -467,9 +545,9 @@ export function submit_deck(main_deck_json: string, commanders_json: string, com
  * commander(s) (CR 903.3 / CR 702.124h). CR 903.1 puts the designation inside
  * the Commander variant, so `[]` is the correct and meaningful value for every
  * non-Commander kind.
- * Returns the DraftPlayerView for the specified seat.
+ * Returns the seat view and its private accepted deck projection.
  */
-export function submit_deck_for_seat(seat: number, main_deck_json: string, commanders_json: string, companion?: string | null): any;
+export function submit_deck_for_seat(seat: number, main_deck_json: string, commanders_json: string, companion?: string | null, copy_selection_json?: string | null, printings_json?: string | null): any;
 
 /**
  * Submit the human player's pick and resolve all bot picks synchronously.
@@ -538,18 +616,22 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly advance_draft_clock: (a: number, b: bigint) => [number, number, number];
     readonly all_picks_submitted: () => [number, number, number];
+    readonly analyze_workspace_deck: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action: (a: number, b: number) => [number, number, number];
+    readonly apply_draft_action_at: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly auto_pick: () => [number, number, number];
     readonly booster_pack_pool_for_game: () => [number, number, number];
     readonly buildLlmDraftPickRequests: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly card_database_loaded: () => number;
     readonly check_restorable_draft_session: (a: number, b: number) => any;
     readonly companion_has_drafted_copy_outside_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly create_multiplayer_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number];
+    readonly create_multiplayer_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number];
     readonly draft_procedure: (a: number, b: number, c: number) => [number, number, number];
     readonly export_draft_session: () => [number, number, number, number];
     readonly export_local_fifo_session: (a: number) => [number, number, number, number];
-    readonly filter_pool_listing: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly freeze_draft_clock: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly get_bot_deck: (a: number) => [number, number, number];
     readonly get_draft_status: () => [number, number, number];
     readonly get_draft_view_for_seat: (a: number) => [number, number, number];
@@ -557,6 +639,7 @@ export interface InitOutput {
     readonly get_view_for_seat: (a: number) => [number, number, number];
     readonly import_draft_session: (a: number, b: number, c: number) => [number, number, number];
     readonly import_local_fifo_session: (a: number, b: number, c: number) => [number, number, number];
+    readonly legal_draft_auto_selection: (a: number, b: number, c: bigint) => [number, number, number];
     readonly load_card_database: (a: number, b: number) => [number, number, number];
     readonly local_fifo_auto_select: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_booster_pack_pool_for_game: (a: number) => [number, number, number];
@@ -565,12 +648,18 @@ export interface InitOutput {
     readonly local_fifo_resolve_llm_pick: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_select: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_set_llm_drafting: (a: number, b: number, c: number, d: bigint) => [number, number, number];
-    readonly local_fifo_submit_deck: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number, h: number) => [number, number, number];
+    readonly local_fifo_submit_deck: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
+    readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
+    readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly project_pool_listing: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly resolve_deck_registration: (a: number, b: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
+    readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];
+    readonly resume_draft_clock: (a: number, b: bigint) => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];
     readonly shared_stack_forced_decision: (a: number) => [number, number, number];
@@ -578,8 +667,8 @@ export interface InitOutput {
     readonly start_quick_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: bigint) => [number, number, number];
     readonly start_sealed_draft: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly submitPickWithLlmBotPicks: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly submit_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly submit_deck_for_seat: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly submit_deck: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly submit_deck_for_seat: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly submit_pick: (a: number, b: number) => [number, number, number];
     readonly submit_pick_for_seat: (a: number, b: number, c: number) => [number, number, number];
     readonly submit_pick_with_draft_effect: (a: number, b: number, c: number, d: number) => [number, number, number];

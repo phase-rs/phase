@@ -145,9 +145,11 @@ fn pinned_known_ids(state: &GameState, ai_player: PlayerId) -> HashSet<ObjectId>
     // One-shot reveals, never cleared.
     ids.extend(state.public_revealed_cards.iter().copied());
     // CR 701.20e: a looked-at card is known only to the looking player.
-    if state.private_look_player == Some(ai_player) {
-        ids.extend(state.private_look_ids.iter().copied());
-    }
+    ids.extend(engine::game::visibility::privately_looked_at_ids(
+        state,
+        ai_player,
+        &|looker| looker == ai_player,
+    ));
     ids.extend(
         state
             .objects
@@ -202,6 +204,7 @@ pub(crate) fn splitmix64(mut x: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use engine::game::zones::create_object;
     use engine::types::ability::StaticDefinition;
     use engine::types::card::CardFace;
@@ -255,6 +258,103 @@ mod tests {
 
     fn name_of(state: &GameState, id: ObjectId) -> String {
         state.objects[&id].name.clone()
+    }
+
+    #[test]
+    fn pending_library_arrangement_pins_only_the_choosers_remembered_cards() {
+        let chooser = PlayerId(0);
+        let holder = PlayerId(1);
+        let bystander = PlayerId(2);
+        let mut scenario = engine::game::scenario::GameScenario::new_n_player(3, 42);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        scenario.with_library_top(holder, &["Looked At", "Also Looked At"]);
+        let source = scenario.add_planeswalker_from_oracle(
+            chooser, "Inzerva, Master of Insights", "Inzerva", 4,
+            "[−2]: Look at the top two cards of each other player's library, then put any number of them on the bottom of that library and the rest on top in any order. Scry 2.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.activate(source, 0).resolve();
+        set_deck(
+            runner.state_mut(),
+            holder,
+            vec![deck_entry("Looked At", 1), deck_entry("Also Looked At", 1)],
+        );
+        let engine::types::game_state::WaitingFor::LibraryTopArrangement { sets, .. } =
+            &runner.state().waiting_for
+        else {
+            panic!("Inzerva must reach an arrangement prompt");
+        };
+        let cards = &sets[0].cards;
+        assert!(!cards.is_empty());
+        let known_to_chooser = pinned_known_ids(runner.state(), chooser);
+        let known_to_bystander = pinned_known_ids(runner.state(), bystander);
+        assert!(cards.iter().all(|id| known_to_chooser.contains(id)));
+        assert!(cards.iter().all(|id| !known_to_bystander.contains(id)));
+        let chooser_view = determinize_opponents(runner.state(), chooser, &mut rng(7));
+        assert!(cards
+            .iter()
+            .all(|&id| name_of(&chooser_view, id) == name_of(runner.state(), id)));
+        assert!(
+            (0..16).any(|seed| {
+                let other_view = determinize_opponents(runner.state(), bystander, &mut rng(seed));
+                cards
+                    .iter()
+                    .any(|&id| name_of(&other_view, id) != name_of(runner.state(), id))
+            }),
+            "the bystander must be able to resample an unknown card"
+        );
+    }
+
+    #[test]
+    fn fortunes_favor_separator_keeps_the_four_looked_at_faces_in_samples() {
+        use engine::database::card_db::CardDatabase;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, &db);
+        let hidden = scenario.add_card_to_library_top(P0, "Unknown");
+        for name in ["Island", "Forest", "Mountain", "Plains"] {
+            scenario.add_card_to_library_top(P0, name);
+        }
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(P1).resolve();
+        set_deck(runner.state_mut(), P0, vec![deck_entry("Sampled", 5)]);
+        let state = runner.state();
+        let WaitingFor::SeparatePilesPartition {
+            player: P1,
+            eligible,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("targeted opponent must be the separator");
+        };
+        assert_eq!(eligible.len(), 4);
+        assert!(!eligible.contains(&hidden));
+        for seed in 0..4 {
+            let sample = determinize_opponents(state, P1, &mut rng(seed));
+            for &card in eligible {
+                assert_eq!(name_of(&sample, card), name_of(state, card));
+            }
+            assert_eq!(name_of(&sample, hidden), "Sampled");
+        }
     }
 
     fn rng(seed: u64) -> ChaCha20Rng {
@@ -397,6 +497,7 @@ mod tests {
 
         let private_hand_look = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,
@@ -429,6 +530,9 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -597,7 +701,7 @@ mod tests {
             .objects
             .get_mut(&hidden)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(charge.clone(), 3);
 
         let sim = determinize_opponents(&state, PlayerId(0), &mut rng(10));
@@ -605,7 +709,7 @@ mod tests {
         assert_eq!(name_of(&sim, hidden), "Alpha");
         // Residual counter deliberately preserved (not reset by the primitive).
         assert_eq!(
-            sim.objects[&hidden].counters.get(&charge),
+            sim.objects[&hidden].counters(Reader::Outside).get(&charge),
             Some(&3),
             "determinizer must not defensively reset residual counters (F2)"
         );

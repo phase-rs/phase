@@ -66,17 +66,19 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     ActionResult, DistributionScope, GameState, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::TriggerCause;
 use engine::types::triggers::{CausedAbilitySource, TriggerMode};
+use engine::types::zones::Zone;
 
 // Verbatim Oracle text (MTGJSON AtomicCards 5.3.0+20261101).
 const TAR_PIT_WARRIOR: &str =
@@ -94,6 +96,9 @@ const MOUSE_TRAPPER: &str = "Flash\nValiant — Whenever this creature becomes t
 const CULT_OF_SKARO: &str = "Whenever Cult of Skaro attacks, choose one at random —\n• Thay — Put a +1/+1 counter on each artifact creature you control.\n• Caan — Draw two cards.\n• Sec — Create a 3/3 black Dalek artifact creature token with menace.\n• Jast — Each opponent loses 4 life.";
 const STRICT_PROCTOR: &str = "Flying\nWhenever a permanent entering causes a triggered ability to trigger, counter that ability unless its controller pays {2}.";
 const FIEND_HUNTER: &str = "When this creature enters, you may exile another target creature.\nWhen this creature leaves the battlefield, return the exiled card to the battlefield under its owner's control.";
+// Skymarch Bloodletter Oracle text (Foundations Jumpstart #125).
+const SKYMARCH_BLOODLETTER: &str =
+    "Flying\nWhen this creature enters, target opponent loses 1 life and you gain 1 life.";
 const INFERNO_TITAN: &str = "{R}: This creature gets +1/+0 until end of turn.\nWhenever this creature enters or attacks, it deals 3 damage divided as you choose among one, two, or three targets.";
 const CHARMING_PRINCE: &str = "When this creature enters, choose one —\n• Scry 2.\n• You gain 3 life.\n• Exile another target creature you own. Return it to the battlefield under your control at the beginning of the next end step.";
 const WARSTORM_SURGE: &str =
@@ -126,7 +131,9 @@ impl Observer {
             },
             Observer::StrictProctor => TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: engine::types::ability::TargetFilter::Typed(
+                        engine::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: engine::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,
@@ -681,6 +688,201 @@ fn f6_priority_end_places_the_span_once_above_the_drained_sibling() {
     );
 }
 
+fn target_and_crime_events(result: &ActionResult) -> impl Iterator<Item = &GameEvent> {
+    result.events.iter().filter(|event| {
+        matches!(
+            event,
+            GameEvent::BecomesTarget { .. } | GameEvent::CrimeCommitted { .. }
+        )
+    })
+}
+
+fn target_and_crime_log_rows(result: &ActionResult) -> impl Iterator<Item = &GameLogEntry> {
+    result.log_entries.iter().filter(|entry| {
+        entry.segments.iter().any(|segment| {
+            matches!(segment, LogSegment::Text(text) if text == " is targeted by " || text == " commits a crime")
+        })
+    })
+}
+
+fn assert_target_and_crime(
+    result: &ActionResult,
+    source: ObjectId,
+    source_name: &str,
+    target: TargetRef,
+    target_label: LogSegment,
+) {
+    let events: Vec<_> = target_and_crime_events(result).collect();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                GameEvent::BecomesTarget {
+                    target: actual_target,
+                    source_id,
+                    source_controller: P0,
+                    ..
+                },
+                GameEvent::CrimeCommitted { player_id: P0 },
+            ] if *source_id == source && *actual_target == target
+        ),
+        "expected one target event and one crime at commitment: {events:?}"
+    );
+
+    let rows: Vec<_> = target_and_crime_log_rows(result).collect();
+    let [target_row, crime_row] = rows.as_slice() else {
+        panic!("expected one targeting row and one crime row: {rows:?}");
+    };
+    for row in [target_row, crime_row] {
+        assert_eq!(row.category, LogCategory::Trigger);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    }
+    assert_eq!(
+        target_row.segments,
+        [
+            target_label,
+            LogSegment::Text(" is targeted by ".into()),
+            LogSegment::CardName {
+                name: source_name.into(),
+                object_id: source,
+            },
+        ]
+    );
+    assert_eq!(
+        crime_row.segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" commits a crime".into()),
+        ]
+    );
+}
+
+/// In these two-player fixtures, inspect the actual all-pass action batch.
+fn resolve_creature_through_priority(runner: &mut GameRunner, spell: ObjectId) -> ActionResult {
+    runner.cast(spell).commit();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let first = runner.act(GameAction::PassPriority).expect("caster passes");
+    assert_eq!(first.waiting_for, WaitingFor::Priority { player: P1 });
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.id),
+        Some(spell)
+    );
+    assert_eq!(target_and_crime_events(&first).count(), 0);
+    assert_eq!(target_and_crime_log_rows(&first).count(), 0);
+    let resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("opponent passes");
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+    resolved
+}
+
+fn bloodletter(scenario: &mut GameScenario) -> ObjectId {
+    let spell = scenario
+        .add_creature_to_hand(P0, "Skymarch Bloodletter", 2, 2)
+        .with_subtypes(vec!["Vampire", "Soldier"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Black],
+        })
+        .from_oracle_text_with_keywords(&["Flying"], SKYMARCH_BLOODLETTER)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, spell, false, vec![]); 3],
+    );
+    spell
+}
+
+#[test]
+fn issue_9679_bloodletter_auto_target_and_crime_are_logged_on_priority_pass() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = bloodletter(&mut scenario);
+    let mut runner = scenario.build();
+
+    // CR 117.4 + CR 603.6a: the all-pass batch resolves the creature and produces its ETB.
+    let placed = resolve_creature_through_priority(&mut runner, spell);
+    assert_priority(
+        &placed,
+        "the only legal opponent is assigned without a target prompt",
+    );
+    assert_eq!(
+        only_trigger_of(runner.state(), spell).1,
+        [TargetRef::Player(P1)]
+    );
+    assert_target_and_crime(
+        &placed,
+        spell,
+        "Skymarch Bloodletter",
+        TargetRef::Player(P1),
+        LogSegment::PlayerName {
+            name: "Player 2".into(),
+            player_id: P1,
+        },
+    );
+
+    let before = (
+        runner.state().players[0].life,
+        runner.state().players[1].life,
+    );
+    runner.act(GameAction::PassPriority).expect("caster passes");
+    let resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("opponent passes");
+    assert_priority(&resolved, "Bloodletter's ETB resolves");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        (
+            runner.state().players[0].life,
+            runner.state().players[1].life
+        ),
+        (before.0 + 1, before.1 - 1)
+    );
+    assert_eq!(target_and_crime_events(&resolved).count(), 0);
+    assert_eq!(target_and_crime_log_rows(&resolved).count(), 0);
+}
+
+#[test]
+fn bloodletter_without_a_legal_target_does_not_target_or_commit_a_crime() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P1, "Ivory Mask", IVORY_MASK);
+    let spell = bloodletter(&mut scenario);
+    let mut runner = scenario.build();
+
+    // CR 702.18a + CR 603.3d: shroud leaves no legal opponent, so the ETB doesn't go on the stack.
+    let resolved = resolve_creature_through_priority(&mut runner, spell);
+    assert_priority(&resolved, "no legal target");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        resolved
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::StackResolved {
+                    outcome: StackResolutionOutcome::NoLegalTarget,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(!resolved
+        .log_entries
+        .iter()
+        .any(|row| row.category == LogCategory::Stack));
+    assert_eq!(target_and_crime_events(&resolved).count(), 0);
+    assert_eq!(target_and_crime_log_rows(&resolved).count(), 0);
+}
+
 /// F-6c: the crime sibling at a `Priority` end.
 #[test]
 fn f6c_priority_end_crime_is_collected_once() {
@@ -702,10 +904,29 @@ fn f6c_priority_end_crime_is_collected_once() {
         .id();
     let mut runner = scenario.build();
 
-    cast_and_resolve(&mut runner, hunter);
+    let prompted = resolve_creature_through_priority(&mut runner, hunter);
+    assert!(matches!(
+        prompted.waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P0, source_id: Some(source), .. }
+            if source == hunter
+    ));
     assert_eq!(legal_targets(&runner).len(), 3);
+    assert_eq!(target_and_crime_events(&prompted).count(), 0);
+    assert_eq!(target_and_crime_log_rows(&prompted).count(), 0);
+
+    // CR 700.13: placing the ETB with an opponent's permanent as a target commits the crime.
     let result = select_targets(&mut runner, vec![obj(bear_1)]);
     assert_priority(&result, "F-6c");
+    assert_target_and_crime(
+        &result,
+        hunter,
+        "Fiend Hunter",
+        obj(bear_1),
+        LogSegment::CardName {
+            name: "Grizzly Bears".into(),
+            object_id: bear_1,
+        },
+    );
 
     let state = runner.state();
     let (hunter_index, hunter_targets) = only_trigger_of(state, hunter);
@@ -1093,14 +1314,17 @@ fn m1_fire_chapter_one(seed: u64) -> (GameRunner, ObjectId, ObjectId) {
 /// and auto-targets Magus Sisters; Cowardice triggers once.
 #[test]
 fn m1_in_window_finisher_span_is_collected_once() {
-    let (runner, magus, cowardice) = m1_fire_chapter_one(0);
+    // CR 115.6: chapter I's Fight! mode ("fights up to one target creature")
+    // stays eligible with no legal target, so the random draw now picks among
+    // three modes instead of two. Scan for a seed that draws Combine Powers!,
+    // one of two modes that target Magus Sisters on this board.
+    let (runner, magus, cowardice) = (0..=128)
+        .find_map(|seed| {
+            let found = m1_fire_chapter_one(seed);
+            chapter_is_combine_powers(found.0.state(), found.1).then_some(found)
+        })
+        .expect("REACH: some seed draws Combine Powers! targeting Magus Sisters");
     let state = runner.state();
-    assert!(
-        chapter_is_combine_powers(state, magus),
-        "reach guard: seed 0 draws Combine Powers! targeting Magus Sisters: {:?} waiting {:?}",
-        stack_summary(state),
-        state.waiting_for
-    );
     let (_, targets) = only_trigger_of(state, magus);
     assert_eq!(targets, vec![obj(magus)]);
     assert!(

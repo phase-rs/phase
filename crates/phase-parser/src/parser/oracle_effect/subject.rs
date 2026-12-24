@@ -15,15 +15,19 @@ use super::animation::{
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
-use super::{resolve_it_pronoun, ParseContext};
+use super::{
+    positive_parent_quality, rebind_object_scope_amount, resolve_it_pronoun, ParseContext,
+    SourceRefRebind,
+};
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::DeclaredSlotRegistry;
+use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, Duration,
-    EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, StaticCondition,
-    StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
+    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
+    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
+    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -41,20 +45,21 @@ use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_event_context_ref, parse_object_exclusion_list,
-    parse_supertype_word, ObjectExclusion,
+    parse_supertype_word, parse_type_filter_word, ObjectExclusion,
 };
 use super::super::oracle_quantity;
 use super::super::oracle_static::{
     cant_block_object_mode, classify_block_exception, parse_additive_type_clause_modifications,
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
-    parse_continuous_modifications, parse_continuous_subject_filter, parse_static_line,
-    parse_static_line_multi, parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    parse_continuous_modifications, parse_continuous_subject_filter,
+    parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
+    parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
 };
 use super::super::oracle_target::{
-    bare_pronoun_names_ability_source, parse_block_filter_phrase, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
+    bare_pronoun_names_ability_source, exclude_parent_target_from_others,
+    parse_block_filter_phrase, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
 };
 use super::super::oracle_util::{
     merge_or_filters, parse_number, TextPair, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
@@ -167,34 +172,86 @@ fn subject_phrase_ast(application: Option<SubjectApplication>) -> SubjectPhraseA
     }
 }
 
-/// CR 121.1 + CR 608.2c: the may-axis player-action verb for a `target opponent
-/// may <verb>` clause whose actor is the announced target opponent. Pinned to the
-/// corpus-proven `draw` (five cards: Tataru Taru, Kuroki, Thief of Talents,
-/// Phelddagrif, Questing Phelddagrif, Soldevi Heretic). The axis is deliberately
-/// draw-only. The other corpus `target opponent may <verb>` shapes (`may have you …`,
-/// `may sacrifice …`, `may choose …`, `may pay …`, `may exile …`, …) keep the base
-/// `player_scope: Opponent` fan-out (they are the same announced-actor class but are
-/// NOT part of this change; two of them, Gravestorm and Rakdos, Patron of Chaos, still
-/// fan the "may" out to every opponent). Widening the axis requires a real card AND a
-/// verified subject-path lowering for its actor.
+/// CR 121.1 + CR 701.21a + CR 608.2c: the may-axis player-action verbs for a
+/// `target opponent may <verb>` clause whose actor is the announced target
+/// opponent. The axis is the corpus-proven `draw` (Tataru Taru, Kuroki, Thief of
+/// Talents, Phelddagrif, Questing Phelddagrif, Soldevi Heretic) and `sacrifice`
+/// (Braids's Frightful Return; Rakdos, Patron of Chaos), both of which lower on
+/// the subject path to the announced actor: `Sacrifice` carries
+/// `ControllerRef::TargetOpponent` (CR 701.21a), and `Draw` keeps its announced
+/// `Typed { controller: Opponent }` player target. The causative
+/// `may have <you | ~> …` is routed by the classifier's causative arm
+/// (`parse_causative_head`), not by this axis. The remaining corpus
+/// `target opponent may <verb>` shapes (`may choose …`, `may pay …`,
+/// `may exile …`, …) keep the base `player_scope: Opponent` fan-out (Gravestorm
+/// still fans its `may exile` out to every opponent). Widening the axis further
+/// requires a real card AND a verified subject-path lowering for its actor. Its
+/// other reader, the bare-`and` splitter in `sequence.rs`
+/// (`starts_targeted_opponent_predicate_clause_lower`), splits on the same
+/// announced-actor verbs.
 pub(crate) fn parse_player_action_verb(input: &str) -> OracleResult<'_, ()> {
-    value((), tag("draw")).parse(input)
+    value(
+        (),
+        alt((tag::<_, _, OracleError<'_>>("draw"), tag("sacrifice"))),
+    )
+    .parse(input)
 }
 
-/// CR 608.2d + CR 115.1: true when `lower` begins with the
-/// `"target opponent may <player-action verb>"` shape whose actor is the announced
-/// target opponent. The single authority for the clause-shell peel discriminator
-/// (`clause_shell::try_peel_opponent_may_prefix`), the subject witness in
-/// `try_parse_subject_predicate_ast`, and the
-/// `optional_player = TargetFilter::DeclaredPlayer { group }` stamp in
-/// `assembly::assemble_effect_chain` — so the three cannot drift.
-pub(crate) fn targeted_opponent_may_player_action(lower: &str) -> bool {
+/// CR 608.2d + CR 115.1: the two "target opponent may …" forms whose decider is
+/// the announced target opponent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetedOpponentMay {
+    /// "target opponent may draw / sacrifice …": the targeted opponent decides
+    /// and acts.
+    AnnouncedActor,
+    /// "target opponent may have <you | ~> <predicate>": the targeted opponent
+    /// decides; the causee (the controller or the source) acts.
+    Causative,
+}
+
+/// CR 608.2d + CR 109.5: the causative head "have <causee> ": the causee is the
+/// controller ("you", CR 109.5) or the source's self-reference. The bare "it" is
+/// excluded: in "may have it …" it can name another object.
+pub(crate) fn parse_causative_head(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("have "),
+            alt((
+                value((), tag("you")),
+                crate::parser::oracle_nom::duration::parse_self_reference_subject,
+            )),
+            tag(" "),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 608.2d + CR 115.1: classify a lowercase clause that begins with a
+/// "target opponent may …" form whose decider is the announced target opponent,
+/// or `None` for every other clause (including shape 3, "target opponent may
+/// exile / pay / choose …", which keeps its `player_scope` fan-out). The
+/// single authority for its four readers, so they cannot drift:
+/// - the clause-shell peel (`clause_shell::try_peel_opponent_may_prefix`),
+/// - the subject witness in `try_parse_subject_predicate_ast`,
+/// - the causative lowering in `lower_subject_predicate_ast_body`,
+/// - the `optional_player` stamp in `assembly::assemble_effect_chain`
+///   (`DeclaredPlayer { group }` when the clause declares one, else `Opponent`,
+///   which the prompt resolver reads back as the announced target).
+pub(crate) fn classify_targeted_opponent_may(lower: &str) -> Option<TargetedOpponentMay> {
     preceded(
         tag::<_, _, OracleError<'_>>("target opponent may "),
-        parse_player_action_verb,
+        alt((
+            value(
+                TargetedOpponentMay::AnnouncedActor,
+                parse_player_action_verb,
+            ),
+            value(TargetedOpponentMay::Causative, parse_causative_head),
+        )),
     )
     .parse(lower)
-    .is_ok()
+    .ok()
+    .map(|(_, form)| form)
 }
 
 pub(super) fn try_parse_subject_predicate_ast(
@@ -305,11 +362,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         ));
     }
 
-    // CR 611.2 + CR 201.2a: "target <T> and all other <T>s with the same name as
-    // that <T> get -N/-M" (Bile Blight, Echoing Decay/Courage). Must run before
-    // the generic continuous clause, which resolves only the first conjunct and
-    // drops the same-name mass debuff (issue #4727).
-    if let Some(clause) = try_parse_target_and_same_name_pump_clause(text, ctx) {
+    // CR 608.2c: keep both subjects of a shared P/T change before the generic
+    // continuous clause takes only the first conjunct (issue #4727).
+    if let Some(clause) = try_parse_target_and_relative_pump_clause(text, ctx) {
         return Some(clause);
     }
 
@@ -431,16 +486,16 @@ pub(super) fn try_parse_subject_predicate_ast(
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
         let mut application = parse_subject_application(&subject_text, ctx);
-        // CR 608.2d + CR 115.1: "target opponent may <action>" names the
-        // announced target opponent as the actor, so this clause is optional for
-        // THAT player (CR 608.2d). The subject text alone cannot separate it from
-        // the causative "target opponent may have you …" (both present the
-        // identical subject `"target opponent may"` to `parse_subject_application`),
-        // so the witness reads the WHOLE printed clause through the shared
-        // `targeted_opponent_may_player_action` authority. `is_optional` is only
-        // ever raised here, never cleared, so a pre-existing optional subject
-        // stays optional.
-        if targeted_opponent_may_player_action(&text.to_lowercase()) {
+        // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
+        // "target opponent may have <you | ~> …" both make this clause optional
+        // for the announced target opponent (CR 608.2d). The subject text alone
+        // cannot tell either from shape 3 ("target opponent may exile …"),
+        // since all present the identical subject `"target opponent may"` to
+        // `parse_subject_application`, so the witness reads the WHOLE printed
+        // clause through the shared `classify_targeted_opponent_may` authority.
+        // `is_optional` is only ever raised here, never cleared, so a
+        // pre-existing optional subject stays optional.
+        if classify_targeted_opponent_may(&text.to_lowercase()).is_some() {
             if let Some(application) = application.as_mut() {
                 application.is_optional = true;
             }
@@ -529,6 +584,9 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
     if let Some(clause) = try_parse_contracted_subject_additive_type_clause(text, ctx) {
         return Some(clause);
     }
+    if let Some(clause) = try_parse_plural_arrival_type_clause(text, ctx) {
+        return Some(clause);
+    }
 
     let lower = text.to_lowercase();
     let (subject_lower, predicate_lower) = nom_primitives::scan_split_at_phrase(&lower, |i| {
@@ -557,6 +615,46 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
             sub_ability: clause.sub_ability,
             // CR 611.2e: the copula "is/are … in addition" applies with the entry.
             onset: predicate_onset(predicate_lower),
+        }),
+    })
+}
+
+fn try_parse_plural_arrival_type_clause(text: &str, ctx: &ParseContext) -> Option<ClauseAst> {
+    let affected = ctx.prior_battlefield_arrivals.clone()?;
+    let lower = text.to_lowercase();
+    let (_, descriptor) = nom_on_lower(text, &lower, |input| {
+        value(
+            (),
+            (
+                tag("they"),
+                alt((
+                    tag(" are "),
+                    preceded(nom_condition::parse_apostrophe, tag("re ")),
+                )),
+                not(alt((tag("a "), tag("an ")))),
+            ),
+        )
+        .parse(input)
+    })?;
+    let application = subject_filter_application(affected, false)?;
+    let predicate = format!("are {descriptor}");
+    let clause = build_additive_type_continuous_clause(&application, &predicate).or_else(|| {
+        let modifications = parse_replacement_type_with_quoted_ability(descriptor)?;
+        Some(build_permanent_subject_clause(
+            &application,
+            &predicate,
+            modifications,
+        ))
+    })?;
+
+    Some(ClauseAst::SubjectPredicate {
+        subject: Box::new(subject_phrase_ast(Some(application))),
+        predicate: Box::new(PredicateAst::Continuous {
+            effect: clause.effect,
+            duration: clause.duration,
+            sub_ability: clause.sub_ability,
+            // CR 400.7j + CR 611.2e: the copula describes only the arrivals, with entry.
+            onset: ContinuousEffectOnset::WithEntry,
         }),
     })
 }
@@ -924,6 +1022,7 @@ fn build_conditional_protection_grant_clause(
         .collect();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -988,10 +1087,25 @@ fn build_additive_type_continuous_clause(
         return None;
     }
     let modifications = parse_additive_type_clause_modifications(predicate)?;
+    Some(build_permanent_subject_clause(
+        application,
+        predicate,
+        modifications,
+    ))
+}
+
+/// CR 611.2a + CR 611.2c: an unstated duration lasts indefinitely for the
+/// objects bound when the effect begins.
+fn build_permanent_subject_clause(
+    application: &SubjectApplication,
+    predicate: &str,
+    modifications: Vec<ContinuousModification>,
+) -> ParsedEffectClause {
     let affected = static_affected_for_application(application);
 
-    Some(ParsedEffectClause {
+    ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -1013,7 +1127,7 @@ fn build_additive_type_continuous_clause(
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    }
 }
 
 /// CR 611.3 + CR 105.2 + CR 305.7: "all `<X>` become `<P>` and all `<Y>` become
@@ -1080,6 +1194,7 @@ fn try_parse_compound_all_subjects_become_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -1644,8 +1759,8 @@ fn try_parse_subject_base_pt_set_clause_ast(
         })?
     };
 
-    // Parse the optional trailing keyword-grant conjunct ("and they gain trample").
-    let keywords = parse_base_pt_set_trailing_keywords(after_pt);
+    // Parse the optional trailing grant conjunct ("and they gain trample").
+    let grants = parse_base_pt_set_trailing_grants(after_pt);
 
     let application = target_application
         .or_else(|| parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject))?;
@@ -1683,11 +1798,7 @@ fn try_parse_subject_base_pt_set_clause_ast(
     if modifications.is_empty() {
         return None;
     }
-    modifications.extend(
-        keywords
-            .into_iter()
-            .map(|keyword| ContinuousModification::AddKeyword { keyword }),
-    );
+    modifications.extend(grants.iter().map(AnimationGrant::modification));
 
     // CR 611.2a: no stated duration means this base-P/T set lasts indefinitely.
     // Permanent remains the unset sentinel for an enclosing clause duration.
@@ -1787,10 +1898,12 @@ fn strip_leading_duration(text: &str) -> (&str, Option<Duration>) {
     (body, Some(duration))
 }
 
-/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <keyword list>"
+/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <grant list>"
 /// conjunct after a "base power and toughness become N/M" clause. Returns the
-/// recognized keywords (empty when no trailing conjunct or no keywords parse).
-fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
+/// recognized members (empty when no trailing conjunct or no member parses),
+/// classified by the shared animation grant classifier so "all creature types"
+/// is the layer-4 type grant (CR 613.1d), not a keyword.
+fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
     type VE<'a> = OracleError<'a>;
 
     let lower = after_pt.to_lowercase();
@@ -1808,7 +1921,7 @@ fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
     let raw = rest.trim().trim_end_matches('.');
     super::token::split_token_keyword_list(raw)
         .into_iter()
-        .filter_map(super::token::map_token_keyword)
+        .filter_map(super::animation::classify_animation_grant)
         .collect()
 }
 
@@ -1829,6 +1942,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2036,18 +2150,11 @@ pub(super) fn try_parse_source_and_target_phase_out(
     Some(clause)
 }
 
-/// CR 611.2 + CR 201.2a + CR 115.1: "target &lt;T&gt; and all other &lt;T&gt;s with the same
-/// name as that &lt;T&gt; get -N/-M [until end of turn]" (Bile Blight, Echoing Decay,
-/// Echoing Courage's +2/+2). A compound subject sharing one pump predicate: the
-/// announced creature is a single `Pump` and the same-name others are a mass
-/// `PumpAll`. CR 611.2a — each object receives the continuous P/T change exactly
-/// once, so the `PumpAll` must EXCLUDE the announced target (which the primary
-/// `Pump` already covers); the `Not{ParentTarget}` conjunct is concretized
-/// against the inherited target at resolution (`pump::resolve_all`), mirroring
-/// Maelstrom Pulse's `Destroy`+`DestroyAll`. Runs before the generic continuous
-/// clause, which resolves only the first conjunct and silently drops the mass
-/// debuff (issue #4727).
-fn try_parse_target_and_same_name_pump_clause(
+/// CR 115.1a + CR 115.10a + CR 608.2c: only the first conjunct declares a
+/// target. Apply the same P/T change to the other creatures sharing its name
+/// (Bile Blight, Echoing Decay, Echoing Courage) or a color (Wojek Siren).
+/// The mass filter must exclude the creature already covered by `Pump`.
+fn try_parse_target_and_relative_pump_clause(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<ClauseAst> {
@@ -2070,7 +2177,7 @@ fn try_parse_target_and_same_name_pump_clause(
     let (power, toughness, duration) =
         super::lower::parse_pump_clause_with_context(predicate, ctx)?;
 
-    // The subject must be a two-part conjunction "&lt;target&gt; and &lt;same-name mass&gt;".
+    // Split the announced target from the population described relative to it.
     let subject_lower = subject.to_lowercase();
     let subject_pair = TextPair::new(subject, &subject_lower);
     let (primary_tp, secondary_tp) = subject_pair.split_around(" and ")?;
@@ -2082,35 +2189,74 @@ fn try_parse_target_and_same_name_pump_clause(
         ctx,
         AnaphorConsumer::AffectedObject,
     )?;
-    primary.target.as_ref()?;
+    let target = primary.target.as_ref()?;
 
-    // Secondary conjunct must be the same-name mass ("all other creatures with
-    // the same name as that creature") — a class filter, not a target slot. The
-    // `SameNameAsParentTarget` gate is the load-bearing discriminator: a plain
-    // "target creature and each creature you control get +1/+1" secondary lacks
-    // it and returns `None`, leaving the generic path untouched.
-    let (secondary_filter, rest) = parse_target_with_ctx(
-        secondary_tp.original.trim(),
-        &mut ctx.clone_player_antecedents(),
-    );
-    if !rest.trim().is_empty() || !filter_carries_same_name_as_parent_target(&secondary_filter) {
+    // CR 608.2c: "it" names the first conjunct only within this descriptor.
+    let (mut secondary_filter, rest, syntax) = ctx
+        .clone_player_antecedents()
+        .with_object_pronoun_ref(TargetFilter::ParentTarget, |ctx| {
+            parse_target_with_syntax(secondary_tp.original.trim(), ctx)
+        });
+    if !rest.trim().is_empty() {
         return None;
     }
 
-    // Primary: single-target Pump on the announced creature.
-    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
-
-    // Mass: PumpAll over the same-name others, EXCLUDING the announced target.
-    let mass_target = TargetFilter::And {
-        filters: vec![
-            secondary_filter,
-            TargetFilter::Not {
-                filter: Box::new(TargetFilter::ParentTarget),
-            },
-        ],
+    let mass_target = if filter_carries_same_name_as_parent_target(&secondary_filter) {
+        // CR 201.2a + CR 608.2c: keep the same-name predicate and exclude the target.
+        TargetFilter::And {
+            filters: vec![
+                secondary_filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::ParentTarget),
+                },
+            ],
+        }
+    } else {
+        // CR 115.1a + CR 115.10a: one required creature target, followed by
+        // "each other creature", never another declared target.
+        parse_declared_target_prefix
+            .parse(primary_tp.lower.trim())
+            .ok()?;
+        let TargetFilter::Typed(head) = target else {
+            return None;
+        };
+        if primary.is_optional
+            || primary.inherits_parent
+            || primary.multi_target.is_some()
+            || !head.type_filters.contains(&TypeFilter::Creature)
+            || syntax != TargetSyntax::Descriptor
+        {
+            return None;
+        }
+        let (_, TypeFilter::Creature) = preceded(tag("each other "), parse_type_filter_word)
+            .parse(secondary_tp.lower.trim())
+            .ok()?
+        else {
+            return None;
+        };
+        let TargetFilter::Typed(typed) = &secondary_filter else {
+            return None;
+        };
+        // CR 109.2 + CR 608.2c: use the population's own creature constraints;
+        // both "other" and the positive color comparison refer to the target.
+        if !typed.type_filters.contains(&TypeFilter::Creature)
+            || !typed.properties.contains(&FilterProp::Another)
+            || !typed
+                .properties
+                .iter()
+                .filter_map(positive_parent_quality)
+                .any(|quality| quality == &SharedQuality::Color)
+        {
+            return None;
+        }
+        exclude_parent_target_from_others(&mut secondary_filter);
+        secondary_filter
     };
+
+    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
     let mass_clause = ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2266,6 +2412,7 @@ fn try_parse_subject_restriction_clause(
         let affected = static_affected_for_application(&application);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2325,6 +2472,7 @@ fn try_parse_subject_restriction_clause(
                 .collect();
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2363,6 +2511,7 @@ fn try_parse_subject_restriction_clause(
             let affected = static_affected_for_application(&application);
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2405,7 +2554,7 @@ fn try_parse_subject_restriction_clause(
         if let Some(ImperativeFamilyAst::ForceAttack {
             duration,
             required_defender,
-        }) = imperative::try_parse_attack_if_able(&predicate)
+        }) = imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref())
         {
             // CR 115.1: a genuine broadcast POPULATION is enumerated at
             // resolution and never targeted, so `EffectScope::All` keeps
@@ -2431,6 +2580,7 @@ fn try_parse_subject_restriction_clause(
             if let Some(application) = broadcast {
                 return Some(ParsedEffectClause {
                     history: Vec::new(),
+                    damage_source_subject: None,
                     head_text: None,
                     optional_targeting: false,
                     unlowered_guard: None,
@@ -2465,7 +2615,7 @@ fn try_parse_subject_restriction_clause(
         // unchanged. Scope All (no targeting slots); the resolver enumerates
         // the inherited members per object and pins each requirement to that
         // member's owner.
-        match imperative::try_parse_attack_if_able(&predicate) {
+        match imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref()) {
             Some(ImperativeFamilyAst::ForceAttack {
                 duration,
                 required_defender,
@@ -2478,6 +2628,7 @@ fn try_parse_subject_restriction_clause(
                 ) {
                     return Some(ParsedEffectClause {
                         history: Vec::new(),
+                        damage_source_subject: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -2505,7 +2656,7 @@ fn try_parse_subject_restriction_clause(
         // Classify via the existing recognizer. Only the bare GenericEffect form
         // (MustAttack) is re-bound here.
         if let Some(ImperativeFamilyAst::GainKeyword(Effect::GenericEffect { duration, .. })) =
-            imperative::try_parse_attack_if_able(&predicate)
+            imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref())
         {
             // `?` here makes a bare/source-granted "attacks this turn if able"
             // (empty subject, granted ability) fall through to None, preserving
@@ -2515,6 +2666,7 @@ fn try_parse_subject_restriction_clause(
             let affected = static_affected_for_application(&application);
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -2586,6 +2738,7 @@ fn try_parse_subject_restriction_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2637,6 +2790,7 @@ fn try_parse_subject_restriction_clause(
         let mode = StaticMode::CantBeRegenerated;
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2676,6 +2830,7 @@ fn try_parse_subject_restriction_clause(
         let affected = static_affected_for_application(&application);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -2714,6 +2869,20 @@ fn try_parse_subject_restriction_clause(
         let (before, after) = tp.split_at(pos);
         (before.original.trim(), after.original[1..].trim())
     };
+    // A conditional combat clause must retain its leading condition instead of
+    // allowing this subject-effect path to parse only the terminal
+    // "can't attack or block" predicate. The static-line dispatcher owns the
+    // Prahv-shaped controller clauses; other subjects (Unstickerify is the
+    // printed witness) remain an honest unsupported effect rather than an
+    // unconditional SelfRef restriction. The leading "if " parse is a nom
+    // combinator so this guard cannot accept a substring later in the subject.
+    let subject_lower = subject.to_lowercase();
+    if tag::<_, _, OracleError<'_>>("if ")
+        .parse(subject_lower.as_str())
+        .is_ok()
+    {
+        return None;
+    }
     let application = parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject)?;
     let mut clause = build_restriction_clause(application, predicate)?;
     // CR 611.2a: "this turn" on the cast-relative subject also bounds the
@@ -2800,6 +2969,7 @@ fn try_parse_can_attack_with_defender(
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2852,6 +3022,7 @@ fn try_parse_targeting_bypass_clause(text: &str) -> Option<ParsedEffectClause> {
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -2914,6 +3085,7 @@ fn try_parse_can_block_additional(
     let affected = static_affected_for_application(&application);
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -3060,7 +3232,8 @@ fn parse_block_grant_duration(input: &str) -> OracleResult<'_, Option<Duration>>
 /// by an "attack[s] enchanted player" trigger condition
 /// (`relative_player_scope_for_condition`, oracle_trigger.rs) — resolves a bare
 /// player anaphor ("that player" / "them" / "they") in the effect body to the
-/// defender captured by that attack event via `TargetFilter::DefendingPlayer`.
+/// enchanted player the attack was declared against, via
+/// `TargetFilter::DefendingPlayer { reading: AsDeclared }` (CR 508.7a: a reselection does not change it).
 ///
 /// Single authority for the scope→filter binding, consulted by all three parallel
 /// "that player"/"them" anaphor resolvers — `parse_subject_application` (this
@@ -3073,7 +3246,11 @@ fn parse_block_grant_duration(input: &str) -> OracleResult<'_, Option<Duration>>
 pub(super) fn enchanted_player_anaphor_filter(
     scope: Option<&ControllerRef>,
 ) -> Option<TargetFilter> {
-    matches!(scope, Some(ControllerRef::EnchantedPlayer)).then_some(TargetFilter::DefendingPlayer)
+    // CR 303.4b + CR 508.7a: "that player" is the enchanted player the attack
+    // named as declared.
+    matches!(scope, Some(ControllerRef::EnchantedPlayer)).then_some(TargetFilter::DefendingPlayer {
+        reading: AttackRelationReading::AsDeclared,
+    })
 }
 
 /// CR 608.2c + CR 109.4: single authority for "the player a `Choose(Player)`
@@ -3131,7 +3308,7 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
             | ControllerRef::ParentTargetController
             | ControllerRef::EventTargetController
             | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer
+            | ControllerRef::DefendingPlayer { .. }
             | ControllerRef::ChosenPlayer { .. }
             | ControllerRef::DeclaredPlayer { .. }
             | ControllerRef::SourceChosenPlayer
@@ -3668,6 +3845,23 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
+        // CR 115.1 (#8057/F2, mirroring the #8581 multi-arm guard below):
+        // "target player/opponent other than ..." (Crown of Doom: "Target
+        // player other than this artifact's owner") cannot be expressed — no
+        // player-scoped counterpart to `FilterProp::Another` exists — so fail
+        // closed (return None) instead of reporting a bare player filter as
+        // fully supported. The possessive "'s controller/owner" suffix above
+        // is the only supported trailing shape in this arm; it is checked
+        // first and unchanged. Lowercase tag mirrors #8581 (Oracle prints
+        // "other than" lowercase); object filters are untouched (pre-existing,
+        // out of scope).
+        if super::target_filter_can_target_player(&filter)
+            && (multispace0, tag::<_, _, OracleError<'_>>("other than "))
+                .parse(rest)
+                .is_ok()
+        {
+            return None;
+        }
         return subject_filter_application(filter, true);
     }
     if tag::<_, _, OracleError<'_>>("up to ")
@@ -4197,7 +4391,7 @@ fn parse_subject_application_for(
         if matches!(
             ctx_filter,
             TargetFilter::TriggeringPlayer
-                | TargetFilter::DefendingPlayer
+                | TargetFilter::DefendingPlayer { .. }
                 | TargetFilter::TriggeringSourceController
                 | TargetFilter::EventTargetController
         ) {
@@ -4239,7 +4433,7 @@ fn parse_subject_application_for(
                 TargetFilter::ParentTargetOwner
             } else if matches!(
                 ctx.relative_player_scope,
-                Some(ControllerRef::TriggeringPlayer | ControllerRef::DefendingPlayer)
+                Some(ControllerRef::TriggeringPlayer | ControllerRef::DefendingPlayer { .. })
             ) {
                 // CR 608.2c: a plain demonstrative follows the player named by
                 // the head. Explicit attacking-player phrases keep their own ref.
@@ -4248,12 +4442,12 @@ fn parse_subject_application_for(
                         match (&ctx.relative_player_scope, &ctx_filter) {
                             (
                                 Some(ControllerRef::TriggeringPlayer),
-                                TargetFilter::DefendingPlayer,
+                                TargetFilter::DefendingPlayer { .. },
                             ) => TargetFilter::TriggeringPlayer,
                             (
-                                Some(ControllerRef::DefendingPlayer),
+                                Some(ControllerRef::DefendingPlayer { reading }),
                                 TargetFilter::TriggeringPlayer,
-                            ) => TargetFilter::DefendingPlayer,
+                            ) => TargetFilter::DefendingPlayer { reading: *reading },
                             _ => ctx_filter,
                         }
                     }
@@ -4265,8 +4459,8 @@ fn parse_subject_application_for(
             {
                 // A bare "that player"/"the player" anaphor in an effect body whose
                 // trigger condition names "attack enchanted player" refers to the
-                // defender captured at attack declaration, resolved via
-                // `DefendingPlayer` (the shared
+                // player the attack was declared against (CR 508.7a), resolved via
+                // `DefendingPlayer { reading: AsDeclared }` (the shared
                 // `enchanted_player_anaphor_filter` binding). The explicit "that/the
                 // attacking player" phrases name the attacker instead, so the
                 // `PlayerSubjectAnaphor::AttackingPlayer` discriminant excludes them
@@ -4405,7 +4599,9 @@ fn parse_subject_application_for(
     // CR 506.3d: "defending player" as subject — resolves from combat state.
     if lower == "defending player" {
         return Some(SubjectApplication {
-            affected: TargetFilter::DefendingPlayer,
+            affected: TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,
@@ -4691,6 +4887,9 @@ fn parse_subject_application_for(
             // keeps the created-object stamp.
             && !ctx.token_created_in_chain
         {
+            if ctx.seeded_outcome_target {
+                ctx.bound_outcome_target = true;
+            }
             return Some(SubjectApplication {
                 affected: TargetFilter::ParentTarget,
                 target: None,
@@ -4727,7 +4926,14 @@ fn parse_subject_application_for(
             });
         }
         return Some(SubjectApplication {
-            affected: resolve_it_pronoun(ctx),
+            affected: if consumer == AnaphorConsumer::Other
+                && ctx.object_pronoun_role
+                    == crate::parser::oracle_ir::context::ObjectPronounRole::ObjectOnly
+            {
+                super::resolve_subject_only_it_pronoun(ctx)
+            } else {
+                resolve_it_pronoun(ctx)
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,
@@ -5350,7 +5556,12 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
         // CR 506.2 + CR 508.5: an attack trigger's player is the DEFENDING player
         // — the player (or the attacked planeswalker's controller) the source is
         // attacking — not the attacking player carried by the attack event.
-        ControllerRef::DefendingPlayer => Some(TargetFilter::DefendingPlayer),
+        // CR 508.7a: after an attack-declaration head ("Whenever you attack a
+        // player, ... that player ..."), the player the attack was declared
+        // against; a reselection does not change it.
+        ControllerRef::DefendingPlayer { reading } => {
+            Some(TargetFilter::DefendingPlayer { reading: *reading })
+        }
         // CR 120.3: the damaged / acting player the trigger event
         // carries ("deals [combat] damage to a player", Unstoppable Slasher).
         ControllerRef::TargetPlayer | ControllerRef::TriggeringPlayer => {
@@ -5375,6 +5586,34 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
         | ControllerRef::ActivePlayer
         | ControllerRef::SpecificPlayer { .. } => None,
     }
+}
+
+/// CR 608.2c: True when the trigger subject names a player rather than an
+/// object — bare `Player` ("Whenever a player attacks you") or a typed filter
+/// with no type filters but a controller ref ("Whenever an opponent …"). A
+/// player anaphor in that trigger's body names the triggering player. Single
+/// authority shared by the "they" pronoun, the "that player's library" filter,
+/// and the attach-recipient anaphor.
+pub(super) fn trigger_subject_is_player(ctx: &ParseContext) -> bool {
+    match &ctx.subject {
+        Some(TargetFilter::Typed(tf)) => tf.type_filters.is_empty() && tf.controller.is_some(),
+        Some(TargetFilter::Player) => true,
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 702.5d: The player an attach recipient "that player" names
+/// ("Whenever a player attacks you, you may attach this Aura to that player",
+/// Archnemesis). The relative-player scope binding comes first; otherwise a
+/// player trigger subject names the triggering player.
+///
+/// Returns only `TriggeringPlayer`, the one player host the attach resolver
+/// reads from the resolving trigger; every other binding yields `None` so the
+/// caller keeps its established recipient parse.
+pub(super) fn attach_player_anaphor(ctx: &ParseContext) -> Option<TargetFilter> {
+    let anaphor = relative_player_scope_anaphor_filter(ctx)
+        .or_else(|| trigger_subject_is_player(ctx).then_some(TargetFilter::TriggeringPlayer))?;
+    matches!(anaphor, TargetFilter::TriggeringPlayer).then_some(anaphor)
 }
 
 fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> TargetFilter {
@@ -5418,10 +5657,7 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
     }
     match &ctx.subject {
         // Player-type trigger subject: no type_filters, has controller ref
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
+        _ if trigger_subject_is_player(ctx) => TargetFilter::TriggeringPlayer,
         // Object-type trigger subject: the trigger's SOURCE is "they" only when no
         // nearer antecedent exists.
         //
@@ -5866,7 +6102,7 @@ fn try_split_pump_compound(
     // collapse into a single `ContinuousModification` the way a fixed "and gains
     // trample" does (which the guard above routes to `build_continuous_clause`'s
     // coalescing path). Route the choice through the same
-    // `parse_keyword_choice_grant` / `keyword_choice_branch` builders the
+    // `parse_keyword_choice` / `keyword_choice_branch` builders the
     // standalone modal grant uses (`build_keyword_choice_clause`), riding the
     // pump as a `ChooseOneOf` sub_ability keyed to the pumped creature
     // (`ParentTarget`). Non-modal remainders ("you gain 1 life") fall back to
@@ -5879,6 +6115,8 @@ fn try_split_pump_compound(
     {
         duration = duration.or(choice_duration);
         Some(Box::new(choice))
+    } else if let Some(sub) = build_restriction_remainder_sub_ability(application, remainder, ctx) {
+        Some(Box::new(sub))
     } else {
         let lowered = super::parse_effect_chain_with_provenance(remainder, AbilityKind::Spell);
         history.extend(lowered.history.into_iter().map(|record| {
@@ -5891,6 +6129,7 @@ fn try_split_pump_compound(
     };
     Some(ParsedEffectClause {
         history,
+        damage_source_subject: None,
         head_text: Some(pump_part.to_string()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -5909,7 +6148,7 @@ fn try_split_pump_compound(
 
 /// CR 608.2d: build the modal keyword-grant half of a pump
 /// compound ("gets +1/+1 AND gains your choice of X, Y, or Z") as a `ChooseOneOf`
-/// sub_ability. Reuses the same `parse_keyword_choice_grant` /
+/// sub_ability. Reuses the same `parse_keyword_choice` /
 /// `keyword_choice_branch` builders as the standalone `build_keyword_choice_clause`,
 /// keyed to the pumped creature via `static_affected_for_application`
 /// (`ParentTarget` for a targeted application). Returns `None` for a non-modal
@@ -5923,17 +6162,17 @@ fn build_keyword_choice_sub_ability(
     // The split remainder keeps its conjugated verb ("gains ..."):
     // `deconjugate_verb` in `build_continuous_clause` only normalizes the
     // compound's leading verb ("gets"), so the second clause arrives as
-    // "gains your choice of ...". `parse_keyword_choice_grant` anchors on the
+    // "gains your choice of ...". `parse_keyword_choice` anchors on the
     // bare "gain ..." form, so deconjugate the remainder here first.
     let normalized = deconjugate_verb(remainder);
-    let (keywords, inline) = parse_keyword_choice_grant(&normalized)?;
+    let (operation, keywords, inline) = parse_keyword_choice(&normalized)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let choice_duration = duration.clone();
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
     Some((
         AbilityDefinition::new(
@@ -5946,6 +6185,49 @@ fn build_keyword_choice_sub_ability(
         ),
         choice_duration,
     ))
+}
+
+/// CR 608.2c + CR 611.2c: build the restriction-predicate half of a pump
+/// compound ("gets +1/+0 until end of turn AND can't be blocked this turn")
+/// as a sub-ability bound to the pumped subject. Routes through the shared
+/// `build_restriction_clause` authority (which fails closed with `None` on a
+/// non-restriction remainder, sending the caller to the general chain parse)
+/// instead of parsing the remainder subject-less — a subject-less
+/// `GenericEffect` carries target None + affected None and installs nothing
+/// at runtime (Distortion Strike, Invisible Woman).
+///
+/// The sub inherits the head's declared target (the Emergent Growth
+/// `target: ParentTarget` precedent): a declared slot becomes the
+/// inherited-target anaphor so no second slot is announced, while an
+/// untargeted subject keeps its own binding (broadcast population, SelfRef).
+/// Context-ref targets (TriggeringSource, …) decline — their chain bindings
+/// are not settled here — and fall back to the general chain parse.
+///
+/// CR 611.2a duration recovery: the shell peels the sentence-final duration
+/// before this split runs, so the remainder arrives window-less; the stated
+/// duration is reapplied through the single chain-distribution authority
+/// (`stamp_governed_chain_duration`), which yields to a window the remainder
+/// stated itself.
+fn build_restriction_remainder_sub_ability(
+    application: &SubjectApplication,
+    remainder: &str,
+    ctx: &ParseContext,
+) -> Option<AbilityDefinition> {
+    if !matches!(application.target, None | Some(TargetFilter::Typed(_))) {
+        return None;
+    }
+    let clause = build_restriction_clause(application.clone(), remainder)?;
+    let (mut def, _) =
+        super::ability_definition_from_clause(crate::types::ability::AbilityKind::Spell, clause);
+    if let Effect::GenericEffect { target, .. } = def.effect.as_mut() {
+        if target.is_some() {
+            *target = Some(TargetFilter::ParentTarget);
+        }
+    }
+    if let Some(stated) = ctx.stated_clause_duration.as_ref() {
+        crate::parser::oracle_ir::ast::stamp_governed_chain_duration(&mut def, stated);
+    }
+    Some(def)
 }
 
 /// True when the full clause text names a parser that declines the grant and
@@ -5983,16 +6265,34 @@ fn resolve_choice_grant_duration(
     Some(Duration::Permanent)
 }
 
-fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<Duration>)> {
+#[derive(Clone, Copy)]
+enum KeywordChoiceOperation {
+    Add,
+    Remove,
+}
+
+/// CR 608.2d + CR 613.1f: parse a resolving choice between keyword
+/// modifications. Both "gains your choice of ..." and "loses your choice of
+/// ..." offer the choice as the effect resolves; the latter is a removal in
+/// layer 6, not a read-back of a previously persisted choice.
+fn parse_keyword_choice(
+    predicate: &str,
+) -> Option<(KeywordChoiceOperation, Vec<Keyword>, Option<Duration>)> {
     let lower = predicate.to_lowercase();
 
-    // Shape 1: "gain your choice of X, Y, or Z" — an explicit keyword-grant menu
-    // of two OR MORE options (Golem Artisan: "flying, trample, or haste"). Reuse
-    // the nom-based `split_choice_list_items` splitter (shared with the counter-
-    // choice and "from among" paths) so an Oxford-comma N-ary list parses without
-    // manual byte slicing.
-    if let Ok((choice_text, _)) =
-        tag::<_, _, OracleError<'_>>("gain your choice of ").parse(lower.as_str())
+    // Shape 1: "gain/lose your choice of X, Y, or Z" — an explicit
+    // keyword-modification menu of two OR MORE options. Reuse the nom-based
+    // `split_choice_list_items` splitter (shared with the counter-choice and
+    // "from among" paths) so an Oxford-comma N-ary list parses without manual
+    // byte slicing.
+    if let Ok((choice_text, operation)) = alt((
+        value(
+            KeywordChoiceOperation::Add,
+            tag::<_, _, OracleError<'_>>("gain your choice of "),
+        ),
+        value(KeywordChoiceOperation::Remove, tag("lose your choice of ")),
+    ))
+    .parse(lower.as_str())
     {
         let (keyword_text, duration) = super::strip_trailing_duration(choice_text);
         let items = super::split_choice_list_items(keyword_text.trim())?;
@@ -6008,7 +6308,7 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         // The inline duration is returned raw; the caller resolves the
         // inline → outer → Permanent precedence via
         // `resolve_choice_grant_duration`.
-        return Some((keywords, duration));
+        return Some((operation, keywords, duration));
     }
 
     // Shape 2: "gain/have protection from X or from the color of your choice"
@@ -6041,22 +6341,30 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         right.trim(),
     ));
     // Raw inline duration; precedence resolved by the caller (see above).
-    Some((vec![first, second], duration))
+    Some((KeywordChoiceOperation::Add, vec![first, second], duration))
 }
 
 fn keyword_choice_branch(
     keyword: Keyword,
+    operation: KeywordChoiceOperation,
     affected: TargetFilter,
     target: Option<TargetFilter>,
     duration: Option<Duration>,
 ) -> AbilityDefinition {
-    let description = format!("gain {keyword}");
+    let description = match operation {
+        KeywordChoiceOperation::Add => format!("gain {keyword}"),
+        KeywordChoiceOperation::Remove => format!("lose {keyword}"),
+    };
+    let modification = match operation {
+        KeywordChoiceOperation::Add => ContinuousModification::AddKeyword { keyword },
+        KeywordChoiceOperation::Remove => ContinuousModification::RemoveKeyword { keyword },
+    };
     let mut branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::GenericEffect {
             static_abilities: vec![StaticDefinition::continuous()
                 .affected(affected)
-                .modifications(vec![ContinuousModification::AddKeyword { keyword }])
+                .modifications(vec![modification])
                 .description(description.clone())],
             duration: duration.clone(),
             target,
@@ -6074,13 +6382,13 @@ fn build_keyword_choice_clause(
     ctx: &ParseContext,
     names_deferred: bool,
 ) -> Option<ParsedEffectClause> {
-    let (keywords, inline) = parse_keyword_choice_grant(predicate)?;
+    let (operation, keywords, inline) = parse_keyword_choice(predicate)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
 
     let choose_effect = Effect::ChooseOneOf {
@@ -6097,6 +6405,7 @@ fn build_keyword_choice_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -6304,6 +6613,7 @@ fn build_pt_choice_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -6420,6 +6730,7 @@ fn build_continuous_clause(
         let effect = build_pump_effect(&application, power, toughness);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6480,6 +6791,7 @@ fn build_continuous_clause(
     {
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6640,6 +6952,7 @@ fn build_continuous_clause(
         let effect = build_pump_effect(&application, power, toughness);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -6681,6 +6994,7 @@ fn build_continuous_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7032,6 +7346,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7067,6 +7382,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7128,6 +7444,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7268,6 +7585,7 @@ fn build_become_clause(
         let recipient = copy_recipient_for_application(&application, &target);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7312,6 +7630,7 @@ fn build_become_clause(
         let recipient = copy_recipient_for_application(&application, &target);
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7359,6 +7678,7 @@ fn build_become_clause(
         };
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -7375,6 +7695,24 @@ fn build_become_clause(
         });
     }
 
+    // CR 611.2a + CR 611.2c + CR 509.1b: the animation and the restriction
+    // share a subject, but each continuous effect takes its own duration.
+    let restriction = split_become_restriction(&normalized).and_then(|(head, tail)| {
+        let rider = build_restriction_remainder_sub_ability(&application, tail, ctx)?;
+        Some((head, Box::new(rider)))
+    });
+    let (predicate, become_text, duration, sub_ability) = match restriction {
+        Some((head, rider)) => {
+            let (head, duration) = super::strip_trailing_duration(head);
+            (
+                head,
+                head[consumed..].trim(),
+                duration.or(Some(Duration::Permanent)),
+                Some(rider),
+            )
+        }
+        None => (predicate, become_text, duration, None),
+    };
     let (become_text, name_override) = strip_become_name_override(become_text);
     let animation = parse_animation_spec(&become_text, ctx)?;
     // CR 205.1a vs CR 205.1b: a "becomes a [type]" effect REPLACES the creature's
@@ -7423,6 +7761,7 @@ fn build_become_clause(
     let affected = static_affected_for_application(&application);
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7437,7 +7776,7 @@ fn build_become_clause(
             end_cost: None,
         },
         duration,
-        sub_ability: None,
+        sub_ability,
         distribute: None,
         multi_target: None,
         condition: None,
@@ -7445,6 +7784,30 @@ fn build_become_clause(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// Split only a complete, unqualified restriction tail. A closing quote
+/// leaves unconsumed input, so a restriction inside a quoted grant fails.
+fn split_become_restriction(text: &str) -> Option<(&str, &str)> {
+    let lower = text.to_ascii_lowercase();
+    let (head, tail_len, _) = nom_primitives::scan_preceded(&lower, |input| {
+        let (tail, _) = tag("and ").parse(input)?;
+        // A "by <source>" qualifier ("can't be enchanted by other auras")
+        // narrows the prohibition, which the bare mode drops; such tails keep
+        // the existing path.
+        let (rest, _) = all_consuming(terminated(
+            verify(parse_bare_restriction_modes, |_: &Vec<StaticMode>| {
+                !nom_primitives::scan_contains(tail, "by ")
+            }),
+            opt(tag(".")),
+        ))
+        .parse(tail)?;
+        Ok((rest, tail.len()))
+    })?;
+    Some((
+        text[..head.len()].trim_end(),
+        &text[text.len() - tail_len..],
+    ))
 }
 
 /// Capture a card name following `" named "`, terminating at a trailing
@@ -7565,6 +7928,7 @@ fn try_parse_become_and_attack_if_able(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7677,6 +8041,7 @@ fn try_parse_set_life_total(
         .unwrap_or_else(|| application.affected.clone());
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7957,6 +8322,7 @@ fn try_parse_become_choice(
 
     let clause = ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8039,6 +8405,7 @@ fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
     };
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8125,6 +8492,7 @@ fn build_restriction_clause(
             .description(predicate.to_string());
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            damage_source_subject: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -8292,6 +8660,7 @@ fn build_restriction_clause(
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -8314,7 +8683,7 @@ fn build_restriction_clause(
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::AttackedPlayerOrPlaneswalker
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
@@ -8339,6 +8708,7 @@ fn build_restriction_clause(
                 .description(predicate.to_string());
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                damage_source_subject: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -8395,6 +8765,20 @@ fn build_restriction_clause(
     // phrase the strip already captured is never overridden.
     let duration = duration.or_else(|| embedded_restriction_duration(&lower));
 
+    // CR 508.1b/c: CantBeAttacked is a restriction on a permanent destination.
+    // Player-scoped protection ("you", or the bare "Players" subject's
+    // unscoped `Typed(empty)` form) requires its own rule handling.
+    if modes.contains(&StaticMode::CantBeAttacked) {
+        let subject = application.target.as_ref().unwrap_or(&application.affected);
+        let bare_players = matches!(
+            subject,
+            TargetFilter::Typed(t)
+                if t.type_filters.is_empty() && t.controller.is_none() && t.properties.is_empty()
+        );
+        if bare_players || subject.is_player_scope() {
+            return None;
+        }
+    }
     let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
@@ -8460,6 +8844,7 @@ fn build_restriction_clause(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8485,7 +8870,7 @@ fn build_defender_attack_continuous_compound(
     application: &SubjectApplication,
     predicate_text: &str,
 ) -> Option<Vec<StaticDefinition>> {
-    // CR 702.3b + CR 510.1c + CR 611.2c: A resolved ability can grant one
+    // CR 702.3b + CR 510.1a + CR 101.1 + CR 611.2c: A resolved ability can grant one
     // targeted creature multiple continuous pieces at once: characteristics
     // (haste), a defender attack rule exception, and toughness-based damage
     // assignment. Split only the grammar that contains the defender exception so
@@ -8638,6 +9023,7 @@ pub(crate) fn static_mode_needs_grant_propagation(mode: &StaticMode) -> bool {
             // were 2 greater") must propagate onto the affected creatures so the
             // crew/saddle power summation observes it via active_static_definitions.
             | StaticMode::CrewContribution { .. }
+            | StaticMode::CantBeAttacked
             | StaticMode::CantBeBlocked
             | StaticMode::CantBeBlockedBy { .. }
             | StaticMode::CantBeBlockedExceptBy { .. }
@@ -8715,6 +9101,9 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
             vec![StaticMode::CantBeBlocked],
             (tag("be blocked"), opt(tag(" this turn"))),
         ),
+        // CR 508.1b/c: an attack destination restriction. Qualified forms
+        // leave a remainder and fail the outer all_consuming list.
+        value(vec![StaticMode::CantBeAttacked], tag("be attacked")),
         // CR 701.21: sacrifice prohibition.
         value(
             vec![StaticMode::Other("CantBeSacrificed".to_string())],
@@ -8774,36 +9163,29 @@ fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilt
     .parse(input)
 }
 
-/// Parse restriction predicates into one or more `StaticMode` variants.
-/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
-pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
-    // Negation prefix × verb-phrase-list grammar (CLAUDE.md "Compose nom
-    // combinators, don't enumerate permutations"): "can't"/"cannot" applies
-    // once and distributes over a comma/or-separated list of
-    // [`parse_restriction_list_atom`]s, covering every compound wording
-    // without enumerating the cross-product. Parameterized forms that carry
-    // a trailing filter ("… except by <filter>", "… by <filter>") fail the
-    // all_consuming list and fall through to their dedicated arms below.
-    if let Ok((_, atom_modes)) = all_consuming(preceded(
-        (
-            alt((tag::<_, _, OracleError<'_>>("can't"), tag("cannot"))),
-            tag(" "),
-        ),
-        // A static line's terminal period can reach here (the predicate keeps it
-        // when no trailing duration strips it), so absorb an optional trailing
-        // "." in the combinator before `all_consuming`'s eof rather than trimming
-        // the input — mirroring the dedicated `can't be regenerated` arm below.
-        terminated(
+/// The negation applies to the entire comma/or-separated list.
+fn parse_bare_restriction_modes(input: &str) -> OracleResult<'_, Vec<StaticMode>> {
+    map(
+        preceded(
+            alt((tag("can't "), tag("cannot "))),
             separated_list1(
                 alt((tag(", or "), tag(", "), tag(" or "))),
                 parse_restriction_list_atom,
             ),
-            opt(tag(".")),
         ),
-    ))
-    .parse(lower)
+        |modes| modes.concat(),
+    )
+    .parse(input)
+}
+
+/// Parse restriction predicates into one or more `StaticMode` variants.
+/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
+pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
+    // Qualified predicates leave a remainder and reach their dedicated arms.
+    if let Ok((_, modes)) =
+        all_consuming(terminated(parse_bare_restriction_modes, opt(tag(".")))).parse(lower)
     {
-        return Some(atom_modes.concat());
+        return Some(modes);
     }
     // CR 701.19c: "~ can't be regenerated" — marks the subject so regeneration
     // shields are not applied. Backstop for the "cannot" phrasing and any caller
@@ -9031,6 +9413,27 @@ pub(super) fn parse_cant_be_regenerated_predicate(input: &str) -> OracleResult<'
     .parse(input)
 }
 
+/// CR 608.2c + CR 509.1b: recognize a conditional combat restriction whose
+/// subject is the bare anaphor `it`. The effect parser may already have peeled
+/// the leading condition by the time the subject parser sees the body, so this
+/// helper is used at the condition/guard seam to reject an unbound anaphor
+/// instead of lowering only its terminal predicate as an unconditional
+/// SelfRef restriction. A proven parent target is the authority that makes the
+/// same body meaningful, so callers supply that fact rather than guessing from
+/// the text.
+pub(crate) fn is_unbound_conditional_combat_restriction(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let Ok((predicate, _)) = tag::<_, _, OracleError<'_>>("it ").parse(lower.as_str()) else {
+        return false;
+    };
+    let Some(modes) = parse_restriction_modes(predicate.trim()) else {
+        return false;
+    };
+    modes
+        .iter()
+        .any(|mode| matches!(mode, StaticMode::CantAttack | StaticMode::CantBlock))
+}
+
 /// CR 608.2c + CR 119.7: Recognize the anaphoric head of Screaming Nemesis's
 /// life-lock rider — "if a player is dealt damage this way, they " — and
 /// return the residual predicate ("can't gain life for the rest of the game")
@@ -9225,6 +9628,7 @@ fn try_parse_copula_goaded_clause(
     };
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9277,6 +9681,7 @@ fn build_goaded_restriction_clause(
     }
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9443,6 +9848,7 @@ pub(super) fn try_parse_each_deals_damage_equal_to_power(text: &str) -> Option<P
     // `ability.targets` vector, never `extra_source`.
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         multi_target: Some(multi_target),
         ..super::parsed_clause(Effect::EachDealsDamageEqualToPower {
@@ -9629,18 +10035,40 @@ pub(super) fn try_parse_each_source_deals_damage(
     // Delegate the predicate to the shared damage parser so the amount and the
     // recipient anaphora (`ParentTarget`, `TriggeringSource`, `Any`) resolve
     // identically to the `DealDamage` the misparse produced — no re-implementation.
-    let (mut amount, target, damage_source) =
-        match super::lower::try_parse_damage(&predicate_lower, predicate, ctx)? {
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source,
-                ..
-            } => (amount, target, damage_source),
-            _ => return None,
-        };
-    // The source set comes from the filter, never a `Target` damage source.
-    if damage_source.is_some() {
+    let previous_binding = ctx.damage_recipient_binding;
+    ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
+    let parsed_damage = super::lower::try_parse_damage(&predicate_lower, predicate, ctx);
+    ctx.damage_recipient_binding = previous_binding;
+    let (mut amount, target, damage_source) = match parsed_damage? {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => (amount, target, damage_source),
+        _ => return None,
+    };
+    // CR 120.1 + CR 120.3: "itself" under a group subject names each source
+    // ("each creature deals damage to itself equal to its power" — Solar Blaze,
+    // Wave of Reckoning, The Akroan War chapter III). The shared damage parser
+    // only sees the predicate, so it lowers "itself" to the subject-bound
+    // `ParentTarget` + `DamageSource::Target` shape and reads "its power" off
+    // that target. Under an "each" subject there is no declared target: each
+    // matching object is the source of its own damage AND its recipient, and
+    // "its" is that same object, so the amount is rebound to `BatchSource`.
+    let is_self_recipient = pairwise_filters.is_none() && has_itself_recipient(&predicate_lower);
+    if is_self_recipient {
+        if target != TargetFilter::ParentTarget || damage_source != Some(DamageSource::Target) {
+            return None;
+        }
+        rebind_object_scope_amount(
+            &mut amount,
+            ObjectScope::Target,
+            ObjectScope::BatchSource,
+            SourceRefRebind::AllObjectRefs,
+        );
+    } else if damage_source.is_some() {
+        // The source set comes from the filter, never a `Target` damage source.
         return None;
     }
     // CR 120.1 + CR 608.2: a per-source amount ("deals damage equal to its
@@ -9655,7 +10083,9 @@ pub(super) fn try_parse_each_source_deals_damage(
     // pronoun) stays on the prior `None` path — fail-closed unchanged.
     if crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::Anaphoric) {
         super::rebind_anaphoric_object_scope(&mut amount, ObjectScope::BatchSource);
-    } else if !matches!(amount, QuantityExpr::Fixed { .. }) {
+    } else if !matches!(amount, QuantityExpr::Fixed { .. })
+        && !crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::BatchSource)
+    {
         return None;
     }
 
@@ -9663,6 +10093,8 @@ pub(super) fn try_parse_each_source_deals_damage(
     // recipient is the shared announced/context target produced above.
     let recipient = if let Some(source_filters) = pairwise_filters {
         EachDamageRecipient::OtherBatchSource { source_filters }
+    } else if is_self_recipient {
+        EachDamageRecipient::Itself
     } else if recipient_phrase.is_some_and(is_its_controller_recipient) {
         EachDamageRecipient::EachController
     } else {
@@ -9734,6 +10166,23 @@ fn is_its_controller_recipient(recipient_phrase: &str) -> bool {
     all_consuming(tag::<_, _, OracleError<'_>>("its controller"))
         .parse(recipient_phrase)
         .is_ok()
+}
+
+/// CR 120.3: the recipient of a damage predicate is "itself", in both fixed
+/// damage ("deals 2 damage to itself") and characteristic damage ("deals damage
+/// to itself equal to its power"). Pattern 2: the recipient word must be
+/// followed by end of text, a period, or the " equal to" amount tail, so
+/// "itself and each other creature" never matches.
+fn has_itself_recipient(predicate_lower: &str) -> bool {
+    let Some(recipient_phrase) = damage_recipient_phrase(predicate_lower) else {
+        return false;
+    };
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("itself"),
+        opt(preceded(tag(" equal to "), rest)),
+    ))
+    .parse(recipient_phrase)
+    .is_ok()
 }
 
 /// CR 120.3: exact pairwise recipient phrase used after a two-object anaphoric
@@ -10235,6 +10684,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn become_restriction_requires_a_complete_unqualified_tail() {
+        // Dimir Keyrune's printed animation effect.
+        assert_eq!(
+            split_become_restriction(
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn."
+            ),
+            Some((
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn",
+                "can't be blocked this turn.",
+            ))
+        );
+        for text in [
+            // Rhonas's Stalwart and Consecrate Land, respectively. The split
+            // helper validates the tail independently of the preceding effect.
+            "it gets +1/+1 until end of turn and can't be blocked by creatures with power 2 or less this turn.",
+            "Enchanted land has indestructible and can't be enchanted by other Auras.",
+            // Incite's conjoined attack instruction is a different grammar.
+            "Target creature becomes red until end of turn and attacks this turn if able.",
+            // Dimir Keyrune ends at the restriction and cannot exercise a
+            // recognized restriction followed by another instruction.
+            "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn and gains flying.",
+        ] {
+            assert_eq!(split_become_restriction(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn become_restriction_rejects_unconsumed_closing_quote() {
+        // Vronos, Masked Inquisitor grants "This creature can't be blocked."
+        // Its quoted ability has no inner "and" to present the scanner with a
+        // valid restriction prefix followed by a closing quote.
+        let text = r#"This artifact becomes a 2/2 artifact creature with "This creature attacks each combat if able and can't be blocked this turn.""#;
+        assert_eq!(split_become_restriction(text), None);
+    }
+
+    /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
+    /// toughness set classifies each member with the shared animation grant
+    /// classifier: "all creature types" is the type grant, not Changeling.
+    #[test]
+    fn base_pt_set_trailing_list_classifies_the_type_grant() {
+        // Each tail is the printed text after "base power and toughness N/N".
+        for (source, tail, expected) in [
+            // "Until end of turn, that creature has base power and toughness
+            // 4/4 and gains all creature types."
+            (
+                "Glamer Gifter",
+                " and gains all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "{X}: Until end of turn, creatures you control have base power and
+            // toughness X/X and gain all creature types."
+            (
+                "Mirror Entity",
+                " and gain all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "As long as there are no cards in your library, this creature has
+            // base power and toughness 10/10 and has flying and vigilance."
+            (
+                "Living Conundrum",
+                " and has flying and vigilance.",
+                vec![
+                    AnimationGrant::Keyword(Keyword::Flying),
+                    AnimationGrant::Keyword(Keyword::Vigilance),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                parse_base_pt_set_trailing_grants(tail),
+                expected,
+                "{source}: {tail}"
+            );
+        }
+    }
+
+    #[test]
+    fn plural_arrival_replacement_type_grants_ability_with_entry() {
+        let text =
+            r#"They are Food artifacts with "{2}, {T}, Sacrifice this artifact: You gain 3 life.""#;
+        let unbound = ParseContext::default();
+        assert!(try_parse_plural_arrival_type_clause(text, &unbound).is_none());
+        let ctx = ParseContext {
+            prior_battlefield_arrivals: Some(TargetFilter::ParentTarget),
+            ..ParseContext::default()
+        };
+        let Some(ClauseAst::SubjectPredicate { subject, predicate }) =
+            try_parse_plural_arrival_type_clause(text, &ctx)
+        else {
+            panic!("expected a bound arrival predicate");
+        };
+        assert_eq!(subject.affected, Some(TargetFilter::ParentTarget));
+        let PredicateAst::Continuous {
+            effect: Effect::GenericEffect {
+                static_abilities, ..
+            },
+            duration: Some(Duration::Permanent),
+            onset: ContinuousEffectOnset::WithEntry,
+            ..
+        } = predicate.as_ref()
+        else {
+            panic!("expected an indefinite with-entry effect: {predicate:?}");
+        };
+        assert!(matches!(
+            static_abilities[0].modifications.as_slice(),
+            [
+                ContinuousModification::SetCardTypes { .. },
+                ContinuousModification::RemoveAllSubtypes { .. },
+                ContinuousModification::AddSubtype { subtype },
+                ContinuousModification::GrantAbility { .. }
+            ] if subtype == "Food"
+        ));
+        assert!(try_parse_plural_arrival_type_clause(&format!("{text} extra"), &ctx).is_none());
+    }
+
+    #[test]
     fn r2_owner_anaphor_requires_prior_object_declaration() {
         let app = parse_subject_application("its owner", &mut ParseContext::default())
             .expect("owner subject");
@@ -10488,6 +11052,7 @@ mod tests {
                 MultiTargetSpec::up_to(QuantityExpr::Ref {
                     qty: crate::types::ability::QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
             ] {
@@ -10853,8 +11418,20 @@ mod tests {
                 TargetFilter::ParentTargetOwner,
             ),
             (
-                ControllerRef::DefendingPlayer,
-                TargetFilter::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+            ),
+            (
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
             ),
             (
                 ControllerRef::TriggeringPlayer,
@@ -10927,12 +11504,16 @@ mod tests {
         );
         assert_eq!(
             they(
-                Some(ControllerRef::DefendingPlayer),
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }),
                 None,
                 false,
                 Some(population.clone())
             ),
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            },
             "combat scope still wins over the population"
         );
         assert_eq!(
@@ -11327,8 +11908,10 @@ mod tests {
     // recipient shape, fed the full clause text via `parse_effect`.
     #[test]
     fn each_source_deals_damage_parent_target_recipient() {
-        // Missy branch[0] / Case of the Gateway Express: "that <recipient>" bound to
-        // a parent target → Shared(ParentTarget).
+        // Missy branch[0]: in a standalone clause with no chain registry, "that
+        // <recipient>" falls back to the parent target → Shared(ParentTarget).
+        // A full card whose earlier clause declares a matching slot binds that
+        // slot instead (e.g. Case of the Gateway Express's chosen creature).
         let effect = super::super::parse_effect(
             "each artifact creature you control deals 1 damage to that opponent",
         );
@@ -11431,6 +12014,26 @@ mod tests {
             "deals damage equal to its toughness to the other player"
         ));
         assert!(try_parse_each_source_deals_damage(text, &mut ParseContext::default()).is_none());
+    }
+
+    /// CR 120.3: `has_itself_recipient` accepts "itself" only as the whole recipient
+    /// phrase, optionally followed by the " equal to …" amount tail. The positive
+    /// control is the printed predicate of Solar Blaze, Wave of Reckoning and The
+    /// Akroan War III ("deals damage to itself equal to its power."); those three are
+    /// the only printings of the group self-damage shape. The compound recipient
+    /// below is synthetic (nearest printing: Solar Blaze) and pins the Pattern 2 end
+    /// anchor: dropping `all_consuming` would let "itself and …" lower to a
+    /// per-source self hit. "its controller" is Rakdos Charm's printed recipient and
+    /// pins the sibling recipient grammar.
+    #[test]
+    fn has_itself_recipient_requires_the_whole_recipient_phrase() {
+        assert!(has_itself_recipient(
+            "deals damage to itself equal to its power."
+        ));
+        assert!(!has_itself_recipient(
+            "deals 1 damage to itself and each other creature."
+        ));
+        assert!(!has_itself_recipient("deals 1 damage to its controller."));
     }
 
     #[test]
@@ -11553,7 +12156,7 @@ mod tests {
                 effect,
                 Effect::EachSourceDealsDamage {
                     amount: QuantityExpr::Ref {
-                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource }
+                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource, .. }
                     },
                     ..
                 }
@@ -11592,7 +12195,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11644,7 +12248,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11674,7 +12279,8 @@ mod tests {
                 amount,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::BatchSource
+                        scope: ObjectScope::BatchSource,
+                        ..
                     }
                 }
             ),
@@ -11715,7 +12321,8 @@ mod tests {
                 exprs: vec![
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::BatchSource
+                            scope: ObjectScope::BatchSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     QuantityExpr::Ref {
@@ -11764,7 +12371,7 @@ mod tests {
                 positive,
                 Effect::EachSourceDealsDamage {
                     amount: QuantityExpr::Ref {
-                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource }
+                        qty: QuantityRef::Power { scope: ObjectScope::BatchSource, .. }
                     },
                     ..
                 }
@@ -11773,12 +12380,14 @@ mod tests {
         );
     }
 
-    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause. The source
-    // filter carries the Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with
-    // controller You, the own-power amount is Ref(Power{BatchSource}), and the
-    // "that creature" recipient (the Werewolf that transformed and caused the
-    // trigger) resolves to TriggeringSource. Distinct source-filter shape from
-    // Bartz's "other Bird" and the composed-amount tests.
+    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause parsed as a
+    // standalone fragment (empty chain registry). The source filter carries the
+    // Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with controller You,
+    // the own-power amount is Ref(Power{BatchSource}), and without an earlier
+    // declared slot the "that creature" recipient falls back to TriggeringSource.
+    // On the full card, "Choose target creature you don't control" declares slot
+    // 0, which the each-source recipient binds instead. Distinct source-filter
+    // shape from Bartz's "other Bird" and the composed-amount tests.
     #[test]
     fn moonlight_hunt_union_subtype_own_power_is_each_source_deals_damage() {
         let effect = super::super::parse_effect(
@@ -11811,7 +12420,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             },
             "Moonlight Hunt amount must be Ref(Power{{BatchSource}}), got {amount:?}"
@@ -11819,7 +12429,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::TriggeringSource),
-            "Moonlight Hunt 'that creature' recipient is TriggeringSource"
+            "standalone Moonlight Hunt fragment falls back to TriggeringSource"
         );
     }
 
@@ -11859,7 +12469,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             },
             "Nissa's Judgment amount must be Ref(Power{{BatchSource}}), got {amount:?}"
@@ -11921,7 +12532,8 @@ mod tests {
             amount,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::BatchSource
+                    scope: ObjectScope::BatchSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -13288,7 +13900,8 @@ mod tests {
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     }
                 },
                 player: TargetFilter::ParentTargetOwner
@@ -13327,7 +13940,8 @@ mod tests {
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     }
                 },
                 player: TargetFilter::ParentTargetController
@@ -13445,14 +14059,18 @@ mod tests {
     fn parse_subject_that_player_life_total_binds_attack_defender() {
         let mut ctx = ParseContext {
             subject: Some(TargetFilter::SelfRef),
-            relative_player_scope: Some(ControllerRef::DefendingPlayer),
+            relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             ..ParseContext::default()
         };
         let application = parse_subject_application("that player's life total", &mut ctx)
             .expect("the possessive life-total subject must parse");
         assert_eq!(
             application.affected,
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            },
             "the attacked player's life total, not the trigger event's attacker"
         );
     }
@@ -13488,7 +14106,9 @@ mod tests {
         // event's declaring player (CR 506.2).
         let mut ctx = ParseContext {
             subject: Some(TargetFilter::Player),
-            relative_player_scope: Some(ControllerRef::DefendingPlayer),
+            relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             card_name: Some("Ellie, Brick Master".to_string()),
             ..ParseContext::default()
         };
@@ -13508,7 +14128,9 @@ mod tests {
 
         let mut ctx = ParseContext {
             subject: Some(TargetFilter::Player),
-            relative_player_scope: Some(ControllerRef::DefendingPlayer),
+            relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             card_name: Some("Ellie, Brick Master".to_string()),
             ..ParseContext::default()
         };
@@ -14735,7 +15357,8 @@ mod tests {
                 ContinuousModification::SetPowerDynamic {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         }
                     }
                 }
@@ -14796,6 +15419,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -15332,8 +15956,8 @@ mod tests {
                         TypedFilter::default()
                             .with_type(TypeFilter::Creature)
                             .controller(ControllerRef::Opponent)
-                            .properties(vec![FilterProp::WithKeyword {
-                                value: crate::types::keywords::Keyword::Hexproof,
+                            .properties(vec![FilterProp::HasKeywordKind {
+                                value: crate::types::keywords::KeywordKind::Hexproof,
                             }]),
                     ),
                 ],
@@ -15760,6 +16384,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );

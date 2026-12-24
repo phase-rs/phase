@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "補助デッキ",
+    "section": "セクション",
+    "attraction_deck": "アトラクション",
+    "contraption_deck": "からくり",
+    "sticker_sheets": "ステッカー・シート",
+    "chooseEntry": "項目を選択",
+    "add": "追加"
+  },
   "search": {
     "title": "検索",
     "subtitle": "現在のリストにカードを追加します。",
@@ -74,6 +83,9 @@
     "saveMine": "自分のバージョンを保存"
   },
   "card": {
+    "finishFoil": "フォイル",
+    "finishEtched": "エッチング・フォイル",
+    "finishSurge": "サージ・フォイル",
     "moveToSideboard": "{{name}}を1枚サイドボードへ移動",
     "moveToMain": "{{name}}を1枚メインデッキへ移動",
     "moveToTarget": "{{name}}を1枚{{target}}へ移動",
@@ -88,7 +100,9 @@
     "unsupportedExpand_one": "未対応メカニック{{count}}件。詳細を展開",
     "unsupportedExpand_other": "未対応メカニック{{count}}件。詳細を展開",
     "unsupportedTitle_one": "未対応メカニック{{count}}件 — クリックして展開",
-    "unsupportedTitle_other": "未対応メカニック{{count}}件 — クリックして展開"
+    "unsupportedTitle_other": "未対応メカニック{{count}}件 — クリックして展開",
+    "unsupportedReasonsHeading": "このカードが未対応の理由",
+    "parseItemUnsupported": "未対応"
   },
   "grid": {
     "allFormats": "すべて",
@@ -259,6 +273,10 @@
     "restricted": "制限",
     "notLegal": "使用不可"
   },
+  "finish": {
+    "label": "仕上げ",
+    "normal": "通常"
+  },
   "contextMenu": {
     "chooseArt": "アートを選択…",
     "noAlternates": "別の印刷版なし",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} では最大 {{allowed}} まで許可されます。このデッキは {{observed}} です。",
         "cardRuleNone": "B{{tier}} では許可されません。このデッキは {{observed}} です。",
-        "comboStandalone": "B1 と B2 では、意図的な2枚の無限コンボは認められません。",
+        "comboStandalone": "B1～B3 では、ループ、ロック、または勝利を生み出す2枚コンボは認められません。",
         "comboEarly": "B3 では、終盤に揃う（マナ{{ceiling}}超）場合に限り2枚コンボが認められます。",
         "ownerAnswer": "phase はこの回答を確認できないため、あなたの回答をそのまま使います。上のコンボの質問で変更できます。"
       },
@@ -333,6 +351,7 @@
     "addCommander": "ブラケット推定を見るには統率者を追加してください。",
     "axis": {
       "gameChangers": "ゲームチェンジャー",
+      "permanentFastMana": "パーマネント・ファストマナ",
       "massLandDenial": "大量土地破壊",
       "extraTurns": "追加ターン",
       "efficientTutors": "効率的なサーチ"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "2枚の無限コンボ",
-    "question": "意図的な2枚の無限コンボはありますか？",
+    "ariaLabel": "ループ、ロック、または勝利を生み出す2枚コンボ",
+    "question": "ループ、ロック、または勝利を生み出す意図的な2枚コンボはありますか？",
     "undeclared": "未回答",
     "noneIntended": "意図していない",
-    "intended": "意図している",
-    "windowAriaLabel": "いつ揃えられますか？",
-    "windowUnstated": "未指定",
-    "windowEarly": "序盤",
-    "windowLate": "終盤のみ"
+    "intended": "意図している"
   },
   "warnings": {
     "commanderCount": "デッキは{{count}}枚です（{{expected}}枚ちょうど必要）",

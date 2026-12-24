@@ -5,7 +5,17 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
+use crate::parser::oracle_target::{
+    attachment_kinds_filter_prop, filter_prop_names_non_battlefield_zone, is_object_host_filter,
+    parse_attachment_kind_disjunction,
+};
+use crate::types::ability::AttachmentReferent;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{BlockPairDirection, PlayerScope};
+use crate::types::source_zone::{
+    collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
+};
+use crate::types::text_grammar::starts_with_type_phrase_lead;
 use nom::bytes::complete::is_not;
 use nom::character::complete::anychar;
 use nom::combinator::{map_opt, not, peek, success, value};
@@ -1078,7 +1088,7 @@ fn continuous_modification_dynamic_quantity_mut(
         // Granted object-hosted replacement: no dynamic magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -1178,7 +1188,7 @@ pub(crate) fn collect_source_in_zones(
     cond: &StaticCondition,
     out: &mut Vec<crate::types::zones::Zone>,
 ) {
-    let truths = Zone::ALL.map(|zone| (zone, source_zone_truth(cond, zone)));
+    let truths = Zone::ALL.map(|zone| (zone, source_zone_truth(cond, Some(zone))));
     if truths
         .iter()
         .all(|(_, truth)| *truth == SourceZoneTruth::Undetermined)
@@ -1199,381 +1209,13 @@ pub(crate) fn collect_source_in_zones(
     }
 }
 
-/// The zones a condition's source-zone tests name, in written order.
-fn collect_named_zones(cond: &StaticCondition, out: &mut Vec<Zone>) {
-    match ZoneConditionNode::of(cond) {
-        ZoneConditionNode::SourceInZone(zone) => out.push(zone),
-        ZoneConditionNode::SourceMatchesFilter(filter) => out.extend(filter.extract_zones()),
-        ZoneConditionNode::And(conditions) | ZoneConditionNode::Or(conditions) => {
-            for c in conditions {
-                collect_named_zones(c, out);
-            }
-        }
-        ZoneConditionNode::Not(condition) => collect_named_zones(condition, out),
-        ZoneConditionNode::NonZoneLeaf => {}
-    }
-}
-
-/// The structural role a `StaticCondition` node plays in zone inference
-/// (CR 113.6b / CR 113.6c): a test of the source's current zone, a source
-/// filter (which may constrain that zone), a connective, or a leaf that does
-/// not test the source's zone. [`ZoneConditionNode::of`] is the single
-/// exhaustive classification, so every new `StaticCondition` variant forces an
-/// explicit zone-inference decision.
-enum ZoneConditionNode<'a> {
-    SourceInZone(Zone),
-    SourceMatchesFilter(&'a TargetFilter),
-    And(&'a [StaticCondition]),
-    Or(&'a [StaticCondition]),
-    Not(&'a StaticCondition),
-    NonZoneLeaf,
-}
-
-impl<'a> ZoneConditionNode<'a> {
-    fn of(cond: &'a StaticCondition) -> Self {
-        match cond {
-            StaticCondition::SourceInZone { zone } => Self::SourceInZone(*zone),
-            StaticCondition::And { conditions } => Self::And(conditions),
-            StaticCondition::Or { conditions } => Self::Or(conditions),
-            StaticCondition::Not { condition } => Self::Not(condition),
-            StaticCondition::SourceMatchesFilter { filter } => Self::SourceMatchesFilter(filter),
-            // `WasCast { zone }` names the zone a spell was cast FROM, not the
-            // zone the source is in now; `RecipientMatchesFilter` and
-            // `TopOfLibraryMatches` filter other objects.
-            StaticCondition::DevotionGE { .. }
-            | StaticCondition::IsPresent { .. }
-            | StaticCondition::ChosenColorIs { .. }
-            | StaticCondition::ChosenLabelIs { .. }
-            | StaticCondition::QuantityComparison { .. }
-            | StaticCondition::QuantityQuality { .. }
-            | StaticCondition::HasMaxSpeed
-            | StaticCondition::SpeedGE { .. }
-            | StaticCondition::DayNightIs { .. }
-            | StaticCondition::HasCounters { .. }
-            | StaticCondition::CastVariantPaid { .. }
-            | StaticCondition::RecipientHasCounters { .. }
-            | StaticCondition::ClassLevelGE { .. }
-            | StaticCondition::DefendingPlayerControls { .. }
-            | StaticCondition::SourceAttackingAlone
-            | StaticCondition::SourceIsAttacking
-            | StaticCondition::SourceIsBlocking
-            | StaticCondition::SourceIsBlocked
-            | StaticCondition::IsMonarch { .. }
-            | StaticCondition::IsDefendingPlayer { .. }
-            | StaticCondition::HasBoon { .. }
-            | StaticCondition::IsInitiative
-            | StaticCondition::NoMonarch
-            | StaticCondition::HasCityBlessing
-            | StaticCondition::HasEnduringStory
-            | StaticCondition::CompletedADungeon
-            | StaticCondition::WasStartingPlayer { .. }
-            | StaticCondition::SpellCastWithVariantThisTurn { .. }
-            | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
-            | StaticCondition::PlayerAttackedPlayer { .. }
-            | StaticCondition::OpponentPoisonAtLeast { .. }
-            | StaticCondition::PlayerIsPoisoned { .. }
-            | StaticCondition::UnlessPay { .. }
-            | StaticCondition::Unrecognized { .. }
-            | StaticCondition::DuringYourTurn
-            | StaticCondition::FirstCombatPhaseOfTurn
-            | StaticCondition::DuringOpponentsTurn
-            | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
-            | StaticCondition::SourceEnteredThisTurn
-            | StaticCondition::SourceHasDealtDamage { .. }
-            | StaticCondition::WasCast { .. }
-            | StaticCondition::IsRingBearer
-            | StaticCondition::RingLevelAtLeast { .. }
-            | StaticCondition::ControlsCommander { .. }
-            | StaticCondition::SourceIsTapped
-            | StaticCondition::SourceExertedThisTurn
-            | StaticCondition::IsTapped { .. }
-            | StaticCondition::SourceIsFaceUp
-            | StaticCondition::SourceIsSaddled
-            | StaticCondition::SourceControllerEquals { .. }
-            | StaticCondition::SourceIsEquipped
-            | StaticCondition::SourceIsEnchanted
-            | StaticCondition::SourceIsMonstrous
-            | StaticCondition::SourceIsHarnessed
-            | StaticCondition::SourceAttachedToCreature
-            | StaticCondition::TopOfLibraryMatches { .. }
-            | StaticCondition::RecipientMatchesFilter { .. }
-            | StaticCondition::RecipientAttackingOwnerTarget { .. }
-            | StaticCondition::SourceIsPaired
-            | StaticCondition::EnchantedIsFaceDown
-            | StaticCondition::AdditionalCostPaid
-            | StaticCondition::CastingAsVariant { .. }
-            | StaticCondition::None => Self::NonZoneLeaf,
-        }
-    }
-}
-
-/// What the source's zone alone says about a condition, with three-valued
-/// (Kleene) connectives: definitely true, definitely false, or undetermined
-/// because the answer also depends on a leaf that does not test that zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceZoneTruth {
-    True,
-    False,
-    Undetermined,
-}
-
-impl SourceZoneTruth {
-    fn and(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::False, _) | (_, Self::False) => Self::False,
-            (Self::True, Self::True) => Self::True,
-            (Self::Undetermined, _) | (_, Self::Undetermined) => Self::Undetermined,
-        }
-    }
-
-    fn or(self, other: Self) -> Self {
-        self.negate().and(other.negate()).negate()
-    }
-
-    fn negate(self) -> Self {
-        match self {
-            Self::True => Self::False,
-            Self::False => Self::True,
-            Self::Undetermined => Self::Undetermined,
-        }
-    }
-}
-
-/// CR 113.6b + CR 113.6c + CR 400.1: the truth of `cond` for a source in `zone`,
-/// as far as its source-zone tests decide it. An empty `And` is true and an
-/// empty `Or` is false (their identities).
-fn source_zone_truth(cond: &StaticCondition, zone: Zone) -> SourceZoneTruth {
-    match ZoneConditionNode::of(cond) {
-        ZoneConditionNode::SourceInZone(tested) if tested == zone => SourceZoneTruth::True,
-        ZoneConditionNode::SourceInZone(_) => SourceZoneTruth::False,
-        ZoneConditionNode::And(conditions) => {
-            conditions.iter().fold(SourceZoneTruth::True, |acc, c| {
-                acc.and(source_zone_truth(c, zone))
-            })
-        }
-        ZoneConditionNode::Or(conditions) => {
-            conditions.iter().fold(SourceZoneTruth::False, |acc, c| {
-                acc.or(source_zone_truth(c, zone))
-            })
-        }
-        ZoneConditionNode::Not(condition) => source_zone_truth(condition, zone).negate(),
-        ZoneConditionNode::SourceMatchesFilter(filter) => filter_zone_truth(filter, zone),
-        ZoneConditionNode::NonZoneLeaf => SourceZoneTruth::Undetermined,
-    }
-}
-
-/// CR 400.1: whether an object in `zone` has `prop`, as far as its zone decides
-/// it. `InZone` / `InAnyZone` are decided by the zone; `Not` and `AnyOf` compose
-/// three-valued; every other property is undetermined by the zone.
-fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
-    let decided = |holds: bool| {
-        if holds {
-            SourceZoneTruth::True
-        } else {
-            SourceZoneTruth::False
-        }
-    };
-    match prop {
-        FilterProp::InZone { zone: required } => decided(*required == zone),
-        FilterProp::InAnyZone { zones } => decided(zones.contains(&zone)),
-        FilterProp::Not { prop } => prop_zone_truth(prop, zone).negate(),
-        FilterProp::AnyOf { props } => props.iter().fold(SourceZoneTruth::False, |acc, p| {
-            acc.or(prop_zone_truth(p, zone))
-        }),
-        FilterProp::Token
-        | FilterProp::NonToken
-        | FilterProp::RepresentedByCard
-        | FilterProp::ControllerChoseLabel { .. }
-        | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastThisTurn { .. }
-        | FilterProp::Attacking { .. }
-        | FilterProp::Blocking
-        | FilterProp::BlockingSource
-        | FilterProp::CombatRelation { .. }
-        | FilterProp::BlockStatus { .. }
-        | FilterProp::AttackingAlone
-        | FilterProp::BlockingAlone
-        | FilterProp::Tapped
-        | FilterProp::Untapped
-        | FilterProp::IsSaddled
-        | FilterProp::SaddledSource
-        | FilterProp::CrewedThisTurn { .. }
-        | FilterProp::ConvokedSource
-        | FilterProp::ProtectorMatches { .. }
-        | FilterProp::HasHasteOrControlledSinceTurnBegan
-        | FilterProp::WithKeyword { .. }
-        | FilterProp::HasKeywordKind { .. }
-        | FilterProp::WithoutKeyword { .. }
-        | FilterProp::WithoutKeywordKind { .. }
-        | FilterProp::CanEnchant { .. }
-        | FilterProp::Counters { .. }
-        | FilterProp::Cmc { .. }
-        | FilterProp::ManaValueParity { .. }
-        | FilterProp::ManaCostIn { .. }
-        | FilterProp::Owned { .. }
-        | FilterProp::Foretold
-        | FilterProp::HasAdventure
-        | FilterProp::EnchantedBy
-        | FilterProp::EquippedBy
-        | FilterProp::AttachedTo { .. }
-        | FilterProp::HasAttachment { .. }
-        | FilterProp::HasAnyAttachmentOf { .. }
-        | FilterProp::Another
-        | FilterProp::Unpaired
-        | FilterProp::OtherThanTriggerObject
-        | FilterProp::HasColor { .. }
-        | FilterProp::PtComparison { .. }
-        | FilterProp::PowerGTSource
-        | FilterProp::ColorCount { .. }
-        | FilterProp::CardTypeCount { .. }
-        | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
-        | FilterProp::IsChosenCardType
-        | FilterProp::MatchesLastChosenCardPredicate
-        | FilterProp::HasSingleTarget
-        | FilterProp::Modal
-        | FilterProp::PrepareSpell
-        | FilterProp::NotColor { .. }
-        | FilterProp::NotSupertype { .. }
-        | FilterProp::Suspected
-        | FilterProp::Renowned
-        | FilterProp::Goaded
-        | FilterProp::Prepared
-        | FilterProp::ToughnessGTPower
-        | FilterProp::PowerExceedsBase
-        | FilterProp::InTrackedSet { .. }
-        | FilterProp::Modified
-        | FilterProp::Historic
-        | FilterProp::NotHistoric
-        | FilterProp::DifferentNameFrom { .. }
-        | FilterProp::DistinctFrom { .. }
-        | FilterProp::SharesQuality { .. }
-        | FilterProp::WasDealtDamageThisTurn
-        | FilterProp::DealtDamageThisTurn { .. }
-        | FilterProp::EnteredThisTurn
-        | FilterProp::ControlledContinuouslySinceTurnBegan
-        | FilterProp::ZoneChangedThisTurn { .. }
-        | FilterProp::AttackedThisTurn { .. }
-        | FilterProp::BlockedThisTurn
-        | FilterProp::FoughtThisTurn
-        | FilterProp::AttackedOrBlockedThisTurn
-        | FilterProp::CountersPutOnThisTurn { .. }
-        | FilterProp::FaceDown
-        | FilterProp::Transformed
-        | FilterProp::TargetsOnly { .. }
-        | FilterProp::Targets { .. }
-        | FilterProp::CouldBeTargetedByTriggeringSpell
-        | FilterProp::HasXInManaCost
-        | FilterProp::HasXInActivationCost
-        | FilterProp::WasKicked
-        | FilterProp::HasManaAbility
-        | FilterProp::HasNoAbilities
-        | FilterProp::Named { .. }
-        | FilterProp::SameName
-        | FilterProp::SameNameAsParentTarget
-        | FilterProp::SameNameAsExiledBySource
-        | FilterProp::NameMatchesAnyPermanent { .. }
-        | FilterProp::IsCommander
-        | FilterProp::SharesCreatureTypeWithCommander
-        | FilterProp::Other { .. } => SourceZoneTruth::Undetermined,
-    }
-}
-
-/// CR 400.1: whether the source can match `filter` while in `zone`, as far as
-/// the filter's zone constraints decide it. A `FilterProp::InZone` /
-/// `InAnyZone` property (conjoined with the rest of a typed filter), a stack
-/// spell/ability reference, or an exiled-with-source reference rules out every other
-/// zone; anything else leaves the answer undetermined.
-fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
-    let unless_required = |allowed: bool| {
-        if allowed {
-            SourceZoneTruth::Undetermined
-        } else {
-            SourceZoneTruth::False
-        }
-    };
-    match filter {
-        // A typed filter's properties are conjoined with its type and controller
-        // constraints, which the source's zone never decides.
-        TargetFilter::Typed(typed) => typed
-            .properties
-            .iter()
-            .fold(SourceZoneTruth::Undetermined, |acc, prop| {
-                acc.and(prop_zone_truth(prop, zone))
-            }),
-        TargetFilter::And { filters } => filters.iter().fold(SourceZoneTruth::True, |acc, f| {
-            acc.and(filter_zone_truth(f, zone))
-        }),
-        TargetFilter::Or { filters } => filters.iter().fold(SourceZoneTruth::False, |acc, f| {
-            acc.or(filter_zone_truth(f, zone))
-        }),
-        TargetFilter::Not { filter } => filter_zone_truth(filter, zone).negate(),
-        // CR 109.2: a stack spell/ability reference denotes an object on the stack.
-        TargetFilter::StackSpell | TargetFilter::StackAbility { .. } => {
-            unless_required(zone == Zone::Stack)
-        }
-        // CR 607.2a: the cards exiled with the source (mirrors `extract_in_zone`).
-        TargetFilter::ExiledBySource => unless_required(zone == Zone::Exile),
-        TargetFilter::None
-        | TargetFilter::Any
-        | TargetFilter::Player
-        | TargetFilter::Controller
-        | TargetFilter::SourceController
-        | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::Opponent
-        | TargetFilter::SelfRef
-        | TargetFilter::GrantingObject { .. }
-        | TargetFilter::SourceOrPaired
-        | TargetFilter::SpecificObject { .. }
-        | TargetFilter::SpecificPlayer { .. }
-        | TargetFilter::PlayerWhoChoseLabel { .. }
-        | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
-        | TargetFilter::AttachedTo
-        | TargetFilter::LastCreated
-        | TargetFilter::LastRevealed
-        | TargetFilter::LastZoneChanged
-        | TargetFilter::CostPaidObject
-        | TargetFilter::AmassedArmy
-        | TargetFilter::ChosenCard
-        | TargetFilter::ExiledCardByIndex { .. }
-        | TargetFilter::TrackedSet { .. }
-        | TargetFilter::TrackedSetFiltered { .. }
-        | TargetFilter::ChoiceAssignment { .. }
-        | TargetFilter::TriggeringSpellController
-        | TargetFilter::TriggeringSpellOwner
-        | TargetFilter::TriggeringPlayer
-        | TargetFilter::TriggeringSource
-        | TargetFilter::CastingSpell
-        | TargetFilter::EventTarget
-        | TargetFilter::TriggeringSourceController
-        | TargetFilter::EventTargetController
-        | TargetFilter::ParentTarget
-        | TargetFilter::ParentTargetSlot { .. }
-        | TargetFilter::DeclaredPlayer { .. }
-        | TargetFilter::ParentTargetController
-        | TargetFilter::ParentTargetOwner
-        | TargetFilter::SourceChosenPlayer
-        | TargetFilter::OriginalController
-        | TargetFilter::OriginalSource
-        | TargetFilter::PostReplacementSourceController
-        | TargetFilter::PostReplacementDamageSource
-        | TargetFilter::PostReplacementDamageTarget
-        | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
-        | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::HasChosenName
-        | TargetFilter::ChosenDamageSource { .. }
-        | TargetFilter::Named { .. }
-        | TargetFilter::Owner
-        | TargetFilter::AffectedObjectOwner
-        | TargetFilter::AllPlayers => SourceZoneTruth::Undetermined,
-    }
+// An unqualified object type denotes a battlefield permanent. Keep the
+// default only if the properties allow it and name no other zone.
+pub(crate) fn properties_allow_only_battlefield(properties: &[FilterProp]) -> bool {
+    properties.iter().all(|prop| {
+        prop_zone_truth(prop, Some(Zone::Battlefield)) != SourceZoneTruth::False
+            && !filter_prop_names_non_battlefield_zone(prop)
+    })
 }
 
 /// CR 702.5 + CR 702.6 + CR 613.4c: Shared subject dispatch for attached-subject
@@ -1625,8 +1267,9 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
     None
 }
 
-/// CR 605.1a: Match the mana-ability exemption suffix " unless they're mana
-/// abilities" with either the ASCII (`'`) or typographic (U+2019) apostrophe.
+/// CR 605.1a: Match the mana-ability exemption suffix `" unless they're mana
+/// abilities"` / `" that aren't mana abilities"` with either the ASCII (`'`) or
+/// typographic (U+2019) apostrophe.
 ///
 /// MTGJSON oracle text carries the U+2019 form, and there is no global apostrophe
 /// normalization in the parser pipeline — which is exactly why the `can't be
@@ -1635,12 +1278,30 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
 /// The exemption suffix must accept both glyphs too, or a U+2019 printing silently
 /// loses the carve-out and the runtime wrongly blocks mana abilities that CR 605.1a
 /// requires to stay activatable. Single authority shared by every "can't be
-/// activated" / "cost {N} more to activate" exemption site.
+/// activated" / "can't ... activate abilities" / "cost {N} more to activate"
+/// exemption site.
 pub(crate) fn parse_mana_ability_exemption_suffix(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         (
-            alt((tag(" unless they're "), tag(" unless they\u{2019}re "))),
+            alt((
+                value(
+                    (),
+                    (
+                        tag(" unless they"),
+                        nom_condition::parse_apostrophe_re,
+                        tag(" "),
+                    ),
+                ),
+                value(
+                    (),
+                    (
+                        tag(" that aren"),
+                        nom_condition::parse_apostrophe,
+                        tag("t "),
+                    ),
+                ),
+            )),
             tag("mana abilities"),
         ),
     )
@@ -2989,6 +2650,46 @@ pub(crate) fn parse_cant_win_lose_compound_statics(
     )
 }
 
+/// CR 104.2b + CR 104.3e + CR 611.3a: Parse a leading `If <condition>, `
+/// gate before the compound game-outcome lock. The condition parser is run
+/// first, rather than splitting at the first comma, because control predicates
+/// may themselves be an Oxford-comma list (Platinum Angel Avatar).
+fn try_parse_leading_if_cant_win_lose_compound_statics(
+    tp: &TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let (after_if, _) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower).ok()?;
+    let (after_condition, condition) = nom_condition::parse_inner_condition(after_if).ok()?;
+    let (body_lower, _) = tag::<_, _, OracleError<'_>>(", ")
+        .parse(after_condition)
+        .ok()?;
+    let body_start = tp.lower.len() - body_lower.len();
+    let body = tp.slice(body_start, tp.lower.len());
+    let mut defs = parse_cant_win_lose_compound_statics(body.original, body.lower)?;
+    for def in &mut defs {
+        def.condition = Some(condition.clone());
+        def.description = Some(tp.original.to_string());
+    }
+    Some(defs)
+}
+
+/// Probe an untyped leading-if line without classifying arbitrary prose by
+/// substring. The last comma after `if ` is the condition/effect boundary for
+/// this grammar; only adopt the fail-closed result when the suffix is the same
+/// all-consuming outcome compound owned by the typed parser.
+fn has_untyped_leading_if_cant_win_lose_compound(tp: &TextPair<'_>) -> bool {
+    let Ok((after_if, _)) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower) else {
+        return false;
+    };
+    let Some((_, _, body_lower)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(after_if, |input| {
+            recognize((take_until(", "), tag(", "))).parse(input)
+        })
+    else {
+        return false;
+    };
+    parse_cant_win_lose_compound_statics(body_lower, body_lower).is_some()
+}
+
 /// CR 601.2f: Split "<cast-cost clause> to cast and <activate-cost clause>" into
 /// its two clauses with composed combinators. `recognize` captures the cast
 /// clause THROUGH its "to cast" tail (so the reused single-line cost parser sees a
@@ -3455,6 +3156,14 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
+    // CR 101.2 + CR 601.3 + CR 602.5: Temporal-prefix cast+activate prohibitions
+    // (Yuriko, Blade of the Mighty; Hand to Hand; Grand Abolisher; Myrel, Shield
+    // of Argive) — "During [your turn | combat], [subject] can't cast [type]
+    // spells [or activate abilities [of <types>] [that aren't mana abilities]]."
+    if let Some(defs) = parse_temporal_prefix_cant_cast_or_activate(&tp, &stripped) {
+        return defs;
+    }
+
     if let Some(defs) = parse_cost_payment_prohibition_statics(&tp, &stripped) {
         return defs;
     }
@@ -3567,6 +3276,18 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // (Mornsong Aria) — CantDraw plus CantGainLife for the same subject.
     if let Some(defs) = parse_cant_draw_cards_or_gain_life(tp.lower, &stripped) {
         return defs;
+    }
+
+    // CR 104.2b + CR 104.3e + CR 611.3a: A conditional static's leading condition on a
+    // compound game-outcome lock must be attached to every emitted conjunct.
+    // If the gate is present and the outcome markers are recognized but the
+    // condition grammar cannot type it, fail closed rather than exporting an
+    // unconditional lock (`StaticCondition::Unrecognized` is always active).
+    if let Some(defs) = try_parse_leading_if_cant_win_lose_compound_statics(&tp) {
+        return defs;
+    }
+    if has_untyped_leading_if_cant_win_lose_compound(&tp) {
+        return Vec::new();
     }
 
     // CR 104.2b + CR 104.3e + CR 810.8a: "<player-scope> can't lose/win the
@@ -4279,8 +4000,10 @@ pub(crate) fn rebind_source_object_quantity_ref_to_recipient(qty: QuantityRef) -
     match qty {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            ..
         } => QuantityRef::Power {
             scope: ObjectScope::Recipient,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         QuantityRef::BasePower {
             scope: ObjectScope::Source,
@@ -4425,7 +4148,9 @@ fn is_defending_player_poisoned_for_attack_restriction(cond: &StaticCondition) -
     matches!(
         cond,
         StaticCondition::PlayerIsPoisoned {
-            player: PlayerScope::DefendingPlayer
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
         }
     ) || matches!(cond, StaticCondition::Not { condition } if is_defending_player_poisoned_for_attack_restriction(condition))
         || matches!(cond, StaticCondition::And { conditions } | StaticCondition::Or { conditions } if conditions.iter().any(is_defending_player_poisoned_for_attack_restriction))
@@ -5186,7 +4911,7 @@ pub(crate) fn find_continuous_predicate_start(lower: &str) -> Option<usize> {
 /// creatures you control `) consume the `you control` controller anchor before
 /// the predicate, so a trailing "but don't own" qualifier would otherwise be
 /// silently dropped from the affected filter. Returns the
-/// `FilterProp::Owned { Opponent }` property ("controller doesn't own it") and
+/// negation of `FilterProp::Owned { You }` and
 /// the remaining predicate text when the qualifier is present. The companion
 /// "but don't own" handling in `parse_type_phrase_folding` covers the full-subject path
 /// (Laughing Jasper Flint's "Creatures you control but don't own are
@@ -5201,9 +4926,7 @@ pub(crate) fn strip_negated_ownership_qualifier(after_prefix: &str) -> Option<(F
     ] {
         if let Ok((rest, _)) = tag::<_, _, VE>(qualifier).parse(after_prefix) {
             return Some((
-                FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
-                },
+                crate::parser::oracle_util::not_owned_by(ControllerRef::You),
                 rest,
             ));
         }
@@ -5313,6 +5036,21 @@ fn subject_list_separator(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+fn coordinated_spell_descriptor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            opt(terminated(nom_primitives::parse_color, space1)),
+            separated_list1(
+                alt((subject_list_separator, value((), tag(" or ")))),
+                nom_primitives::parse_core_type,
+            ),
+            preceded(space1, alt((tag("spells"), tag("spell")))),
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Option<TargetFilter> {
     let (descriptor, suffix) = parse_subject_suffix(subject, " you control")
         .map(|descriptor| (descriptor, " you control"))
@@ -5320,6 +5058,21 @@ fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Op
             parse_subject_suffix(subject, " your opponents control")
                 .map(|descriptor| (descriptor, " your opponents control"))
         })?;
+
+    // CR 109.2b + CR 109.5 + CR 205.2b: every coordinated card type shares
+    // the terminal spell noun and controller. Fold the whole phrase so a
+    // leading color also applies across the shared description.
+    let descriptor_lower = descriptor.lower.trim();
+    if list_has_coordinator(descriptor_lower)
+        && coordinated_spell_descriptor(descriptor_lower).is_ok()
+    {
+        let (filter, rest) = parse_type_phrase_folding(subject.original);
+        if rest.trim().is_empty()
+            && matches!(&filter, TargetFilter::Or { filters } if filters.len() > 1)
+        {
+            return Some(scope_target_spell_phrase(filter, subject.lower));
+        }
+    }
 
     // A leading distribution word ("Other <list>", "Each other <list>", "Each
     // <list>") applies across EVERY list item, so strip it here and re-attach
@@ -5534,6 +5287,43 @@ fn parse_bare_compound_subtype_subject_filter(subject: &TextPair<'_>) -> Option<
     Some(TargetFilter::Or { filters })
 }
 
+/// CR 303.4b + CR 701.3a + CR 611.3a: "Auras attached to <object class>"
+/// (Umbra Mystic: "Auras attached to permanents you control have umbra armor.")
+/// — every Aura whose current host matches the class, re-evaluated as hosts and
+/// their controllers change. Only the printed shape is admitted: the subject is
+/// exactly the bare "Auras" class (no controller or other qualifier), and the
+/// host is a bare type phrase with no article or determiner ("permanents you
+/// control"), fully consumed and naming objects (never players). Anything else
+/// ("Auras attached to it", "each Aura attached to a creature") returns `None`
+/// and falls through to the other subject grammars.
+fn parse_attached_to_host_subject_filter(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (_, (base_lower, host_lower)) =
+        nom_primitives::split_once_on(tp.lower, " attached to ").ok()?;
+    let base_original = lower_subslice_to_original(tp, base_lower)?.trim();
+    let (base, base_rest) = parse_type_phrase_folding(base_original);
+    if !base_rest.trim().is_empty()
+        || base != TargetFilter::Typed(TypedFilter::default().subtype("Aura".to_string()))
+    {
+        return None;
+    }
+    if !starts_with_type_phrase_lead(host_lower) {
+        return None;
+    }
+    let host_original = lower_subslice_to_original(tp, host_lower)?.trim();
+    let (host, host_rest) = parse_type_phrase_folding(host_original);
+    if !host_rest.trim().is_empty() || !is_object_host_filter(&host) {
+        return None;
+    }
+    Some(add_property(
+        base,
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(host),
+            },
+        },
+    ))
+}
+
 pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFilter> {
     let trimmed = subject.trim();
     let lower = trimmed.to_lowercase();
@@ -5637,6 +5427,10 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
         return parse_continuous_subject_filter(rest_tp.original.trim()).map(add_another_filter);
     }
 
+    if let Some(filter) = parse_attached_to_host_subject_filter(&tp) {
+        return Some(filter);
+    }
+
     // CR 105.4 / CR 205.3m: "Creatures [you control] of the chosen color/type [opponent control]"
     // Handle "of the chosen color/type" qualifiers that appear in creature subject phrases.
     if let Some(filter) = parse_chosen_qualifier_subject(&tp) {
@@ -5688,23 +5482,8 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
         return Some(filter);
     }
 
-    // NOTE: deliberately NOT wiring `parse_owned_off_battlefield_subject_filter`
-    // in here as a general fallback. It's safe under
-    // `parse_spells_have_keyword`'s `CastWithKeyword` mode (casting is checked
-    // directly against the zone a card sits in, so an off-battlefield filter is
-    // meaningful there), but every OTHER caller of this function feeds a
-    // `Continuous` static whose modifications apply through the Layer system —
-    // which only iterates battlefield objects. `game/off_zone_characteristics.rs`
-    // is the sole off-battlefield continuous-effect path, and its
-    // `supports_off_zone_keyword_query` allowlist is keyword-only (`AddKeyword`
-    // and its siblings) — it has no notion of `AddSubtype`/`AddType`/etc. Folding
-    // an off-battlefield conjunct into a general filter here would let a
-    // type-changing static (e.g. Dune Chanter's "land cards you own that aren't
-    // on the battlefield are Deserts...") claim an `affected` scope the engine
-    // cannot actually realize, which is worse than leaving the line
-    // `Unimplemented` — it would silently under-deliver while looking parsed.
-    // Revisit once an off-zone characteristics path exists for non-keyword
-    // modifications.
+    // `parse_owned_off_battlefield_subject_filter` is deliberately not wired in here; its doc
+    // comment says why.
 
     let (filter, rest) = parse_type_phrase_folding(trimmed);
     if rest.trim().is_empty() {
@@ -5722,26 +5501,36 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
     parse_rule_static_subject_filter(trimmed)
 }
 
-/// CR 109.4 + CR 109.5: "`<type>` cards you own that aren't on the battlefield"
-/// — an off-battlefield-scoped subject naming cards by ownership rather than
-/// control, since CR 109.4 objects that are neither on the stack nor the
-/// battlefield have no controller, so CR 109.5 falls back to reading "you"/
-/// "your" as the object's owner instead. Resolves the leading type phrase and
-/// attaches `ControllerRef::You` (read as "owned by you" off the battlefield)
-/// plus `FilterProp::InAnyZone` over every non-battlefield, non-stack zone this
-/// class of card names (hand/graveyard/exile/command — no printed card in this
-/// shape also reaches into the hidden library zone).
+/// CR 108.2 + CR 108.3 + CR 400.1: "cards you own that aren't on the battlefield" — cards, not
+/// tokens or copies, owned by the ability's controller (CR 109.5), in every zone but the
+/// battlefield. A spell is a card on the stack (CR 112.1).
+pub(crate) fn owned_off_battlefield_card_properties() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::RepresentedByCard,
+        FilterProp::InAnyZone {
+            zones: vec![
+                Zone::Library,
+                Zone::Hand,
+                Zone::Graveyard,
+                Zone::Stack,
+                Zone::Exile,
+                Zone::Command,
+            ],
+        },
+    ]
+}
+
+/// CR 108.2 + CR 108.3 + CR 400.1: parses `<type phrase>` + "cards you own that aren't on the
+/// battlefield" (Teferi, Mage of Zhalfir). The population comes from
+/// [`owned_off_battlefield_card_properties`]; `CastWithKeyword` checks it against the zone the
+/// card is cast from.
 ///
-/// Extracted from [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern
-/// 2 (Leyline of Anticipation: "Creature cards you own that aren't on the
-/// battlefield have flash.") as a standalone, fully-anchored subject parser —
-/// still used only by that caller today. `CastWithKeyword` statics are checked
-/// directly against a card's actual zone (casting inherently happens from
-/// off-battlefield zones), so this filter's off-battlefield scope is realized
-/// there; `Continuous`-mode statics are not (see the caller-side note in
-/// [`parse_continuous_subject_filter`]), so do NOT wire this into that
-/// function's general dispatch chain until an off-zone characteristics path
-/// exists for non-keyword modifications.
+/// Do not wire this into [`parse_continuous_subject_filter`] as a general fallback: lines that
+/// decline today, such as Dune Chanter's off-battlefield land type change, would start to parse
+/// with no runtime test behind them.
 ///
 /// All-consuming: the ENTIRE (trimmed, period-stripped) subject must be exactly
 /// `<type phrase>` + `"cards you own that aren't on the battlefield"`, with
@@ -5764,22 +5553,13 @@ pub(crate) fn parse_owned_off_battlefield_subject_filter(subject: &str) -> Optio
     if !rest.trim().is_empty() {
         return None;
     }
-    // A bare, untyped "cards you own that aren't on the battlefield" (empty
-    // type_part) doesn't resolve to a `Typed` filter — pass it through unscoped
-    // rather than force a controller/zone property onto a non-Typed variant.
-    // No printed card in this class omits the type qualifier, so this arm is
-    // unreached in practice; kept to preserve the pre-extraction behavior of
-    // `parse_spells_have_keyword`'s Pattern 2 exactly.
-    match base_filter {
-        TargetFilter::Typed(mut typed) => {
-            typed = typed.controller(ControllerRef::You);
-            typed.properties.push(FilterProp::InAnyZone {
-                zones: vec![Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Command],
-            });
-            Some(TargetFilter::Typed(typed))
-        }
-        other => Some(other),
-    }
+    let TargetFilter::Typed(mut typed) = base_filter else {
+        return None;
+    };
+    typed
+        .properties
+        .extend(owned_off_battlefield_card_properties());
+    Some(TargetFilter::Typed(typed))
 }
 
 /// CR 109.5: Keep the subject descriptor paired with its "you control" suffix
@@ -6032,15 +5812,14 @@ pub(crate) fn strip_with_qualifier_prefix(text: &str) -> Option<(Vec<FilterProp>
 pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<TargetFilter> {
     let lower = subject.to_lowercase();
     let tp = TextPair::new(subject, &lower);
+    // CR 301.5f: the singular "equipped creature" refers to this source's host.
     if tp.lower == "equipped creature" {
         return Some(TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::EquippedBy]),
         ));
     }
-    if tp.lower == "equipped creatures you control" {
-        return Some(attachment_creatures_you_control_filter(
-            AttachmentKind::Equipment,
-        ));
+    if let Some(filter) = parse_controlled_attachment_subject(tp.lower) {
+        return Some(filter);
     }
 
     let controlled_patterns = [
@@ -6114,6 +5893,26 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
     None
 }
 
+/// An attachment relative clause must end where the static predicate begins.
+/// An absent clause leaves the suffix alone, while a partial clause declines
+/// the static before a predicate parser can scan past its remaining qualifiers.
+pub(crate) fn parse_attachment_static_boundary<'a>(
+    suffix: &TextPair<'a>,
+) -> Result<Option<(Vec<FilterProp>, &'a str)>, ()> {
+    if !crate::parser::oracle_target::starts_attachment_relative_clause(suffix.lower) {
+        return Ok(None);
+    }
+    let (properties, consumed) = parse_that_clause_suffix(suffix.lower, None).ok_or(())?;
+    let predicate = suffix.lower[consumed..].trim_start();
+    alt((
+        parse_continuous_predicate_verb,
+        value((), alt((tag("are "), tag("is ")))),
+    ))
+    .parse(predicate)
+    .map_err(|_| ())?;
+    Ok(Some((properties, suffix.original[consumed..].trim_start())))
+}
+
 pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     original: &'a str,
     lower: &str,
@@ -6133,35 +5932,37 @@ pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     ))
 }
 
-pub(crate) fn parse_attachment_creatures_you_control_descriptor(
-    descriptor: &str,
-) -> Option<TargetFilter> {
-    // CR 303.4b + CR 301.5a: plural/global "enchanted/equipped creatures you
-    // control" is not source-relative. It means creatures with a qualifying
-    // Aura/Equipment attached, unlike Aura/Equipment text such as "Enchanted
-    // creature gets ..." where `EnchantedBy`/`EquippedBy` intentionally points
-    // at the static ability's source.
-    let kind = if descriptor.eq_ignore_ascii_case("enchanted") {
-        AttachmentKind::Aura
-    } else if descriptor.eq_ignore_ascii_case("equipped") {
-        AttachmentKind::Equipment
-    } else {
-        return None;
-    };
+/// CR 301.5a + CR 303.4b: "equipped" and "enchanted" qualify the creature
+/// noun by the presence of an Equipment or Aura attached to it.
+fn parse_controlled_attachment_subject(lower: &str) -> Option<TargetFilter> {
+    let adjective = nom::combinator::verify(
+        parse_attachment_kind_disjunction,
+        |kinds: &[AttachmentKind]| kinds.len() == 1,
+    );
+    let noun = alt((
+        value(TypedFilter::creature(), tag("creatures")),
+        map_opt(nom_target::parse_type_filter_word, |ty| {
+            let TypeFilter::Subtype(name) = ty else {
+                return None;
+            };
+            // CR 205.3m: a creature type further restricts the eligible hosts.
+            crate::types::text_grammar::is_creature_subtype(&name)
+                .then(|| TypedFilter::creature().subtype(name))
+        }),
+    ));
+    let (_, (kinds, base)) = all_consuming((
+        terminated(adjective, space1),
+        terminated(noun, tag(" you control")),
+    ))
+    .parse(lower)
+    .ok()?;
 
-    Some(attachment_creatures_you_control_filter(kind))
-}
-
-pub(crate) fn attachment_creatures_you_control_filter(kind: AttachmentKind) -> TargetFilter {
-    TargetFilter::Typed(
-        TypedFilter::creature()
-            .controller(ControllerRef::You)
-            .properties(vec![FilterProp::HasAttachment {
-                kind,
-                controller: None,
-                exclude_source: crate::types::ability::SourceExclusion::Include,
-            }]),
-    )
+    // CR 109.5 + CR 301.5d + CR 303.4e: "you control" scopes the creature.
+    // The attachment can have a different controller.
+    Some(TargetFilter::Typed(
+        base.controller(ControllerRef::You)
+            .properties(vec![attachment_kinds_filter_prop(kinds, None)]),
+    ))
 }
 
 /// CR 903.3d: Parse "commander(s) [you control | your opponents control]"
@@ -6348,10 +6149,11 @@ fn admits_static_subject_controller(
             nom_target::ControllerForm::Plural | nom_target::ControllerForm::Negated => true,
             nom_target::ControllerForm::Singular | nom_target::ControllerForm::Passive => false,
         },
-        // `TargetPlayer` and `DefendingPlayer` are deliberately excluded because
-        // this call site builds a continuous static `TargetFilter` with no
-        // companion target-player authority or combat context.
-        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer => false,
+        // `TargetPlayer` and `DefendingPlayer { .. }` (either reading) are deliberately
+        // excluded because this call site builds a continuous static
+        // `TargetFilter` with no companion target-player authority or combat
+        // context.
+        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer { .. } => false,
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetOpponent
         | ControllerRef::ParentTargetController
@@ -6689,37 +6491,21 @@ pub(crate) fn strip_rule_static_subject<'a>(
 
 /// CR 303.4 + CR 301.5: Strip "that is/are/'s enchanted/equipped by <kind> you control"
 /// from a subject phrase and return the corresponding `FilterProp`.
-fn parse_attachment_relative_clause_nom(input: &str) -> OracleResult<'_, (&str, AttachmentKind)> {
+fn parse_attachment_relative_clause_nom(input: &str) -> OracleResult<'_, (&str, FilterProp)> {
     let (input, before) = take_until(" that").parse(input)?;
     let (input, _) = tag(" that").parse(input)?;
     let (input, _) = opt(alt((tag("'s"), tag(" is"), tag(" are")))).parse(input)?;
-    let (input, kind) = alt((
-        value(AttachmentKind::Aura, tag(" enchanted by an aura")),
-        value(AttachmentKind::Equipment, tag(" equipped by an equipment")),
-    ))
-    .parse(input)?;
-    let (input, _) = tag(" you control").parse(input)?;
-    if !input.is_empty() {
-        return Err(nom::Err::Error(OracleError::new(
-            input,
-            nom::error::ErrorKind::Verify,
-        )));
-    }
-    Ok((input, (before.trim_end(), kind)))
+    let (input, _) = tag(" ").parse(input)?;
+    let (input, prop) =
+        all_consuming(crate::parser::oracle_target::parse_controlled_attachment_body)
+            .parse(input)?;
+    Ok((input, (before.trim_end(), prop)))
 }
 
 pub(crate) fn strip_attachment_relative_clause(subject: &str) -> (&str, Option<FilterProp>) {
     let lower = subject.to_lowercase();
-    let Ok((rest, (before, kind))) = parse_attachment_relative_clause_nom(&lower) else {
+    let Ok((_, (before, prop))) = parse_attachment_relative_clause_nom(&lower) else {
         return (subject, None);
-    };
-    if !rest.is_empty() {
-        return (subject, None);
-    }
-    let prop = FilterProp::HasAttachment {
-        kind,
-        controller: Some(ControllerRef::You),
-        exclude_source: crate::types::ability::SourceExclusion::Include,
     };
     (&subject[..before.len()], Some(prop))
 }

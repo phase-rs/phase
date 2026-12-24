@@ -2,6 +2,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{ActivationResidual, GameState, PendingCast, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::ManaCost;
+use crate::types::player::PlayerId;
 
 use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
@@ -10,7 +11,7 @@ use super::ability_utils::{
     record_modal_mode_choices, selected_mode_labels, target_constraints_from_modal,
     validate_modal_indices,
 };
-use super::engine::EngineError;
+use super::engine::{finish_trigger_construction_at_priority_boundary, EngineError};
 use super::engine_stack;
 use super::triggers;
 use super::{casting, casting_costs, priority};
@@ -57,9 +58,7 @@ pub(super) fn handle_ability_mode_choice(
     // is never finalized as a no-op entry, and no mode usage is recorded.
     if activated_ability_index.is_none() && indices.is_empty() {
         let produced = remove_modal_trigger_with_no_mode(state, player, events);
-        return Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ));
+        return finish_trigger_construction_at_priority_boundary(state, events, produced);
     }
 
     // CR 400.7 + CR 700.2: record against the same incarnation the prompt's
@@ -71,12 +70,22 @@ pub(super) fn handle_ability_mode_choice(
         None => pending_trigger_modal_history_source(state)?,
     };
     record_modal_mode_choices(state, history_source, &modal, &indices);
+    // CR 700.2a + CR 700.2b + CR 700.2e: the prompted player chooses the modes;
+    // the prompted player faces one dilemma for this mode choice.
+    let dilemma_chooser = super::ability_utils::mode_choice_dilemma_chooser(player, &indices);
 
     let mut resolved =
         build_chained_resolved(&mode_abilities, indices.as_slice(), source_id, player)?;
     resolved.selected_mode_labels = selected_mode_labels(&modal.mode_descriptions, &indices);
 
     let waiting_for = if let Some(ability_index) = activated_ability_index {
+        // CR 602.2b + CR 700.2a: modes are chosen as part of activating, before
+        // costs (CR 601.2h). The event is collected by the activation's
+        // `end_action` custody; the history is recorded at stack placement.
+        resolved.context.mode_chooser = dilemma_chooser;
+        if let Some(chooser) = dilemma_chooser {
+            super::ability_utils::emit_face_dilemma_event(chooser, events);
+        }
         handle_activated_mode_choice(
             state,
             ActivatedModeChoice {
@@ -95,6 +104,18 @@ pub(super) fn handle_ability_mode_choice(
             events,
         )
     } else {
+        // CR 603.3c: the controller
+        // chooses a modal triggered ability's modes as it is put on the stack, and
+        // the choice cannot be undone (no CancelCast for a triggered mode prompt).
+        // The chooser is latched on the chosen modes. When no chosen mode needs a
+        // target, the no-target (or auto-target) step is the mode choice and the
+        // finisher in one reducer step, so the dilemma is faced inside the
+        // finisher's own span. When a target prompt separates them, the dilemma is
+        // faced at the mode choice (`face_dilemma_at_parked_mode_choice`) while the
+        // half-built entry (CR 603.3d) stays alone on the stack until the target
+        // answer; the latch then carries only the history and log bookkeeping to
+        // `engine_stack::place_trigger_targets`.
+        resolved.context.mode_chooser = dilemma_chooser;
         // Round-20 seam 2: the finisher wraps the result HERE, at the public
         // `SelectModes` entry, and never inside `handle_triggered_mode_choice`.
         // That function is re-entered inside trigger dispatch (via
@@ -115,9 +136,7 @@ pub(super) fn handle_ability_mode_choice(
             },
             events,
         )?;
-        Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ))
+        finish_trigger_construction_at_priority_boundary(state, events, produced)
     }?;
 
     Ok(waiting_for)
@@ -431,6 +450,9 @@ fn route_activated_modes(
             pending_x.target_constraints = target_constraints;
             pending_x.distribute = mode_distribute.clone();
             pending_x.deferred_target_selection = true;
+            if casting_costs::activation_has_announced_tap_count(cost) {
+                pending_x.activation_residual = ActivationResidual::XMana;
+            }
             let mut chosen_modes = indices.clone();
             chosen_modes.sort_unstable();
             pending_x.chosen_modes = chosen_modes;
@@ -570,13 +592,18 @@ struct TriggeredModeChoice {
     span_owner: triggers::ConstructionSpanOwner,
 }
 
-/// CR 700.2b (override) + CR 701.9b (analogous): Complete a modal *triggered*
-/// ability whose `selection` is `Random` (Cult of Skaro "choose one at random")
-/// without prompting `modal.chooser`. The game draws the mode index/indices via
-/// `random_select_modal_indices` (seeded `state.rng`), then routes through the
+/// Complete a modal *triggered* ability whose `selection` is `Random` (Cult of
+/// Skaro "choose one at random") without prompting `modal.chooser`. The game
+/// draws the mode index/indices via `random_select_modal_indices` (seeded `state.rng`), then routes through the
 /// SAME finalization path the interactive controller-choice flow uses
 /// (`handle_triggered_mode_choice`) so target legality, per-mode labels, and
-/// stack-entry mutation stay identical.
+/// stack-entry mutation stay identical. The controller remains the mode chooser
+/// (CR 700.2b: the controller of a modal triggered ability chooses the mode(s)
+/// as part of putting it on the stack), so a nonempty draw faces one dilemma,
+/// which the construction step that completes the entry emits and records
+/// exactly as on the prompted path. Ruling 2025-06-06 (Umaro, Raging Yeti;
+/// Summon: Magus Sisters): "you choose a mode at random", so the controller is
+/// the mode chooser.
 ///
 /// Preconditions (the "push first, choose second" contract — see
 /// `dispatch_pending_trigger_context`): `state.pending_trigger` is set and its
@@ -612,10 +639,16 @@ pub(super) fn resolve_random_modal_trigger(
         &modal,
         &indices,
     );
+    // The controller is still the mode chooser of a random draw (the ruling
+    // cited above), so the nonempty draw faces one dilemma.
+    let dilemma_chooser = super::ability_utils::mode_choice_dilemma_chooser(player, &indices);
     let mut resolved =
         build_chained_resolved(&mode_abilities, indices.as_slice(), source_id, player)?;
     resolved.selected_mode_labels = selected_mode_labels(&modal.mode_descriptions, &indices);
 
+    // Latch the chooser as on the prompted `SelectModes` path; the construction
+    // step that completes the entry faces the dilemma.
+    resolved.context.mode_chooser = dilemma_chooser;
     let waiting_for = handle_triggered_mode_choice(
         state,
         TriggeredModeChoice {
@@ -704,6 +737,24 @@ fn carry_trigger_provenance(
     }));
 }
 
+/// CR 603.2 + CR 603.3b + CR 603.3c: a modal trigger whose chosen mode needs a
+/// target faces its dilemma at the mode choice,
+/// not at the target answer. The observers are matched here, while the event is
+/// current, so a player leaving the game before the target answer cannot make
+/// them miss it; they stay queued (not on the stack) until the construction
+/// completes, so none lands above the half-built entry.
+fn face_dilemma_at_parked_mode_choice(
+    state: &mut GameState,
+    chooser: Option<PlayerId>,
+    events: &mut Vec<GameEvent>,
+    span_owner: triggers::ConstructionSpanOwner,
+) {
+    let Some(chooser) = chooser else { return };
+    let span_start = events.len();
+    super::ability_utils::emit_face_dilemma_event(chooser, events);
+    triggers::queue_mode_choice_span(state, events, span_start, span_owner);
+}
+
 fn handle_triggered_mode_choice(
     state: &mut GameState,
     choice: TriggeredModeChoice,
@@ -747,6 +798,7 @@ fn handle_triggered_mode_choice(
         trigger.trigger_event.as_ref(),
         &trigger_event_batch,
         trigger.subject_match_count,
+        trigger.damage_total,
     );
     // CR 700.2 / CR 700.2b: slots + per-mode labels built together (Finding 4).
     let (target_slots, mode_labels) = match build_target_slots_labelled(
@@ -833,7 +885,12 @@ fn handle_triggered_mode_choice(
             // `EnclosingWindow` it does not drain (the enclosing dispatcher's end-of-batch
             // drain places the queue). Use its result instead of falling through to Priority below.
             return Ok(engine_stack::finalize_trigger_target_selection(
-                state, trigger, resolved, events, span_owner,
+                state,
+                trigger,
+                resolved,
+                events,
+                span_owner,
+                engine_stack::ModeDilemmaMatching::AtFinisher,
             ));
         } else {
             // CR 601.2c + CR 603.3d: Mode chosen but target choice still
@@ -893,6 +950,13 @@ fn handle_triggered_mode_choice(
             // Slot legality computed; the pending `TriggerTargetSelection` carries
             // `trigger_event` so the per-slot prompt re-establishes the context.
             triggers::restore_trigger_event_context(state, mode_context_snapshot);
+            // CR 603.2: the target prompt separates mode choice from the
+            // finisher. The mode choice is the dilemma, so match its observers now.
+            let dilemma_chooser = state
+                .pending_trigger
+                .as_ref()
+                .and_then(|pending| pending.ability.context.mode_chooser);
+            face_dilemma_at_parked_mode_choice(state, dilemma_chooser, events, span_owner);
             return Ok(WaitingFor::TriggerTargetSelection {
                 player,
                 trigger_controller: Some(trigger_controller),
@@ -914,6 +978,7 @@ fn handle_triggered_mode_choice(
         // on the stack (pushed at modal pause-time); mutate its ability with
         // the resolved mode and clear `pending_trigger_entry` so the resolver
         // may fire this entry.
+        let dilemma_chooser = trigger.ability.context.mode_chooser.take();
         if !triggers::finalize_pending_trigger_entry(state, &trigger.ability) {
             // Unexpected dangling cursor: the entry is no longer on the stack.
             // Recover per CR 608.1 (resolution selects the spell or ability on
@@ -926,28 +991,43 @@ fn handle_triggered_mode_choice(
             return Ok(WaitingFor::Priority { player });
         }
         priority::clear_priority_passes(state);
+        // CR 603.3c: no mode needs a
+        // target, so the entry is complete and the dilemma is faced now, inside
+        // the finisher's own span: an observer that triggers on it is matched
+        // here and queued before the drain below runs, so a sibling's mode prompt
+        // that surfaces from the drain cannot swallow it (CR 603.2 + CR 603.3b
+        // govern the matching and stacking; the span ownership is engine plumbing).
+        let span_start = events.len();
+        if let Some(chooser) = dilemma_chooser {
+            super::ability_utils::emit_face_dilemma_event(chooser, events);
+            super::ability_utils::record_face_dilemma_after_stack_placement(
+                state,
+                Some(chooser),
+                events,
+            );
+        }
+        triggers::queue_construction_span(state, events, span_start, span_owner);
         debug_assert!(
             !triggers::is_pending_trigger_construction_active(state),
             "deferred-trigger drain entered with construction still active",
         );
-        match span_owner {
+        let drained = match span_owner {
             // CR 113.2c + CR 603.2 + CR 603.3b: Drain siblings deferred behind
             // this modal trigger so each independent instance reaches the stack
             // (issue #416). CR 603.2c: the windows of that drain run on the
             // action buffer, so their ranges are claimed.
-            triggers::ConstructionSpanOwner::Finisher => {
-                if let Some(waiting_for) = triggers::drain_on_action_buffer(
-                    state,
-                    events,
-                    triggers::drain_deferred_triggers_after_trigger_construction,
-                ) {
-                    return Ok(waiting_for);
-                }
-            }
+            triggers::ConstructionSpanOwner::Finisher => triggers::drain_on_action_buffer(
+                state,
+                events,
+                triggers::drain_deferred_triggers_after_trigger_construction,
+            ),
             // CR 603.3b: inside a dispatch window, the enclosing dispatcher's
             // end-of-batch drain places the queue after the batch's remaining
             // siblings; no nested window runs inside this one.
-            triggers::ConstructionSpanOwner::EnclosingWindow => {}
+            triggers::ConstructionSpanOwner::EnclosingWindow => None,
+        };
+        if let Some(waiting_for) = drained {
+            return Ok(waiting_for);
         }
     }
 

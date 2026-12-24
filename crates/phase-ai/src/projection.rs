@@ -9,6 +9,7 @@
 //! fire naturally because the engine does the work — no reimplementation
 //! of trigger effects in the AI layer.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::ai_support::{
@@ -460,137 +461,137 @@ fn resolve_choice(
     }
 
     // Policy dispatch on WaitingFor kind + actor identity.
-    let action = match &state.waiting_for {
-        WaitingFor::Priority { .. } => pick_pass_or_first(&actions),
+    let action =
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => pick_pass_or_first(&actions),
 
-        WaitingFor::DeclareAttackers { .. } => {
-            // Opponent (target): maximize attackers against AI for pessimism.
-            // AI self: decline all attacks (no recursion into combat AI).
-            // Other opponent (multiplayer): decline (only target_opponent's
-            // attacks matter for this projection).
-            if acting == target_opponent {
-                pick_max_attackers_against(&actions, ai_player)
-            } else {
-                pick_empty_attackers(&actions)
+            WaitingFor::DeclareAttackers { .. } => {
+                // Opponent (target): maximize attackers against AI for pessimism.
+                // AI self: decline all attacks (no recursion into combat AI).
+                // Other opponent (multiplayer): decline (only target_opponent's
+                // attacks matter for this projection).
+                if acting == target_opponent {
+                    pick_max_attackers_against(&actions, ai_player)
+                } else {
+                    pick_empty_attackers(&actions)
+                }
             }
-        }
 
-        WaitingFor::DeclareBlockers { .. } => {
-            // AI or any player: decline (v0 no-blocks baseline).
-            pick_empty_blockers(&actions)
-        }
+            WaitingFor::DeclareBlockers { .. } => {
+                // AI or any player: decline (v0 no-blocks baseline).
+                pick_empty_blockers(&actions)
+            }
 
-        // CR 701.42b / CR 508.4: deterministic projection for Meld and
-        // battlefield-entry attack-target choices. Tactical public play uses the
-        // policy/search path; projection only needs a stable legal branch.
-        WaitingFor::MeldPairChoice { .. }
-        | WaitingFor::MeldAttackTargetChoice { .. }
-        | WaitingFor::EntryAttackTargetChoice { .. } => {
-            actions
+            // CR 701.42b / CR 508.4: deterministic projection for Meld and
+            // battlefield-entry attack-target choices. Tactical public play uses the
+            // policy/search path; projection only needs a stable legal branch.
+            WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. } => actions
                 .first()
                 .cloned()
                 .ok_or_else(|| BailReason::NoLegalAction {
                     waiting_for: format!("{:?}", state.waiting_for),
-                })?
-        }
+                })?,
 
-        // CR 118.3 + CR 702.56a: reserve the engine-issued singleton for the
-        // Replicate cost currently being announced.
-        WaitingFor::PayCost {
-            kind: PayCostKind::TapCreatures { .. },
-            resume: CostResume::Spell { spell } | CostResume::SpellCost { spell, .. },
-            ..
-        } if spell
-            .additional_cost_queue
-            .first()
-            .is_some_and(|instance| instance.origin == AdditionalCostOrigin::Replicate) =>
-        {
-            actions
-                .iter()
-                .find(|action| matches!(action, GameAction::SelectCards { .. }))
-                .cloned()
-                .ok_or(BailReason::NoLegalManaPayment)?
-        }
+            // CR 118.3 + CR 702.56a: reserve the engine-issued singleton for the
+            // Replicate cost currently being announced.
+            WaitingFor::PayCost {
+                kind: PayCostKind::TapCreatures { .. },
+                resume: CostResume::Spell { spell } | CostResume::SpellCost { spell, .. },
+                ..
+            } if spell
+                .additional_cost_queue
+                .first()
+                .is_some_and(|instance| instance.origin == AdditionalCostOrigin::Replicate) =>
+            {
+                actions
+                    .iter()
+                    .find(|action| matches!(action, GameAction::SelectCards { .. }))
+                    .cloned()
+                    .ok_or(BailReason::NoLegalManaPayment)?
+            }
 
-        // CR 118.3 + CR 605.3b: ReturnToHand, Behold, and TapCreatures cost
-        // payments project as "first legal payment" (matching the pre-collapse
-        // behavior — Discard / Sacrifice / Exile / RemoveCounter PayCost kinds
-        // fall through to the catch-all below, as their old variants did).
-        WaitingFor::PayCost {
-            kind:
-                PayCostKind::ReturnToHand
-                | PayCostKind::Behold { .. }
-                | PayCostKind::TapCreatures { .. },
-            ..
-        }
-        | WaitingFor::DefilerPayment { .. }
-        | WaitingFor::CombatTaxPayment { .. }
-        | WaitingFor::HarmonizeTapChoice { .. }
-        | WaitingFor::AlternativeCastChoice { .. }
-        | WaitingFor::UnlessPayment { .. } => {
-            // First legal payment. If none exist for a mandatory cost, bail.
-            actions
-                .first()
-                .cloned()
-                .ok_or(BailReason::NoLegalManaPayment)?
-        }
+            // CR 118.3 + CR 605.3b: ReturnToHand, Behold, and TapCreatures cost
+            // payments project as "first legal payment" (matching the pre-collapse
+            // behavior — Discard / Sacrifice / Exile / RemoveCounter PayCost kinds
+            // fall through to the catch-all below, as their old variants did).
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ReturnToHand
+                    | PayCostKind::Behold { .. }
+                    | PayCostKind::TapCreatures { .. },
+                ..
+            }
+            | WaitingFor::DefilerPayment { .. }
+            | WaitingFor::CombatTaxPayment { .. }
+            | WaitingFor::HarmonizeTapChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::UnlessPayment { .. } => {
+                // First legal payment. If none exist for a mandatory cost, bail.
+                actions
+                    .first()
+                    .cloned()
+                    .ok_or(BailReason::NoLegalManaPayment)?
+            }
 
-        // Non-payment color choices retain their established first-legal policy.
-        // Affiliated mana-ability choices return through the witness above.
-        WaitingFor::ChooseManaColor { choice, .. } => match choice {
-            ManaChoicePrompt::SingleColor { options } => options
-                .first()
-                .copied()
-                .map(|color| GameAction::ChooseManaColor {
-                    choice: ManaChoice::SingleColor(color),
-                    count: 1,
-                })
-                .ok_or(BailReason::NoLegalManaPayment)?,
-            ManaChoicePrompt::Combination { options } => options
-                .first()
-                .map(|combo| GameAction::ChooseManaColor {
-                    choice: ManaChoice::Combination(combo.clone()),
-                    count: 1,
-                })
-                .ok_or(BailReason::NoLegalManaPayment)?,
-            ManaChoicePrompt::AnyCombination { count, options } => {
-                // Bail on empty options like the sibling arms, rather than
-                // fabricating a Colorless pip the engine would reject.
-                let color = options
+            // Non-payment color choices retain their established first-legal policy.
+            // Affiliated mana-ability choices return through the witness above.
+            WaitingFor::ChooseManaColor { choice, .. } => match choice {
+                ManaChoicePrompt::SingleColor { options } => options
                     .first()
                     .copied()
-                    .ok_or(BailReason::NoLegalManaPayment)?;
-                GameAction::ChooseManaColor {
-                    choice: ManaChoice::Combination(vec![color; *count]),
-                    count: 1,
+                    .map(|color| GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(color),
+                        count: 1,
+                    })
+                    .ok_or(BailReason::NoLegalManaPayment)?,
+                ManaChoicePrompt::Combination { options } => options
+                    .first()
+                    .map(|combo| GameAction::ChooseManaColor {
+                        choice: ManaChoice::Combination(combo.clone()),
+                        count: 1,
+                    })
+                    .ok_or(BailReason::NoLegalManaPayment)?,
+                ManaChoicePrompt::AnyCombination { count, options } => {
+                    // Bail on empty options like the sibling arms, rather than
+                    // fabricating a Colorless pip the engine would reject.
+                    let color = options
+                        .first()
+                        .copied()
+                        .ok_or(BailReason::NoLegalManaPayment)?;
+                    GameAction::ChooseManaColor {
+                        choice: ManaChoice::Combination(vec![color; *count]),
+                        count: 1,
+                    }
                 }
-            }
-        },
+            },
 
-        // CR 107.1c + CR 601.2f: X-value projection picks the maximum legal X.
-        // Candidates are emitted in `min..=max` order
-        // (`engine::ai_support::candidates`), so the last action is the
-        // maximum. Issue #710: projecting X=0 (the previous behavior, shared
-        // with the payment arms above) collapsed the search-tree value of every
-        // X-cost spell to "does nothing." The engine has already capped `max`
-        // to a legally payable amount, so `last()` is always affordable.
-        WaitingFor::ChooseXValue { .. } => actions
-            .last()
-            .cloned()
-            .ok_or(BailReason::NoLegalManaPayment)?,
+            // CR 107.1c + CR 601.2f: X-value projection picks the maximum legal X.
+            // Candidates are emitted in `min..=max` order
+            // (`engine::ai_support::candidates`), so the last action is the
+            // maximum. Issue #710: projecting X=0 (the previous behavior, shared
+            // with the payment arms above) collapsed the search-tree value of every
+            // X-cost spell to "does nothing." The engine has already capped `max`
+            // to a legally payable amount, so `last()` is always affordable.
+            WaitingFor::ChooseXValue { .. } => actions
+                .last()
+                .cloned()
+                .ok_or(BailReason::NoLegalManaPayment)?,
 
-        // CR 702.56a: project an issued non-mana Replicate election.
-        WaitingFor::OptionalCostChoice {
-            origin: AdditionalCostOrigin::Replicate,
-            cost:
-                AdditionalCost::Optional {
-                    cost: AbilityCost::TapCreatures { .. } | AbilityCost::PayEnergy { .. },
-                    ..
-                },
-            ..
-        } => actions
-            .iter()
-            .filter_map(|action| match action {
+            // CR 702.56a: project an issued non-mana Replicate election.
+            WaitingFor::OptionalCostChoice {
+                origin: AdditionalCostOrigin::Replicate,
+                cost:
+                    AdditionalCost::Optional {
+                        cost: AbilityCost::TapCreatures { .. } | AbilityCost::PayEnergy { .. },
+                        ..
+                    },
+                ..
+            } => actions
+                .iter()
+                .filter_map(|action| match action {
                 GameAction::DecideOptionalCost { index } => Some((*index, action)),
                 GameAction::PassPriority
                 | GameAction::ChooseMeldPair { .. }
@@ -643,10 +644,12 @@ fn resolve_choice(
                 | GameAction::SubmitSideboard { .. }
                 | GameAction::ChoosePlayDraw { .. }
                 | GameAction::ChooseStartingPlayer { .. }
+                | GameAction::ChooseDrawStepPlayer { .. }
                 | GameAction::ChooseOption { .. }
                 | GameAction::SubmitVoteCandidate { .. }
                 | GameAction::SubmitSpellbookDraft { .. }
                 | GameAction::SubmitPilePartition { .. }
+                | GameAction::ArrangeLibraryTop { .. }
                 | GameAction::ChoosePile { .. }
                 | GameAction::ChooseBranch { .. }
                 | GameAction::SubmitLifeRedistribution { .. }
@@ -669,6 +672,9 @@ fn resolve_choice(
                 | GameAction::RespondToSpliceOffer { .. }
                 | GameAction::DecideOptionalEffectAndRemember { .. }
                 | GameAction::PayUnlessCost { .. }
+                // Un-card (no CR entry): a spoken-payment observation is noise
+                // for a Replicate election, exactly as its boolean sibling is.
+                | GameAction::SayPhrase { .. }
                 | GameAction::ChooseUnlessCostBranch { .. }
                 | GameAction::ChooseActivationCostBranch { .. }
                 | GameAction::PayCombatTax { .. }
@@ -702,6 +708,7 @@ fn resolve_choice(
                 | GameAction::SetMayTriggerAutoChoice { .. }
                 | GameAction::UnAction { .. }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::AssignCombatDamage { .. }
                 | GameAction::AssignBlockerDamage { .. }
                 | GameAction::DistributeAmong { .. }
@@ -734,82 +741,81 @@ fn resolve_choice(
                 | GameAction::RespondResolveAllConsent { .. }
                 | GameAction::RevokeResolveAllConsent { .. } => None,
             })
-            .min_by_key(|(index, _)| *index)
-            .map(|(_, action)| action.clone())
-            .ok_or(BailReason::NoLegalManaPayment)?,
+                .min_by_key(|(index, _)| *index)
+                .map(|(_, action)| action.clone())
+                .ok_or(BailReason::NoLegalManaPayment)?,
 
-        // CR 601.2c: finish announcing targets after reserving a Replicate cost.
-        WaitingFor::TargetSelection { pending_cast, .. }
-            if pending_cast.unpaid_replicate_energy > 0
-                || pending_cast
-                    .deferred_tapped_permanents
+            // CR 601.2c: finish announcing targets after reserving a Replicate cost.
+            WaitingFor::TargetSelection { pending_cast, .. }
+                if pending_cast.unpaid_replicate_energy > 0
+                    || pending_cast
+                        .deferred_tapped_permanents
+                        .iter()
+                        .any(|tap| tap.replicate_ordinal.is_some()) =>
+            {
+                actions
                     .iter()
-                    .any(|tap| tap.replicate_ordinal.is_some()) =>
-        {
-            actions
+                    .find(|action| matches!(action, GameAction::ChooseTarget { .. }))
+                    .cloned()
+                    .ok_or_else(|| BailReason::NoLegalAction {
+                        waiting_for: format!("{:?}", state.waiting_for),
+                    })?
+            }
+
+            WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::OptionalCostChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. } => {
+                // For the actor: pick the "no" option (decline) unless it's the
+                // opponent and there's a clearly growth-maximizing yes.
+                // Simple v0: always pick first — usually decline.
+                actions.first().cloned().unwrap()
+            }
+
+            // CR 732.2a: projection must preserve the offer's optionality. Choose the engine's
+            // legal decline action rather than fabricating a mandatory declaration.
+            WaitingFor::LoopShortcut { .. } => actions
                 .iter()
-                .find(|action| matches!(action, GameAction::ChooseTarget { .. }))
+                .find(|action| matches!(action, GameAction::DeclineShortcut))
                 .cloned()
                 .ok_or_else(|| BailReason::NoLegalAction {
                     waiting_for: format!("{:?}", state.waiting_for),
-                })?
-        }
-
-        WaitingFor::ResolutionOptionalPaymentChoice { .. }
-        | WaitingFor::OptionalEffectChoice { .. }
-        | WaitingFor::OpponentMayChoice { .. }
-        | WaitingFor::OptionalCostChoice { .. }
-        | WaitingFor::TributeChoice { .. }
-        | WaitingFor::SecretAgendaChoice { .. }
-        | WaitingFor::CompanionReveal { .. } => {
-            // For the actor: pick the "no" option (decline) unless it's the
-            // opponent and there's a clearly growth-maximizing yes.
-            // Simple v0: always pick first — usually decline.
-            actions.first().cloned().unwrap()
-        }
-
-        // CR 732.2a: projection must preserve the offer's optionality. Choose the engine's
-        // legal decline action rather than fabricating a mandatory declaration.
-        WaitingFor::LoopShortcut { .. } => actions
-            .iter()
-            .find(|action| matches!(action, GameAction::DeclineShortcut))
-            .cloned()
-            .ok_or_else(|| BailReason::NoLegalAction {
-                waiting_for: format!("{:?}", state.waiting_for),
-            })?,
-        // The finite pre-cast family remains optional in a projection. Declining
-        // preserves ordinary priority instead of fabricating a route proposal.
-        WaitingFor::PrecastCopyShortcutOffer { .. } => actions
-            .iter()
-            .find(|action| {
-                matches!(
-                    action,
-                    GameAction::PrecastCopyShortcut {
-                        response: engine::types::actions::PrecastCopyShortcutResponse::Decline,
-                        ..
-                    }
-                )
-            })
-            .cloned()
-            .ok_or_else(|| BailReason::NoLegalAction {
-                waiting_for: format!("{:?}", state.waiting_for),
-            })?,
-        // CR 732.2b: a rollout takes the conservative answer to a shortcut proposal.
-        WaitingFor::RespondToShortcut { .. } | WaitingFor::RespondToPrecastCopyShortcut { .. } => {
-            actions
+                })?,
+            // The finite pre-cast family remains optional in a projection. Declining
+            // preserves ordinary priority instead of fabricating a route proposal.
+            WaitingFor::PrecastCopyShortcutOffer { .. } => actions
+                .iter()
+                .find(|action| {
+                    matches!(
+                        action,
+                        GameAction::PrecastCopyShortcut {
+                            response: engine::types::actions::PrecastCopyShortcutResponse::Decline,
+                            ..
+                        }
+                    )
+                })
+                .cloned()
+                .ok_or_else(|| BailReason::NoLegalAction {
+                    waiting_for: format!("{:?}", state.waiting_for),
+                })?,
+            // CR 732.2b: a rollout takes the conservative answer to a shortcut proposal.
+            WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. } => actions
                 .iter()
                 .find(|action| crate::search::is_shortcut_accept(action))
                 .cloned()
                 .ok_or_else(|| BailReason::NoLegalAction {
                     waiting_for: format!("{:?}", state.waiting_for),
-                })?
-        }
+                })?,
 
-        _ => {
-            // All remaining variants: first legal action.
-            actions.first().cloned().unwrap()
-        }
-    };
+            _ => {
+                // All remaining variants: first legal action.
+                actions.first().cloned().unwrap()
+            }
+        };
 
     let is_policy_choice = !matches!(action, GameAction::PassPriority);
     Ok((acting, action, is_policy_choice, None))
@@ -888,10 +894,10 @@ pub fn threat_velocity(
             continue;
         }
         base_seen.insert(id);
-        let base_power = base_obj.power.unwrap_or(0);
+        let base_power = base_obj.power(Reader::Outside).unwrap_or(0);
         match projected.objects.get(&id) {
             Some(proj_obj) if projected.battlefield.contains(&id) => {
-                let proj_power = proj_obj.power.unwrap_or(0);
+                let proj_power = proj_obj.power(Reader::Outside).unwrap_or(0);
                 samples.insert(
                     id,
                     VelocitySample::Changed {
@@ -921,7 +927,7 @@ pub fn threat_velocity(
         samples.insert(
             id,
             VelocitySample::Appeared {
-                projected_power: proj_obj.power.unwrap_or(0),
+                projected_power: proj_obj.power(Reader::Outside).unwrap_or(0),
             },
         );
     }
@@ -975,10 +981,10 @@ pub(crate) mod projection_fixtures {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -1481,9 +1487,10 @@ mod tests {
     }
 
     /// CR 805.5b: the projection fast path passes each unpassed team member
-    /// in turn instead of re-issuing the parked holder's pass to the step
-    /// cap, and `project_to` crosses a shared-team window to its horizon
-    /// with every living member recorded passed.
+    /// in turn as the shared-team window rotates across unpassed members,
+    /// instead of re-issuing the holder's pass to the step cap, and
+    /// `project_to` crosses a shared-team window to its horizon with every
+    /// living member recorded passed.
     #[test]
     fn project_to_crosses_a_shared_team_window_with_every_member_passed() {
         let base = projection_fixtures::two_headed_giant_precombat_fixture();
@@ -1492,7 +1499,7 @@ mod tests {
         // again — re-issuing P0's pass is the eddy this test kills.
         let mut state = base.clone();
         let (seat, action, _, _) = resolve_choice(&state, PlayerId(0), PlayerId(2))
-            .expect("a parked team window offers a pass");
+            .expect("a rotating team window offers a pass");
         assert_eq!(seat, PlayerId(0));
         assert!(matches!(action, GameAction::PassPriority));
         let submitter = turn_control::authorized_submitter_for_player(&state, seat);
@@ -1501,10 +1508,19 @@ mod tests {
         assert!(
             matches!(
                 state.waiting_for,
-                WaitingFor::Priority { player } if player == PlayerId(0)
+                WaitingFor::Priority { player } if player == PlayerId(1)
             ),
-            "the team must still hold priority after one pass, got {:?}",
+            "the window must rotate to the teammate who still owes, got {:?}",
             state.waiting_for
+        );
+        assert_eq!(
+            state.priority_passes.len(),
+            1,
+            "only the holder has passed so far"
+        );
+        assert!(
+            state.priority_passes.contains(&PlayerId(0)),
+            "P0's pass is recorded: the team holds because the teammate owes"
         );
         let (seat, action, _, _) = resolve_choice(&state, PlayerId(0), PlayerId(2))
             .expect("the teammate still owes a pass");
@@ -1542,6 +1558,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,
@@ -2011,8 +2028,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         (state, id)
     }
 
@@ -2040,7 +2057,7 @@ mod tests {
         // Simulate Ouroboroid effect: same ObjectId, higher projected power.
         let (base, id) = state_with_opp_creature("Scaly", 1);
         let mut projected = base.clone();
-        projected.objects.get_mut(&id).unwrap().power = Some(9);
+        projected.objects.get_mut(&id).unwrap().set_power(Some(9));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2089,8 +2106,8 @@ mod tests {
         );
         let obj = projected.objects.get_mut(&token_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2119,7 +2136,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ai_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2195,10 +2212,13 @@ mod tests {
             vec![
                 accept.clone(),
                 GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Shorten { at_iteration: 0 },
+                },
+                GameAction::RespondToShortcut {
                     response: ShortcutResponse::Shorten { at_iteration: 1 },
                 },
             ],
-            "reach-guard: the Shorten is issued"
+            "reach-guard: the Shortens are issued"
         );
 
         let (seat, action, _, _) =

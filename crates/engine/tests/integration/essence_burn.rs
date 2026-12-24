@@ -1,4 +1,5 @@
 //! Essence Burn exercises generic color-list grammar and target-bound death replacements.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, Effect, TargetFilter, TargetRef};
@@ -186,7 +187,7 @@ fn essence_burn_target_legality() {
     })
     .expect("legal selection");
     r.advance_until_stack_empty();
-    assert_eq!(r.state().objects[&black].damage_marked, 5);
+    assert_eq!(r.state().objects[&black].damage_marked(Reader::Outside), 5);
     assert_eq!(r.state().objects[&black].zone, Zone::Battlefield);
     assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
     assert!(r.state().stack.is_empty());
@@ -309,7 +310,7 @@ fn essence_burn_expires_at_cleanup() {
         "actual cleanup/turn advancement"
     );
     assert_eq!(r.state().phase, Phase::PreCombatMain);
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
     // Seed payment only after the real cleanup emptied the previous pool.
     r.state_mut()
         .players
@@ -425,9 +426,12 @@ fn essence_burn_target_becomes_illegal_after_turn_to_frog() {
     let out = committed.resolve();
     assert_eq!(out.state().objects[&essence].zone, Zone::Graveyard);
     assert_eq!(out.state().objects[&host].incarnation, incarnation);
-    assert_eq!(out.state().objects[&host].damage_marked, 0);
+    assert_eq!(out.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count_in_state(out.state(), host), 0);
-    assert_eq!(out.state().objects[&bystander].damage_marked, 0);
+    assert_eq!(
+        out.state().objects[&bystander].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(live_resolution_count_in_state(out.state(), bystander), 0);
 }
 
@@ -458,9 +462,12 @@ fn essence_burn_target_does_not_rebind_after_cloudshift() {
     assert_eq!(out.state().objects[&essence].zone, Zone::Graveyard);
     assert_eq!(out.state().objects[&host].zone, Zone::Battlefield);
     assert_eq!(out.state().objects[&host].incarnation, new_incarnation);
-    assert_eq!(out.state().objects[&host].damage_marked, 0);
+    assert_eq!(out.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count_in_state(out.state(), host), 0);
-    assert_eq!(out.state().objects[&bystander].damage_marked, 0);
+    assert_eq!(
+        out.state().objects[&bystander].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(live_resolution_count_in_state(out.state(), bystander), 0);
 }
 
@@ -478,7 +485,7 @@ fn torch_legacy_base_resident_rider_is_pruned_on_live_and_replayed_bounce() {
         .target_object(host)
         .decline_optional()
         .resolve();
-    assert_eq!(r.state().objects[&host].damage_marked, 2);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 2);
     assert_eq!(live_resolution_count(&r, host), 1);
     assert_eq!(base_legacy_die_exile_count_in_state(r.state(), host), 0);
 
@@ -511,7 +518,7 @@ fn torch_legacy_base_resident_rider_is_pruned_on_live_and_replayed_bounce() {
     let exited = committed.resolve();
     let live = &exited.state().objects[&host];
     assert_eq!(live.zone, Zone::Hand);
-    assert_eq!(live.damage_marked, 0);
+    assert_eq!(live.damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count_in_state(exited.state(), host), 0);
     assert_eq!(
         base_legacy_die_exile_count_in_state(exited.state(), host),
@@ -540,7 +547,7 @@ fn torch_legacy_base_resident_rider_is_pruned_on_live_and_replayed_bounce() {
     engine::game::zones::apply_resolved_zone_change(&mut replay, &command)
         .expect("the recorded battlefield exit replays");
     assert_eq!(replay.objects[&host].zone, Zone::Hand);
-    assert_eq!(replay.objects[&host].damage_marked, 0);
+    assert_eq!(replay.objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count_in_state(&replay, host), 0);
     assert_eq!(base_legacy_die_exile_count_in_state(&replay, host), 0);
 
@@ -980,7 +987,7 @@ fn assert_cyber_body(r: &GameRunner, host: ObjectId, counters: i32) {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down);
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2 + counters), Some(2 + counters))
     );
     assert!(obj.card_types.core_types.contains(&CoreType::Creature));
@@ -1037,8 +1044,8 @@ fn essence_burn_face_down_keeps_die_exile() {
     let mut r = s.build();
     assert_eq!(
         (
-            r.state().objects[&host].power,
-            r.state().objects[&host].toughness
+            r.state().objects[&host].power(Reader::Outside),
+            r.state().objects[&host].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -1054,7 +1061,7 @@ fn essence_burn_face_down_keeps_die_exile() {
     ));
     assert_cyber_body(&r, host, 0);
     assert_eq!(r.state().objects[&host].incarnation, incarnation);
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, host), 1);
     assert_eq!(live_targeted_prevention_count(&r, host), 1);
     assert_intrinsic_base(&r, host);
@@ -1062,12 +1069,16 @@ fn essence_burn_face_down_keeps_die_exile() {
     priority_for(&mut r, P0);
     let out = r.cast(open).target_object(host).resolve();
     out.assert_zone(&[open], Zone::Graveyard);
-    assert!(out
-        .events()
-        .iter()
-        .any(|event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)));
+    assert!(out.events().iter().any(|event| matches!(
+        event,
+        GameEvent::TurnedFaceUp {
+            object_id,
+            incarnation: event_inc,
+            ..
+        } if *object_id == host && *event_inc == Some(incarnation)
+    )));
     assert_eq!(r.state().objects[&host].incarnation, incarnation);
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, host), 1);
     assert_eq!(live_targeted_prevention_count(&r, host), 1);
     assert_intrinsic_base(&r, host);
@@ -1133,7 +1144,7 @@ fn essence_burn_face_up_keeps_die_exile() {
         r.cast(cyber).target_object(host).resolve();
         assert_cyber_body(&r, host, 6);
         assert_eq!(r.state().objects[&host].incarnation, incarnation);
-        assert_eq!(r.state().objects[&host].damage_marked, 0);
+        assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
         assert_eq!(live_resolution_count(&r, host), pre_face_down_count);
         assert_eq!(
             live_targeted_prevention_count(&r, host),
@@ -1142,15 +1153,23 @@ fn essence_burn_face_up_keeps_die_exile() {
         priority_for(&mut r, P1);
         let out = r.cast(open).target_object(host).resolve();
         out.assert_zone(&[open], Zone::Graveyard);
-        assert!(out.events().iter().any(
-            |event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)
-        ));
+        assert!(out.events().iter().any(|event| matches!(
+            event,
+            GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation: event_inc,
+                ..
+            } if *object_id == host && *event_inc == Some(incarnation)
+        )));
         let obj = &r.state().objects[&host];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Catacomb Slug");
-        assert_eq!((obj.power, obj.toughness), (Some(8), Some(12)));
-        assert_eq!(obj.counters[&CounterType::Plus1Plus1], 6);
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(8), Some(12))
+        );
+        assert_eq!(obj.counters(Reader::Outside)[&CounterType::Plus1Plus1], 6);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert_eq!(obj.incarnation, incarnation);
         assert_eq!(live_resolution_count(&r, host), usize::from(granted));
         assert_eq!(
@@ -1184,8 +1203,8 @@ fn essence_burn_transform_keeps_die_exile() {
         let mut r = s.build();
         assert_eq!(
             (
-                r.state().objects[&host].base_power,
-                r.state().objects[&host].base_toughness
+                r.state().objects[&host].copiable_base_power(Reader::Outside),
+                r.state().objects[&host].copiable_base_toughness(Reader::Outside)
             ),
             (Some(4), Some(4))
         );
@@ -1193,8 +1212,8 @@ fn essence_burn_transform_keeps_die_exile() {
             burn_surviving_host(&mut r, essence, host);
             assert_eq!(
                 (
-                    r.state().objects[&host].power,
-                    r.state().objects[&host].toughness
+                    r.state().objects[&host].power(Reader::Outside),
+                    r.state().objects[&host].toughness(Reader::Outside)
                 ),
                 (Some(4), Some(4))
             );
@@ -1211,10 +1230,13 @@ fn essence_burn_transform_keeps_die_exile() {
         let obj = &r.state().objects[&host];
         assert_eq!(obj.name, "Insidious Mist");
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!((obj.power, obj.toughness), (Some(0), Some(1)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(0), Some(1))
+        );
         assert!(obj.keywords.contains(&Keyword::Hexproof));
         assert!(obj.keywords.contains(&Keyword::Indestructible));
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert_eq!(obj.incarnation, incarnation);
         assert_eq!(live_resolution_count(&r, host), usize::from(granted));
         assert_eq!(
@@ -1243,14 +1265,14 @@ fn essence_burn_transform_keeps_die_exile() {
             engine::game::transform::apply_resolved_transform(&mut replay, &command)
                 .expect("the exact recorded transform replays");
             assert_eq!(replay.objects[&host].incarnation, incarnation);
-            assert_eq!(replay.objects[&host].damage_marked, 0);
+            assert_eq!(replay.objects[&host].damage_marked(Reader::Outside), 0);
             assert_eq!(live_resolution_count_in_state(&replay, host), 1);
             assert_eq!(live_targeted_prevention_count_in_state(&replay, host), 1);
             assert_intrinsic_base_in_state(&replay, host);
             replay.layers_dirty.mark_full();
             engine::game::layers::evaluate_layers(&mut replay);
             assert_eq!(live_resolution_count_in_state(&replay, host), 1);
-            assert_eq!(replay.objects[&host].damage_marked, 0);
+            assert_eq!(replay.objects[&host].damage_marked(Reader::Outside), 0);
             assert_eq!(live_targeted_prevention_count_in_state(&replay, host), 1);
             assert_intrinsic_base_in_state(&replay, host);
         }
@@ -1305,7 +1327,13 @@ fn essence_burn_flip_keeps_die_exile() {
         assert_eq!(tokens.len(), 1);
         let token = &r.state().objects[&tokens[0]];
         assert!(token.is_token);
-        assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(token.color, vec![ManaColor::Green]);
         assert!(token
             .card_types
@@ -1325,7 +1353,7 @@ fn essence_burn_flip_keeps_die_exile() {
             }
         );
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             if should_flip {
                 (Some(9), Some(9))
             } else {
@@ -1334,7 +1362,7 @@ fn essence_burn_flip_keeps_die_exile() {
         );
         assert_eq!(obj.color, vec![ManaColor::Green]);
         assert_eq!(obj.mana_cost, normal_cost);
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert_eq!(obj.incarnation, incarnation);
         assert_eq!(
             out.events().iter().any(
@@ -1387,7 +1415,10 @@ fn essence_burn_copy_recipient_keeps_die_exile() {
     // CR 707.2 + CR 707.4: an in-place copy leaves existing effects on the host.
     assert_eq!(copied_host.name, "Grizzly Bears");
     assert_eq!(
-        (copied_host.power, copied_host.toughness),
+        (
+            copied_host.power(Reader::Outside),
+            copied_host.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2))
     );
     assert_eq!(copied_host.incarnation, host_incarnation);
@@ -1398,8 +1429,8 @@ fn essence_burn_copy_recipient_keeps_die_exile() {
     assert_eq!(r.state().objects[&plain].name, "Grizzly Bears");
     assert_eq!(
         (
-            r.state().objects[&plain].power,
-            r.state().objects[&plain].toughness
+            r.state().objects[&plain].power(Reader::Outside),
+            r.state().objects[&plain].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -1420,12 +1451,12 @@ fn essence_burn_copy_source_does_not_donate_die_exile() {
     let mut r = s.build();
     burn_surviving_host(&mut r, essence, host);
     r.cast(mirror).target_object(host).resolve();
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(r.state().objects[&recipient].name, "Catacomb Slug");
     assert_eq!(
         (
-            r.state().objects[&recipient].power,
-            r.state().objects[&recipient].toughness
+            r.state().objects[&recipient].power(Reader::Outside),
+            r.state().objects[&recipient].toughness(Reader::Outside)
         ),
         (Some(2), Some(6))
     );
@@ -1542,7 +1573,7 @@ fn essence_burn_survives_nezumi_graverobber_flip() {
     assert_eq!(flipped.name, "Nighteyes the Desecrator");
     assert!(flipped.flipped);
     assert_eq!(flipped.incarnation, incarnation);
-    assert_eq!(flipped.damage_marked, 0);
+    assert_eq!(flipped.damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, host), 1);
     assert_eq!(live_targeted_prevention_count(&r, host), 1);
     assert_intrinsic_base(&r, host);
@@ -1570,10 +1601,16 @@ fn essence_burn_survives_lazav_multifarious_copy() {
     let copied = &r.state().objects[&host];
     // CR 707.2 + CR 707.4: Lazav's in-place copy leaves its existing rider in place.
     assert_eq!(copied.name, "Lazav, the Multifarious");
-    assert_eq!((copied.power, copied.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            copied.power(Reader::Outside),
+            copied.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(copied.color, vec![ManaColor::Green]);
     assert_eq!(copied.incarnation, incarnation);
-    assert_eq!(copied.damage_marked, 0);
+    assert_eq!(copied.damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, host), 1);
     assert_eq!(live_targeted_prevention_count(&r, host), 1);
     assert_intrinsic_base(&r, host);
@@ -1593,7 +1630,7 @@ fn essence_burn_donor_does_not_give_spark_double_its_rider() {
     let donor_incarnation = r.state().objects[&donor].incarnation;
 
     burn_surviving_host(&mut r, essence, donor);
-    assert_eq!(r.state().objects[&donor].damage_marked, 0);
+    assert_eq!(r.state().objects[&donor].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, donor), 1);
     let hand_incarnation = r.state().objects[&spark].incarnation;
     let card_id = r.state().objects[&spark].card_id;
@@ -1634,12 +1671,17 @@ fn essence_burn_donor_does_not_give_spark_double_its_rider() {
     assert!(entered.incarnation > hand_incarnation);
     // CR 707.2: Spark Double copies copiable values, not the donor's rider.
     assert_eq!(entered.name, "Catacomb Slug");
-    assert_eq!(entered.counters.get(&CounterType::Plus1Plus1), Some(&1));
+    assert_eq!(
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
     assert_eq!(live_resolution_count(&r, spark), 0);
     assert_eq!(live_targeted_prevention_count(&r, spark), 0);
     assert_intrinsic_base(&r, spark);
     assert_eq!(r.state().objects[&donor].incarnation, donor_incarnation);
-    assert_eq!(r.state().objects[&donor].damage_marked, 0);
+    assert_eq!(r.state().objects[&donor].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, donor), 1);
     assert_eq!(live_targeted_prevention_count(&r, donor), 1);
 
@@ -1670,7 +1712,7 @@ fn essence_burn_rehydrate_keeps_die_exile() {
             Some(&printed_ref)
         );
         assert_eq!(r.state().objects[&host].zone, Zone::Battlefield);
-        assert_eq!(r.state().objects[&host].damage_marked, 0);
+        assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
         assert_eq!(live_resolution_count(&r, host), usize::from(granted));
         assert_eq!(
             live_targeted_prevention_count(&r, host),
@@ -1893,7 +1935,10 @@ fn intrinsic_replacement_removed_face_down_and_restored_face_up() {
             let obj = &r.state().objects[&host];
             assert!(!obj.face_down);
             assert_eq!(obj.name, "Darksteel Colossus");
-            assert_eq!((obj.power, obj.toughness), (Some(11), Some(11)));
+            assert_eq!(
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+                (Some(11), Some(11))
+            );
             assert!(obj.keywords.contains(&Keyword::Indestructible));
             assert_eq!(obj.replacement_definitions.len(), 1);
         }
@@ -2004,8 +2049,8 @@ fn brutal_expulsion_intrinsic_and_external_choice_after_rewrites() {
     assert!(!r.state().objects[&host].face_down);
     assert_eq!(
         (
-            r.state().objects[&host].power,
-            r.state().objects[&host].toughness
+            r.state().objects[&host].power(Reader::Outside),
+            r.state().objects[&host].toughness(Reader::Outside)
         ),
         (Some(12), Some(12))
     );
@@ -2118,7 +2163,10 @@ fn essence_burn_rewrite_bounce_reentry_drops_old_grant() {
     shock_outcome.assert_zone(&[ordinary_host], Zone::Battlefield);
     shock_outcome.assert_zone(&[shock], Zone::Graveyard);
     shock_outcome.assert_stack_size(0);
-    assert_eq!(normal.state().objects[&ordinary_host].damage_marked, 2);
+    assert_eq!(
+        normal.state().objects[&ordinary_host].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(live_resolution_count(&normal, ordinary_host), 0);
     assert!(normal.state().objects[&ordinary_host]
         .replacement_definitions
@@ -2140,7 +2188,8 @@ fn essence_burn_rewrite_bounce_reentry_drops_old_grant() {
         .hand
         .contains(&ordinary_host));
     assert_eq!(
-        bounced.damage_marked, 0,
+        bounced.damage_marked(Reader::Outside),
+        0,
         "normal Shock then Unsummon must clear marked damage immediately in its owner's hand"
     );
     let db = crate::support::shared_card_db().expect("required real printed Slug");
@@ -2220,8 +2269,10 @@ fn essence_burn_rewrite_bounce_reentry_drops_old_grant() {
         .contains(&host));
     assert_eq!(r.state().objects[&host].card_id, card_id);
     assert!(r.state().objects[&host].incarnation > old_incarnation);
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
-    assert!(r.state().objects[&host].counters.is_empty());
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
+    assert!(r.state().objects[&host]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(!r.state().objects[&host].face_down);
     assert_eq!(live_resolution_count(&r, host), 0);
     assert_eq!(live_targeted_prevention_count(&r, host), 0);
@@ -2237,9 +2288,12 @@ fn essence_burn_rewrite_bounce_reentry_drops_old_grant() {
     assert_eq!(obj.card_id, card_id);
     assert!(obj.incarnation > bounced_incarnation);
     assert_eq!(obj.controller, P1);
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(6)));
-    assert_eq!(obj.damage_marked, 0);
-    assert!(obj.counters.is_empty());
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(6))
+    );
+    assert_eq!(obj.damage_marked(Reader::Outside), 0);
+    assert!(obj.counters(Reader::Outside).is_empty());
     assert!(!obj.face_down && !obj.flipped);
     assert_eq!(live_resolution_count(&r, host), 0);
     assert_eq!(live_targeted_prevention_count(&r, host), 0);
@@ -2275,7 +2329,7 @@ fn essence_burn_rewrite_expires_at_cleanup() {
     let turn = r.state().turn_number;
     advance_to_main(&mut r, P0, turn);
     assert_cyber_body(&r, host, 6);
-    assert_eq!(r.state().objects[&host].damage_marked, 0);
+    assert_eq!(r.state().objects[&host].damage_marked(Reader::Outside), 0);
     assert_eq!(live_resolution_count(&r, host), 0);
     assert_eq!(live_targeted_prevention_count(&r, host), 0);
     assert!(r.state().objects[&host].replacement_definitions.is_empty());

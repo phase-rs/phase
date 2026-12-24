@@ -93,8 +93,9 @@ pub fn resolve(
             }
             ReplacementResult::Prevented => {}
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
         }
@@ -298,6 +299,7 @@ pub(crate) fn complete_mill_delivery(
     // (such as Grenzo, Dungeon Warden; Cellar Door) can find them on both the
     // synchronous and resumed-after-replacement paths.
     state.last_zone_changed_ids = moved;
+    state.supersede_discard_zone_change_ledger();
     // CR 701.17c + CR 608.2c: the settling batch publishes its own results - the
     // `Milled` it just emitted, never the rest of the action's buffer - into the
     // tracked set a later clause of the instruction reads (a `player_scope`
@@ -332,8 +334,8 @@ mod tests {
     use crate::game::effects::resolve_ability_chain;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, PlayerFilter, QuantityExpr, QuantityRef,
-        ReplacementDefinition, ReplacementPlayerScope, TargetFilter, TargetRef,
+        AbilityDefinition, AbilityKind, PlayerFilter, QuantityExpr, QuantityModification,
+        QuantityRef, ReplacementDefinition, ReplacementPlayerScope, TargetFilter, TargetRef,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
@@ -937,21 +939,8 @@ mod tests {
             "Mill Doubler".to_string(),
             Zone::Battlefield,
         );
-        let mut replacement =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+        let mut replacement = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
         state
             .objects
@@ -986,21 +975,8 @@ mod tests {
             "Mill Doubler".to_string(),
             Zone::Battlefield,
         );
-        let mut replacement =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+        let mut replacement = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
         state
             .objects
@@ -1326,6 +1302,7 @@ mod tests {
             gain.condition = Some(AbilityCondition::ZoneChangedThisWay {
                 filter: TF::Typed(TypedFilter::new(TypeFilter::Subtype("Angel".to_string()))),
                 destination: None,
+                arrival_controller: None,
             });
             gain
         })

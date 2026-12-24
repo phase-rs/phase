@@ -29,6 +29,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to_player;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::types::actions::GameAction;
@@ -208,7 +209,7 @@ fn curse_of_predation_fires_when_creature_attacks_enchanted_player() {
         .objects
         .get(&attacker)
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -271,7 +272,7 @@ fn curse_of_stalked_prey_fires_on_combat_damage_to_enchanted_player() {
         .objects
         .get(&attacker)
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -322,7 +323,7 @@ fn curse_of_stalked_prey_ignores_combat_damage_to_another_player() {
     let outcome = runner.combat_damage();
     assert!(outcome.life_delta(P0) <= -2, "the attack connected");
     let counters = runner.state().objects[&attacker]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

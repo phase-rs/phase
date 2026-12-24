@@ -1,4 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { sleeveAsset } from "../../../services/sleeves";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,10 +24,10 @@ import {
 import { OpponentHand } from "../OpponentHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: (cardName: string) => ({
+  useCardImage: vi.fn((cardName: string) => ({
     src: cardName ? `${cardName}.png` : null,
     isLoading: false,
-  }),
+  })),
   useCardBackImage: () => ({
     src: "card-back.png",
     isLoading: false,
@@ -80,6 +82,20 @@ describe("OpponentHand", () => {
       writable: true,
       value: 768,
     });
+  });
+
+  it("shows the projected back on a hidden card", () => {
+    const card = cardObject(11, 1, "Grizzly Bears");
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([0, { id: 1, hand: [card.id], sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } }]),
+        objects: buildObjectMap(card),
+        card_back_seats: { 11: 1 },
+      }),
+    });
+    render(<OpponentHand playerId={1} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Slash", "#763137"));
+    expect(screen.queryByAltText("Grizzly Bears")).toBeNull();
   });
 
   it("uses explicit playerId instead of focusedOpponent", () => {
@@ -267,4 +283,46 @@ describe("OpponentHand", () => {
       expect(matches[0]).not.toHaveAttribute("data-object-id");
     });
   });
+});
+
+it("retires the painted opponent foil when public visibility is revoked", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  const state = createGameState();
+  const object = { ...state.objects[22], name, printing, printed_ref, display_visible_to_viewer: true };
+  state.objects[22] = object;
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? { ...image, ownerFace } : previous(cardName, options));
+  useGameStore.setState({ gameState: state, gameMode: "local" });
+  try {
+    const { container } = render(<OpponentHand playerId={2} />);
+    const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+    act(() => useGameStore.setState({
+      gameState: { ...state, objects: { ...state.objects, 22: { ...object, name: "Hidden Card", printed_ref: null, printing: null, display_visible_to_viewer: false } } },
+    }));
+    expect(screen.getByAltText("Card back")).toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+    cleanup();
+  }
 });

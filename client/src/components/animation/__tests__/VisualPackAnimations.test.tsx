@@ -11,14 +11,15 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 import { MillRevealAnimation } from "../MillRevealAnimation.tsx";
 import { RippleRevealAnimation } from "../RippleRevealAnimation.tsx";
 import { RevealOverlay } from "../RevealOverlay.tsx";
-import { visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
+import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
+import { ResolvedAnimationImage, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import { applyScreenShake } from "../ScreenShake.tsx";
 
 const imageMock = vi.hoisted(() => ({
@@ -29,10 +30,12 @@ const imageMock = vi.hoisted(() => ({
     isRotated: boolean;
     isFlip: boolean;
     advanceFailedSource?: (src: string) => void;
+    ownerFace?: OwnerImageFace;
   }>(),
 }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: null, isLoading: false }),
   useCardImage: vi.fn((name: string, options?: Record<string, unknown>) => {
     imageMock.calls.push([name, options]);
     const key = String(options?.oracleId ?? name);
@@ -55,7 +58,6 @@ vi.mock("framer-motion", async (importOriginal) => ({
 const particles = vi.hoisted(() => ({
   explosion: vi.fn(),
   projectile: vi.fn(),
-  spellImpact: vi.fn(),
   damageFlash: vi.fn(),
   playerDamage: vi.fn(),
   healEffect: vi.fn(),
@@ -266,12 +268,16 @@ describe("visual-pack animation consumers", () => {
       advanceFailedSource: advance,
     });
     const castSnapshot = snapshot(object);
+    const pose = { x: 10, y: 10, w: 80, h: 112, angleDeg: 0 };
+    const board = {
+      objectId: object.id, snapshotSeq: 1, from: pose, aim: () => ({ ...pose, x: 100 }),
+      accepts: () => true, stillThere: () => true, endFace: null,
+    };
     const { rerender } = render(
       <CastArcAnimation
-        from={{ x: 10, y: 10 }}
-        to={{ x: 100, y: 100 }}
         snapshot={castSnapshot}
         mode="cast"
+        board={board}
         onComplete={vi.fn()}
       />,
     );
@@ -299,10 +305,9 @@ describe("visual-pack animation consumers", () => {
     useGameStore.setState({ gameState: state([]) });
     rerender(
       <CastArcAnimation
-        from={{ x: 10, y: 10 }}
-        to={{ x: 100, y: 100 }}
         snapshot={castSnapshot}
         mode="cast"
+        board={board}
         onComplete={vi.fn()}
       />,
     );
@@ -312,20 +317,23 @@ describe("visual-pack animation consumers", () => {
     );
   });
 
-  it("uses the post-action cast identity and the pre-action stack identity", () => {
+  it("does not render the hidden pre-cast face or reveal a tucked spell's destination face", () => {
+    // Shock — “Shock deals 2 damage to any target.”
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    // Opt — “Scry 1. Draw a card.”
     const hiddenPre = buildGameObject({
       id: 40,
-      name: "Secret Hand Name",
+      name: "Shock",
       zone: "Hand",
       display_visible_to_viewer: false,
-      printed_ref: { oracle_id: "secret-pre", face_name: "Secret Hand Face" },
+      printed_ref: { oracle_id: "secret-pre", face_name: "Shock" },
     });
     const publicPost = visibleObject({
       ...hiddenPre,
       zone: "Stack",
-      name: "Public Stack Face",
+      name: "Lightning Bolt",
       display_visible_to_viewer: true,
-      printed_ref: { oracle_id: "public-post", face_name: "Public Stack Face" },
+      printed_ref: { oracle_id: "public-post", face_name: "Lightning Bolt" },
     });
     imageMock.results.set("public-post", {
       src: "public-post.png",
@@ -334,17 +342,22 @@ describe("visual-pack animation consumers", () => {
       isFlip: false,
     });
     currentSnapshot.set(hiddenPre.id, rect());
-    seedOverlay(
-      state([hiddenPre]),
-      state([publicPost]),
-      step({
-        type: "SpellCast",
-        data: { card_id: publicPost.card_id, controller: 0, object_id: publicPost.id },
-      }),
-    );
+    const cast = {
+      type: "SpellCast",
+      data: { card_id: publicPost.card_id, controller: 0, object_id: publicPost.id },
+    } as const;
+    const castState = state([publicPost]);
+    seedOverlay(state([hiddenPre]), castState, step(cast));
     const { unmount } = render(<AnimationOverlay containerRef={containerRef} />);
-    expect(screen.getByAltText("Public Stack Face")).toHaveAttribute("src", "public-post.png");
-    expect(document.body.innerHTML).not.toContain("Secret Hand");
+    expect(screen.queryByAltText("Lightning Bolt")).toBeNull();
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot(
+        { state: castState, seq: 1, legalResult: buildLegalActionsResult() },
+        { events: [cast], presentedEvents: [cast] },
+      );
+    });
+    expect(screen.getByAltText("Lightning Bolt")).toHaveAttribute("src", "public-post.png");
+    expect(screen.queryByAltText("Shock")).toBeNull();
     unmount();
     useAnimationStore.getState().clearQueue();
     imageMock.calls.length = 0;
@@ -352,9 +365,8 @@ describe("visual-pack animation consumers", () => {
     const stackSource = visibleObject({
       id: 41,
       zone: "Stack",
-      name: "Current DFC Back",
-      transformed: true,
-      printed_ref: { oracle_id: "stack-pre", face_name: "Current DFC Back" },
+      name: "Opt",
+      printed_ref: { oracle_id: "stack-pre", face_name: "Opt" },
     });
     imageMock.results.set("stack-pre", {
       src: "stack-pre.png",
@@ -362,19 +374,32 @@ describe("visual-pack animation consumers", () => {
       isRotated: false,
       isFlip: false,
     });
-    seedOverlay(
-      state([stackSource]),
-      state([]),
-      step({
-        type: "ZoneChanged",
-        data: { object_id: stackSource.id, from: "Stack", to: "Graveyard" },
-      }),
-    );
+    const tucked = { ...stackSource, zone: "Library" as const, display_visible_to_viewer: false };
+    useGameStore.setState({ lastCommittedSeq: 0 });
+    const tuck = {
+      type: "ZoneChanged",
+      data: { object_id: stackSource.id, from: "Stack", to: "Library" },
+    } as const;
+    const tuckState = state([tucked]);
+    seedOverlay(state([stackSource]), tuckState, step(tuck));
+    // The travel starts from the measured stack entry; the stack has no snapshot fallback.
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(stackSource.id));
+    Object.defineProperty(entry, "offsetWidth", { value: 63 });
+    Object.defineProperty(entry, "offsetHeight", { value: 88 });
+    entry.getBoundingClientRect = () => new DOMRect(40, 270, 63, 88);
+    document.body.appendChild(entry);
     render(<AnimationOverlay containerRef={containerRef} />);
-    expect(screen.getByAltText("Current DFC Back")).toHaveAttribute("src", "stack-pre.png");
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot(
+        { state: tuckState, seq: 1, legalResult: buildLegalActionsResult() },
+        { events: [tuck], presentedEvents: [tuck] },
+      );
+    });
+    expect(screen.getByAltText("Opt")).toHaveAttribute("src", "stack-pre.png");
     expect(vi.mocked(useCardImage)).toHaveBeenLastCalledWith(
-      "Current DFC Back",
-      expect.objectContaining({ size: "normal", faceIndex: 1, oracleId: "stack-pre" }),
+      "Opt",
+      expect.objectContaining({ size: "normal", faceIndex: 0, oracleId: "stack-pre" }),
     );
   });
 
@@ -418,6 +443,7 @@ describe("visual-pack animation consumers", () => {
           { objectId: first.id, snapshot: snapshot(first), colors: ["#fff"] },
           { objectId: second.id, snapshot: snapshot(second), colors: ["#000"] },
         ]}
+        timing={{ index: 0, size: 2, stepMs: 0 }}
         from={{ x: 0, y: 0 }}
         to={{ x: 100, y: 100 }}
         onComplete={complete}
@@ -679,4 +705,35 @@ describe("visual-pack animation consumers", () => {
       expect.objectContaining({ size: "small", oracleId: "secret-reveal" }),
     );
   });
+});
+
+it("retires the loaded animation face with its snapshotted image", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  const object = visibleObject({ name, printed_ref, printing });
+  imageMock.results.set(oracleId, { ...image, ownerFace });
+  const { container, unmount } = render(<ResolvedAnimationImage snapshot={snapshot(object)} alt={name} size="normal" fallback={null} />);
+  const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+  unmount();
+  fireEvent.load(node);
+  fireEvent.error(node);
+  expect(container.querySelector("[data-card-foil]")).toBeNull();
 });

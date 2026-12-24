@@ -1,9 +1,14 @@
-import { Component, Suspense, type ComponentProps, useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  Component, Suspense, type ComponentProps, useCallback, useEffect,
+  useLayoutEffect, useRef, useState, type ReactNode,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { GAME_Z_LAYER } from "../../constants/ui";
-import { getPlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId";
+import { useCanActForWaitingState, getPlayerId } from "../../hooks/usePlayerId";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { reportBoundaryError } from "../../services/telemetryEvents";
 import { useGameStore } from "../../stores/gameStore";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore";
@@ -24,16 +29,16 @@ const Dice3D = safeLazy(
   "Dice3D",
   loadDice3DModule,
   (m) => m.Dice3D,
-  function StaticDice3D({ result, onSettle }: Dice3DFallbackProps) {
-    return <SettledPlaceholder label={String(result)} onSettle={onSettle} />;
+  function StaticDice3D({ result, size, onSettle }: Dice3DFallbackProps) {
+    return <SettledPlaceholder label={String(result)} size={size} onSettle={onSettle} />;
   },
 );
 const Coin3D = safeLazy(
   "Coin3D",
   loadCoin3DModule,
   (m) => m.Coin3D,
-  function StaticCoin3D({ face, labels, onSettle }: Coin3DFallbackProps) {
-    return <SettledPlaceholder label={labels?.[face] ?? face} onSettle={onSettle} />;
+  function StaticCoin3D({ face, labels, size, onSettle }: Coin3DFallbackProps) {
+    return <SettledPlaceholder label={labels?.[face] ?? face} size={size} onSettle={onSettle} />;
   },
 );
 
@@ -43,6 +48,9 @@ type Dice3DFallbackProps = ComponentProps<typeof Dice3DImpl>;
 type Coin3DFallbackProps = ComponentProps<typeof Coin3DImpl>;
 
 const DIE_SIZE = 132;
+/** The coin's size in the compact arrangement: a bottom-docked log on a short
+ *  screen leaves too little board above it for the full face. */
+const COIN_SIZE_COMPACT = 80;
 
 // Accent RGB triples (sans `rgb(...)`) so they compose into rgba()/gradients.
 const GOLD = "251,191,36"; // amber-400 — the winner / emphasis accent
@@ -97,6 +105,11 @@ function hasWebGL(): boolean {
  * Its side gutters bound the captions that name a player (the roll winner, a
  * coin flip's outcome): each sits in a row as wide as the overlay inside them,
  * and fits itself to that row (`bannerTitle`).
+ *
+ * The backdrop dims the whole screen, but the roll centres horizontally on the
+ * board column through the page's published board edges (`game-board-x`; the
+ * whole window where none are published), so a game log docked beside the
+ * board does not push it off the board's centre.
  */
 export function DiceRollOverlay() {
   const diceRoll = useUiStore((s) => s.diceRoll);
@@ -109,6 +122,18 @@ export function DiceRollOverlay() {
   const animate = !shouldReduceMotion && hasWebGL() && !diceRollStalled;
   const canAct = useCanActForWaitingState();
   const waitingForType = useGameStore((s) => s.waitingFor?.type);
+  const isCompactHeight = useIsCompactHeight();
+  const logPanelOpen = useUiStore((s) => s.logPanelOpen);
+  // Below `lg` the log docks under the board (GamePage's `lg:flex-row` and the
+  // panel's `lg:h-full`); at `lg` it is a side column that does not shorten the
+  // board. This overlay is portaled to `document.body` and spans the viewport;
+  // a bottom-docked log on a compact height leaves little board visible above
+  // it, so the coin shrinks and the top padding tightens to fit.
+  const logDocksBelow = !useMediaQuery("(min-width: 1024px)");
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
+  // The starting-player roll on a short screen packs its heading, dice, winner and hint into the height (see ContestDice).
+  const startingContestShort = isCompactHeight && coarsePointer && diceRoll?.context === "startingPlayer";
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
@@ -140,20 +165,23 @@ export function DiceRollOverlay() {
     void loadCoin3DModule().catch(() => {});
   }, [shouldReduceMotion]);
 
-  // CR 103.1 contest holds for input, so its hint reads "tap to continue"; an
-  // ability roll auto-advances, so tapping early just skips it. The copy tracks
-  // the same `context` axis that decides whether the roll auto-advances (see
-  // `scheduleDiceAdvance` in uiStore), so affordance and behaviour stay in sync.
-  const dismissHint = t(
-    diceRoll?.context === "startingPlayer" ? "diceRoll.continue" : "diceRoll.skip",
-  );
+  // CR 103.1 contest holds for input, so its hint reads "click/tap to
+  // continue"; an ability roll auto-advances, so clicking or tapping early
+  // just skips it. The copy tracks the same `context` axis that decides whether
+  // the roll auto-advances (see `scheduleDiceAdvance` in uiStore), so
+  // affordance and behaviour stay in sync. The verb follows the pointer type.
+  const dismissHint = diceRoll?.context === "startingPlayer"
+    ? t(coarsePointer ? "diceRoll.continue" : "diceRoll.continueClick")
+    : t(coarsePointer ? "diceRoll.skip" : "diceRoll.skipClick");
 
   return (
     <AnimatePresence>
       {diceRoll && (
         <motion.div
           className={`fixed inset-0 flex justify-center pointer-events-none ${
-            yieldsToPrompt ? `${GAME_Z_LAYER.boardChoiceGrid} items-start pt-16` : "z-[55] items-center"
+            yieldsToPrompt
+              ? `${GAME_Z_LAYER.boardChoiceGrid} items-start ${tightHeight ? "pt-2" : "pt-16"}`
+              : "z-[55] items-center"
           } ${BANNER_TITLE_GUTTERS}`}
           role="status"
           aria-live="polite"
@@ -173,19 +201,26 @@ export function DiceRollOverlay() {
               className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
             />
           )}
+          <div
+            data-testid="dice-roll-board-box"
+            className={`game-board-x absolute inset-y-0 flex justify-center ${
+              yieldsToPrompt ? `items-start ${tightHeight ? "pt-2" : "pt-16"}` : "items-center"
+            } ${BANNER_TITLE_GUTTERS}`}
+          >
+          <div className={`relative flex w-full flex-col items-center ${tightHeight || startingContestShort ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
               and by `animate` so a roll that falls back to its static face
               remounts already landed. */}
           <DiceRollBoundary
             key={`${diceRollKey(diceRoll)}:${animate ? "animated" : "static"}`}
-            fallback={<DiceRollContent payload={diceRoll} animate={false} />}
+            fallback={<DiceRollContent payload={diceRoll} animate={false} compact={tightHeight} />}
           >
-            <DiceRollContent payload={diceRoll} animate={animate} />
+            <DiceRollContent payload={diceRoll} animate={animate} compact={tightHeight} />
           </DiceRollBoundary>
           {!yieldsToPrompt && (
             <motion.span
-              className="pointer-events-none absolute bottom-8 text-xs font-medium uppercase tracking-[0.2em] text-slate-400/70"
+              className={`pointer-events-none text-center font-medium uppercase tracking-[0.2em] text-slate-300 ${tightHeight ? "text-sm" : startingContestShort ? "text-xs" : "text-[clamp(1rem,1.6vmin+0.5rem,2rem)]"}`}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 1, duration: 0.5 }}
@@ -193,6 +228,8 @@ export function DiceRollOverlay() {
               {dismissHint}
             </motion.span>
           )}
+          </div>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
@@ -237,7 +274,15 @@ function diceRollKey(payload: DiceRollPayload): string {
   return key;
 }
 
-function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; animate: boolean }) {
+function DiceRollContent({
+  payload,
+  animate,
+  compact,
+}: {
+  payload: DiceRollPayload;
+  animate: boolean;
+  compact: boolean;
+}) {
   const { t } = useTranslation();
   const speedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const settleDiceRoll = useUiStore((s) => s.settleDiceRoll);
@@ -256,6 +301,7 @@ function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; anima
       <CoinFlip
         payload={payload}
         animate={animate}
+        compact={compact}
         speedMultiplier={speedMultiplier}
         playerLabel={playerLabel}
         onLanded={onLanded}
@@ -289,12 +335,14 @@ function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; anima
 function CoinFlip({
   payload,
   animate,
+  compact,
   speedMultiplier,
   playerLabel,
   onLanded,
 }: {
   payload: Extract<DiceRollPayload, { kind: "coin" }>;
   animate: boolean;
+  compact: boolean;
   speedMultiplier: number;
   playerLabel: (playerId: number) => string;
   onLanded: () => void;
@@ -316,42 +364,53 @@ function CoinFlip({
     ? t("diceRoll.wonCoinFlip", { name: playerLabel(payload.playerId) })
     : t("diceRoll.lostCoinFlip", { name: playerLabel(payload.playerId) });
   const outcomeRef = useBannerTitleFit(outcome, COIN_OUTCOME_MINIMUM_REM);
+  // The board visible above the bottom log fits the coin only this small.
+  const coinSize = compact ? COIN_SIZE_COMPACT : DIE_SIZE;
 
   return (
-    <div className="relative flex w-full flex-col items-center gap-4 select-none">
-      <span className="text-sm font-semibold uppercase tracking-[0.25em] text-slate-400">
+    <div
+      className={`relative flex w-full flex-col items-center select-none ${compact ? "gap-2" : "gap-4"}`}
+    >
+      <span
+        className={`font-semibold uppercase tracking-[0.25em] text-slate-400 ${compact ? "text-xs" : "text-sm"}`}
+      >
         {t("diceRoll.coinFlip")}
       </span>
       <DieFace
         animate={animate}
         accent={settled ? resultAccent : NEUTRAL}
         emphasize={settled}
+        size={coinSize}
         onSettle={onSettle}
       >
         {(handleSettle) =>
           animate ? (
-            <Suspense fallback={<DiePlaceholder label="" />}>
+            <Suspense fallback={<DiePlaceholder label="" size={coinSize} />}>
               <Coin3D
                 face={face}
                 speedMultiplier={speedMultiplier}
                 onSettle={handleSettle}
-                size={DIE_SIZE}
+                size={coinSize}
                 labels={{ heads: t("diceRoll.heads"), tails: t("diceRoll.tails") }}
               />
             </Suspense>
           ) : (
-            <DiePlaceholder label={t(`diceRoll.${face}`)} />
+            <DiePlaceholder label={t(`diceRoll.${face}`)} size={coinSize} />
           )
         }
       </DieFace>
       {/* Holds a one-line banner's height so the coin doesn't shift when it
           lands. A long name that wraps grows the row instead of spilling out.
           As wide as the overlay inside its gutters: the banner's line. */}
-      <div className="flex min-h-14 w-full items-center justify-center">
+      <div
+        className={`flex w-full items-center justify-center ${compact ? "min-h-8" : "min-h-14"}`}
+      >
         {settled && (
           <motion.span
             ref={outcomeRef}
-            className="rounded-full border px-5 py-2 text-center text-balance text-2xl font-extrabold uppercase tracking-wide"
+            className={`rounded-full border text-center text-balance font-extrabold uppercase tracking-wide ${
+              compact ? "px-3 py-1 text-base" : "px-5 py-2 text-2xl"
+            }`}
             initial={{ opacity: 0, scale: 0.82, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ type: "spring", stiffness: 260, damping: 20 }}
@@ -430,12 +489,26 @@ function ContestDice({
         : t("diceRoll.playerWonRoll", { name: getOpponentDisplayName(winner) })
       : null;
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
+  // The short roll is a phone's: a mouse window this short keeps the usual one.
+  const compactHeight = useIsCompactHeight();
+  const touch = useMediaQuery("(pointer: coarse)");
+  const shortScreen = compactHeight && touch;
+  const { rowRef, size, slot, width } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
+  // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
+  const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;
+  // A name is a player's own or a commander's and can be wider than a phone held upright. There the row still wraps,
+  // and a column takes under half the row, so two names share a row and the heading stays on screen.
+  const narrowScreen = useMediaQuery("(max-width: 699px)");
+  const narrowPhone = narrowScreen && touch;
+  const cutName = oneRow || narrowPhone;
+  // Half the row less the gap, with room at its ends for the winner's scale-up.
+  const halfRow = width === null ? undefined : Math.max(size, Math.floor((width - CONTEST_DIE_GAP - SHORT_ROW_INSET) / 2));
 
   return (
-    <div className="relative flex w-full flex-col items-center gap-8 select-none">
+    <div className={`relative flex w-full flex-col items-center select-none ${shortScreen ? "gap-2" : "gap-8"}`}>
       <motion.span
         key={roundIndex}
-        className="text-sm font-semibold uppercase tracking-[0.25em] text-slate-400"
+        className={`${shortScreen ? "text-xs" : "text-sm"} font-semibold uppercase tracking-[0.25em] text-slate-400`}
         initial={{ opacity: 0, y: -8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4 }}
@@ -443,7 +516,12 @@ function ContestDice({
         {roundIndex === 0 ? t("diceRoll.rollingForFirst") : t("diceRoll.tieReroll")}
       </motion.span>
 
-      <div className="flex items-center justify-center gap-8">
+      <div ref={rowRef} className="flex w-full justify-center">
+      <div
+        data-testid="dice-row"
+        className={`flex items-center justify-center ${oneRow ? "flex-nowrap" : "flex-wrap"}`}
+        style={{ gap: shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP }}
+      >
         {currentRolls.map((roll) => {
           const isWinner = roll.playerId === winner;
           return (
@@ -451,7 +529,8 @@ function ContestDice({
             // physically rerolls (new 3D throw) for the tied group.
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
-              className="flex flex-col items-center gap-3"
+              className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
+              style={{ maxWidth: oneRow ? slot : narrowPhone ? halfRow : undefined }}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,
@@ -461,7 +540,7 @@ function ContestDice({
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
             >
               <span
-                className="text-center text-balance text-base font-bold uppercase tracking-wide transition-colors"
+                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"} ${cutName ? "max-w-full truncate" : "text-balance"}`}
                 style={{ color: revealed && isWinner ? `rgb(${GOLD})` : "#cbd5e1" }}
               >
                 {playerLabel(roll.playerId)}
@@ -471,21 +550,22 @@ function ContestDice({
                 accent={revealed && isWinner ? GOLD : NEUTRAL}
                 emphasize={revealed && isWinner}
                 value={roll.value}
+                size={size}
                 onSettle={onDieSettle}
               >
                 {(handleSettle) =>
                   animate ? (
-                    <Suspense fallback={<DiePlaceholder label={String(roll.value)} />}>
+                    <Suspense fallback={<DiePlaceholder label={String(roll.value)} size={size} />}>
                       <Dice3D
                         sides={payload.sides}
                         result={roll.value}
                         speedMultiplier={speedMultiplier}
-                        size={DIE_SIZE}
+                        size={size}
                         onSettle={handleSettle}
                       />
                     </Suspense>
                   ) : (
-                    <DiePlaceholder label={String(roll.value)} />
+                    <DiePlaceholder label={String(roll.value)} size={size} />
                   )
                 }
               </DieFace>
@@ -493,17 +573,18 @@ function ContestDice({
           );
         })}
       </div>
+      </div>
 
       {/* Holds a one-line caption's height so the dice don't shift when it
           appears. A long name that wraps grows the row instead of spilling out.
           As wide as the overlay inside its gutters, the caption's line, even
           when three or four seats' dice run wider than a phone. */}
-      <div className="flex min-h-10 w-full items-center justify-center">
+      <div className={`flex w-full items-center justify-center ${shortScreen ? "min-h-8" : "min-h-10"}`}>
         <AnimatePresence>
           {revealed && caption && (
             <motion.span
               ref={captionRef}
-              className="text-center text-balance text-4xl font-extrabold uppercase tracking-wider"
+              className={`text-center text-balance font-extrabold uppercase tracking-wider ${shortScreen ? "text-2xl" : "text-4xl"} ${narrowPhone ? "min-w-0 break-words" : ""}`}
               style={{
                 color: `rgb(${GOLD})`,
                 textShadow: `0 0 22px rgba(${GOLD},0.6), 0 2px 4px rgba(0,0,0,0.5)`,
@@ -541,41 +622,91 @@ function InGameDice({
   const [settledCount, setSettledCount] = useState(0);
   const onDieSettle = useCallback(() => setSettledCount((count) => count + 1), []);
   const landed = settledCount >= payload.rolls.length;
+  const { rowRef, size } = useFittedDieSize(payload.rolls.length, IN_GAME_DIE_GAP);
 
   useEffect(() => {
     if (landed) onLanded();
   }, [landed, onLanded]);
 
   return (
-    <div className="relative flex items-end justify-center gap-10 select-none">
-      {payload.rolls.map((roll, i) => (
-        <DieFace
-          key={i}
-          animate={animate}
-          accent={roll.ignored ? IGNORED : NEUTRAL}
-          ignored={roll.ignored}
-          value={roll.value}
-          onSettle={onDieSettle}
-        >
-          {(handleSettle) =>
-            animate ? (
-              <Suspense fallback={<DiePlaceholder label={String(roll.value)} />}>
-                <Dice3D
-                  sides={roll.sides ?? payload.sides}
-                  result={roll.value}
-                  speedMultiplier={speedMultiplier}
-                  size={DIE_SIZE}
-                  onSettle={handleSettle}
-                />
-              </Suspense>
-            ) : (
-              <DiePlaceholder label={String(roll.value)} />
-            )
-          }
-        </DieFace>
-      ))}
+    <div ref={rowRef} className="flex w-full justify-center">
+      <div
+        data-testid="dice-row"
+        className="relative flex flex-wrap items-end justify-center select-none"
+        style={{ gap: IN_GAME_DIE_GAP }}
+      >
+        {payload.rolls.map((roll, i) => (
+          <DieFace
+            key={i}
+            animate={animate}
+            accent={roll.ignored ? IGNORED : NEUTRAL}
+            ignored={roll.ignored}
+            value={roll.value}
+            size={size}
+            onSettle={onDieSettle}
+          >
+            {(handleSettle) =>
+              animate ? (
+                <Suspense fallback={<DiePlaceholder label={String(roll.value)} size={size} />}>
+                  <Dice3D
+                    sides={roll.sides ?? payload.sides}
+                    result={roll.value}
+                    speedMultiplier={speedMultiplier}
+                    size={size}
+                    onSettle={handleSettle}
+                  />
+                </Suspense>
+              ) : (
+                <DiePlaceholder label={String(roll.value)} size={size} />
+              )
+            }
+          </DieFace>
+        ))}
+      </div>
     </div>
   );
+}
+
+/** Space between in-game dice (Tailwind `gap-10`) and contest dice (`gap-8`). */
+const IN_GAME_DIE_GAP = 40;
+const CONTEST_DIE_GAP = 32;
+/** The same gap on a short screen, where four dice must fit a phone's width. The landing pulse
+ *  overshoots its 1.14 to about 1.155: the gap is over that share of the largest die, so two
+ *  neighbours stay apart. */
+const CONTEST_DIE_GAP_SHORT = 22;
+/** Room kept at a short row's ends for the winner's scale-up and glow. */
+const SHORT_ROW_INSET = 24;
+/** The smallest a die shrinks to; a row narrower than that many dice wraps. */
+const MIN_FITTED_DIE_SIZE = 56;
+
+/**
+ * The edge length for `count` dice set `gap` px apart in a row as wide as the
+ * element `rowRef` names (the roll's column, inside the board's edges). The
+ * dice keep their full size whenever the row fits, and shrink only as far as
+ * the row needs to fit, never below `MIN_FITTED_DIE_SIZE` (past that the row
+ * wraps). Before the row is measured, and where layout reports no width, the
+ * dice keep their full size.
+ */
+function useFittedDieSize(count: number, gap: number, inset = 0) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    const measure = () => setWidth(row.clientWidth > 0 ? row.clientWidth : null);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(row);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  const slot = width === null || count === 0
+    ? undefined
+    : Math.floor((width - inset - gap * (count - 1)) / count);
+  return { rowRef, size: Math.max(MIN_FITTED_DIE_SIZE, Math.min(DIE_SIZE, slot ?? DIE_SIZE)), slot, width };
 }
 
 /**
@@ -595,6 +726,7 @@ function DieFace({
   emphasize = false,
   ignored = false,
   value,
+  size = DIE_SIZE,
   onSettle,
 }: {
   children: (handleSettle: () => void) => ReactNode;
@@ -605,6 +737,8 @@ function DieFace({
   ignored?: boolean;
   /** When set, a numeric result badge pops in below the die as it lands. */
   value?: number;
+  /** Edge length of the face; the caller may shrink it for a short column. */
+  size?: number;
   onSettle?: () => void;
 }) {
   const { t } = useTranslation();
@@ -629,7 +763,7 @@ function DieFace({
     >
       <div
         className={`relative rounded-2xl${ignored ? " opacity-60 saturate-50" : ""}`}
-        style={{ width: DIE_SIZE, height: DIE_SIZE }}
+        style={{ width: size, height: size }}
       >
         {/* Lingering glow for the emphasized die (the contest winner, a landed coin). */}
         {emphasize && (
@@ -707,11 +841,11 @@ function DieFace({
 /** Static stand-in for the 3D die: the result face as plain text. Used as the
  *  Suspense fallback while `three` loads, and as the reduced-motion / no-WebGL
  *  presentation. */
-function DiePlaceholder({ label }: { label: string }) {
+function DiePlaceholder({ label, size = DIE_SIZE }: { label: string; size?: number }) {
   return (
     <div
       className="flex h-full w-full items-center justify-center rounded-2xl bg-slate-800/90 font-extrabold text-slate-100"
-      style={{ fontSize: DIE_SIZE * 0.42 }}
+      style={{ fontSize: size * 0.42 }}
     >
       {label}
     </div>
@@ -720,9 +854,17 @@ function DiePlaceholder({ label }: { label: string }) {
 
 /** The static stand-in used as a `safeLazy` fallback: shows the result and
  *  reports settled on mount, since there is no 3D animation to wait for. */
-function SettledPlaceholder({ label, onSettle }: { label: string; onSettle?: () => void }) {
+function SettledPlaceholder({
+  label,
+  size = DIE_SIZE,
+  onSettle,
+}: {
+  label: string;
+  size?: number;
+  onSettle?: () => void;
+}) {
   useEffect(() => {
     onSettle?.();
   }, [onSettle]);
-  return <DiePlaceholder label={label} />;
+  return <DiePlaceholder label={label} size={size} />;
 }

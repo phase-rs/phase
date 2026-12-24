@@ -24,6 +24,7 @@
 //! of card name; fixed-payoff {X} cards (whose payoff does not reference X) are
 //! structurally spared.
 
+use super::stack_awareness::StackForecast;
 use engine::game::game_object::GameObject;
 use engine::game::max_x_value;
 use engine::types::ability::{
@@ -70,7 +71,18 @@ impl TacticalPolicy for XCastGatePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
-        gate_rejects(ctx).map_or_else(
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
+        gate_rejects(ctx, &mut sweep.stack).map_or_else(
             || PolicyVerdict::neutral(PolicyReason::new("x_cast_gate_na")),
             PolicyVerdict::reject,
         )
@@ -174,7 +186,7 @@ fn payoff_effects_and_x_ref<'a>(
 /// `Token { enter_with_counters: X }` is. The walks are visited in order and
 /// the carry state crosses walk boundaries as the flat list did.
 fn no_op_at_x_zero(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
@@ -208,7 +220,7 @@ fn no_op_at_x_zero(
         }
     }
     references_any_x
-        && residual_effects_at_x_zero(state, ai_player, source_id, ability, &residual_effects)
+        && residual_effects_at_x_zero(stack, ai_player, source_id, ability, &residual_effects)
             == ResidualVerdict::TrivialAtXZero
 }
 
@@ -235,7 +247,7 @@ enum ZeroProof {
 /// branches, destroying the sequential provenance needed by
 /// `PreviousEffectAmount`.
 fn modal_spell_no_op_at_x_zero(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     object: &GameObject,
     source_id: ObjectId,
@@ -265,7 +277,7 @@ fn modal_spell_no_op_at_x_zero(
     object.abilities.iter().all(|root| {
         root.kind == AbilityKind::Spell
             && matches!(
-                prove_modal_root_at_x_zero(state, ai_player, source_id, root),
+                prove_modal_root_at_x_zero(stack, ai_player, source_id, root),
                 (XDependency::XDependent, ZeroProof::ProvenZero)
             )
     })
@@ -275,7 +287,7 @@ fn modal_spell_no_op_at_x_zero(
 /// A previous-effect amount inherits zero only from the immediately preceding,
 /// mandatory, unconditional definition in this exact `sub_ability` chain.
 fn prove_modal_root_at_x_zero(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     root: &AbilityDefinition,
@@ -353,7 +365,7 @@ fn prove_modal_root_at_x_zero(
         current = ability.sub_ability.as_deref();
     }
 
-    match residual_effects_at_x_zero(state, ai_player, source_id, root, &residuals) {
+    match residual_effects_at_x_zero(stack, ai_player, source_id, root, &residuals) {
         ResidualVerdict::TrivialAtXZero => (dependency, proof),
         ResidualVerdict::MeaningfulAtXZero => (dependency, ZeroProof::Meaningful),
         ResidualVerdict::Unknown => (dependency, ZeroProof::Unknown),
@@ -442,7 +454,10 @@ fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
     }
 }
 
-fn gate_rejects(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
+fn gate_rejects(
+    ctx: &PolicyContext<'_>,
+    stack: &mut super::stack_awareness::StackForecast<'_>,
+) -> Option<PolicyReason> {
     // Perf: the board-wide `max_x_value` affordability sweep below only needs to
     // be correct at the committed decision. In beam/rollout lookahead an X=0 cast
     // is already dominated by its resulting-state eval, so scoring it neutral there
@@ -465,7 +480,7 @@ fn gate_rejects(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
                 // Spell-level modes are alternatives at cast commitment. A
                 // modal veto is sound only when every selectable mode proves
                 // zero independently; never flatten roots into one chain.
-                if !modal_spell_no_op_at_x_zero(state, ctx.ai_player, object, *object_id) {
+                if !modal_spell_no_op_at_x_zero(stack, ctx.ai_player, object, *object_id) {
                     return None;
                 }
                 // The modal proof has already supplied the card-local no-op
@@ -521,7 +536,7 @@ fn gate_rejects(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
     {
         let (walks, object_level_x) = payoff_effects_and_x_ref(ctx, object_id, ability, is_spell);
         if !no_op_at_x_zero(
-            state,
+            stack,
             ctx.ai_player,
             object_id,
             ability,
@@ -812,9 +827,7 @@ mod tests {
                 ContinuousModification::SetToughnessDynamic {
                     value: cost_x_paid(),
                 },
-                ContinuousModification::AddKeyword {
-                    keyword: Keyword::Changeling,
-                },
+                ContinuousModification::AddAllCreatureTypes,
             ]);
         activated(
             Effect::GenericEffect {
@@ -1373,7 +1386,7 @@ mod tests {
         })));
 
         assert_eq!(
-            prove_modal_root_at_x_zero(&state, AI, ObjectId(0), &root),
+            prove_modal_root_at_x_zero(&mut StackForecast::new(&state), AI, ObjectId(0), &root),
             (XDependency::XDependent, ZeroProof::Unknown),
             "an X reference outside the scalar payload must prevent a modal veto"
         );

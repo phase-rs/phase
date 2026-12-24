@@ -87,7 +87,7 @@ describe.skipIf(!INPUTS_PRESENT)("deck compatibility — CR 903.13f(3) over the 
     const bytes = await readFile(WASM_PATH);
     const module = await WebAssembly.compile(bytes);
     await init({ module_or_path: module });
-    load_card_database(await readFile(CARD_DATA_PATH, "utf8"));
+    load_card_database(await readFile(CARD_DATA_PATH));
     adapterStub.checkDeckCompatibility.mockImplementation(
       async (request: unknown) => evaluate_deck_compatibility_js(request),
     );

@@ -52,6 +52,7 @@ fn mk_ctx(
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -365,6 +366,41 @@ fn persistent_order_template_rejects_unrepresentable_positions() {
     assert!(
         overflow_state.decision_templates.is_empty(),
         "257 distinct identities cannot be saved without truncating a u8 position"
+    );
+}
+
+#[test]
+fn live_order_triggers_places_more_than_255_from_one_source() {
+    let mut state = GameState::new_two_player(7);
+    let mut triggers = vec![mk_named_ctx(1, Some(0), 100, "A trigger", 1); 256];
+    triggers.push(mk_named_ctx(2, Some(0), 200, "B trigger", 2));
+    let TriggerOrderingDisposition::PromptForChoice(prompt) =
+        begin_trigger_ordering(&mut state, triggers)
+    else {
+        panic!("the distinct draw counts require an ordering choice");
+    };
+    assert!(matches!(
+        &*prompt,
+        WaitingFor::OrderTriggers { player: PlayerId(0), triggers } if triggers.len() == 257
+    ));
+    state.waiting_for = *prompt;
+
+    // Bring the final trigger to the bottom of the stack.
+    let mut order: Vec<_> = (0..257).collect();
+    order.rotate_right(1);
+    super::super::engine::apply_as_current(&mut state, GameAction::OrderTriggers { order })
+        .expect("the full batch can be placed in the chosen order");
+
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let mut expected = vec![ObjectId(1); 257];
+    expected[0] = ObjectId(2);
+    assert_eq!(
+        state
+            .stack
+            .iter()
+            .map(|entry| entry.source_id)
+            .collect::<Vec<_>>(),
+        expected
     );
 }
 

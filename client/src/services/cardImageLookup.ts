@@ -1,4 +1,5 @@
-import type { CardPrinting, GameObject, PrintedRef, TokenArtDescriptor } from "../adapter/types.ts";
+import type { CardPrinting, FoilTreatment, GameObject, PrintedRef, TokenArtDescriptor } from "../adapter/types.ts";
+import { namedOtherFace } from "../viewmodel/cardProps.ts";
 import type { TokenSearchFilters } from "./scryfall.ts";
 
 /**
@@ -36,12 +37,24 @@ export function automaticArtCatalogVersion(printing: CardPrinting | null | undef
     : null;
 }
 
+export type DisplayFinish = "etched" | FoilTreatment;
+
+export function displayFinish(printing: CardPrinting | null | undefined): DisplayFinish | undefined {
+  const finish = printing?.resolved_finish;
+  switch (finish) {
+    case "etched": return "etched";
+    case "nonfoil":
+    case undefined: return undefined;
+    default: return finish.foil;
+  }
+}
+
 export function printingComparison(
   printing: CardPrinting | null | undefined,
   ref: PrintedRef | null | undefined,
 ) {
   return printing && ref
-    ? [printing.set_code, printing.collector_number, ref.oracle_id, ref.face_name, automaticArtCatalogVersion(printing)] as const
+    ? [printing.set_code, printing.collector_number, ref.oracle_id, ref.face_name, automaticArtCatalogVersion(printing), displayFinish(printing)] as const
     : null;
 }
 
@@ -212,8 +225,11 @@ export function tokenFiltersForObject(obj: GameObject): TokenSearchFilters {
  * by every choice modal that renders object choices as card images.
  * Owner printing follows the lookup authority without reading viewer preferences.
  */
-export function objectImageProps(obj: GameObject) {
-  const { name, faceIndex, oracleId, faceName, ownerPrinting } = cardImageLookup(obj);
+export function objectImageProps(obj: GameObject, namedFace?: string) {
+  const other = namedOtherFace(obj, namedFace);
+  const { name, faceIndex, oracleId, faceName, ownerPrinting } = cardImageLookup(
+    other ? { ...obj, name: other.name, printed_ref: other.printed_ref, transformed: !obj.transformed } : obj,
+  );
   const isToken = obj.display_source === "Token";
   return {
     cardName: name,
@@ -221,6 +237,7 @@ export function objectImageProps(obj: GameObject) {
     oracleId,
     faceName,
     ...(ownerPrinting === undefined ? {} : { ownerPrinting }),
+    foilObjectId: obj.id,
     isToken,
     tokenFilters: isToken ? tokenFiltersForObject(obj) : undefined,
     tokenImageRef: isToken ? obj.token_image_ref : undefined,

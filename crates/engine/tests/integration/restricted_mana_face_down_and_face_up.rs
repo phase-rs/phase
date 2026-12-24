@@ -47,7 +47,8 @@
 
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
-    ManaPool, ManaRestriction, ManaType, ManaUnit, PaymentContext, SpecialAction, SpellMeta,
+    CostXSymbol, ManaPool, ManaRestriction, ManaType, ManaUnit, PaymentContext, SpecialAction,
+    SpellMeta,
 };
 
 fn spell(types: &[&str], is_face_down: bool) -> SpellMeta {
@@ -104,7 +105,10 @@ fn face_down_spell_mana_rejects_every_production_context() {
     assert!(
         pool.spend_for(
             ManaType::Red,
-            &PaymentContext::SpecialAction(SpecialAction::UnlockDoor)
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::UnlockDoor,
+                cost_x: CostXSymbol::Absent
+            }
         )
         .is_none(),
         "face-down-only mana must not pay a door-unlock special action"
@@ -120,6 +124,7 @@ fn face_down_spell_mana_rejects_every_production_context() {
                 source_types: &["Creature".to_string()],
                 source_subtypes: &[],
                 ability_tag: None,
+                granted_mana_spending: None,
                 mana_color_constraint:
                     engine::types::mana::ActivationManaColorConstraint::Unrestricted,
             }
@@ -210,7 +215,10 @@ fn creeping_peeper_mana_pays_door_unlock_special_action() {
     ));
     let spent = pool.spend_for(
         ManaType::Blue,
-        &PaymentContext::SpecialAction(SpecialAction::UnlockDoor),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),
@@ -263,7 +271,10 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
     assert!(
         pool.spend_for(
             ManaType::Green,
-            &PaymentContext::SpecialAction(SpecialAction::UnlockDoor)
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::UnlockDoor,
+                cost_x: CostXSymbol::Absent
+            }
         )
         .is_none(),
         "turn-face-up mana must not pay a door unlock"
@@ -276,7 +287,10 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
     let mut pool = make_pool();
     let spent = pool.spend_for(
         ManaType::Green,
-        &PaymentContext::SpecialAction(SpecialAction::TurnFaceUp),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),
@@ -286,8 +300,12 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
 
     // The gate also accepts the matching context at the restriction level.
     assert!(
-        ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp)
-            .allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp))
+        ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp).allows(
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::TurnFaceUp,
+                cost_x: CostXSymbol::Absent
+            }
+        )
     );
 }
 
@@ -341,7 +359,10 @@ fn tin_street_gossip_disjunction_consumes_for_turn_face_up_not_cast() {
     let mut pool = make_pool();
     let spent = pool.spend_for(
         ManaType::Red,
-        &PaymentContext::SpecialAction(SpecialAction::TurnFaceUp),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),
@@ -431,7 +452,7 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
             let mana_action = grouped[&source]
                 .iter()
                 .find(|action| match action {
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection } => {
                         selection.source.object_id == source
                     }
@@ -473,11 +494,11 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
         ));
 
         let offered = legal_actions(runner.state()).iter().any(|action| {
-            matches!(action, GameAction::TurnFaceUp { object_id, x: 0 } if *object_id == willbender)
+            matches!(action, GameAction::TurnFaceUp { object_id, x: Some(0) } if *object_id == willbender)
         });
         let result = runner.act(GameAction::TurnFaceUp {
             object_id: willbender,
-            x: 0,
+            x: Some(0),
         });
         assert_eq!(
             (offered, result.is_ok()),
@@ -488,7 +509,7 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
         if can_turn_up {
             let result = result.expect("Hydraulic Helper pays Willbender's blue pip");
             assert!(result.events.iter().any(|event| {
-                matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == willbender)
+                matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == willbender)
             }));
             assert_eq!(runner.state().objects[&willbender].name, "Willbender");
             assert_eq!(runner.state().players[0].mana_pool.total(), 0);

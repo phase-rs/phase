@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -10,11 +11,12 @@ use crate::features::DeckFeatures;
 use crate::projection::{ProjectionHorizon, VelocitySample};
 
 use super::activation::turn_only;
-use super::context::PolicyContext;
+use super::context::{PolicyContext, PolicySweep};
 use super::effect_classify::targeted_object_impact;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{
-    divided_damage_remaining_budget, divided_damage_verdict, DividedDamage,
+    divided_damage_remaining_budget_in_sweep, divided_damage_verdict_in_sweep,
+    pending_ability_distributes_damage, DividedDamage,
 };
 use super::strategy_helpers::ai_can_block;
 
@@ -30,7 +32,19 @@ const VELOCITY_BONUS_MULT: f64 = 0.3;
 const VELOCITY_BONUS_MAX: f64 = 3.0;
 
 impl EvasionRemovalPriorityPolicy {
+    #[cfg(test)]
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
+        let mut sweep = PolicySweep::new(ctx.state, ctx.decision);
+        let division = divided_target_verdict(ctx, &mut sweep);
+        self.score_in_sweep(ctx, &mut sweep, division)
+    }
+
+    fn score_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+        division: Option<DividedDamage>,
+    ) -> f64 {
         if !matches!(
             ctx.decision.waiting_for,
             WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
@@ -64,7 +78,13 @@ impl EvasionRemovalPriorityPolicy {
         // #6582: threat value alone rewards the biggest body, so a damage spell
         // gets pointed at a creature it can't kill. Fold in whether the pending
         // damage is actually lethal (CR 704.5g) so a clean kill outranks a whiff.
-        let lethality_bonus = super::removal_lethality::lethality_bonus(ctx, *target_id, target);
+        // A cached full-pool hit cannot establish lethality when the search
+        // for an affordable share stopped partway through.
+        let lethality_bonus = if division.is_none() && pending_ability_distributes_damage(ctx) {
+            0.0
+        } else {
+            super::removal_lethality::lethality_bonus_in_sweep(ctx, sweep, *target_id, target)
+        };
 
         target_quality_bonus + evasion_bonus + velocity_bonus + lethality_bonus
     }
@@ -78,12 +98,15 @@ impl EvasionRemovalPriorityPolicy {
 /// CR 120.3c) — and so are non-creature and AI-controlled objects, the latter
 /// being `anti_self_harm`'s business. Card-local: one map lookup plus the
 /// divided-damage term's bounded scans, no board walk.
-fn divided_damage_target_is_wasted(ctx: &PolicyContext<'_>) -> bool {
+fn divided_target_verdict(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+) -> Option<DividedDamage> {
     let GameAction::ChooseTarget {
         target: Some(target_ref),
     } = &ctx.candidate.action
     else {
-        return false;
+        return None;
     };
     // CR 601.2d: with the pool fully reserved there is no free point left. Any
     // further target — player and planeswalker included — must still be given
@@ -91,26 +114,21 @@ fn divided_damage_target_is_wasted(ctx: &PolicyContext<'_>) -> bool {
     // something. Chip damage to the face is only legitimate while a point is
     // actually spare, so the non-creature exemption below applies to
     // `remaining >= 1` alone.
-    if divided_damage_remaining_budget(ctx) == Some(0) {
-        return true;
+    if divided_damage_remaining_budget_in_sweep(ctx, sweep) == Some(0) {
+        return Some(DividedDamage::CannotKill);
     }
     let TargetRef::Object(target_id) = target_ref else {
-        return false;
+        return None;
     };
-    let Some(target) = ctx.state.objects.get(target_id) else {
-        return false;
-    };
+    let target = ctx.state.objects.get(target_id)?;
     // An AI-controlled body is `anti_self_harm`'s business, and a non-creature
     // recipient has no lethality to model (CR 120.3c).
     if !target.card_types.core_types.contains(&CoreType::Creature)
         || target.controller == ctx.ai_player
     {
-        return false;
+        return None;
     }
-    matches!(
-        divided_damage_verdict(ctx, *target_id, target),
-        Some(DividedDamage::CannotKill)
-    )
+    divided_damage_verdict_in_sweep(ctx, sweep, *target_id, target)
 }
 
 fn removal_target_quality_score(value: f64) -> f64 {
@@ -127,7 +145,7 @@ fn evasion_score(
     target: &engine::game::game_object::GameObject,
     target_id: engine::types::identifiers::ObjectId,
 ) -> f64 {
-    let power = target.power.unwrap_or(0) as f64;
+    let power = target.power(Reader::Outside).unwrap_or(0) as f64;
     let mult = ctx.penalties().evasion_removal_bonus_mult;
 
     let has_flying = target.has_keyword(&Keyword::Flying);
@@ -254,6 +272,14 @@ impl TacticalPolicy for EvasionRemovalPriorityPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         // CR 601.2d: a divided-damage target the remaining pool cannot kill is
         // categorically wrong, not merely low-value — every chosen target must
         // receive at least one point, so adding it strictly shrinks what the
@@ -261,11 +287,12 @@ impl TacticalPolicy for EvasionRemovalPriorityPolicy {
         // early returns (impact threshold, threat value) would otherwise leave
         // the candidate at a plain 0.0 that another policy's positive term
         // outvotes. The registry maps `Reject` to -inf, so this is a bound.
-        if divided_damage_target_is_wasted(ctx) {
+        let division = divided_target_verdict(ctx, sweep);
+        if division == Some(DividedDamage::CannotKill) {
             return PolicyVerdict::reject(PolicyReason::new("divided_damage_cannot_kill"));
         }
         PolicyVerdict::score(
-            self.score(ctx),
+            self.score_in_sweep(ctx, sweep, division),
             PolicyReason::new("evasion_removal_priority_score"),
         )
     }
@@ -320,8 +347,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
         id
     }
 
@@ -1095,6 +1122,7 @@ mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -1147,6 +1175,7 @@ mod tests {
                 picks: None,
                 can_keep_rest: true,
                 announcer_election: None,
+                announcement_repair: None,
             },
             candidates: vec![candidate_for(high)],
         };
@@ -1218,8 +1247,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&flyer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.keywords.push(Keyword::Flying);
 
         // AI has a ground creature (can't block flyer)
@@ -1232,8 +1261,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(
@@ -1300,8 +1329,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground_opp).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(

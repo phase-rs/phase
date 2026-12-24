@@ -152,18 +152,19 @@ pub fn resolve(
         // was already chosen by an earlier instruction and stays on the direct path below.
         if times.contains_x() {
             let max = resolution_mana_per_unit_max(state, payer, ability.source_id, base);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Mana {
                     base_cost: base.clone(),
                     composition: ManaAmountComposition::PerUnit,
+                    turn_face_up: None,
                 },
                 min: 0,
                 max,
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
             return Ok(());
         }
         let times = resolve_quantity_with_targets(state, times, &payment_ability).max(0);
@@ -192,18 +193,19 @@ pub fn resolve(
                 Some(max) => {
                     let max = trigger_event_amount_for_x_payment(state)
                         .map_or(max, |amount| max.min(amount));
-                    state.waiting_for = WaitingFor::PayAmountChoice {
+                    state.set_waiting_for(WaitingFor::PayAmountChoice {
                         player: payer,
                         resource: PayableResource::Mana {
                             base_cost: mana_cost.clone(),
                             composition: ManaAmountComposition::ConcretizeX,
+                            turn_face_up: None,
                         },
                         min: 0,
                         max,
                         accumulated: 0,
                         source_id: ability.source_id,
                         pending_mana_ability: None,
-                    };
+                    });
                 }
                 // CR 608.2d + CR 118.12: not even X=0 is payable — the
                 // cost's fixed portion (colored/generic pips alongside X,
@@ -229,13 +231,16 @@ pub fn resolve(
         // player's chosen value. This X-prompt stays adapter-side; the authority
         // pays a concrete `PayEnergy` amount only.
         AbilityCost::PayEnergy { amount } if is_pay_any_amount(amount) => {
+            // CR 107.14: the maximum is what one CHECKED payment can remove — the reserve AND
+            // the per-turn paid-or-lost tally's remaining room — not the bare reserve, so the
+            // prompt never offers an amount its own settlement would refuse.
             let max = state
                 .players
                 .iter()
                 .find(|p| p.id == payer)
-                .map(|p| p.energy)
+                .map(crate::game::effects::life::max_representable_energy_spend)
                 .unwrap_or(0);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Energy,
                 min: 0,
@@ -243,7 +248,7 @@ pub fn resolve(
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
         }
         // CR 119.4 + CR 118.3 + CR 119.8: "pay any amount of life" — suspend the
         // chain and surface a `PayAmountChoice` prompt (mirrors the energy "any
@@ -256,7 +261,7 @@ pub fn resolve(
             // CR 119.4a + CR 810.9a: max payable is the TEAM total (see
             // `max_pay_any_life_amount`); the pre-entry prompt shares it.
             let max = max_pay_any_life_amount(state, payer);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Life,
                 min: 0,
@@ -264,7 +269,7 @@ pub fn resolve(
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
         }
         // CR 107.1c + CR 107.14: A fixed-amount energy payment routes through the
         // authority, then stamps `last_effect_count` so downstream chain steps
@@ -608,6 +613,7 @@ fn trigger_event_amount_for_x_payment(state: &GameState) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::game::zones::create_object;
@@ -1036,6 +1042,7 @@ mod tests {
         }
         let ability = make_ability(Effect::PayCost {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 2 },
             },
             scale: None,
@@ -1708,6 +1715,141 @@ mod tests {
         );
     }
 
+    /// CR 107.14 + CR 107.1c: the "pay any amount of {E}" prompt publishes the maximum ONE
+    /// checked payment can remove, not the bare reserve: the same edit advances the per-turn
+    /// paid-or-lost tally, so a reserve larger than that tally's remaining room is not payable.
+    /// The Harnessed Lightning shape (pay any amount, then deal that much damage) is driven
+    /// through the prompt, the settlement guard, the payment and the damage on the same bound.
+    #[test]
+    fn pay_any_amount_of_energy_publishes_only_the_representable_maximum() {
+        use crate::game::effects::resolve_ability_chain;
+        use crate::game::engine_resolution_choices::handle_resolution_choice;
+        use crate::game::zones::create_object;
+        use crate::types::ability::{QuantityExpr, QuantityRef, TargetRef};
+        use crate::types::actions::GameAction;
+        use crate::types::identifiers::CardId;
+        use crate::types::zones::Zone;
+
+        let mut state = GameState::new_two_player(42);
+        let target_id = create_object(
+            &mut state,
+            CardId(777),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let target = state.objects.get_mut(&target_id).unwrap();
+        target.card_types.core_types.push(CoreType::Creature);
+        target.set_toughness(Some(6));
+        target.set_power(Some(2));
+
+        state.players[0].energy = 9;
+        state.players[0].energy_paid_or_lost_this_turn = u32::MAX - 4;
+
+        let damage = ResolvedAbility::new(
+            Effect::DealDamage {
+                damage_source: None,
+                excess: None,
+                target: TargetFilter::Any,
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+            },
+            vec![TargetRef::Object(target_id)],
+            ObjectId(500),
+            PlayerId(0),
+        );
+        let mut pay_ability = ResolvedAbility::new(
+            Effect::PayCost {
+                cost: AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Variable {
+                            name: "X".to_string(),
+                        },
+                    },
+                },
+                scale: None,
+                payer: TargetFilter::Controller,
+            },
+            vec![TargetRef::Object(target_id)],
+            ObjectId(500),
+            PlayerId(0),
+        );
+        pay_ability.sub_ability = Some(Box::new(damage));
+
+        let mut events = Vec::new();
+        resolve_ability_chain(&mut state, &pay_ability, &mut events, 0).unwrap();
+        match &state.waiting_for {
+            WaitingFor::PayAmountChoice { max, .. } => {
+                assert_eq!(*max, 4, "only four more pays fit the paid-or-lost tally")
+            }
+            other => panic!("expected PayAmountChoice, got {other:?}"),
+        }
+
+        // One past the published maximum is outside the prompt's own legal range.
+        let mut over = state.clone();
+        let over_waiting_for = over.waiting_for.clone();
+        let over_events = handle_resolution_choice(
+            &mut over,
+            over_waiting_for,
+            GameAction::SubmitPayAmount { amount: 5 },
+            &mut events,
+        );
+        assert!(
+            matches!(
+                over_events,
+                Err(crate::game::engine::EngineError::InvalidAction(_))
+            ),
+            "an amount past the published maximum is outside the legal range"
+        );
+
+        // A STALE prompt (published before the tally moved) is refused at the same shared
+        // bound the checked edit enforces, rather than paid past it.
+        let mut stale = state.clone();
+        if let WaitingFor::PayAmountChoice { max, .. } = &mut stale.waiting_for {
+            *max = 9;
+        }
+        let stale_waiting_for = stale.waiting_for.clone();
+        let stale_events = handle_resolution_choice(
+            &mut stale,
+            stale_waiting_for,
+            GameAction::SubmitPayAmount { amount: 9 },
+            &mut events,
+        );
+        assert!(
+            matches!(
+                stale_events,
+                Err(crate::game::engine::EngineError::LifeChangeUnrepresentable { player })
+                    if player == PlayerId(0)
+            ),
+            "a stale prompt's over-bound amount must be the engine-capacity refusal"
+        );
+
+        // The published maximum is admitted, pays the energy and deals that much damage.
+        let waiting_for = state.waiting_for.clone();
+        handle_resolution_choice(
+            &mut state,
+            waiting_for,
+            GameAction::SubmitPayAmount { amount: 4 },
+            &mut events,
+        )
+        .expect("the published maximum is payable");
+        assert_eq!(state.players[0].energy, 5, "four energy consumed");
+        assert_eq!(
+            state.players[0].energy_paid_or_lost_this_turn,
+            u32::MAX,
+            "the payment exactly fills the tally"
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&target_id)
+                .map(|o| o.damage_marked(Reader::Outside)),
+            Some(4),
+            "the printed shape deals the chosen amount"
+        );
+    }
+
     /// CR 107.1c + CR 107.14 + CR 603.7c: Galvanic Discharge chain shape —
     /// GainEnergy(3) → PayCost{Energy, Variable X} → DealDamage{EventContextAmount}.
     /// The player picks 2 out of 3 energy; damage equals the chosen amount.
@@ -1734,8 +1876,8 @@ mod tests {
         );
         let target = state.objects.get_mut(&target_id).unwrap();
         target.card_types.core_types.push(CoreType::Creature);
-        target.toughness = Some(2);
-        target.power = Some(2);
+        target.set_toughness(Some(2));
+        target.set_power(Some(2));
 
         // Player 0 starts with 3 energy (after a prior GainEnergy step in the chain).
         state.players[0].energy = 3;
@@ -1798,7 +1940,10 @@ mod tests {
 
         assert_eq!(state.players[0].energy, 1, "two energy consumed");
         assert_eq!(
-            state.objects.get(&target_id).map(|o| o.damage_marked),
+            state
+                .objects
+                .get(&target_id)
+                .map(|o| o.damage_marked(Reader::Outside)),
             Some(2),
             "Galvanic Discharge dealt 2 damage (the chosen amount)"
         );
@@ -1850,6 +1995,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         let draw = ResolvedAbility::new(
@@ -1894,6 +2040,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(*max, 3);
@@ -2039,6 +2186,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     },
                     "base_cost must carry the colored pips alongside X, not just per_x"
                 );
@@ -2278,6 +2426,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(*min, 0);
@@ -2369,6 +2518,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         // CR 608.2c: Build the IfYouDo SequentialSibling Draw rider — exact
@@ -2435,6 +2585,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(
@@ -2540,6 +2691,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         let mut draw = ResolvedAbility::new(
@@ -2748,6 +2900,7 @@ mod tests {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
 
         let p0_before = state.players[0].life;
@@ -2942,6 +3095,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         };
         state.current_trigger_event = Some(event_b.clone());
         let context_b = ResolvingTriggerContext::capture(&state)
@@ -3025,6 +3179,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         let mut draw = ResolvedAbility::new(
@@ -3157,6 +3312,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 2,
             new_total: crate::types::events::LifeTotalReading::default(),
+            damage_source: Default::default(),
         });
 
         let mut draw = ResolvedAbility::new(
@@ -3458,7 +3614,7 @@ mod tests {
             controller,
         );
         pay.player_scope = Some(PlayerFilter::All);
-        pay.starting_with = Some(ControllerRef::You);
+        pay.starting_with = Some(ControllerRef::You.into());
         // The sub_ability inherits player_scope: All from the parser; mirror
         // that so each iteration's draw is scoped per-player.
         let mut draw = draw;
@@ -3970,6 +4126,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost: red_unit(),
                 composition: ManaAmountComposition::PerUnit,
+                turn_face_up: None,
             }
         );
         assert_eq!(min, 0);
@@ -4208,6 +4365,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost: red_unit(),
                 composition: ManaAmountComposition::PerUnit,
+                turn_face_up: None,
             }
         );
         assert_eq!(max, 3);
@@ -4302,6 +4460,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost,
                 composition: ManaAmountComposition::ConcretizeX,
+                turn_face_up: None,
             }
         );
         assert_eq!(max, 2);
@@ -4336,6 +4495,7 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             })),
             3,
             "the trigger event's amount must not cap a per-unit payment"
@@ -4375,6 +4535,7 @@ mod tests {
                     &prompt(PayableResource::Mana {
                         base_cost: red_unit(),
                         composition,
+                        turn_face_up: None,
                     })
                 ),
                 Some(ContinuationXAnnouncement::PaidAmount),
@@ -5142,6 +5303,7 @@ mod tests {
             root.context.forwarded_result_context = Some(Box::new(ForwardedResultContext {
                 targets: vec![],
                 object_incarnations: vec![],
+                battlefield_arrivals: None,
                 phase_population: false,
             }));
             root.sub_ability = Some(Box::new(ResolvedAbility::new(

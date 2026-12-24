@@ -36,6 +36,7 @@
 //! where X is the number of +1/+1 counters on it."
 //! Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, SacrificeRequirement};
 use engine::types::actions::GameAction;
@@ -144,7 +145,7 @@ fn drive_bolt_to_ward_prompt(fixture: &mut Fixture) {
             cost,
             AbilityCost::Sacrifice(ref c) if matches!(
                 c.requirement,
-                SacrificeRequirement::Count { count: 2 }
+                SacrificeRequirement::ObjectCount { bounds: engine::types::ability::CostObjectCount::Exactly { count: 2 } }
             )
         ),
         "Ulamog's Ward must be sacrifice-two, got {cost:?}"
@@ -266,7 +267,7 @@ fn conceded_mountain_shortfall_settles_ward_unpaid() {
         "no sacrifice may be recorded when the Ward goes unpaid, got {events:?}"
     );
     assert_eq!(
-        fixture.runner.state().objects[&fixture.ulamog].damage_marked,
+        fixture.runner.state().objects[&fixture.ulamog].damage_marked(Reader::Outside),
         0,
         "Ulamog must take no damage from the countered Bolt"
     );
@@ -339,7 +340,7 @@ fn payable_ward_sacrifices_both_and_bolt_resolves() {
         "the Mountain must be sacrificed to the Ward"
     );
     assert_eq!(
-        fixture.runner.state().objects[&fixture.ulamog].damage_marked,
+        fixture.runner.state().objects[&fixture.ulamog].damage_marked(Reader::Outside),
         3,
         "Bolt must resolve for 3 to Ulamog once the Ward is paid"
     );
@@ -406,7 +407,7 @@ fn conceded_mountain_after_first_sacrifice_settles_with_spend_standing() {
         "Lightning Bolt must be countered to the graveyard without resolving"
     );
     assert_eq!(
-        fixture.runner.state().objects[&fixture.ulamog].damage_marked,
+        fixture.runner.state().objects[&fixture.ulamog].damage_marked(Reader::Outside),
         0,
         "Ulamog must take no damage from the countered Bolt"
     );

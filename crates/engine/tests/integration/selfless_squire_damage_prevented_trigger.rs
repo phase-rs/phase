@@ -74,6 +74,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -404,7 +405,11 @@ fn counters_on(runner: &GameRunner, obj: ObjectId) -> u32 {
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -615,7 +620,7 @@ fn one_shield_two_recipients_emits_one_event_each_and_the_squire_reads_only_its_
         "the player leg (2 from the unblocked Bear A) must have been prevented"
     );
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         0,
         "the creature leg (3 from the blocked Bear B) must have been prevented"
     );
@@ -689,7 +694,7 @@ fn a_shield_that_prevented_nothing_for_the_player_emits_no_player_event() {
 
     // Reach-guard: prevention DID happen — the 0/6 Wall took none of the 3.
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         0,
         "the creature leg must have been prevented, so 0 counters below is about \
          the RECIPIENT, not about nothing having happened"
@@ -822,7 +827,7 @@ fn an_unfiltered_shield_names_every_recipient_not_a_sentinel_object() {
     );
     for (creature, label) in [(attacker_b, "Bear B"), (blocker, "Grizzly")] {
         assert_eq!(
-            runner.state().objects[&creature].damage_marked,
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
             0,
             "{label}'s combat damage must have been prevented"
         );
@@ -1075,7 +1080,7 @@ fn the_squire_itself_blocking_reads_only_the_player_leg() {
          prevented — if it were not, CR 704.5g would have put it in the graveyard"
     );
     assert_eq!(
-        runner.state().objects[&squire].damage_marked,
+        runner.state().objects[&squire].damage_marked(Reader::Outside),
         0,
         "the Squire took none of the blocked Bear B's 3"
     );
@@ -1674,7 +1679,7 @@ fn rakdos_charm_nonempty_prefix_pause_keeps_one_prevention_application() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -1830,7 +1835,7 @@ fn rakdos_charm_rider_reflection_prevents_as_separate_application() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -1988,7 +1993,7 @@ fn rakdos_charm_rider_draw_choice_propagates_through_drain_hooks() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -2458,7 +2463,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -2494,6 +2499,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2530,6 +2536,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2776,7 +2783,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -2828,6 +2835,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2862,6 +2870,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3038,6 +3047,7 @@ fn typed_batch_downstream_instruction_publishes_separate_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3278,7 +3288,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -3309,6 +3319,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3341,6 +3352,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3565,6 +3577,7 @@ fn typed_single_batch_downstream_instruction_publishes_separate_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -4302,7 +4315,7 @@ fn overlapping_protections_prompt_and_merge_on_creature_answer() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     assert_eq!(
@@ -4644,7 +4657,7 @@ fn run_blasphemous_act_redirect_batch(pause: bool, with_tail: bool) {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].power.is_some())
+        .filter(|id| runner.state().objects[id].power(Reader::Outside).is_some())
         .copied()
         .collect();
     let mut expected = vec![squire, bear];
@@ -4756,25 +4769,29 @@ fn run_blasphemous_act_redirect_batch(pause: bool, with_tail: bool) {
     ));
     assert_eq!(runner.state().objects[&act].zone, Zone::Graveyard);
     assert_eq!(runner.life(P0), life_before);
-    // strict-failure: CR 615.13 makes the Squire's shield one application to Act's simultaneous
-    // portions, (P0,26) and 27 counters. `DamageAll` resolves its recipients one at a time
-    // (`resolve_all_portions`), not through the two-phase batch, so each redirected portion
-    // publishes its own application: two (P0,13), two triggers and 28 counters.
+    // CR 615.13: Squire's shield prevents both simultaneous 13-damage portions
+    // in one application, so Squire triggers once and Hardened Scales adds one counter.
     assert_eq!(
         prevented_pairs(&log),
-        vec![(TargetRef::Player(P0), 13), (TargetRef::Player(P0), 13)],
-        "each redirected portion publishes its own application"
+        vec![(TargetRef::Player(P0), 26)],
+        "one prevention application covers both redirected portions"
     );
     assert_eq!(
         counters_on(&runner, squire),
-        28,
-        "two 13-counter triggers, each plus one from Scales"
+        27,
+        "one 26-counter trigger plus one from Scales"
     );
-    assert_eq!(runner.state().objects[&squire].damage_marked, 0);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&squire].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        0
+    );
     if let Some(tail) = tail {
         assert_eq!(
-            runner.state().objects[&tail].damage_marked,
+            runner.state().objects[&tail].damage_marked(Reader::Outside),
             13,
             "the raw tail must resume and deal its independent damage"
         );
@@ -4787,7 +4804,7 @@ fn run_blasphemous_act_redirect_batch(pause: bool, with_tail: bool) {
 }
 
 #[test]
-fn damage_all_redirected_portions_publish_per_portion() {
+fn damage_all_redirected_portions_publish_one_prevention_application() {
     run_blasphemous_act_redirect_batch(false, false);
 }
 
@@ -4822,7 +4839,10 @@ fn damage_all_empty_and_unprevented_batches_release_prevention_scope() {
         assert_eq!(outcome.zone_of(act), Zone::Graveyard);
         assert!(runner.state().stack.is_empty());
         if let Some(creature) = creature {
-            assert_eq!(runner.state().objects[&creature].damage_marked, 13);
+            assert_eq!(
+                runner.state().objects[&creature].damage_marked(Reader::Outside),
+                13
+            );
         }
         assert!(runner.state().parked_batch_views().is_empty());
         assert!(runner.state().combat_prevention_tally.is_none());
@@ -5031,7 +5051,7 @@ fn damage_all_fully_prevented_final_member_resumes_draw_and_spell_completion() {
     assert_eq!(
         log.iter()
             .filter(|event| matches!(event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         1

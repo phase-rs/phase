@@ -295,7 +295,9 @@ mod tests {
             coin_branches: None,
             declares_chosen_group: None,
             reads_chosen_group: None,
+            linked_exile_role: None,
             declares_return_result: None,
+            instruction_card_type: None,
             reads_return_result: None,
             detached_remainder: crate::types::ability::DetachedRemainder::NoProducer,
             effect: Effect::AdditionalPhase {
@@ -336,6 +338,8 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
+            accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
             multi_target: None,
@@ -373,7 +377,7 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
-            instruction_join: crate::types::ability::InstructionJoin::Own,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,
@@ -707,6 +711,7 @@ mod tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             }),
             ..Default::default()
         };
@@ -2173,6 +2178,7 @@ mod tests {
             Some(GameEvent::CardsDrawn {
                 player_id,
                 count: 1,
+                hand_slot: None,
             })
         };
         let targeted = ExtraPhaseRecipient::TargetedPlayer(TargetFilter::Player);
@@ -2281,6 +2287,7 @@ mod tests {
                 Some(GameEvent::CardsDrawn {
                     player_id: PlayerId(0),
                     count: 1,
+                    hand_slot: None,
                 }),
                 vec![]
             ),

@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Supplementary decks",
+    "section": "Section",
+    "attraction_deck": "Attractions",
+    "contraption_deck": "Contraptions",
+    "sticker_sheets": "Sticker sheets",
+    "chooseEntry": "Choose an entry",
+    "add": "Add"
+  },
   "search": {
     "title": "Search",
     "subtitle": "Add cards to the current list.",
@@ -74,6 +83,9 @@
     "saveMine": "Save my version"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Etched",
+    "finishSurge": "Surge foil",
     "moveToSideboard": "Move one {{name}} to sideboard",
     "moveToMain": "Move one {{name}} to main deck",
     "moveToTarget": "Move one {{name}} to {{target}}",
@@ -88,7 +100,9 @@
     "unsupportedExpand_one": "{{count}} unsupported mechanic; expand details",
     "unsupportedExpand_other": "{{count}} unsupported mechanics; expand details",
     "unsupportedTitle_one": "{{count}} unsupported mechanic — click to expand",
-    "unsupportedTitle_other": "{{count}} unsupported mechanics — click to expand"
+    "unsupportedTitle_other": "{{count}} unsupported mechanics — click to expand",
+    "unsupportedReasonsHeading": "Why this card is unsupported",
+    "parseItemUnsupported": "Unsupported"
   },
   "grid": {
     "allFormats": "All",
@@ -259,6 +273,10 @@
     "restricted": "Restricted",
     "notLegal": "Not Legal"
   },
+  "finish": {
+    "label": "Finish",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Choose Art…",
     "noAlternates": "No alternate printings",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} allows up to {{allowed}}; this deck has {{observed}}.",
         "cardRuleNone": "B{{tier}} allows none; this deck has {{observed}}.",
-        "comboStandalone": "B1 and B2 don't allow intentional two-card infinite combos.",
+        "comboStandalone": "B1–B3 don't allow two-card combos that create a loop, lock, or win.",
         "comboEarly": "B3 allows two-card combos only if they come together late (more than {{ceiling}} mana).",
         "ownerAnswer": "phase can't check this answer; it uses what you said. Change it in the combo question above."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Add a commander to see your bracket estimate.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Mass Land Denial",
       "extraTurns": "Extra Turns",
       "efficientTutors": "Efficient Tutors"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Two-card infinite combo",
-    "question": "Intentional two-card infinite combo?",
+    "ariaLabel": "Two-card combo that creates a loop, lock, or win",
+    "question": "Intentional two-card combo that creates a loop, lock, or win?",
     "undeclared": "Not answered",
     "noneIntended": "None intended",
-    "intended": "Intended",
-    "windowAriaLabel": "When can it assemble?",
-    "windowUnstated": "Unstated",
-    "windowEarly": "Early game",
-    "windowLate": "Late game only"
+    "intended": "Intended"
   },
   "warnings": {
     "commanderCount": "Deck has {{count}} cards (need exactly {{expected}})",

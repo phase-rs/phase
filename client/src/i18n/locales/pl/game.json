@@ -1,4 +1,18 @@
 {
+  "placementOrder": {
+    "title": "Kolejność umieszczania",
+    "top": "Karta na pozycji 1 trafi na wierzch biblioteki.",
+    "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
+    "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
+  },
+  "animation": {
+    "hiddenCard": "Ukryta karta"
+  },
+  "priorZoneChoices": {
+    "heading": "Poprzednie wybory",
+    "declined": "Nie wybrano obiektu",
+    "object": "Obiekt nr {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Oczekiwanie",
@@ -43,7 +57,20 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Jedno powtórzenie:",
+    "periodTitleSuggested": "Jedno powtórzenie, dla sugerowanych celów:",
+    "periodTitleSuggestedDefender": "Jedno powtórzenie, dla sugerowanych obrońców:",
+    "periodNoChange": "Brak zmiany netto.",
+    "periodDamageMarked": "{{name}}: oznaczone obrażenia: {{amount}}",
+    "periodCounters_one": "{{name}}: {{count}} znacznik {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} znaczniki {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} znaczników {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} znaczników {{counter}}",
+    "periodRemade": "{{name}} zostaje zużyty i utworzony ponownie",
+    "periodSources": "Składa się z:",
+    "manaColor": "Kolor many:",
     "allocationTitle": "Rozdziel powtórzenia pomiędzy cele:",
+    "allocationTitleDefender": "Rozdziel deklaracje ataku skrótu pomiędzy obrońców:",
     "allocationAria": "Powtórzenia dla {{subject}}",
     "allocationDecreaseAria": "Zmniejsz powtórzenia dla {{subject}}",
     "allocationIncreaseAria": "Zwiększ powtórzenia dla {{subject}}",
@@ -168,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analiza silnika",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Analiza",
     "rulings": "Interpretacje",
     "rulingCount_one": "{{count}} interpretacja",
@@ -177,6 +205,8 @@
     "showMore": "Pokaż {{count}} więcej",
     "showLess": "Pokaż mniej",
     "fromSource": "(od {{source}})",
+    "fromCloak": "(z ukrycia)",
+    "fromDisguise": "(z przebrania)",
     "basePT": "(bazowo {{power}}/{{toughness}})",
     "damage": "Obrażenia: {{amount}}",
     "activateCost": "Aktywuj — {{cost}}",
@@ -229,12 +259,14 @@
     "endContinuousEffect": "Zakończ efekt {{source}} —",
     "resolve": "Rozpatrz",
     "resolveTooltip": "Przekaż priorytet, aby górny element na stosie mógł zostać rozpatrzony, jeśli każdy gracz również przekaże priorytet. Skrót: Spacja.",
-    "resolveAll": "Rozpatrz wszystko",
+    "resolveAll": "Rozpatrz stos",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż",
-    "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
-    "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
+    "endTurn": "Zakończ turę",
+    "passAll": "Pasuj dalej",
+    "stopPassing": "Nie pasuj",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
+    "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },
   "cardReport": {
@@ -337,6 +369,34 @@
       "off": "Zawsze wył."
     }
   },
+  "markers": {
+    "keywords": "Słowa kluczowe",
+    "statuses": "Stany",
+    "keywordsOf": "{{name}}: słowa kluczowe",
+    "statusesOf": "{{name}}: stany",
+    "statusesWithAffected": "Stany karty {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} karty z {{total}}",
+    "affectedMembers_many": "{{count}} kart z {{total}}",
+    "affectedMembers_one": "{{count}} karta z {{total}}",
+    "affectedMembers_other": "{{count}} karty z {{total}}",
+    "close": "Zamknij",
+    "printed": "Wydrukowane",
+    "granted": "Przyznane",
+    "goaded": "Podjudzony",
+    "goadedBy": "Podjudzony przez {{players}}",
+    "playerAtSeat": "{{name}} (Miejsce {{seat}})",
+    "suspected": "Podejrzany",
+    "solved": "Sprawa rozwiązana",
+    "unsolved": "Sprawa nierozwiązana",
+    "phasedOut": "Poza fazą",
+    "ringBearer": "Powiernik Pierścienia",
+    "unblockable": "Nie może być blokowany",
+    "paired": "Sparowany",
+    "fanMember": "{{name}} nr {{position}}",
+    "classLevels": "Poziom klasy",
+    "classLevel": "Poziom klasy {{level}}"
+  },
   "permanent": {
     "expandGroup": "Rozwiń grupę {{name}}",
     "collapseGroup": "Zwiń grupę {{name}}",
@@ -392,6 +452,7 @@
   },
   "player": {
     "opponent": "Przec {{seat}}",
+    "seat": "Miejsce {{seat}}",
     "cardsInHand": "Karty w ręce",
     "hand": "Ręka",
     "creaturesAbbr": "Stw",
@@ -418,6 +479,7 @@
     "playerTarget": "{{name}} (Gracz — {{life}} życia)",
     "playerTargetProjected": "{{name}} (Gracz — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Gracz — {{life}} → {{projectedLife}} · Śmiertelne)",
+    "hordeTarget": "{{name}} (Horda — {{library}} kart)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bitwa)",
     "you": "Ty",
@@ -450,20 +512,16 @@
     "targetTotal_one": "{{count}} atakujący · obrażenia: {{damage}}",
     "targetTotal_other": "{{count}} atakujących · obrażenia: {{damage}}"
   },
-  "fullControl": {
-    "label": "Kontrola",
-    "on": "Pełna kontrola włączona",
-    "off": "Pełna kontrola wyłączona",
-    "tooltip": "Zatrzymuj okna priorytetu zamiast pozwalać na automatyczne przekazywanie w spokojnych momentach. Skrót: F."
-  },
-  "passButton": {
-    "resolve": "Rozpatrz",
-    "done": "Gotowe"
-  },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Wspólne życie drużyny",
     "libraryLabel": "KARTY",
-    "libraryTooltip": "Horda nie ma punktów życia. Obrażenia i utrata życia zamiast tego mielą jej bibliotekę — zostaje pokonana, gdy skończą się jej karty, więc ta liczba to jej prawdziwy zegar."
+    "libraryTooltip": "Horda nie ma punktów życia — obrażenia zamiast tego mielą jej bibliotekę. Horda przegrywa, gdy jej biblioteki są puste i nie kontroluje żadnych stworów (ta talia: {{library}} kart, {{creatures}} stworów).",
+    "creaturesLeft_one": "pozostał {{count}} stwór",
+    "creaturesLeft_few": "pozostałe {{count}} stwory",
+    "creaturesLeft_many": "pozostało {{count}} stworów",
+    "creaturesLeft_other": "pozostało {{count}} stwora",
+    "surplus": "{{life}} punktów życia, {{surplus}} powyżej wartości początkowej"
   },
   "phaseStop": {
     "untapLabel": "Krok odwracania",
@@ -613,10 +671,6 @@
     "pendingCheaper": "Następny czar kosztuje {{amount}} mniej",
     "companion": "Towarzysz",
     "unboundedTooltip": "Nieograniczone: {{resource}} (∞)",
-    "unboundedConditionalTooltip": "Nieograniczone: {{resource}} (∞) — zwinięcie oczekuje; może pozostać nieograniczone",
-    "unboundedConditionalYouTooltip": "Nieograniczone: {{resource}} (∞) — zwinięcie oczekuje; może pozostać nieograniczone, a jeśli nie — podasz liczbę",
-    "unboundedMixedTooltip": "Nieograniczone: {{resource}} (∞) — część tej grupy ma oczekujące zwinięcie; część pozostaje nieograniczona",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} z wykrytej pętli, maksymalnie {{bound}} powtórzeń",
     "unboundedManaPoolMarker": "Nieograniczona mana (∞)",
@@ -658,6 +712,7 @@
     "onlyForXCosts": "Wydaj tylko na koszty zawierające {X}",
     "onlyForAny": "Wydaj tylko na jedno z wymienionych zastosowań",
     "onlyForSpecialAction": "Wydaj tylko na określoną akcję specjalną",
+    "onlyForSpellProperty": "Wydaj tylko na rzucanie czarów o określonej właściwości",
     "impossible": "Ta mana nie może zostać wydana",
     "convokePayment": "Płatność Convoke",
     "grantsProperty": "Nadaje czarowi właściwość",
@@ -681,6 +736,11 @@
     "signatureSpell": "Zaklęcie sygnaturowe",
     "signatureSpellTitle": "Zaklęcie sygnaturowe: {{name}}",
     "signatureSpellTitleTax": "Zaklęcie sygnaturowe: {{name}} (Podatek: +{{tax}})",
+    "releaseToCast": "Puść, aby rzucić",
+    "cannotCastNow": "Teraz nie można rzucić",
+    "dragUpToCast": "Przeciągnij w górę, aby rzucić",
+    "withCommanderTax": "z podatkiem dowódcy",
+    "withCommandTax": "z podatkiem dowodzenia",
     "castSignatureSpell": "Rzuć {{name}} — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "castSignatureSpellTax": "Rzuć {{name}} (Podatek: +{{tax}}) — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "tax": "Podatek: +{{tax}}",
@@ -707,6 +767,9 @@
     "exileLower": "wygnanie",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Brak kart w strefie {{zone}}",
+    "noFilterMatches": "Żadna karta nie pasuje do tego filtra",
+    "organizeGraveyard": "Uporządkuj cmentarz",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} z {{count}})",
     "castFromZone": "Rzuć z {{zone}}: {{name}}",
     "activateFromZone": "Aktywuj z {{zone}}: {{name}}",
     "viewCount": "Zobacz {{count}}",
@@ -748,15 +811,6 @@
     "resourceMana": "many",
     "resourceCounters": "znaczników",
     "resourceSpeed": "prędkości",
-    "loopCollapseTitleTokens": "Wybierz, ile żetonów stworzyć",
-    "loopCollapseTitleCounters": "Wybierz, ile razy dodać liczniki",
-    "loopCollapseTitleLife": "Wybierz, ile razy zyskać życie",
-    "loopCollapseTitleMixed": "Wybierz, ile razy powtórzyć pętlę",
-    "loopCollapseAmountTokens_one": "Stwórz {{count}} żeton",
-    "loopCollapseAmountTokens_other": "Stwórz {{count}} żetonów",
-    "loopCollapseAmountCounters": "Dodaj liczniki {{value}}×",
-    "loopCollapseAmountLife": "Zyskaj życie {{value}}×",
-    "loopCollapseAmountMixed": "Powtórz pętlę {{value}}×",
     "manualMana": "Ręcznie",
     "manualManaTooltip": "Ręczna mana — tylko ta gra. Stuknij własne ziemie i manę, aby zapłacić.",
     "spendHint": "Kliknij swoją manę, aby wydać ją na ten koszt",
@@ -765,6 +819,7 @@
     "fillHint": "(shift+klik dodaje wszystkie z jednego źródła)"
   },
   "hand": {
+    "reorderCard": "Przeciągnij {{card}}, aby zmienić kolejność",
     "viewFullHand_one": "Zobacz całą rękę ({{count}} karta)",
     "viewFullHand_other": "Zobacz całą rękę ({{count}} kart)",
     "handLabel": "Ręka {{count}}",
@@ -832,8 +887,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Przydziel {{amount}} obrażeń bojowych",
+    "noDamageToAssignTitle": "Brak obrażeń bojowych do przydzielenia",
     "assignDamageSubtitle": "{{name}} — Pozostało: {{remaining}}",
     "assignDamageButton": "Przydziel obrażenia",
+    "damageAssignmentMode": "Sposób przydzielania obrażeń",
+    "assignDamageNormally": "Przydziel obrażenia w zwykły sposób",
+    "assignDamageAsThoughUnblocked": "Przydziel obrażenia tak, jakby atakujący nie został zablokowany",
     "lethalLabel": "śmiertelne: {{amount}}",
     "lethalBadge": "Śmiertelne",
     "planeswalkerLoyalty": "Wędrowiec (lojalność: {{loyalty}})",
@@ -853,6 +912,7 @@
     "assignRemainingTo_other": "Przydziel pozostałe {{count}} obrażenia do: {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Oficjalne tłumaczenie",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -864,19 +924,24 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stos",
     "collapsePanel": "Zwiń panel stosu",
-    "expandPanel": "Rozwiń panel stosu",
+    "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
+    "allTargets": "Wszystkie cele",
+    "allTargetsIllegal": "Wszystkie cele są nielegalne",
+    "allTargetsIllegalAnnouncement": "{{name}}: wszystkie cele są nielegalne",
+    "moreTargets_one": "+{{count}} więcej",
+    "moreTargets_other": "+{{count}} więcej",
+    "moreTargets_few": "+{{count}} więcej",
+    "moreTargets_many": "+{{count}} więcej",
     "dockLeft": "Zadokuj stos po lewej",
     "dockRight": "Zadokuj stos po prawej",
     "casting": "Rzucanie…",
+    "hideAbilityText": "Ukryj tekst zdolności",
+    "showAbilityText": "Pokaż tekst zdolności",
     "selectedModes": "Wybrane tryby",
     "next": "Dalej",
     "activated": "Aktywowana",
     "triggered": "Wyzwolona",
     "triggeredFrom": "Wyzwolona — Od {{source}}",
-    "controllerYou": "Ty",
-    "controllerOpp": "Przec",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "G{{seat}}",
     "targetingLabel": "Obiera za cel {{label}}",
     "titleTargets": "Cele: {{targets}}",
     "titlePaid": "Zapłacono: {{paid}}",
@@ -884,7 +949,11 @@
     "revealedCards": "Odkryta: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
-    "paidColorsSpent": "{{count}} kolorów",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
+    "paidColorsSpent_one": "{{count}} kolor",
+    "paidColorsSpent_few": "{{count}} kolory",
+    "paidColorsSpent_many": "{{count}} kolorów",
+    "paidColorsSpent_other": "{{count}} koloru",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
     "paidAdditionalCost": "dodatkowy koszt",
@@ -919,6 +988,8 @@
     "chooseCreatureTokenToPopulate": "Wybierz żeton stwora do populacji",
     "chooseReturnAsAuraTarget": "Wybierz permanent do zaczarowania",
     "chooseTokenHost": "Wybierz gospodarza dla żetonu",
+    "chooseBlockingAttacker": "Wybierz, którego atakującego blokuje {{name}}",
+    "chooseBlockingAttackerUnnamed": "Wybierz, którego atakującego blokuje",
     "chooseOneHighlighted": "Wybierz jedną z podświetlonych opcji",
     "chooseUpToOneHighlighted": "Wybierz maksymalnie jedną z podświetlonych opcji",
     "tapUntappedCreatures_one": "Obróć {{count}} nieobróconego stwora",
@@ -953,8 +1024,9 @@
       "orPlayer": "{{noun}} lub gracza"
     },
     "confirmTap": "Potwierdź obrócenie ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Zachowaj bieżące cele",
+    "keepRemainingCopyTargets": "Zachowaj wszystkie pozostałe cele",
     "keepCurrentTarget": "Zachowaj ten cel",
+    "keepCurrentTargetAndContinue": "Zachowaj ten cel i przejdź dalej",
     "skip": "Pomiń",
     "opponentChoice": "(wybór przeciwnika)",
     "sacrificeExact_one": "Sacrifice {{count}} permanent",
@@ -1257,7 +1329,13 @@
       "backToDraft": "Powrót do draftu",
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
-      "rematch": "Rewanż"
+      "rematch": "Rewanż",
+      "saveLog": "Zapisz dziennik gry",
+      "saveReplay": "Zapisz powtórkę",
+      "viewBoard": "Zobacz pole bitwy",
+      "showResults": "Pokaż wyniki",
+      "reviewBanner": "Koniec gry: przegląd pola bitwy",
+      "finalBoardUnavailable": "Końcowe pole bitwy jest niedostępne"
     },
     "abilityChoice": {
       "subtitleSneak": "Wybierz, którego atakującego zwrócić (koszt Sneak)",
@@ -1294,6 +1372,15 @@
       "onlyForFaceDownSpell": "Tylko na czary zakryte.",
       "onlyForAny": "Tylko do jednego z tych zastosowań: {{restrictions}}",
       "onlyForSpecialAction": "Tylko do specjalnej akcji {{action}}.",
+      "onlyForSpellProperty": "Tylko dla {{property}}.",
+      "spellProperty": {
+        "commander": "twojego dowódcy",
+        "notOwnedByCaster": "czarów, których nie posiadasz",
+        "noAbilities": "czarów bez zdolności",
+        "withoutXInManaCost": "czarów bez {X} w koszcie many",
+        "noncreature": "czarów niebędących stworzeniami",
+        "kicked": "czarów z kickerem"
+      },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
       "anySpell": "dowolny"
@@ -1392,7 +1479,11 @@
     "toasts": {
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
-      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego"
+      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "hostCheckpointMismatch": "Utworzona gra i jej punkt zapisu nie pasują do siebie. Spróbuj ponownie otworzyć grę.",
+      "turnHistoryUnavailable": "Nie udało się odczytać zapisanej historii tur. Spróbuj ponownie otworzyć grę.",
+      "concedeDiscardFailed": "Nie udało się usunąć poddanej gry. Spróbuj ponownie wyjść.",
+      "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
       "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
@@ -1470,6 +1561,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wybierz stworzenie do skopiowania",
+      "singlePrompt": "Wybrane stworzenie zostanie skopiowane.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Potwierdź",
@@ -1528,6 +1621,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Przeciągnij, aby zmienić kolejność · karta na wierzchu jest dobierana pierwsza",
+    "moveCardEarlier": "Przesuń {{card}} wcześniej",
+    "moveCardLater": "Przesuń {{card}} później",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Spójrz na {{count}} kartę z wierzchu swojej biblioteki",
@@ -1536,23 +1631,29 @@
     "dig": {
       "titleReorder": "Zmień kolejność kart",
       "title": "Wybierz karty",
-      "subtitleReorder": "Wybierz wszystkie {{count}} kart w kolejności od wierzchu do spodu",
+      "subtitleReorder": "Ułóż karty od góry do dołu",
       "subtitleExact_one": "Wybierz {{count}} kartę, aby położyć {{destination}}",
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
       "subtitleUpTo_other": "Wybierz do {{count}} kart, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_one": "Wybierz do {{count}} karty o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_other": "Wybierz do {{count}} kart o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
       "destinationTop": "na wierzchu twojej biblioteki",
       "destinationBattlefield": "na pole bitwy",
       "destinationHand": "do twojej ręki",
+      "titleGraveyardOrder": "Ułóż karty trafiające na twój cmentarz",
+      "hintGraveyardOrder": "Ułóż te karty od dołu do góry.",
       "titleSplit": "Podziel pozostałe karty",
       "subtitleSplit_one": "Ułóż karty: {{count}} trafi na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
       "subtitleSplit_other": "Ułóż karty: {{count}} trafią na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
       "badgeTop": "Wierzch {{order}}",
       "badgeBottom": "Spód",
       "hintSplit": "Przeciągnij, aby zmienić kolejność · zielone trafiają na wierzch (pierwsza najwyżej), szare na spód",
-      "moveEarlier": "Przesuń {{card}} wcześniej",
-      "moveLater": "Przesuń {{card}} później",
       "hintSplitOrderOnly": "Przeciągnij lub użyj strzałek, aby zmienić kolejność w obrębie każdego stosu · to, które karty trafią na wierzch, wybrał inny gracz"
+    },
+    "reorder": {
+      "moveEarlier": "Przesuń {{card}} na pozycji {{position}} wcześniej",
+      "moveLater": "Przesuń {{card}} na pozycji {{position}} później"
     },
     "surveil": {
       "title": "Surveil",
@@ -1716,6 +1817,7 @@
       "labelConfirm": "Potwierdź ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Wybierz od {{min}} do {{max}} trwałych do poświęcenia",
       "title": "Poświęć",
       "subtitle_one": "Wybierz {{count}} trwałego do poświęcenia",
       "subtitle_other": "Wybierz {{count}} trwałych do poświęcenia"
@@ -1827,7 +1929,8 @@
     },
     "spellCopyOrder": {
       "title": "Ustal kolejność kopii",
-      "subtitle": "Wybierz czar, którego kopia trafi teraz na stos"
+      "subtitle": "Wybierz czar lub zdolność, której kopia trafi teraz na stos",
+      "unknownEntry": "Czar lub zdolność"
     },
     "memberOrder": {
       "title": "Ustal kolejność kart",
@@ -1870,6 +1973,8 @@
       "titleConnive_one": "Connive — Odrzuć kartę",
       "titleConnive_other": "Connive — Odrzuć {{count}} kart",
       "titleUpTo": "Odrzuć do {{count}} kart",
+      "titleMin_one": "Odrzuć co najmniej {{count}} kartę",
+      "titleMin_other": "Odrzuć co najmniej {{count}} kart",
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
@@ -1882,6 +1987,8 @@
       },
       "subtitleUpTo_one": "Wybierz do {{count}} karty do odrzucenia",
       "subtitleUpTo_other": "Wybierz do {{count}} kart do odrzucenia",
+      "subtitleMin_one": "Wybierz co najmniej {{count}} kartę do odrzucenia",
+      "subtitleMin_other": "Wybierz co najmniej {{count}} kart do odrzucenia",
       "subtitleUnless": "Wybierz {{count}} kart lub 1 pasującą kartę do odrzucenia",
       "subtitleExact_one": "Wybierz {{count}} kartę do odrzucenia",
       "subtitleExact_other": "Wybierz {{count}} kart do odrzucenia",
@@ -1964,9 +2071,15 @@
       "title": "Ułóż resztę na spodzie",
       "subtitle_one": "Połóż {{count}} ujawnioną kartę na spodzie swojej biblioteki",
       "subtitle_other": "Połóż {{count}} ujawnione karty na spodzie swojej biblioteki w dowolnej kolejności",
-      "hint": "Przeciągnij, aby zmienić kolejność · pozycja 1 trafi na wierzch tego stosu",
-      "moveLeft": "Przesuń w lewo",
-      "moveRight": "Przesuń w prawo"
+      "hint": "Przeciągnij, aby zmienić kolejność · pozycja 1 trafi na wierzch tego stosu"
+    },
+    "libraryArrangement": {
+      "title": "Ułóż karty z biblioteki",
+      "subtitle": "Przenoś karty między stosami i ułóż każdy stos od pierwszej do ostatniej karty.",
+      "library": "Biblioteka gracza {{player}}",
+      "moveEarlier": "Przesuń wcześniej",
+      "moveToTop": "Na wierzch",
+      "moveToBottom": "Na spód"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2146,6 +2259,7 @@
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
     "additionalDiscard": "+ Odrzuć kartę",
     "additionalTapCreatures": "+ Obróć stwory",
+    "additionalUntapCreatures": "+ Odkręć stwory",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2172,6 +2286,10 @@
     "title": "Wybierz kontrolującego przy wejściu",
     "subtitle": "Wybierz przeciwnika, który kontroluje ten permanent, gdy wchodzi na pole bitwy."
   },
+  "drawStepOrder": {
+    "title": "Wybierz kolejność dobierania",
+    "subtitle": "Wybierz członka drużyny, który dobierze kartę jako następny w tym kroku dobierania."
+  },
   "replacementDecisionOrder": {
     "title": "Wybierz, którą decyzję podjąć najpierw",
     "subtitle": "Te wybory zastąpienia zachodzą jednocześnie. Wybierz, którego dokonasz najpierw.",
@@ -2180,12 +2298,69 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Zapłacić koszt potomstwa {{cost}}?",
+      "pay": "Zapłać za potomstwo",
+      "without": "Kontynuuj bez potomstwa"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Zapłacić koszt „drużyna” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „drużyna” {{cost}}?",
+        "once": "Zapłać koszt „drużyna” raz",
+        "without": "Kontynuuj bez płacenia kosztu „drużyna”"
+      },
+      "replicate": {
+        "question": "Zapłacić koszt „replikacja” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „replikacja” {{cost}}?",
+        "once": "Zapłać koszt „replikacja” raz",
+        "without": "Kontynuuj bez płacenia kosztu „replikacja”"
+      },
+      "more": "Zapłać jeszcze raz (łącznie {{total}})",
+      "stop": "Zakończ na {{declared}}"
+    },
+    "bargain": {
+      "question": "Negocjować to zaklęcie?",
+      "pay": "Negocjuj to zaklęcie",
+      "description": "Poświęć artefakt, urok lub żeton",
+      "without": "Kontynuuj bez negocjacji"
+    },
+    "buyback": {
+      "question": "Zapłacić koszt wykupu {{cost}}?",
+      "pay": "Zapłać za wykup",
+      "without": "Kontynuuj bez wykupu"
+    },
+    "kicker": {
+      "question": "Zapłacić podbicie {{cost}}?",
+      "multi": "Zapłacić wielokrotne podbicie {{cost}}?",
+      "kick": "Podbij ten czar",
+      "damage_one": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenie",
+      "damage_few": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenia",
+      "damage_many": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "damage_other": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "without": "Kontynuuj bez podbicia",
+      "choose": "Wybierz podbicie {{cost}}",
+      "skip": "Pomiń to podbicie",
+      "too": "Wybierz też podbicie {{cost}}",
+      "keep": "Zachowaj tylko podbicie {{cost}}",
+      "once": "Podbij raz",
+      "more_one": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_few": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_many": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_other": "Podbij jeszcze raz (łącznie {{count}})",
+      "stop_one": "Zatrzymaj się na {{count}}",
+      "stop_few": "Zatrzymaj się na {{count}}",
+      "stop_many": "Zatrzymaj się na {{count}}",
+      "stop_other": "Zatrzymaj się na {{count}}"
+    },
     "replicate": {
       "title": "Zapłacić koszt replikacji?",
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
       "decline": "Gotowe",
       "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "untapSubtype": "Odkręć przekręconą istotę typu {{subtype}}, którą kontrolujesz",
       "tapCreature": "Przekręć nieprzekręconą istotę",
+      "untapCreature": "Odkręć przekręconą istotę",
       "payEnergy": "Zapłać {{amount}} energii"
     },
     "gift": {
@@ -2209,7 +2384,7 @@
     "title": "Wybierz przeciwnika",
     "subtitle": "Wybierz, który przeciwnik dokonuje wyboru.",
     "orderTitle": "Wybierz następnego gracza",
-    "orderSubtitle": "Wybierz, dla kogo dokonać następnego wyboru.",
+    "orderSubtitle": "Wskaż gracza, którego wybór będzie następny.",
     "substituteTitle": "Wybierz gracza",
     "substituteSubtitle": "Wybierz, kto dokona tego wyboru."
   },
@@ -2258,7 +2433,17 @@
     "decline": "Odmów",
     "discoverDeclineSuffix": "(połóż resztę na spód)",
     "cascadeDeclineSuffix": "(przetasuj wszystkie wygnane karty na spód)",
-    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)"
+    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)",
+    "alternativePaidEyebrow": "Koszt alternatywny",
+    "subtitleAlternativePaid": "Rzuć {{name}}, {{cost}} zamiast płacić jej koszt many. Albo odmów i zostaw ją tam, gdzie jest.",
+    "castAlternativeSuffix": "({{cost}} zamiast jej kosztu many)",
+    "alternativePaidDeclineSuffix": "(zostaw ją tam, gdzie jest)",
+    "altCostEnergyAmount": "płacąc {{amount}} energii",
+    "altCostEnergyManaValue": "płacąc energię równą jej wartości many",
+    "altCostLifeAmount": "płacąc {{amount}} życia",
+    "altCostLifeManaValue": "płacąc życie równe jej wartości many",
+    "altCostDiscard": "odrzucając kartę",
+    "altCostGeneric": "płacąc koszt alternatywny"
   },
   "freeCastWindow": {
     "eyebrow": "Darmowe rzucenie",
@@ -2351,6 +2536,18 @@
     "total": "Suma",
     "pay": "Zapłać",
     "creatureFallback": "Stwór {{id}}"
+  },
+  "damageReplacement": {
+    "chooseNext": "Wybierz efekt, który ma zostać zastosowany jako następny.",
+    "redirect": "Obrażenia do przekierowania: {{total}}",
+    "destination": "Przekieruj na {{target}}",
+    "remaining": "Wybierz, które obrażenia przekierować. Pozostało: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Trafienie nr {{occurrence}} · {{recipient}}",
+    "amount": "Obrażenia: {{incoming}} · Źródło: {{source}} · Maks. {{max}}",
+    "unknownSource": "nieznane źródło",
+    "origin": "Pierwotny odbiorca obrażeń · {{target}}",
+    "via": "Źródło przekierowania · {{path}}"
   },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
@@ -2456,6 +2653,7 @@
     "searchPlaceholder": "Szukaj po nazwie...",
     "noCardsFound": "Nie znaleziono kart",
     "buttonSubtitle": "Wybierz jedną opcję",
+    "delegatedSubtitle": "Wybierz za gracza {{player}}.",
     "numberSubtitle": "Wpisz liczbę całkowitą nie mniejszą niż {{min}}",
     "filterPlaceholder": "Filtruj opcje...",
     "noOptionsMatch": "Brak pasujących opcji"
@@ -2491,6 +2689,69 @@
   "choiceModal": {
     "holdForFullCard": "Przytrzymaj, aby zobaczyć całą kartę"
   },
+  "entryPayment": {
+    "payToEnter": "Zapłacić {{amount}} pkt. życia, aby {{name}} wszedł odtapowany?",
+    "payQuestion": "Zapłacić {{amount}} pkt. życia?",
+    "discardToEnter": "Odrzucić ląd, aby {{name}} wszedł na pole bitwy?",
+    "discardQuestion": "Odrzucić ląd za {{name}}?",
+    "pay": "Zapłać {{amount}} pkt. życia",
+    "decline": "Nie płać",
+    "tapped": "{{action}} · wchodzi przekręcony",
+    "untapped": "{{action}} · wchodzi odkręcony",
+    "change": "Życie: {{before}} → {{after}}",
+    "unchanged": "Życie pozostaje na poziomie {{before}}",
+    "discard": "Odrzuć ląd",
+    "graveyard": "Umieść {{name}} na cmentarzu",
+    "keep": "Nie odrzucaj lądu"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Spójrz na {{count}} kartę",
+      "lookAtTop_few": "Spójrz na {{count}} karty",
+      "lookAtTop_many": "Spójrz na {{count}} kart",
+      "lookAtTop_other": "Spójrz na {{count}} karty",
+      "lookAtTopPlayer_one": "Spójrz na {{count}} wierzchnią kartę z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_few": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_many": "Spójrz na {{count}} wierzchnich kart z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_other": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}"
+    },
+    "shuffleQuestion": "Potasować twoją bibliotekę?",
+    "shufflePlayerQuestion": "Potasować bibliotekę gracza {{player}}?",
+    "keepOrder": "Zachowaj tę kolejność",
+    "shuffle": "Potasuj bibliotekę",
+    "shufflePlayer": "Potasuj bibliotekę gracza {{player}}",
+    "alwaysShuffle": "Zawsze tasuj",
+    "alwaysShufflePlayer": "Zawsze tasuj bibliotekę gracza {{player}}",
+    "neverShuffle": "Nigdy nie tasuj",
+    "dontDraw": "Nie dobieraj",
+    "neverDraw": "Nigdy nie dobieraj",
+    "alwaysAccept": "Zawsze akceptuj",
+    "alwaysDecline": "Zawsze odrzucaj",
+    "draw_one": "Dobierz kartę",
+    "drawQuestion_one": "Dobrać kartę?",
+    "draw_few": "Dobierz {{count}} karty",
+    "drawQuestion_few": "Dobrać {{count}} karty?",
+    "draw_many": "Dobierz {{count}} kart",
+    "drawQuestion_many": "Dobrać {{count}} kart?",
+    "draw_other": "Dobierz {{count}} karty",
+    "drawQuestion_other": "Dobrać {{count}} karty?",
+    "drawPlayer_one": "Niech {{player}} dobierze kartę",
+    "drawPlayerQuestion_one": "Czy {{player}} ma dobrać kartę?",
+    "drawPlayer_few": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_few": "Czy {{player}} ma dobrać {{count}} karty?",
+    "drawPlayer_many": "Niech {{player}} dobierze {{count}} kart",
+    "drawPlayerQuestion_many": "Czy {{player}} ma dobrać {{count}} kart?",
+    "drawPlayer_other": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_other": "Czy {{player}} ma dobrać {{count}} karty?",
+    "alwaysDraw_one": "Zawsze dobieraj",
+    "alwaysDraw_few": "Zawsze dobieraj {{count}} karty",
+    "alwaysDraw_many": "Zawsze dobieraj {{count}} kart",
+    "alwaysDraw_other": "Zawsze dobieraj {{count}} karty",
+    "alwaysDrawPlayer_one": "Niech {{player}} zawsze dobiera kartę",
+    "alwaysDrawPlayer_few": "Niech {{player}} zawsze dobiera {{count}} karty",
+    "alwaysDrawPlayer_many": "Niech {{player}} zawsze dobiera {{count}} kart",
+    "alwaysDrawPlayer_other": "Niech {{player}} zawsze dobiera {{count}} karty"
+  },
   "optionalEffect": {
     "sourceFallback": "Efekt",
     "title": "{{name}} - Efekt opcjonalny",
@@ -2500,6 +2761,10 @@
     "dontAskAgainForSameCard": "Użyj tego wyboru dla każdej kopii tej karty w tej grze"
   },
   "keywordDetail": {
+    "protectionOr": " lub ",
+    "protectionYouControl": "{{quality}} pod twoją kontrolą",
+    "protectionOpponentsControl": "{{quality}} pod kontrolą twoich przeciwników",
+    "protectionFrom": "przed {{quality}}",
     "selfManaCost": "jego koszt many",
     "selfManaValue": "jego wartość many",
     "manaCostReduced": "jego koszt many zmniejszony o {{reduction}}",
@@ -2536,6 +2801,7 @@
     "cost": {
       "card": "kartę",
       "cards": "karty",
+      "countAnyNumber": "dowolne",
       "filteredCard": "kartę {{types}}",
       "filteredCards": "karty {{types}}",
       "nonType": "nie-{{type}}",
@@ -2612,9 +2878,7 @@
     "appliedEarlier": "Zastosowany wcześniej",
     "appliedLater": "Zastosowany później",
     "composesNote": "Każdy efekt zostaje zastosowany — kolejność zmienia sposób ich połączenia.",
-    "moveUpNamed": "Przenieś {{name}} wcześniej",
-    "moveDownNamed": "Przenieś {{name}} później",
-    "dragHandleNamed": "Przeciągnij {{name}}, aby zmienić kolejność",
+    "dragHandleAtPosition": "Przeciągnij {{card}} na pozycji {{position}}, aby zmienić kolejność",
     "positionAnnounce": "Pozycja {{position}} z {{total}}"
   },
   "retargetChoice": {
@@ -2629,6 +2893,13 @@
     "keep": "Zachowaj"
   },
   "separatePiles": {
+    "faceDown": "Zakryty",
+    "faceUp": "Odkryty",
+    "chooseFaceDown": "Wybierz zakryty stos",
+    "chooseFaceUp": "Wybierz odkryty stos",
+    "partitionLibrarySubtitle": "Rozdziel karty na dwa stosy. {{chooser}} wybierze jeden.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Przeciwnik",
     "chooserName": "Gracz {{number}}",
     "partitionTitle": "Rozdziel na dwa stosy",
     "partitionSubtitle": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden.",
@@ -2668,8 +2939,6 @@
     "confirmOrder": "Potwierdź kolejność",
     "resolvesLast": "Rozpatrywany jako ostatni (spód stosu)",
     "resolvesFirst": "Rozpatrywany jako pierwszy (wierzch stosu)",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "triggerFallback": "Wyzwalacz {{number}}"
   },
   "costReductionOrder": {
@@ -2687,8 +2956,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Potwierdź kolejność",
     "cancel": "Anuluj",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "reductionFallback": "Obniżka {{number}}",
     "floor": "Nie może obniżyć kosztu poniżej {{count}} many"
   },
@@ -2714,7 +2981,21 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toPhase": "Do {{phase}}"
+    "toNextTurn": "Do następnej tury",
+    "goTo": {
+      "Untap": "Do odwracania",
+      "Upkeep": "Do utrzymania",
+      "Draw": "Do dobierania",
+      "PreCombatMain": "Do głównej fazy 1",
+      "BeginCombat": "Do walki",
+      "DeclareAttackers": "Do atakujących",
+      "DeclareBlockers": "Do blokujących",
+      "CombatDamage": "Do obrażeń",
+      "EndCombat": "Do końca walki",
+      "PostCombatMain": "Do głównej fazy 2",
+      "End": "Do kroku końca",
+      "Cleanup": "Do sprzątania"
+    }
   },
   "outsideGame": {
     "fromExile": "Z wygnania",
@@ -2764,9 +3045,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Usuń znaczniki",
+    "remaining": "Pozostało: {{remaining}}",
+    "decline": "Odrzuć",
+    "removeLabel": "Usuń"
   },
   "coinFlip": {
     "keep": {
@@ -2845,9 +3127,18 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",
     "aiDecisionVisibility": "Pokaż decyzje SI",
     "aiDecisionUnavailable": "Diagnostyka decyzji SI jest niedostępna w tej grze."
   },
@@ -2865,6 +3156,7 @@
     "close": "Zamknij nakładkę decyzji SI"
   },
   "status": {
+    "chooseAttackers": "Wybierz atakujących",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3114,7 +3406,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Powiedz „{{phrase}}”",
+      "sayTimes": "Powiedz „{{phrase}}” {{count}} razy",
+      "progress": "{{said}} z {{required}} powiedziane",
+      "quickly": "Bez pauz i zająknięć — każde kliknięcie musi przyjść w ciągu sekundy!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
@@ -3122,6 +3417,45 @@
       "touchTable": "SLAP!",
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
+    }
+  },
+  "triggerTag": {
+    "more": "+{{n}} więcej"
+  },
+  "priorityControl": {
+    "label": "Przekazywanie priorytetu",
+    "FullControl": "Pełna kontrola",
+    "Standard": "Normalnie",
+    "SkipLowUseWindows": "Mniej zatrzymań",
+    "AutoPass": "Automatycznie",
+    "description": {
+      "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
+      "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
+      "SkipLowUseWindows": "Pomija puste kroki utrzymania, dobierania i końcowy, nawet gdy możesz działać. Twoje zatrzymania nadal działają.",
+      "AutoPass": "Przekazuje priorytet do początku twojej następnej tury, potem wraca poprzedni tryb."
+    }
+  },
+  "playerBar": {
+    "manaTotal": "{{total}} many",
+    "detailsTitle": "Szczegóły paska",
+    "moreAria": "Pokaż więcej szczegółów paska",
+    "phaseGroupBeginning": "Początek",
+    "phaseGroupCombat": "Walka",
+    "phaseGroupEnding": "Koniec",
+    "phaseGroupSteps": "Kroki"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Przed turą 1",
+      "named": "Tura: {{player}}",
+      "noOwner": "Tura trwa (brak aktywnego gracza)",
+      "teamNamed": "Tura: {{team}}",
+      "theirs": "Tura przeciwnika",
+      "yourTeam": "Tura twojej drużyny",
+      "yours": "Twoja tura"
+    },
+    "status": {
+      "openingHands": "Początkowe ręce"
     }
   }
 }

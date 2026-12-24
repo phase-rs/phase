@@ -114,7 +114,7 @@ fn grave_sifter_etb_parses_choose_creature_type_per_player() {
             assert!(
                 tf.properties
                     .iter()
-                    .any(|p| matches!(p, FilterProp::IsChosenCreatureType)),
+                    .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })),
                 "creature-type choice must filter with IsChosenCreatureType, got {:?}",
                 tf.properties
             );

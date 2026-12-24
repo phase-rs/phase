@@ -100,18 +100,22 @@
 // calls `ability_rw_profile` / `trigger_condition_rw_profile` / `profiles_conflict`
 // on the legacy same-event and departure-batch ordering paths (CR 603.3b).
 
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::FilterProp;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
-    ContinuousModification, ControllerRef, CountScope, Duration, Effect, EffectScope, GuessSubject,
-    KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec, NameStickerSet,
-    ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition, ResolvedAbility,
-    StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneRef,
+    ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect,
+    GuessSubject, KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec,
+    NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
+    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
+    ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 use std::collections::BTreeSet;
@@ -763,6 +767,16 @@ pub(crate) struct RwProfile {
     /// members' per-player fixed points compose symmetrically, Canopy Gargantuan
     /// RwProfile doc), unioned back into `reads_player` when ungated (byte-identical).
     reads_player_fused: KindSet,
+    /// CR 603.3b + CR 704.5a + CR 120.3f: the ability deals player-directed
+    /// damage attributed to a per-event object (`DamageSource::TriggeringSource`
+    /// or `DamageSource::EventTarget`). Across distinct firing events
+    /// (`!s.same_event`), different dealers can carry different source
+    /// characteristics (lifelink, infect, color, damage replacements), so
+    /// ordering decides whether an opponent drops to 0 before or after a
+    /// lifelink/infect/replacement dealer resolves. Narrower than
+    /// `reads_event_live && player_life`, so event-reading life-gain effects
+    /// like Fruit of the First Tree or Bounty Board stay order-invariant.
+    writes_event_sourced_player_damage: bool,
 }
 
 impl RwProfile {
@@ -795,6 +809,7 @@ impl RwProfile {
             reads_membership_ctrl: PlayerSpan::None,
             writes_membership_external_ctrl: PlayerSpan::None,
             reads_player_fused: KindSet::EMPTY,
+            writes_event_sourced_player_damage: false,
         }
     }
 
@@ -861,6 +876,7 @@ impl RwProfile {
             .writes_membership_external_ctrl
             .merge(o.writes_membership_external_ctrl);
         self.reads_player_fused = self.reads_player_fused.union(o.reads_player_fused);
+        self.writes_event_sourced_player_damage |= o.writes_event_sourced_player_damage;
     }
 
     /// CR 405: whether the resolution reads the stack's shape, or anything it cannot classify.
@@ -913,6 +929,15 @@ impl RwProfile {
         self.member_binding.is_per_member()
     }
 
+    /// Whether the profile reads or writes its triggering event's object: a live read, a
+    /// per-member binding, a legacy event-context ref, or an event-object write.
+    pub(crate) fn reads_event(&self) -> bool {
+        self.reads_event_live
+            || self.reads_member_bound()
+            || self.legacy_batch_prompt
+            || self.writes_event_object.any()
+    }
+
     /// CR 603.10a: record a per-member binding read.
     fn bind_per_member(&mut self) {
         self.member_binding = self.member_binding.merge(MemberBinding::PerMember);
@@ -942,6 +967,7 @@ impl RwProfile {
         self.writes_pool = false;
         self.writes_player_span = PlayerSpan::None;
         self.writes_membership_external_ctrl = PlayerSpan::None;
+        self.writes_event_sourced_player_damage = false;
     }
 }
 
@@ -1273,6 +1299,19 @@ pub(crate) fn profiles_conflict(p: &RwProfile, s: &GroupStructure) -> bool {
         return true;
     }
 
+    // CR 603.3b + CR 704.5a + CR 120.3f: distinct firing events whose resolution
+    // deals player-directed damage attributed to an event-bound damage source
+    // (`DamageSource::TriggeringSource | EventTarget`, e.g. Ingris Stingerquill
+    // with Healer's Hawk + Grizzly Bears) do not commute — ordering decides
+    // whether an opponent drops to 0 before or after a lifelink/infect/replacement
+    // dealer resolves. Narrowed specifically to event-sourced player damage so
+    // event-reading life-gain triggers (Fruit of the First Tree, Bounty Board),
+    // same-event triggers (`s.same_event`), self-sourced `DamageEachPlayer`, and
+    // non-player damage effects remain unaffected.
+    if !s.same_event && p.writes_event_sourced_player_damage {
+        return true;
+    }
+
     // SRC-read sibling writes: external existing objects, plus self only when
     // all members share one source; event-object writes excluded under
     // object-disjointness; created/LastCreated writes always excluded.
@@ -1542,6 +1581,7 @@ fn scope_of(target: &TargetFilter, chain_root: Option<WriteScope>) -> WriteScope
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -1560,7 +1600,7 @@ fn scope_of(target: &TargetFilter, chain_root: Option<WriteScope>) -> WriteScope
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
         | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         // CR 506.3: a damage/effect recipient the combat authority names at
         // resolution (a player or a planeswalker): external to the source, with
         // no chain root to inherit.
@@ -1933,7 +1973,10 @@ fn contains_legacy_event_ref(a: &ResolvedAbility) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -1954,7 +1997,10 @@ fn legacy_definition(a: &AbilityDefinition) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -1972,10 +2018,11 @@ fn legacy_multi_target(m: &MultiTargetSpec) -> bool {
 
 fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
     match c {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => legacy_quantity_expr(value),
+        TargetSelectionConstraint::Total { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
-        | TargetSelectionConstraint::DifferentObjectControllers
-        | TargetSelectionConstraint::SameZoneOwner { .. } => false,
+        | TargetSelectionConstraint::ObjectControllers { relation: _ }
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => false,
     }
 }
 
@@ -2036,6 +2083,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SpellCastWithVariantThisTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -2266,6 +2314,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -2330,7 +2379,8 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         }
         | QuantityRef::ObjectTypelineComponentCount { scope, .. }
         | QuantityRef::ManaSymbolsInManaCost { scope, .. } => legacy_object_scope(scope),
-        QuantityRef::HandSize { .. }
+        QuantityRef::PreventionDamageAmount { basis: _ }
+        | QuantityRef::HandSize { .. }
         | QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::StartingLifeTotal { .. }
@@ -2361,7 +2411,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::DistinctSubtypes { .. }
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::PartySize { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -2372,10 +2422,12 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
             stickers: NameStickerSet::ThatSticker,
             letters: _,
         }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TurnsTaken
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -2396,6 +2448,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
+        | QuantityRef::DieResultCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -2406,7 +2459,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { .. }
         | QuantityRef::CounterAddedThisTurn { .. }
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
@@ -2448,6 +2501,7 @@ fn legacy_object_scope(s: &ObjectScope) -> bool {
         // CR 120.1: the per-iteration batch source is resolution-local, not one
         // of the retained legacy refs (mirrors EventTarget).
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         // CR 601.2c: the chain-root spell's declared target is resolution-local,
         // not one of the retained legacy refs (mirrors AmassedArmy).
         | ObjectScope::ChainRootTarget
@@ -2481,7 +2535,10 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         // The per-member narrowing is a nested object population;
         // the membership ledger itself stays non-legacy (see the group below).
         PlayerFilter::TrackedSetPossessor { filter, .. } => legacy_target_filter(filter),
-        PlayerFilter::OpponentLostLife
+        // Not one of the frozen retained D5 tags: the event-object controller
+        // follows its target-axis twin `TargetFilter::TriggeringSourceController`.
+        PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentLostLife
         | PlayerFilter::OpponentGainedLife
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
@@ -2490,6 +2547,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -2524,7 +2582,7 @@ fn legacy_controller_ref(x: &ControllerRef) -> bool {
         // `TargetRef::Player`); not a frozen event-context tag.
         | ControllerRef::TargetOpponent
         | ControllerRef::DeclaredPlayer { .. }
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         // CR 102.1: the active player is a game-defined role read live, not a
@@ -2610,6 +2668,7 @@ fn legacy_target_filter(f: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2619,7 +2678,7 @@ fn legacy_target_filter(f: &TargetFilter) -> bool {
         // tags — it is concretized to `SpecificObject` at resolution (mirrors
         // `SpecificObject`, its concretized form).
         | TargetFilter::OriginalSource
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         // Not one of the 12 frozen event-context tags: a combat-state referent
         // read from the member's own source and bound event.
         | TargetFilter::AttackedPlayerOrPlaneswalker
@@ -2699,6 +2758,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -2727,6 +2787,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::AttachedTo { to: AttachmentReferent::Recipient }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -2734,8 +2795,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: _ }
+        | FilterProp::IsChosenColor { chosen_by: _ }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -2825,6 +2886,7 @@ fn member_bound_target_filter(f: &TargetFilter) -> bool {
         | TargetFilter::TrackedSetFiltered { .. }
         // CR 603.10a + CR 608.2c: fail-closed — a per-ability record keyed to population
         // members; a missed TRUE is the CR 603.3b under-prompt.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2904,7 +2966,7 @@ fn member_bound_target_filter(f: &TargetFilter) -> bool {
         | TargetFilter::SpecificPlayer { .. }
         | TargetFilter::PlayerWhoChoseLabel { .. }
         | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::Named { .. }
         | TargetFilter::Owner
         // CR 108.3: owner-partition-commutative among identical members — same
@@ -2948,7 +3010,7 @@ fn member_bound_controller_ref(x: &ControllerRef) -> bool {
         // CR 109.4 + CR 611.2: a frozen player id is a plain literal read, not
         // an event-context tag.
         | ControllerRef::SpecificPlayer { .. }
-        | ControllerRef::DefendingPlayer => false,
+        | ControllerRef::DefendingPlayer { .. } => false,
     }
 }
 
@@ -3035,10 +3097,18 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
             relation: _,
             subject: CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget,
         } => false,
+        // CR 603.2: the unannounced event narrowing — the same shared event
+        // object for every ability in a same-event group, not per-source
+        // member storage — so no per-member divergence to order.
+        FilterProp::CombatRelation {
+            relation: _,
+            subject: CombatRelationSubject::EventParentTarget,
+        } => false,
         FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -3066,6 +3136,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::AttachedTo { to: AttachmentReferent::Recipient }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -3073,8 +3144,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: _ }
+        | FilterProp::IsChosenColor { chosen_by: _ }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -3200,7 +3271,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         // in the corpus; the §5.2 sweep is the arbiter if one ever hides there.
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -3328,6 +3399,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::SetRoomDoorLock { target, .. }
         | Effect::RemoveFromCombat { target }
         | Effect::BecomeBlocked { target }
+        | Effect::ReselectAttackTarget { target }
         | Effect::ApplyPerpetual { target, .. }
         | Effect::TurnFaceUp { target }
         | Effect::TurnFaceDown { target, .. }
@@ -3337,15 +3409,18 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::AssembleContraptionOnSprocket { target, .. }
         | Effect::ReassembleContraptionOnSprocket { target, .. }
         | Effect::ApplySticker { target, .. }
-        | Effect::RememberCard { target }
+        | Effect::RememberCard { target, .. }
         // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
-        | Effect::AddTargetReplacement { target, .. }
         | Effect::DiscardCard { target, .. }
         // CR 122.1 + CR 603.2c: only the reproduction target carries a legacy tag;
         // the per-kind magnitude is a plain enum with no batch-prompt semantics.
         | Effect::ReproduceEventCounters { target, .. } => legacy_target_filter(target),
+
+        Effect::AddTargetReplacement { target, .. } => {
+            target.filter().is_some_and(legacy_target_filter)
+        }
 
         Effect::PutOnTopOrBottom {
             target,
@@ -3362,6 +3437,7 @@ fn legacy_effect(x: &Effect) -> bool {
         Effect::GainActivatedAbilitiesOfTarget {
             target,
             recipient,
+            mana_spend_concession: _,
             duration,
             // CR 602.1: `GrantedAbilityScope` (ActivatedOnly / AllOther) is a leaf
             // grant-scope enum carrying no TargetFilter / QuantityExpr / ControllerRef
@@ -3437,8 +3513,20 @@ fn legacy_effect(x: &Effect) -> bool {
                 || otf(object_source)
                 || ocr(enters_under)
         }
-        Effect::SetLifeTotal { target, amount } | Effect::DealDamage { amount, target, .. } => {
+        Effect::SetLifeTotal { target, amount } => {
             legacy_quantity_expr(amount) || legacy_target_filter(target)
+        }
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_target_filter(target)
         }
         // The second contestant is the only filter the contest reads.
         Effect::PhysicalContest {
@@ -3524,7 +3612,8 @@ fn legacy_effect(x: &Effect) -> bool {
                     crate::types::ability::EachDamageRecipient::Shared(f) => {
                         legacy_target_filter(f)
                     }
-                    crate::types::ability::EachDamageRecipient::EachController => false,
+                    crate::types::ability::EachDamageRecipient::EachController
+                    | crate::types::ability::EachDamageRecipient::Itself => false,
                     crate::types::ability::EachDamageRecipient::OtherBatchSource {
                         source_filters,
                     } => source_filters.iter().any(|filter| legacy_target_filter(filter)),
@@ -3610,16 +3699,26 @@ fn legacy_effect(x: &Effect) -> bool {
             amount,
             target,
             player_filter,
-            ..
+            damage_source,
         } => {
-            legacy_quantity_expr(amount)
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
                 || legacy_target_filter(target)
                 || player_filter.as_ref().is_some_and(legacy_player_filter)
         }
         Effect::DamageEachPlayer {
             amount,
             player_filter,
-        } => legacy_quantity_expr(amount) || legacy_player_filter(player_filter),
+            damage_source,
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_player_filter(player_filter)
+        }
         Effect::Discard {
             count,
             target,
@@ -3650,6 +3749,9 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::SearchOutsideGame { filter, count, .. }
         | Effect::OpenBoosterPack { filter, count, .. } => {
             legacy_target_filter(filter) || legacy_quantity_expr(count)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            legacy_quantity_expr(count) || legacy_target_filter(holder)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
             legacy_quantity_expr(count) || legacy_quantity_expr(keep_on_top)
@@ -3740,8 +3842,10 @@ fn legacy_effect(x: &Effect) -> bool {
             .is_some_and(|role| role.declared_filters().any(|(_, f)| legacy_target_filter(f))),
         Effect::LoseTheGame { target } | Effect::WinTheGame { target } => otf(target),
         Effect::ChooseFromZone { filter, .. } => otf(filter),
-        Effect::ReduceNextSpellCost { spell_filter, .. }
-        | Effect::GrantNextSpellAbility { spell_filter, .. } => otf(spell_filter),
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            legacy_quantity_expr(amount) || otf(spell_filter)
+        }
+        Effect::GrantNextSpellAbility { spell_filter, .. } => otf(spell_filter),
         Effect::PreventDamage {
             amount_dynamic,
             target,
@@ -3885,6 +3989,8 @@ fn legacy_effect(x: &Effect) -> bool {
             target,
             enters_under,
             enter_with_counters,
+            conditional_enter_with_counters,
+            host_restriction,
             ..
         } => {
             legacy_library_instruction_actor(actor)
@@ -3893,6 +3999,10 @@ fn legacy_effect(x: &Effect) -> bool {
                 || enter_with_counters
                     .iter()
                     .any(|(_, q)| legacy_quantity_expr(q))
+                || conditional_enter_with_counters
+                    .iter()
+                    .any(|(filter, _, q)| legacy_target_filter(filter) || legacy_quantity_expr(q))
+                || otf(host_restriction)
         }
         Effect::MoveCounters {
             source,
@@ -3907,8 +4017,14 @@ fn legacy_effect(x: &Effect) -> bool {
             target,
             card_filter,
             count,
+            choice_count,
             ..
-        } => legacy_target_filter(target) || legacy_target_filter(card_filter) || oqe(count),
+        } => {
+            legacy_target_filter(target)
+                || legacy_target_filter(card_filter)
+                || oqe(count)
+                || oqe(choice_count)
+        }
 
         // ---- Nested ability/effect bodies ----
         Effect::Vote {
@@ -4115,6 +4231,7 @@ fn current_pt_scope(scope: &ObjectScope) -> CurrentPtReads {
         // CR 120.1 + CR 208.3: a batch-source P/T read is a live board
         // characteristic read, so counter writes to the batch population feed it.
         ObjectScope::BatchSource => CurrentPtReads::BOARD,
+        ObjectScope::RingBearer => CurrentPtReads::BOARD,
         ObjectScope::Recipient
         | ObjectScope::EventSource
         | ObjectScope::CostPaidObject
@@ -4483,6 +4600,14 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
             p.current_pt_reads.add(PtReadScope::Source);
             p
         }
+        // CR 101.4b: Table answers are resolution-local player state,
+        // independent of the source and of any event object's snapshot.
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::ObjectController,
+        }
+        | FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
+        } => reads_player_of(StateKind::Other),
         // Props whose only operands are nested filters / props / player filters,
         // which the walk visits as their own nodes.
         FilterProp::CanEnchant { .. }
@@ -4505,6 +4630,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -4549,15 +4675,20 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source,
+        }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::Source,
+        }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4647,6 +4778,7 @@ fn read_object_scope(scope: &ObjectScope, kind: StateKind) -> RwProfile {
         // member's live power — a mutable board characteristic (mirrors
         // `Target`/`Anaphoric`/`Demonstrative`).
         ObjectScope::BatchSource => reads_board_of(kind),
+        ObjectScope::RingBearer => reads_board_of(kind),
         // D5 carrier: `CostPaidObject` is one of the 12 retained refs.
         ObjectScope::CostPaidObject => legacy_ref(),
     }
@@ -4691,7 +4823,7 @@ fn target_recipient(f: &TargetFilter) -> (bool, bool) {
         | TargetFilter::Controller
         | TargetFilter::Owner
         | TargetFilter::AllPlayers
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::SpecificPlayer { .. }
         | TargetFilter::ScopedPlayer
         | TargetFilter::SourceChosenPlayer
@@ -4749,8 +4881,10 @@ fn walk_ability(
         targets: _,
         declares_chosen_group: _, // target identity, no additional state read/write
         reads_chosen_group: _,    // selected objects are already in `targets`
+        linked_exile_role: _,     // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,      // instruction-local result is member-bound
+        instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         source_id: _,
         cast_occurrence: _, // finalized-cast provenance, no read/write effect
         cycling_occurrence: _,
@@ -4775,6 +4909,8 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,
         target_choice_timing: _,
@@ -4829,7 +4965,7 @@ fn walk_ability(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -4858,8 +4994,8 @@ fn walk_ability(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -4938,11 +5074,16 @@ fn walk_definition(
         target_prompt: _,
         declares_chosen_group: _,  // definition-local target identity
         reads_chosen_group: _,     // effect and target metadata are walked above
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
-        reads_return_result,       // instruction-local result is member-bound
+        pawprint_row: _,           // coverage provenance
+        reads_instruction_card_type,
+        reads_return_result, // instruction-local result is member-bound
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,
@@ -4978,6 +5119,7 @@ fn walk_definition(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // read or write — creates no resolution-time dependency.
+        printed_clause: _,
         grant_chain: _,
     } = a;
 
@@ -4988,7 +5130,7 @@ fn walk_definition(
         .map_or(pscope_in, player_span_of_filter);
     let (eff, own_scope) = rw_effect(effect, chain_root, pscope, chain_move_owner);
     acc.merge(eff);
-    if reads_return_result.is_some() {
+    if reads_return_result.is_some() || reads_instruction_card_type.is_some() {
         acc.bind_per_member();
     }
     let child_root = own_scope.or(chain_root);
@@ -5009,8 +5151,8 @@ fn walk_definition(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -5063,6 +5205,7 @@ fn rw_modal_choice(m: &ModalChoice) -> RwProfile {
         constraints: _,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_block: _,
         entwine_cost: _,
         selection: _,
     } = m;
@@ -5090,12 +5233,21 @@ fn rw_repeat_continuation(r: &RepeatContinuation) -> RwProfile {
 fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
     match c {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
-        TargetSelectionConstraint::DifferentObjectControllers => RwProfile::empty(),
+        TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
-        TargetSelectionConstraint::TotalManaValue {
+        TargetSelectionConstraint::DistinctCardTypes { categories: _ } => RwProfile::empty(),
+        TargetSelectionConstraint::Total {
+            property,
             value,
             comparator: _,
-        } => rw_quantity_expr(value),
+        } => {
+            let mut profile = rw_quantity_expr(value);
+            if matches!(property, ObjectProperty::Power | ObjectProperty::Toughness) {
+                profile.merge(reads_board_of(StateKind::ObjectPt));
+                profile.current_pt_reads.add(PtReadScope::Board);
+            }
+            profile
+        }
     }
 }
 
@@ -5219,7 +5371,7 @@ fn rw_effect(
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess,
         } => {
             let mut p = damage_writes(target);
@@ -5230,13 +5382,25 @@ fn rw_effect(
             if excess.is_some() {
                 p.merge(life_writes());
             }
+            // CR 608.2h + CR 603.3b: an event-bound damage source reads the
+            // event object's live characteristics (lifelink, infect, color,
+            // damage replacements) at resolution.
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                if p.writes_external.player_life {
+                    p.writes_event_sourced_player_damage = true;
+                }
+            }
             (p, None)
         }
         Effect::DamageAll {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut p = RwProfile::empty();
             p.writes_external.set(StateKind::SetMembership);
@@ -5249,8 +5413,18 @@ fn rw_effect(
             // (Cathedral Membrane's "each creature it blocked this combat") is
             // per member.
             flag_source_combat_pairing(&mut p, target);
+            let event_bound_dealer = matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            );
+            if event_bound_dealer {
+                p.reads_event_live = true;
+            }
             if player_filter.is_some() {
                 p.merge(life_writes());
+                if event_bound_dealer {
+                    p.writes_event_sourced_player_damage = true;
+                }
             }
             p.merge(rw_quantity_expr(amount));
             (p, None)
@@ -5258,8 +5432,16 @@ fn rw_effect(
         Effect::DamageEachPlayer {
             amount,
             player_filter: _,
+            damage_source,
         } => {
             let mut p = life_writes();
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                p.writes_event_sourced_player_damage = true;
+            }
             p.merge(rw_quantity_expr(amount));
             (p, None)
         }
@@ -5282,6 +5464,9 @@ fn rw_effect(
             p.merge(match recipient {
                 crate::types::ability::EachDamageRecipient::Shared(filter) => damage_writes(filter),
                 crate::types::ability::EachDamageRecipient::EachController => life_writes(),
+                // CR 120.3: each source is dealt its own damage — a damage write
+                // on the same source class the batch reads.
+                crate::types::ability::EachDamageRecipient::Itself => damage_writes(sources),
                 crate::types::ability::EachDamageRecipient::OtherBatchSource {
                     source_filters,
                 } => {
@@ -5367,7 +5552,7 @@ fn rw_effect(
             target,
             unless_filter: _,
             filter: _,
-            selection: _,
+            selection: _, min_count: _,
         } => {
             let mut p = ext_write(StateKind::HandLibrary);
             // CR 401/402 (+ CR 400.3 owner-keyed hand): the discarding player's
@@ -5415,6 +5600,12 @@ fn rw_effect(
         Effect::Surveil { count, target: _ } => {
             let mut p = ext_write(StateKind::HandLibrary);
             p.merge(rw_quantity_expr(count));
+            (p, None)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            let mut p = ext_write(StateKind::HandLibrary);
+            p.merge(rw_quantity_expr(count));
+            p.merge(rw_target_filter(holder));
             (p, None)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
@@ -5524,7 +5715,7 @@ fn rw_effect(
             let (mut p, sc) = obj(StateKind::ObjectCounters, target);
             p.merge(rw_quantity_expr(count));
             match scope {
-                EffectScope::Single => {}
+                crate::types::ability::CounterRemovalScope::Single => {}
                 // CR 608.2h + CR 609.3: a mass removal's population is every
                 // battlefield object the filter matches when it resolves (a live
                 // membership census), and what it removes from each is bounded by
@@ -5534,7 +5725,7 @@ fn rw_effect(
                 // membership, counters and P/T (counters change P/T, CR 613.4c, as
                 // for a present-tense `TargetMatchesFilter`); other mutable filter
                 // predicates (e.g. tapped state) are not recorded here.
-                EffectScope::All => {
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => {
                     p.merge(board_value_aggregate_read(target, StateKind::ObjectCounters));
                     p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
                     // CR 608.2h: the membership test also evaluates the filter's
@@ -5771,7 +5962,8 @@ fn rw_effect(
             for (_ct, q) in enter_with_counters {
                 p.merge(rw_quantity_expr(q));
             }
-            for (_f, _ct, q) in conditional_enter_with_counters {
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_library_instruction_actor(actor));
@@ -5783,6 +5975,7 @@ fn rw_effect(
             destination,
             target,
             enter_with_counters,
+            conditional_enter_with_counters,
             enters_under: _,
             enter_tapped: _,
             enters_attacking: _,
@@ -5790,10 +5983,19 @@ fn rw_effect(
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction,
         } => {
             let (mut p, sc) = mem(target, *origin, *destination);
             for (_ct, q) in enter_with_counters {
                 p.merge(rw_quantity_expr(q));
+            }
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
+                p.merge(rw_quantity_expr(q));
+            }
+            // CR 303.4f: the host restriction reads what its filter reads.
+            if let Some(filter) = host_restriction {
+                p.merge(rw_target_filter(filter));
             }
             p.merge(rw_library_instruction_actor(actor));
             (p, sc)
@@ -5887,6 +6089,11 @@ fn rw_effect(
             enter_tapped: _,
             enters_attacking: _,
             source: _,
+            enter_with_counters,
+            second_keep,
+            // The whole-set keep constraint is a fixed printed bound over the
+            // looked-at cards (like `filter`); it reads no quantity.
+            constraint: _,
         } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::HandLibrary);
@@ -5898,6 +6105,15 @@ fn rw_effect(
             }
             if let Some(split) = rest_split_top_count {
                 p.merge(rw_quantity_expr(split));
+            }
+            // Entry-counter counts resolve against game state like `count`.
+            for (_counter_type, qty) in enter_with_counters {
+                p.merge(rw_quantity_expr(qty));
+            }
+            if let Some(second) = second_keep {
+                for (_counter_type, qty) in &second.enter_with_counters {
+                    p.merge(rw_quantity_expr(qty));
+                }
             }
             (p, None)
         }
@@ -5945,6 +6161,7 @@ fn rw_effect(
             filter,
             candidate_source,
             reciprocal_role,
+            constraint,
             // `..` covers `gather_role`: it names only the tracked set the pick
             // is published into (a `SetMembership` write, below); the pool is
             // read via `candidate_source`, and neither role reads the set's
@@ -5960,6 +6177,18 @@ fn rw_effect(
             }
             p.merge(zone_choice_candidate_source_read(*candidate_source));
             p.merge(reciprocal_zone_choice_role_read(*reciprocal_role));
+            if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities, relation: _,
+            }) if qualities.iter().any(|quality| matches!(
+                    quality,
+                    crate::types::ability::SharedQuality::Power
+                    | crate::types::ability::SharedQuality::Toughness
+                    | crate::types::ability::SharedQuality::TotalPowerToughness
+                )))
+            {
+                p.merge(reads_board_of(StateKind::ObjectPt));
+                p.current_pt_reads.add(PtReadScope::Board);
+            }
             (p, None)
         }
         Effect::Explore => {
@@ -6496,6 +6725,7 @@ fn rw_effect(
             target: _,
             count,
             cost: _,
+            constraint: _,
         } => {
             let mut p = ext_write(StateKind::StackShape);
             p.writes_external.set(StateKind::SetMembership);
@@ -6590,9 +6820,18 @@ fn rw_effect(
             }
             (p, None)
         }
+        Effect::ReduceNextSpellCost {
+            amount,
+            // The cast pipeline evaluates this filter against a later spell.
+            spell_filter: _,
+        } => {
+            let mut profile = ext_write(StateKind::Other);
+            // Resolution reads and stores the amount before any later cast.
+            profile.merge(rw_quantity_expr(amount));
+            (profile, None)
+        }
         Effect::AddTargetReplacement { .. }
         | Effect::AddRestriction { .. }
-        | Effect::ReduceNextSpellCost { .. }
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::CreateDamageReplacement { .. }
@@ -6830,6 +7069,14 @@ fn rw_effect(
             flag_legacy_write_target(&mut p, target);
             (p, None)
         }
+        // CR 508.7: reselecting what an attacking creature attacks rewrites its
+        // combat attacked relation — a turn/combat-structure write, a no-op on a
+        // non-attacker (mirrors BecomeBlocked above).
+        Effect::ReselectAttackTarget { target } => {
+            let mut p = ext_write(StateKind::TurnStructure);
+            flag_legacy_write_target(&mut p, target);
+            (p, None)
+        }
         Effect::AssembleContraptions { count } => {
             let mut p = ext_write(StateKind::Other);
             p.merge(rw_quantity_expr(count));
@@ -6851,9 +7098,9 @@ fn rw_effect(
         }
 
         // ---- No observable WRITE kind (info / terminal / plumbing). M3: bind
-        // all fields. `RevealHand.count` is a dynamic `Option<QuantityExpr>` read
-        // (ability_scan descends it) ⇒ surfaced below; all other leaves here are
-        // concrete/announced values. ----
+        // all fields. `RevealHand.count` and `RevealHand.choice_count` are
+        // dynamic `Option<QuantityExpr>` reads (ability_scan descends both) ⇒
+        // surfaced below; all other leaves here are concrete/announced values. ----
         Effect::RevealHand {
             count,
             target: _,
@@ -6862,9 +7109,10 @@ fn rw_effect(
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut p = RwProfile::empty();
-            if let Some(q) = count {
+            for q in [count, choice_count].into_iter().flatten() {
                 p.merge(rw_quantity_expr(q));
             }
             (p, None)
@@ -7309,12 +7557,23 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         //     for any non-legacy-12 ref (ability_rw.rs `ability_rw_profile`),
         //     collapsing that mirror to a fail-open read-live path. So fail-closed
         //     member-bound is the correct, not merely safe, verdict.
+        // §L1 + CR 406.6 + CR 607.2a + CR 205 + CR 400.1: the linked-exile
+        // count reads the per-source pile (member-bound, like its siblings
+        // below) AND the live types of the exiled cards — a zone-and-census
+        // membership read over the exile zone, mirroring the ZoneCardCount
+        // arm. Empty card_types (unfiltered count) ⇒ Any census.
+        QuantityRef::CardsExiledBySource { card_types } => {
+            let mut p = reads_board_of(StateKind::SetMembership);
+            p.reads_membership_census = census_of_zone_card_types(card_types);
+            p.reads_membership_zones = ZoneSpan::one(Zone::Exile);
+            p.bind_per_member();
+            p
+        }
         // CR 603.10a (PR-6.75 c5): per-source tracked/exiled/chosen storage and
         // per-instance cast-context memory (X paid, kicker/convoke/vote/additional-
         // cost counts) are bound per member instance — each trigger stack object
         // carries its own stored value ⇒ refuse batch-T1 (fail-closed).
-        QuantityRef::CardsExiledBySource
-        | QuantityRef::ExiledCardPower { .. }
+        QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ChosenNumber
@@ -7330,7 +7589,9 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
-        | QuantityRef::VoteCount { .. } => {
+        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::VoteCount { .. }
+        | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
             p.bind_per_member();
             p
@@ -7346,6 +7607,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TurnsTaken
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::AttackedThisTurn { .. }
         | QuantityRef::DescendedThisTurn
@@ -7420,7 +7682,10 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
             player: _,
             window: _,
         }
-        | QuantityRef::LifeGainedThisTurn { player: _ }
+        // CR 608.2i: Both `ThisTurn` and `LastTurn` read the
+        // look-back damage ledger (`reads_member_bound: false`,
+        // `reads_event_live: false`, `writes_event_object: false`).
+        | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(_) }
         | QuantityRef::DamageDealtThisTurn { .. } => reads_player_of(StateKind::JournalLife),
         QuantityRef::CardsDrawnThisTurn { player: _ }
         | QuantityRef::CardsDrawnLastTurn { player: _ }
@@ -7451,6 +7716,10 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // TimesCostPaidThisResolution twin — event-live, NOT a frozen D5 carrier,
         // so no `legacy_batch_prompt` (that would be `legacy_ref()`).
         QuantityRef::EventContextSourceModesChosen => reads_event_live(),
+        // CR 119.9: this gain reads the event preserved for this trigger.
+        QuantityRef::LifeGained { basis: LifeGainBasis::TriggeringEvent } => reads_event_live(),
+        // CR 615.5: the prevention application has already captured the amount.
+        QuantityRef::PreventionDamageAmount { basis: _ } => frozen_source_read(),
         // D5 carriers.
         QuantityRef::EventContextAmount
         | QuantityRef::EventContextSourceCostX
@@ -7586,15 +7855,22 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         AbilityCondition::ScopedPlayerMatches { filter } => rw_player_filter(filter),
         AbilityCondition::TriggeringSpellTargetsFilter { filter: _ }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
-        // `destination` reads the moved object's CURRENT zone — the same
-        // event-live read bucket as the ledger lookup itself.
-        | AbilityCondition::ZoneChangedThisWay {
-            filter: _,
-            destination: _,
-        }
         // CR 615.5: reads the prevented event's live damage-source object.
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter: _ }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter: _ } => reads_event_live(),
+        AbilityCondition::ZoneChangedThisWay {
+            filter: _,
+            destination: _,
+            arrival_controller,
+        } => {
+            // The legacy case reads the moved object's current zone. An
+            // entry-controller condition adds its controller reference.
+            let mut profile = reads_event_live();
+            if let Some(controller) = arrival_controller {
+                profile.merge(rw_controller_ref(controller));
+            }
+            profile
+        }
         AbilityCondition::EventOutcomeWon => reads_event_live(),
         // CR 705.2: reads resolution-local `state.resolution_coin_flip` — a live
         // in-resolution signal, same read-bucket as `EventOutcomeWon`.
@@ -7710,7 +7986,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         // shared `PlayerScope` walker.
         TriggerCondition::IsDefendingPlayer { player } => {
             let mut profile = rw_player_scope(player);
-            profile.merge(rw_player_scope(&PlayerScope::DefendingPlayer));
+            profile.merge(rw_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE));
             profile
         }
         // Digital-only Alchemy (no CR entry): "if you have a boon" reads the
@@ -7795,6 +8071,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -7886,7 +8163,7 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         // subject and the defending anchor both profile.
         StaticCondition::IsDefendingPlayer { player } => {
             let mut profile = rw_player_scope(player);
-            profile.merge(rw_player_scope(&PlayerScope::DefendingPlayer));
+            profile.merge(rw_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE));
             profile
         }
         StaticCondition::HasBoon { player } => rw_player_scope(player),
@@ -7957,12 +8234,15 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         StaticCondition::PlayerAttackedPlayer { .. } => {
             reads_player_of(StateKind::TurnStructure)
         }
-        // CR 500.8 + CR 506.1: the phase-occurrence gate reads whether the
-        // turn's first combat phase is the one in progress — the same
-        // sequencing channel `Effect::AdditionalPhase` writes (an added combat
-        // phase changes the answer), so the profile records the `TurnStructure`
-        // kind rather than staying empty.
-        StaticCondition::FirstCombatPhaseOfTurn => reads_player_of(StateKind::TurnStructure),
+        // CR 500.1: `CurrentPhaseIs` reads which phase or step is live.
+        // CR 500.8 + CR 506.1: `FirstCombatPhaseOfTurn` reads whether the
+        // turn's first combat phase is the one in progress. Both answers move
+        // with the turn's sequencing — the channel `Effect::AdditionalPhase`
+        // writes — so the profile records the `TurnStructure` kind rather than
+        // staying empty.
+        StaticCondition::CurrentPhaseIs { phases: _ } | StaticCondition::FirstCombatPhaseOfTurn => {
+            reads_player_of(StateKind::TurnStructure)
+        }
         StaticCondition::SourceMatchesFilter { filter: _ } => {
             let mut p = reads_src_of(StateKind::ObjectPt);
             p.current_pt_reads.add(PtReadScope::Source);
@@ -8148,6 +8428,7 @@ fn rw_target_filter(x: &TargetFilter) -> RwProfile {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -8156,7 +8437,7 @@ fn rw_target_filter(x: &TargetFilter) -> RwProfile {
         // CR 201.5a: `OriginalSource` is a read-free object selector (concretized
         // to `SpecificObject` at resolution).
         | TargetFilter::OriginalSource
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
         | TargetFilter::Owner
@@ -8186,6 +8467,8 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // how `ControlsCount` / `TrackedSetPossessor` fold their nested filters
         // below and how `ability_scan::scan_player_filter` recurses.
         PlayerFilter::OpponentDealtDamage {
+            // The same damage delivery writes both windows.
+            window: _,
             source,
             kind: _,
             min_sources: _,
@@ -8201,6 +8484,16 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         }
         // D5 carrier.
         PlayerFilter::TriggeringPlayer => legacy_ref(),
+        // CR 608.2h + CR 608.2k: a live read of the trigger event object's
+        // controller, outside the 12 retained D5 tags. The same profile as its
+        // target-axis twin `TargetFilter::TriggeringSourceController`: a non-D5
+        // event ref plus the per-member bit `member_bound_target_filter` gives it
+        // (an event-context referent bound per trigger instance).
+        PlayerFilter::TriggeringSourceController => {
+            let mut p = reads_event_live();
+            p.bind_per_member();
+            p
+        }
         PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -8273,6 +8566,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (no sibling-mutable state).
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => RwProfile::empty(),
         // CR 603.2: the event attackers are read from the trigger event, like
         // `OpponentOtherThanTriggering`.
@@ -8306,7 +8600,7 @@ fn rw_player_scope(x: &PlayerScope) -> RwProfile {
         // CR 611.2 + CR 514.2: duration-timing-only, like `AnyTurn` — never reached
         // from a value/quantity/player-selection position.
         | PlayerScope::SpecificPlayer { .. }
-        | PlayerScope::DefendingPlayer => RwProfile::empty(),
+        | PlayerScope::DefendingPlayer { .. } => RwProfile::empty(),
     }
 }
 
@@ -8340,6 +8634,16 @@ fn rw_token_attack_destination(x: &TokenAttackDestination) -> RwProfile {
     }
 }
 
+fn rw_turn_order_anchor(anchor: &TurnOrderAnchor) -> RwProfile {
+    match anchor {
+        TurnOrderAnchor::Player(player) => rw_controller_ref(player),
+        // CR 101.4: the relative anchor follows the current turn direction.
+        TurnOrderAnchor::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => {
+            reads_board_of(StateKind::TurnStructure)
+        }
+    }
+}
+
 fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
     match x {
         // D5 carriers.
@@ -8362,7 +8666,7 @@ fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
         // no sibling-mutable state).
         | ControllerRef::TargetOpponent
         | ControllerRef::DeclaredPlayer { .. }
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         // CR 102.1: a live read of `state.active_player` — no sibling-mutable
         // state, empty RW profile (mirrors `DefendingPlayer`).
         | ControllerRef::ActivePlayer
@@ -8443,6 +8747,38 @@ mod tests {
         assert_eq!(rw_ability_condition(&aq), rw_ability_condition(&ac));
         assert_eq!(legacy_ability_condition(&aq), legacy_ability_condition(&ac));
         assert_ne!(rw_ability_condition(&aq), RwProfile::empty());
+    }
+
+    /// CR 608.2c + CR 608.2d: a reveal choice counted from the cards discarded
+    /// this way (Last Rites) reads exactly that quantity, the same profile as a
+    /// reveal whose revealed-card count is the quantity — never read-free.
+    #[test]
+    fn reveal_hand_choice_count_reads_its_quantity() {
+        use crate::types::ability::{CardSelectionMode, ObjectSelectionCardinality, ThisWayCause};
+        let q = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::card())),
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            },
+        };
+        let reveal =
+            |count: Option<QuantityExpr>, choice_count: Option<QuantityExpr>| Effect::RevealHand {
+                target: TargetFilter::Player,
+                card_filter: TargetFilter::Typed(TypedFilter::card()),
+                count,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::SINGLE,
+                choice_count,
+            };
+        let profile = |effect: &Effect| rw_effect(effect, None, PlayerSpan::You, None).0;
+        let counted_choice = profile(&reveal(None, Some(q.clone())));
+        assert_eq!(counted_choice, rw_quantity_expr(&q));
+        assert_eq!(counted_choice, profile(&reveal(Some(q), None)));
+        assert_ne!(counted_choice, RwProfile::empty());
+        assert_eq!(profile(&reveal(None, None)), RwProfile::empty());
     }
 
     /// U-b. CR 603.2: `OpponentAttacked { EventAttackers }` reads the trigger event
@@ -8953,6 +9289,7 @@ mod tests {
     fn power_src() -> QuantityRef {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }
     }
     fn base_power_target() -> QuantityRef {
@@ -8998,7 +9335,7 @@ mod tests {
             counter_type: None,
             count: qfix(1),
             target,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         }
     }
     fn gain_life(amount: QuantityExpr) -> Effect {
@@ -9078,7 +9415,9 @@ mod tests {
         ] {
             let profile = |player| ability_rw_profile(&ra(build(player)));
             assert_eq!(
-                profile(Some(ControllerRef::DefendingPlayer)),
+                profile(Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })),
                 profile(None),
                 "{label}: the defending player adds nothing to the profile"
             );
@@ -9250,10 +9589,12 @@ mod tests {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         [pick, mass]
     }
@@ -9448,7 +9789,9 @@ mod tests {
             TargetFilter::Owner,
             TargetFilter::ScopedPlayer,
             TargetFilter::LastRevealed,
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             typed_ctrl(ControllerRef::You),
             // The delegation is the referent's own verdict, not a blanket TRUE
             // for the prop: a controller-relative attachment referent stays
@@ -9476,7 +9819,9 @@ mod tests {
     fn b7_quantity_member_bound_split() {
         for r in [
             QuantityRef::TrackedSetSize,
-            QuantityRef::CardsExiledBySource,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
             QuantityRef::CostXPaid,
             QuantityRef::ChosenNumber,
             QuantityRef::ConvokedCreatureCount,
@@ -9500,6 +9845,44 @@ mod tests {
                 "quantity member-unbound expected for {r:?}"
             );
         }
+        // §L1: `CardsExiledBySource { card_types }` profiles the typed exile
+        // read (census from the type list, zone pinned to exile) alongside the
+        // per-source binding — mirroring the ZoneCardCount arm. Unfiltered
+        // (empty types) keeps the Any census with the binding retained.
+        // REVERT-FAIL: the old grouped arm records only the per-member binding,
+        // so both census assertions read None.
+        let typed = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        });
+        assert!(
+            typed.reads_member_bound(),
+            "the per-source pile binding must be retained"
+        );
+        assert_eq!(
+            typed.reads_membership_census,
+            Census::Tags(["creature".to_string()].into_iter().collect()),
+            "creature narrowing must profile a creature census, got {:?}",
+            typed.reads_membership_census
+        );
+        assert_eq!(
+            typed.reads_membership_zones,
+            ZoneSpan::one(Zone::Exile),
+            "the linked pile lives in exile, got {:?}",
+            typed.reads_membership_zones
+        );
+        let unfiltered = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        });
+        assert!(
+            unfiltered.reads_member_bound(),
+            "the unfiltered count keeps the per-source binding"
+        );
+        assert_eq!(
+            unfiltered.reads_membership_census,
+            Census::Any,
+            "empty card_types must stay census-Any, got {:?}",
+            unfiltered.reads_membership_census
+        );
     }
 
     /// B-7 — `Choose{persist:true}` stores per-source `chosen_attributes` (member-
@@ -9990,11 +10373,15 @@ mod tests {
             counter_type: charge.clone(),
         };
 
-        let mass = ability_rw_profile(&ra(removal(EffectScope::All)));
+        let mass = ability_rw_profile(&ra(removal(
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(mass.reads_board.object_counters, "{mass:?}");
         assert!(mass.reads_board.set_membership, "{mass:?}");
         assert!(mass.reads_board.object_pt, "{mass:?}");
-        let single = ability_rw_profile(&ra(removal(EffectScope::Single)));
+        let single = ability_rw_profile(&ra(removal(
+            crate::types::ability::CounterRemovalScope::Single,
+        )));
         assert!(
             single.reads_board.is_empty(),
             "the single scope's profile is unchanged: {single:?}"
@@ -10002,10 +10389,14 @@ mod tests {
 
         // CodeRabbit's trace (A=2, B=1 charge): removing from each artifact with
         // two or more, then charging its own source, ends differently by order.
-        let mass_then_charge = ra(removal(EffectScope::All)).sub_ability(ra(put_on_source));
+        let mass_then_charge = ra(removal(crate::types::ability::CounterRemovalScope::All))
+            .sub_ability(ra(put_on_source));
         assert!(conflicts(&mass_then_charge, &se_phase()));
         // The bare mass removal is one shared function of the board.
-        assert!(!conflicts(&ra(removal(EffectScope::All)), &se_phase()));
+        assert!(!conflicts(
+            &ra(removal(crate::types::ability::CounterRemovalScope::All)),
+            &se_phase()
+        ));
     }
 
     /// CR 208.1 + CR 608.2h: a mass removal whose filter compares against the
@@ -10026,14 +10417,23 @@ mod tests {
             }),
         };
         for prop in [FilterProp::PowerGTSource, nested] {
-            let mass = ability_rw_profile(&ra(removal(prop.clone(), EffectScope::All)));
+            let mass = ability_rw_profile(&ra(removal(
+                prop.clone(),
+                crate::types::ability::CounterRemovalScope::All,
+            )));
             assert!(mass.reads_src.object_pt, "{prop:?}: {mass:?}");
             assert!(!mass.source_independent(), "{prop:?}: {mass:?}");
-            let single = ability_rw_profile(&ra(removal(prop.clone(), EffectScope::Single)));
+            let single = ability_rw_profile(&ra(removal(
+                prop.clone(),
+                crate::types::ability::CounterRemovalScope::Single,
+            )));
             assert!(single.reads_src.is_empty(), "{prop:?}: {single:?}");
         }
         // Control: a source-free predicate in the same position reads no source.
-        let tapped = ability_rw_profile(&ra(removal(FilterProp::Tapped, EffectScope::All)));
+        let tapped = ability_rw_profile(&ra(removal(
+            FilterProp::Tapped,
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(tapped.reads_src.is_empty(), "{tapped:?}");
     }
 
@@ -10064,13 +10464,22 @@ mod tests {
             scope,
         };
 
-        let mass = ability_rw_profile(&ra(removal(qref(counters_src()), EffectScope::All)));
+        let mass = ability_rw_profile(&ra(removal(
+            qref(counters_src()),
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(mass.reads_src.object_counters, "{mass:?}");
         assert!(!mass.source_independent(), "{mass:?}");
-        let single = ability_rw_profile(&ra(removal(qref(counters_src()), EffectScope::Single)));
+        let single = ability_rw_profile(&ra(removal(
+            qref(counters_src()),
+            crate::types::ability::CounterRemovalScope::Single,
+        )));
         assert!(single.reads_src.is_empty(), "{single:?}");
         // Control: a fixed threshold in the same position reads no source.
-        let fixed = ability_rw_profile(&ra(removal(qfix(2), EffectScope::All)));
+        let fixed = ability_rw_profile(&ra(removal(
+            qfix(2),
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(fixed.reads_src.is_empty(), "{fixed:?}");
     }
 
@@ -10148,6 +10557,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: CardSelectionMode::Chosen,
+            min_count: 0,
         };
         let put_at_lib = |t: TargetFilter| Effect::PutAtLibraryPosition {
             target: t,
@@ -10237,6 +10647,7 @@ mod tests {
             legacy(&ra(Effect::GainEnergy {
                 amount: qref(QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
             })),
             "CostPaidObject quantity scope"
@@ -10247,6 +10658,7 @@ mod tests {
             legacy(&ra(Effect::DamageEachPlayer {
                 amount: qfix(1),
                 player_filter: PlayerFilter::TriggeringPlayer,
+                damage_source: None,
             })),
             "DamageEachPlayer player_filter TriggeringPlayer"
         );
@@ -10261,7 +10673,7 @@ mod tests {
             ControllerRef::ParentTargetOwner,
         ] {
             let mut a = ra(gain_life(qfix(1)));
-            a.starting_with = Some(cr.clone());
+            a.starting_with = Some(cr.clone().into());
             assert!(legacy(&a), "starting_with {cr:?}");
         }
 
@@ -10327,6 +10739,41 @@ mod tests {
         );
     }
 
+    /// CR 608.2h + CR 608.2k: `PlayerFilter::TriggeringSourceController` ("that
+    /// creature's controller" — Pandemonium: "Whenever a creature enters, that
+    /// creature's controller may have it deal damage equal to its power to any
+    /// target of their choice.") is a live read of the trigger event object's
+    /// controller, bound per trigger instance and outside the 12 retained D5 tags.
+    /// It must classify exactly as its target-axis twin.
+    #[test]
+    fn triggering_source_controller_player_filter_mirrors_its_target_twin() {
+        let p = rw_player_filter(&PlayerFilter::TriggeringSourceController);
+        assert_eq!(
+            p,
+            rw_target_filter(&TargetFilter::TriggeringSourceController),
+            "the player-axis referent mirrors its target-axis twin"
+        );
+        assert!(p.reads_event_live, "a live event-object read");
+        assert!(
+            p.reads_member_bound(),
+            "bound per trigger instance (fail-closed member binding)"
+        );
+        assert!(
+            !p.legacy_batch_prompt(),
+            "not one of the 12 retained D5 tags"
+        );
+        assert!(
+            !legacy_player_filter(&PlayerFilter::TriggeringSourceController),
+            "not a retained legacy ref"
+        );
+        // Discrimination: the D5 sibling IS a legacy ref, so the negative
+        // legacy assertion above cannot pass vacuously.
+        assert!(
+            legacy_player_filter(&PlayerFilter::TriggeringPlayer),
+            "TriggeringPlayer is a retained D5 tag"
+        );
+    }
+
     /// CR 603.10a + CR 603.3b: a P/T field carrying a frozen event-context tag must
     /// keep the batch-ordering prompt.
     #[test]
@@ -10369,7 +10816,10 @@ mod tests {
                 scope,
                 counter_type: None,
             },
-            |scope| QuantityRef::Power { scope },
+            |scope| QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         ];
         for read in reads {
             let mut expected = rw_quantity_ref(&read(bound));
@@ -11283,6 +11733,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: crate::types::ability::CardSelectionMode::Chosen,
+            min_count: 0,
         }
     }
     fn handsize(player: PlayerScope) -> QuantityExpr {
@@ -11556,7 +12007,12 @@ mod attacked_referent_classification_tests {
         assert!(profile.writes_external.set_membership);
         assert!(!profile.legacy_batch_prompt());
 
-        for target in [TargetFilter::DefendingPlayer, TargetFilter::SelfRef] {
+        for target in [
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            TargetFilter::SelfRef,
+        ] {
             let profile = damage_writes(&target);
             assert!(!profile.reads_event_live);
             assert!(!profile.reads_board.set_membership);
@@ -11574,7 +12030,9 @@ mod attacked_referent_classification_tests {
             "symbolic referent takes true"
         );
         assert!(
-            !member_bound_target_filter(&TargetFilter::DefendingPlayer),
+            !member_bound_target_filter(&TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             "DefendingPlayer is member-invariant: the contrast"
         );
         assert!(!legacy_target_filter(&f), "not one of the frozen 12 tags");
@@ -11583,7 +12041,9 @@ mod attacked_referent_classification_tests {
         // Recipient: player AND object, unlike DefendingPlayer's player-only.
         assert_eq!(target_recipient(&f), (true, true));
         assert_eq!(
-            target_recipient(&TargetFilter::DefendingPlayer),
+            target_recipient(&TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             (true, false)
         );
         let writes = damage_writes(&f);
@@ -11660,7 +12120,12 @@ mod poison_condition_rw_tests {
         for player in [
             PlayerScope::Controller,
             PlayerScope::ScopedPlayer,
-            PlayerScope::DefendingPlayer,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
             PlayerScope::Opponent {
                 aggregate: AggregateFunction::Max,
             },
@@ -11688,7 +12153,7 @@ mod poison_condition_rw_tests {
 #[cfg(test)]
 mod cycling_quantity_rw_tests {
     use super::*;
-    use crate::types::ability::{Comparator, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, HistoryWindow};
     use crate::types::{identifiers::ObjectId, player::PlayerId};
 
     #[test]
@@ -11713,8 +12178,8 @@ mod cycling_quantity_rw_tests {
             ]
         };
         for (window, name) in [
-            (CyclingHistoryWindow::ThisGame, Some(name)),
-            (CyclingHistoryWindow::ThisTurn, None),
+            (HistoryWindow::ThisGame, Some(name)),
+            (HistoryWindow::ThisTurn, None),
         ] {
             for (scope, bound) in [
                 (CountScope::Controller, false),

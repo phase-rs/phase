@@ -74,7 +74,10 @@
     "label": "Wykrywacz combosów (eksperymentalne)",
     "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle, proponuj skróty dla pętli kontrolowanych przez gracza i pokazuj zasoby ∞ (domyślnie wyłączone)",
     "off": "Wył.",
-    "interactive": "Interaktywny"
+    "interactive": "Interaktywny",
+    "tournament": "Turniej",
+    "interactiveTitle": "Obowiązkowe pętle kończą się automatycznie; dla pętli kontrolowanych przez gracza proponowane są skróty.",
+    "tournamentTitle": "Przytrzymaj Ctrl (⌘ na Macu) od pierwszego zagrania swojej pętli, aż rozpatrzy się jej ostatni krok; proponowane są ci tylko pętle, które zagrywasz, trzymając klawisz. Obowiązkowe pętle kończą się automatycznie tylko wtedy, gdy któryś gracz trzyma klawisz. Gracz SI trzyma go przez każdą swoją turę."
   },
   "gameMenu": {
     "sections": {
@@ -132,6 +135,8 @@
     "waiting": "Oczekiwanie…",
     "seatLabel": "Miejsce {{id}}",
     "addAi": "Dodaj AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Usuń",
     "human": "Człowiek",
     "kick": "Wyrzuć",
@@ -146,6 +151,8 @@
     "startGame": "Rozpocznij grę",
     "startNow": "Rozpocznij teraz",
     "fillWithAi": "Wypełnij przez AI",
+    "hordeNeedsAiSeat": "Nie ma już miejsca SI dla Hordy, więc Start się nie powiedzie. Zastąp gracza SI albo hostuj ponownie z dodatkowym miejscem dla SI.",
+    "hordeSeat": "Horda",
     "joinLinkCopied": "Skopiowano link dołączenia",
     "copyJoinLink": "Kopiuj link dołączenia: {{joinShare}}"
   },
@@ -226,8 +233,8 @@
         "body": "Rozstrzygnięcie oznacza, że pasujesz priorytet, aby górny czar lub zdolność na stosie mogły się rozstrzygnąć, jeśli wszyscy inni również spasują."
       },
       "passToEnd": {
-        "title": "Pasuj do końca",
-        "body": "Pasowanie do końca pasuje priorytet przez całą turę, chyba że przerwie je wybór, zatrzymanie lub Pełna kontrola."
+        "title": "Zakończ turę / Pasuj dalej",
+        "body": "„Zakończ turę” w twojej turze lub „Pasuj dalej” w turze innego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
       },
       "manaPayment": {
         "title": "Płatność many",
@@ -302,6 +309,8 @@
     "versus": "VS",
     "skip": "Dotknij, aby pominąć",
     "continue": "Dotknij, aby kontynuować",
+    "skipClick": "Kliknij, aby pominąć",
+    "continueClick": "Kliknij, aby kontynuować",
     "you": "Ty",
     "youWonRoll": "Wygrywasz rzut",
     "playerWonRoll": "{{name}} wygrywa rzut",
@@ -455,5 +464,66 @@
   },
   "savedDeckChanged": {
     "description": "Ta talia zmieniła się, zanim Twoja akcja została wykonana, więc nic nie zostało zmienione. Sprawdź talię i spróbuj ponownie."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Zmień nazwę: {{name}}",
+    "custom": "Własny obraz {{number}}",
+    "library": "Własne koszulki",
+    "uploadImages": "Prześlij własne obrazy w sekcji Ustawienia → Dane",
+    "manageImages": "Zarządzaj własnymi obrazami w sekcji Ustawienia → Dane",
+    "delete": "Usuń",
+    "deleteNamed": "Usuń: {{name}}",
+    "deleteTitle": "Usunąć własną koszulkę?",
+    "deleteMessage": "Usunąć ten obraz z urządzenia?",
+    "deleteUsed": "Ten obraz jest używany przez {{uses}}. Powiązane ustawienia użyją innego rewersu karty.",
+    "upload": "Prześlij obraz koszulki",
+    "saving": "Zapisywanie koszulki…",
+    "errors": {
+      "secureContext": "Własne koszulki wymagają bezpiecznego połączenia (HTTPS lub localhost).",
+      "limit": "Możesz przechowywać do 3 własnych obrazów. Usuń jeden przed dodaniem następnego.",
+      "type": "Wybierz obraz PNG, JPEG lub WebP.",
+      "size": "Wybierz obraz o rozmiarze do 5 MB.",
+      "dimensions": "Wybierz obraz o wymiarach do 4096 pikseli na każdym boku.",
+      "decode": "Nie udało się odczytać obrazu lub przekonwertować go na WebP.",
+      "storage": "Nie udało się zapisać koszulki na tym urządzeniu."
+    },
+    "title": "Koszulki na karty",
+    "deck": "Koszulka talii",
+    "profile": "Koszulka profilu",
+    "inherit": "Użyj domyślnej z profilu",
+    "default": "Domyślny rewers karty",
+    "showOpponents": "Pokazuj koszulki przeciwników",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Łupek",
+      "coral": "Koral",
+      "lagoon": "Laguna",
+      "moss": "Mech",
+      "dune": "Wydma",
+      "frost": "Szron",
+      "orbit": "Orbita",
+      "lattice": "Krata"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

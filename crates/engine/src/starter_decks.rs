@@ -55,6 +55,13 @@ pub struct DeckData {
         deserialize_with = "crate::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Display sleeve selected for the seat submitting this list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::sleeve::deserialize_optional"
+    )]
+    pub sleeve: Option<crate::types::sleeve::SleeveRef>,
 }
 
 /// A named starter deck with its card list.
@@ -197,6 +204,10 @@ mod tests {
             combo_declaration: ComboDeclaration::Intended {
                 window: Some(crate::game::bracket_estimate::ComboWindow::EarlyGame),
             },
+            sleeve: Some(crate::types::sleeve::SleeveRef::Pattern {
+                pattern: crate::types::sleeve::SleevePattern::Panel,
+                color: crate::types::sleeve::SleeveColor::from_rgb(0x171e2a),
+            }),
             printings: Vec::new(),
         };
 
@@ -214,6 +225,8 @@ mod tests {
         assert_eq!(converted.signature_spell, source.signature_spell);
         assert_eq!(converted.bracket_tier, source.bracket_tier);
         assert_eq!(converted.combo_declaration, source.combo_declaration);
+        assert_eq!(converted.sleeve, source.sleeve);
+        assert_eq!(DeckData::from(converted), source);
     }
 
     #[test]

@@ -11,6 +11,7 @@ import type {
   ObjectId,
   ObjectAction,
   ActionRejection,
+  SubmitResult,
   TakebackEvent,
   TakebackResolution,
 } from "../adapter/types";
@@ -109,6 +110,16 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  * seat or adopts reconnect state.
  *
  * Record incompatible changes: `node scripts/protocol-versions.mjs bump game --reason "description"`.
+ * Registry history: `protocol/changes/aa76d51e-f680-4177-b2d5-bda243c9e8bb.json`
+ * selects wire only. P2P action/interaction requests and their state_update,
+ * state_withheld, action_noop, action_rejected and action_failed completions
+ * carry requestId, echoed only to the submitting session. Later state frames
+ * carry completedRequestId for payload-free recovery; state_ack echoes the
+ * received completion id separately from its applied revision. Id-less
+ * publications cannot settle a stamped submission. Exact-match first contact
+ * rejects older peers. The existing unreleased wire record covers this
+ * contract; versions are registry-generated, not manually allocated below.
+ *
  * Historical introductions:
  *  141 — game_setup and state_update carry GameState whose effects carry
  *       Effect::FlipCoins { flips, .. } in place of FlipCoin, FlipCoins { count }
@@ -751,7 +762,22 @@ export type P2PInteractionPreviewAnswer =
 
 export { WIRE_PROTOCOL_VERSION };
 
+export interface SayingCompletion {
+  payment: number;
+  seq: number;
+  /** Present only when the recipient's board is not the saying's own view
+   *  (`"withheld"` for a withheld notice, `"advanced"` for a later board). */
+  delivery?: "withheld" | "advanced";
+}
+
+export interface SayingCompletionAck {
+  payment: number;
+  seq: number;
+}
+
 export type P2PMessage = P2PAuthorityWire & (
+  | { type: "draft_room_challenge"; challenge: string }
+  | { type: "draft_room_proof"; challenge: string; proof: string }
   | {
       type: "guest_deck";
       deckData: unknown;
@@ -769,14 +795,14 @@ export type P2PMessage = P2PAuthorityWire & (
       events: GameEvent[];
       playerNames?: Record<number, string>;
     } & LegalActionsWire)
-  | { type: "action"; senderPlayerId: number; action: GameAction }
+  | { type: "action"; senderPlayerId: number; action: GameAction; requestId?: number }
   /** One click in the running Eye to Eye / Mouth to Mouth contest. No `senderPlayerId`
    *  and no timestamp: the host reads the seat from the authenticated connection and
    *  stamps the instant on its own clock, so a guest can claim neither. `contest` is
    *  the engine-authored identity of the contest the click was made in, so a frame
    *  delayed from an earlier contest is never counted in a later one. */
   | { type: "contest_click"; contest: number; seq: number }
-  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission }
+  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission; requestId?: number }
   | { type: "preview_mana_payment"; requestId: number; action: GameAction }
   /** Carries the request VERBATIM. No `senderPlayerId`: the host reads the
    *  seat from the authenticated connection, exactly as `preview_mana_payment`
@@ -785,23 +811,62 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "preview_interaction"; request: InteractionPreviewRequest }
   | ({
       type: "state_update";
+      /** Echoed only to the session whose command this publication answers. */
+      requestId?: number;
+      /** An older command applied; its empty completion does not own this frame's events/logs. */
+      completedRequestId?: number;
+      /** Direct sayings whose applied revision this publication covers for the recipient. */
+      completedSayings?: SayingCompletion[];
       revision?: number;
       state: GameState;
       events: GameEvent[];
       logEntries?: GameLogEntry[];
+      saying?: boolean;
     } & LegalActionsWire)
   /** Guest → host: the highest state revision the guest has APPLIED, which a
    * host ledger recording transmission cannot otherwise observe. Sent from
    * every arm that accepts a state-bearing frame, and from the stale-drop
    * branch of `state_update` — where it reports the newer revision the guest
-   * already holds, not the stale one it discarded. */
-  | { type: "state_ack"; revision: number }
+   * already holds, not the stale one it discarded. A completion id confirms
+   * receipt of that command's answer, independently of state progress. */
+  | {
+      type: "state_ack";
+      revision: number;
+      completedRequestId?: number;
+      ackedSayings?: SayingCompletionAck[];
+    }
   /** Host → guest: the host applied this revision for the recipient but could
    * not send it; it answers a pending action as applied. */
-  | { type: "state_withheld"; revision: number }
-  | { type: "action_rejected"; rejection: ActionRejection }
-  | { type: "action_failed"; message: string }
-  | { type: "action_noop" }
+  | {
+      type: "state_withheld";
+      revision: number;
+      requestId?: number;
+      completedRequestId?: number;
+      completedSayings?: SayingCompletion[];
+      saying?: boolean;
+    }
+  | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
+  | { type: "action_failed"; message: string; requestId?: number }
+  /** Host → guest: the outcome of one spoken-payment observation, correlated by
+   *  the engine-authored payment id and the observation's own sequence. A
+   *  saying is submitted without waiting for ordinary command completion, so
+   *  its reply travels on this dedicated lane instead of settling the pending
+   *  ordinary-command slot (which may already hold a Stay Quiet answer). */
+  | {
+      type: "saying_result";
+      payment: number;
+      seq: number;
+      accepted: boolean;
+      /** Delivery disposition of the applied saying's board (`undefined` = delivered). */
+      delivery?: SubmitResult["delivery"];
+      message?: string;
+      /** The engine's structured verdict when it refused the saying itself.
+       *  Present only on a definitive refusal (nothing was applied); its
+       *  absence on a negative result means an operational fault (game
+       *  paused, departure in progress) that the payer may retry. */
+      rejection?: ActionRejection;
+    }
+  | { type: "action_noop"; requestId?: number }
   | { type: "mana_payment_preview"; requestId: number; sourceIds: ObjectId[] }
   | { type: "mana_payment_preview_rejected"; requestId: number; rejection: ActionRejection }
   | { type: "mana_payment_preview_failed"; requestId: number; message: string }
@@ -843,12 +908,13 @@ export type P2PMessage = P2PAuthorityWire & (
   | {
       type: "reconnect_rejected";
       reason: string;
-      reasonCode?: "first_message_invalid" | "wire_protocol_version_required" | "wire_protocol_mismatch" | "malformed_authority";
+      reasonCode?: "first_message_invalid" | "wire_protocol_version_required" | "wire_protocol_mismatch" | "malformed_authority" | "draft_reconnect_retryable";
+      roomClosed?: true;
       hostWireProtocolVersion?: number;
       guestWireProtocolVersion?: number;
     }
   // Kick / forced removal (host → target).
-  | { type: "kick"; reason: string; format?: string }
+  | { type: "kick"; reason: string; format?: string; roomClosed?: true }
   // Host explicitly quit the game (host → all guests). Terminal: guests set
   // their `terminated` flag and skip the reconnect backoff that normally
   // fires on an unexpected connection drop. Distinct from the PeerSession
@@ -886,6 +952,8 @@ export type P2PMessage = P2PAuthorityWire & (
 );
 
 const VALID_TYPES = new Set([
+  "draft_room_challenge",
+  "draft_room_proof",
   "guest_deck",
   "game_setup",
   "action",
@@ -899,6 +967,7 @@ const VALID_TYPES = new Set([
   "action_rejected",
   "action_failed",
   "action_noop",
+  "saying_result",
   "mana_payment_preview",
   "mana_payment_preview_rejected",
   "mana_payment_preview_failed",
@@ -987,9 +1056,91 @@ export function validateMessage(raw: unknown): P2PMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid message: missing type field");
   }
-  const msg = raw as { type: string };
+  const msg = raw as { type: string; requestId?: unknown; completedRequestId?: unknown };
   if (!VALID_TYPES.has(msg.type)) {
     throw new Error(`Invalid message type: ${msg.type}`);
+  }
+  switch (msg.type) {
+    case "action":
+    case "interaction":
+    case "state_update":
+    case "state_withheld":
+    case "state_ack":
+    case "action_rejected":
+    case "action_failed":
+    case "action_noop":
+    case "preview_mana_payment":
+    case "mana_payment_preview":
+    case "mana_payment_preview_rejected":
+    case "mana_payment_preview_failed":
+      // Completion receipts must survive JSON round trips with value identity.
+      // Interaction previews have a separate, string-valued request ID contract.
+      for (const field of ["requestId", "completedRequestId"] as const) {
+        const id = msg[field];
+        if (id !== undefined && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) {
+          throw new Error(`Invalid message: ${field} must be a positive safe integer`);
+        }
+      }
+      if (msg.type === "state_update" || msg.type === "state_withheld") {
+        const completedSayings = (raw as { completedSayings?: unknown }).completedSayings;
+        if (completedSayings !== undefined) {
+          if (!Array.isArray(completedSayings)) {
+            throw new Error("Invalid message: completedSayings must be an array");
+          }
+          for (const entry of completedSayings) {
+            if (typeof entry !== "object" || entry === null) {
+              throw new Error("Invalid message: completedSayings entry must be an object");
+            }
+            const { payment, seq, delivery } = entry as {
+              payment?: unknown;
+              seq?: unknown;
+              delivery?: unknown;
+            };
+            if (
+              typeof payment !== "number" || !Number.isSafeInteger(payment) || payment < 0
+              || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0
+            ) {
+              throw new Error("Invalid message: completedSayings payment and seq must be non-negative safe integers");
+            }
+            if (delivery !== undefined && delivery !== "withheld" && delivery !== "advanced") {
+              throw new Error("Invalid message: completedSayings delivery must be withheld or advanced");
+            }
+          }
+        }
+      }
+      if (msg.type === "state_ack") {
+        const ackedSayings = (raw as { ackedSayings?: unknown }).ackedSayings;
+        if (ackedSayings !== undefined) {
+          if (!Array.isArray(ackedSayings)) {
+            throw new Error("Invalid message: ackedSayings must be an array");
+          }
+          for (const entry of ackedSayings) {
+            if (typeof entry !== "object" || entry === null) {
+              throw new Error("Invalid message: ackedSayings entry must be an object");
+            }
+            const { payment, seq } = entry as { payment?: unknown; seq?: unknown };
+            if (
+              typeof payment !== "number" || !Number.isSafeInteger(payment) || payment < 0
+              || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0
+            ) {
+              throw new Error("Invalid message: ackedSayings payment and seq must be non-negative safe integers");
+            }
+          }
+        }
+      }
+      break;
+    case "saying_result": {
+      const delivery = (raw as { delivery?: unknown }).delivery;
+      if (
+        delivery !== undefined
+        && delivery !== "withheld"
+        && delivery !== "no-op"
+        && delivery !== "advanced"
+      ) {
+        throw new Error("Invalid message: saying_result delivery must be withheld, no-op, or advanced");
+      }
+      break;
+    }
   }
   return raw as P2PMessage;
 }

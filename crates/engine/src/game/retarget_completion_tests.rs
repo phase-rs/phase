@@ -4,6 +4,7 @@
 //! force over every complete pick vector, each judged by
 //! `engine::validate_retarget_submission`.
 
+use crate::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use super::*;
@@ -125,7 +126,8 @@ fn assert_walk_matches_brute_force(state: &GameState) -> usize {
         let position = prefix.len();
         assert_eq!(current_slot, position, "the cursor is the prefix length");
         let keep_is_distinct =
-            retarget_keep_is_distinct(state, search.pre, search.slots())[position];
+            retarget_keep_is_distinct(state, search.entry.ability().unwrap(), search.slots())
+                [position];
         let with = |pick: RetargetPick| {
             let mut extended = prefix.clone();
             extended.push(pick);
@@ -364,7 +366,7 @@ fn counters_on_chain_root_falls_back_to_the_combined_search() {
             .objects
             .get_mut(&a)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
         let mut r = copy_walk_board(r, spell, &[a, mv0], twincast);
         // Staged carrier: the cast latches `chain_root_targets` on the root
@@ -385,7 +387,9 @@ fn counters_on_chain_root_falls_back_to_the_combined_search() {
         let search = search_of(state, &walk);
         assert_eq!(
             search
-                .pre
+                .entry
+                .ability()
+                .unwrap()
                 .sub_ability
                 .as_ref()
                 .expect("the destroy node")
@@ -592,14 +596,20 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
             .objects
             .get_mut(&a)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
         let r = copy_walk_board(r, spell, &[a, mv0], twincast);
         let state = r.state();
         let (walk, _) = walk_of(&state.waiting_for).unwrap();
         let search = search_of(state, &walk);
         assert_eq!(
-            search.pre.context.chain_root_targets.first(),
+            search
+                .entry
+                .ability()
+                .unwrap()
+                .context
+                .chain_root_targets
+                .first(),
             Some(&TargetRef::Object(a)),
             "reach: the cast latched the root carrier; nothing is staged"
         );

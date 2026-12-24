@@ -1,12 +1,15 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { getWaitingForObjectChoiceIds, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
-import { collectObjectActions, isManaObjectAction } from "../../viewmodel/cardActionChoice.ts";
+import { delveActionsForObject } from "../../viewmodel/cardActionChoice.ts";
+import { TARGET_MARK, TARGET_MARK_GLIDE, TARGET_MARK_REST } from "../../viewmodel/boardAffordance.ts";
+import { CASTABLE_AFFORDANCE_ACTIVE } from "../../viewmodel/castableAffordance.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -25,7 +28,7 @@ function TopCard({ object }: { object: GameObject }) {
   // back-face cards (e.g. a transformed planeswalker) and would show the empty
   // placeholder instead of the card art.
   const imageProps = objectImageProps(object);
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(imageProps.cardName, {
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(imageProps.cardName, {
     size: "normal",
     faceIndex: imageProps.faceIndex,
     isToken: imageProps.isToken,
@@ -46,7 +49,9 @@ function TopCard({ object }: { object: GameObject }) {
   }
 
   return (
-    <img
+    <CardFoilImage
+      ownerFace={ownerFace}
+      foilObjectId={object.id}
       src={src}
       {...getCardImageSrcSetProps(src, rungs)}
       alt={object.name}
@@ -67,7 +72,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   // shows what would be visible without it (the count still includes it).
   const shownTopId = useAnimationStore((s) => {
     for (let i = graveyard.length - 1; i >= 0; i--) {
-      if (!s.flightVeiledObjectIds.has(graveyard[i])) return graveyard[i];
+      if (!flightVeilCovers(s, graveyard[i], "Graveyard")) return graveyard[i];
     }
     return null;
   });
@@ -86,23 +91,18 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
 
   // CR 702.66: during a Delve payment the graveyard cards aren't shown in the
   // hand fan (they carry only a mana-payment tap, excluded by
-  // useCastableZoneObjects), so glow the pile to invite the player to open the
+  // useHandArea), so glow the pile to invite the player to open the
   // delve modal (ZoneViewer's `canDelveFromGraveyard`). Engine-authoritative:
   // glow exactly when a graveyard card has a mana-payment (delve) action.
   const hasDelveableCards = useGameStore((s) => {
     if (!canActForWaitingState) return false;
-    if (s.waitingFor?.type !== "ManaPayment" || s.waitingFor.data.convoke_mode !== "Delve") {
-      return false;
-    }
     const objects = s.gameState?.objects;
     const gy = s.gameState?.players[pileSeat]?.graveyard ?? [];
     return gy.some((id) => {
       const obj = objects?.[id];
       return (
-        Boolean(obj) &&
-        collectObjectActions(s.legalActionsByObject, id).some((action) =>
-          isManaObjectAction(action, obj),
-        )
+        obj != null
+        && delveActionsForObject(s.waitingFor, s.legalActionsByObject, obj).length > 0
       );
     });
   });
@@ -117,7 +117,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   return (
     <button
       onClick={(event) => onClick(event.currentTarget)}
-      className={`group relative cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
+      className={`touch-hit group relative shrink-0 cursor-pointer rounded-lg ${TARGET_MARK_GLIDE} ${hasTargetableCards ? TARGET_MARK : hasDelveableCards ? CASTABLE_AFFORDANCE_ACTIVE : TARGET_MARK_REST}`}
       title={t("zone.graveyardTitle", { count })}
       data-graveyard-pile={pileSeat}
       data-grouped-ids={graveyard.join(" ")}
@@ -144,7 +144,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
       </div>
 
       {/* Count badge */}
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
+      <div data-pile-count className="game-scaled-chrome absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
         {count}
       </div>
     </button>

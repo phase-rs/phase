@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A loop shortcut's cleanup discard is a published decision point, and a turn-cycle period records whether its discard is answered"
+}

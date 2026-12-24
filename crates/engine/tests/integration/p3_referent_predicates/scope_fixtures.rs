@@ -238,6 +238,7 @@ fn event_source_reads_the_event_object_not_the_declared_target() {
             cast_mana_value: Some(6),
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert_eq!(
             gated_life_gain(&mut state, source, target, condition(3, false, scope)),
@@ -263,6 +264,7 @@ fn departed_event_spell_reads_its_stack_exit_snapshot() {
         cast_mana_value: Some(6),
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     });
     let mut events = Vec::new();
     move_to_zone(&mut state, spell, Zone::Graveyard, &mut events);

@@ -31,6 +31,7 @@ pub(crate) fn parse_taggable_ability_keyword(input: &str) -> OracleResult<'_, &'
 /// store and compare the tag itself instead of reconstructing it from text.
 /// Single authority for the keyword list: the string form now delegates here
 /// instead of duplicating the `alt()` arms.
+/// Triggered-keyword sibling: [`crate::parser::oracle_nom::primitives::parse_triggered_ability_tag`] (kept separate so activation-cost gates never accept a triggered keyword).
 pub(crate) fn parse_taggable_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
     alt((
         value(AbilityTag::PowerUp, tag("power-up")),
@@ -312,6 +313,32 @@ pub(crate) fn parse_cost_payment_prohibition_statics(
         })
         .description(text.to_string()),
     ])
+}
+
+/// CR 701.21a + CR 101.2: Parse the player-scoped sacrifice prohibition
+/// "<subject> can't sacrifice <filter>." (Quark, Humble Proprietor: "You can't
+/// sacrifice Treasure tokens."). The subject is the shared prohibition-scope
+/// grammar; the object phrase is the shared type-phrase grammar and must be
+/// consumed whole.
+pub(crate) fn parse_cant_sacrifice_static(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let (who, predicate) = strip_casting_prohibition_subject(tp.lower)?;
+    let (filter_text, _) = tag::<_, _, OracleError<'_>>("can't sacrifice ")
+        .parse(predicate)
+        .ok()?;
+    let (filter, filter_remainder) = parse_type_phrase_folding(filter_text.trim());
+    let (_, _) = (opt(tag::<_, _, OracleError<'_>>(".")), eof)
+        .parse(filter_remainder.trim())
+        .ok()?;
+    if matches!(filter, TargetFilter::Any) {
+        return None;
+    }
+    Some(
+        StaticDefinition::new(StaticMode::CantSacrifice { who, filter })
+            .description(text.to_string()),
+    )
 }
 
 /// CR 107.4f: Parse the K'rrik-class payment-substitution static:

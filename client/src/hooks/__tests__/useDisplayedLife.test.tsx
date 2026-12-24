@@ -37,7 +37,7 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(0, 18, 4);
+      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("18");
@@ -47,13 +47,13 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={1} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(0, 18, 4);
+      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
     });
 
     expect(screen.getByTestId("life-1")).toHaveTextContent("20");
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(1, 23, 4);
+      useAnimationStore.getState().recordDisplayedLife([1], { total: 23 }, 4, 1, 1);
     });
 
     expect(screen.getByTestId("life-1")).toHaveTextContent("23");
@@ -63,7 +63,7 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(0, 18, 4);
+      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
     });
     expect(screen.getByTestId("life-0")).toHaveTextContent("18");
 
@@ -78,9 +78,9 @@ describe("useDisplayedLife", () => {
     render(<Readout playerId={0} />);
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(0, 18, 4);
+      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
       useGameStore.setState({ engineCommitEpoch: 5 });
-      useAnimationStore.getState().recordDisplayedLife(1, 19, 5);
+      useAnimationStore.getState().recordDisplayedLife([1], { total: 19 }, 5, 0, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("20");
@@ -97,8 +97,8 @@ describe("useDisplayedLife", () => {
     );
 
     act(() => {
-      useAnimationStore.getState().recordDisplayedLife(0, 18, 4);
-      useAnimationStore.getState().recordDisplayedLife(1, 17, 4);
+      useAnimationStore.getState().recordDisplayedLife([0], { total: 18 }, 4, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([1], { total: 17 }, 4, 1, 1);
     });
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("∞");
@@ -107,6 +107,32 @@ describe("useDisplayedLife", () => {
     act(() => commit(undefined, 5));
 
     expect(screen.getByTestId("life-0")).toHaveTextContent("20");
+  });
+
+  it("reads shared current at rest, atomically at impact, and after commit", () => {
+    const shared_life = [
+      { members: [0, 1], current: 30, starting: 30 },
+      { members: [2, 3], current: 30, starting: 30 },
+    ];
+    act(() => commit({ shared_life }, 4));
+    render(<><Readout playerId={0} /><Readout playerId={1} /></>);
+    expect(screen.getByTestId("life-0").textContent).toBe("30");
+    expect(screen.getByTestId("life-1").textContent).toBe("30");
+    act(() => useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 27 }, 4, 0, 1));
+    expect(screen.getByTestId("life-0").textContent).toBe("27");
+    expect(screen.getByTestId("life-1").textContent).toBe("27");
+    act(() => commit({ shared_life: [{ ...shared_life[0], current: 33 }, shared_life[1]] }, 5));
+    expect(screen.getByTestId("life-0").textContent).toBe("33");
+    expect(screen.getByTestId("life-1").textContent).toBe("33");
+    act(() => {
+      useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 34 }, 5, 0, 1);
+      useAnimationStore.getState().recordDisplayedLife([0, 1], { total: 27 }, 4, 1, 1);
+    });
+    expect(screen.getByTestId("life-0").textContent).toBe("34");
+    expect(screen.getByTestId("life-1").textContent).toBe("34");
+    act(() => commit({ shared_life, life_magnitude: { 0: "Unbounded", 1: "Unbounded" } }, 6));
+    expect(screen.getByTestId("life-0").textContent).toBe("∞");
+    expect(screen.getByTestId("life-1").textContent).toBe("∞");
   });
 });
 
@@ -119,5 +145,9 @@ describe("lifeReadout", () => {
 
   it("reads Finite when the snapshot carries no derived views", () => {
     expect(lifeReadout(buildGameState(), 1)).toEqual({ magnitude: "Finite", life: 20 });
+  });
+  it("retains scalar and null fallbacks when the shared channel is absent or empty", () => {
+    expect(lifeReadout(buildGameState({ derived: { shared_life: [] } }), 0)).toEqual({ magnitude: "Finite", life: 20 });
+    expect(lifeReadout(null, 0)).toEqual({ magnitude: "Finite", life: 0 });
   });
 });

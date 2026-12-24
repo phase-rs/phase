@@ -1,3 +1,4 @@
+import { DEFAULT_PHYSICAL_DRAFT_ZONE } from "./workspace/workspacePlacement";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -18,9 +19,11 @@ import type {
   DraftPickPlacementHint,
   PendingDraftPickIntent,
 } from "../../stores/draftStore";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { useDraftCardFace } from "./DraftCardFace.tsx";
+import { liftedInstanceIds, type DraftWorkspaceLiftedDrag } from "./workspace/useDraftWorkspaceDrag";
 import {
   DRAFT_PACK_CARD_BASE_WIDTH_PX,
   DRAFT_WORKSPACE_PACK_SCALE_DEFAULT,
@@ -76,6 +79,8 @@ export interface PackCompatibilityActivation {
 }
 
 export interface PackDragController {
+  /** The card a drag has lifted; a lifted pack card fades in its slot meanwhile. */
+  readonly liftedDrag?: DraftWorkspaceLiftedDrag | null;
   handlePointerDown(
     event: ReactPointerEvent<HTMLElement>,
     source: PackDropSource,
@@ -253,9 +258,10 @@ function PackCard({
   makeDropSource(): PackDropSource | null;
 }) {
   const { t } = useTranslation("draft");
-  const { src, isLoading, displayName, hasAlternateFace, toggleFace, advanceFailedSource } = useDraftCardFace(
+  const { src, isLoading, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
     card.name,
     { setCode: card.set_code, collectorNumber: card.collector_number },
+    card.printing,
   );
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const touchMoved = useRef(false);
@@ -264,6 +270,13 @@ function PackCard({
   const pendingPointerSelection = useRef<PendingPointerSelection | null>(null);
   const releasedPointerId = useRef<number | null>(null);
   const longPress = useLongPress(() => onHover(cardInfo(card)), { delay: 500 });
+  const lifted = local?.dragController.liftedDrag ?? null;
+  // A lifted pack card stays faded while it is dragged and hides while its copy flies back.
+  const liftedPresentation = lifted === null
+    || lifted.source.kind === "workspace"
+    || !liftedInstanceIds(lifted.source).includes(card.instance_id)
+    ? ""
+    : lifted.phase === "dragging" ? "opacity-35" : lifted.phase === "returning" ? "opacity-0" : "";
 
   useEffect(() => {
     onImageSource(card.instance_id, { src, alt: displayName });
@@ -292,7 +305,7 @@ function PackCard({
     <motion.div
       data-instance-id={card.instance_id}
       data-visual-state={state}
-      className={`relative shrink-0 select-none overflow-visible rounded-md caret-transparent ring-1 ${state === "selected" ? "transition-transform" : "transition-all"} duration-150 ${locked ? "" : `cursor-pointer ${desktopLayout ? "hover:scale-[1.05]" : ""}`} ${state === "selected" ? "z-10 ring-2 ring-arcane shadow-[0_0_7px_3px_#38bdf8]" : state === "failure-restored" ? "ring-red-300" : "ring-white/15 hover:ring-white/20"} ${state === "submitting" || state === "waiting" ? "opacity-55 grayscale" : ""}`}
+      className={`relative shrink-0 select-none overflow-visible rounded-md caret-transparent ring-1 ${state === "selected" ? "transition-transform" : "transition-all"} duration-150 ${locked ? "" : `cursor-pointer ${desktopLayout ? "hover:scale-[1.05]" : ""}`} ${state === "selected" ? "z-10 ring-2 ring-arcane shadow-[0_0_7px_3px_#38bdf8]" : state === "failure-restored" ? "ring-red-300" : "ring-white/15 hover:ring-white/20"} ${state === "submitting" || state === "waiting" ? "opacity-55 grayscale" : ""} ${liftedPresentation}`}
       style={{ width, flexBasis: width, aspectRatio: "488 / 680" }}
       onMouseEnter={() => onHover(cardInfo(card))}
       onMouseLeave={() => onHover(null)}
@@ -428,12 +441,14 @@ function PackCard({
           if (event.detail !== 0 && Date.now() < ignoreCompatibilityClickUntil.current) return;
           if (!longPress.firedRef.current && !local?.dragController.consumeCompatibilityActivation(compatibilityActivation(event, "click", card.instance_id))) onSelect();
         }}
-        className="block h-full w-full overflow-hidden rounded-md disabled:cursor-not-allowed"
+        className="relative block h-full w-full overflow-hidden rounded-md disabled:cursor-not-allowed"
       >
         {isLoading || !src ? (
           <span className="flex h-full items-center justify-center bg-white/5 px-2 text-center text-xs text-white/50">{card.name}</span>
         ) : (
-          <img
+          <CardFoilImage
+            key={src}
+            ownerFace={ownerFace}
             src={src}
             alt={displayName}
             draggable={false}
@@ -787,7 +802,7 @@ export function PackDisplay({
   };
   const submitDoublePick = async (card: DraftCardInstance, inputKind: "touch" | "mouse") => {
     if (offeredEffect !== null || requiredCount !== 1) {
-      await request(chosenCards(card), "deck");
+      await request(chosenCards(card), DEFAULT_PHYSICAL_DRAFT_ZONE);
       return;
     }
     if (local === null) return;
@@ -795,7 +810,7 @@ export function PackDisplay({
       ? armTouchPickSuppression(card.instance_id, draftStep(view), local.interactionGeneration)
       : null;
     try {
-      const outcome = await local.confirmPick("deck");
+      const outcome = await local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE);
       if (outcome.status === "rejected" && suppression !== null) clearTouchPickSuppression(suppression);
     } catch {
       if (suppression !== null) clearTouchPickSuppression(suppression);
@@ -896,8 +911,8 @@ export function PackDisplay({
               data-confirm-pick
               disabled={locked}
               onClick={() => void (requiredCount === 1
-                ? local.confirmPick("deck")
-                : local.pickCardStep(selectedCards.map((card) => card.instance_id), "deck"))}
+                ? local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE)
+                : local.pickCardStep(selectedCards.map((card) => card.instance_id), DEFAULT_PHYSICAL_DRAFT_ZONE))}
               className={menuButtonClass({
                 tone: "emerald",
                 size: "sm",

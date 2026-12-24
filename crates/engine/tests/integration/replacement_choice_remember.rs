@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::engine::{apply, apply_interaction};
@@ -5,6 +6,7 @@ use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::mark_layers_full;
 use engine::game::public_state::sync_waiting_for;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::authorized_submitter_for_player;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -77,6 +79,7 @@ fn remember_source_order(state: &GameState, sources: &[ObjectId]) -> GameAction 
     )
 }
 
+// Synthetic structural guards for optional life-gain prevention and modifier ordering.
 fn life_scenario(optional: bool) -> (GameRunner, Vec<ObjectId>, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -128,6 +131,31 @@ fn assert_prompt(state: &GameState, kind: ReplacementChoiceKind, available: bool
     assert_eq!(remember_identity.is_some(), available);
 }
 
+fn set_turn_controller(runner: &mut GameRunner, controller: Option<PlayerId>) {
+    let state = runner.state_mut();
+    state.turn_decision_controller = controller;
+    state.priority_passes.clear();
+    sync_waiting_for(state, &WaitingFor::Priority { player: P0 });
+}
+
+fn assert_delegated_remember_rejected(runner: &mut GameRunner, action: GameAction) {
+    for state in [
+        runner.state().clone(),
+        filter_state_for_viewer(runner.state(), P0),
+        filter_state_for_viewer(runner.state(), P1),
+    ] {
+        let snapshot = serde_json::to_value(state).unwrap();
+        assert!(snapshot["waiting_for"]["data"]
+            .get("remember_identity")
+            .is_none());
+    }
+    let before = serde_json::to_value(runner.state()).unwrap();
+    assert!(apply(runner.state_mut(), P1, action.clone()).is_err());
+    assert_eq!(serde_json::to_value(runner.state()).unwrap(), before);
+    assert!(apply_interaction(runner.state_mut(), P1, P0, action).is_err());
+    assert_eq!(serde_json::to_value(runner.state()).unwrap(), before);
+}
+
 fn assert_owner_preferences_suspend_under_control(optional: bool) {
     let (mut runner, sources, spells) = life_scenario(optional);
     let kind = if optional {
@@ -155,35 +183,18 @@ fn assert_owner_preferences_suspend_under_control(optional: bool) {
         if optional { 20 } else { 27 }
     );
 
-    {
-        let state = runner.state_mut();
-        state.turn_decision_controller = Some(P1);
-        state.priority_passes.clear();
-        sync_waiting_for(state, &WaitingFor::Priority { player: P0 });
-    }
+    set_turn_controller(&mut runner, Some(P1));
     assert_eq!(authorized_submitter_for_player(runner.state(), P0), P1);
     runner.cast(spells[1]).resolve();
     // CR 723.5b: control grants game decisions, not the owner's saved preferences.
     assert_prompt(runner.state(), kind, false);
     assert_eq!(runner.state().replacement_auto_choices, saved);
-    for state in [
-        runner.state().clone(),
-        filter_state_for_viewer(runner.state(), P0),
-        filter_state_for_viewer(runner.state(), P1),
-    ] {
-        let snapshot = serde_json::to_value(state).unwrap();
-        assert!(snapshot["waiting_for"]["data"]["remember_identity"].is_null());
-    }
     let action = if optional {
         remember_optional(1)
     } else {
         remember_source_order(runner.state(), &sources)
     };
-    let before = serde_json::to_value(runner.state()).unwrap();
-    assert!(apply(runner.state_mut(), P1, action.clone()).is_err());
-    assert_eq!(serde_json::to_value(runner.state()).unwrap(), before);
-    assert!(apply_interaction(runner.state_mut(), P1, P0, action).is_err());
-    assert_eq!(serde_json::to_value(runner.state()).unwrap(), before);
+    assert_delegated_remember_rejected(&mut runner, action);
 
     // CR 723.5: the controller still makes ordinary replacement decisions.
     if optional {
@@ -219,12 +230,7 @@ fn assert_owner_preferences_suspend_under_control(optional: bool) {
     ));
     assert_eq!(runner.state().replacement_auto_choices, saved);
 
-    {
-        let state = runner.state_mut();
-        state.turn_decision_controller = None;
-        state.priority_passes.clear();
-        sync_waiting_for(state, &WaitingFor::Priority { player: P0 });
-    }
+    set_turn_controller(&mut runner, None);
     assert_eq!(authorized_submitter_for_player(runner.state(), P0), P0);
     let outcome = runner.cast(spells[2]).resolve();
     outcome.assert_life_delta(P0, if optional { 0 } else { 7 });
@@ -236,13 +242,122 @@ fn assert_owner_preferences_suspend_under_control(optional: bool) {
     assert!(outcome.state().replacement_auto_choice_tail.is_none());
 }
 
+fn familiar_draws() -> (GameRunner, [ObjectId; 3]) {
+    let db = crate::support::shared_card_db().expect("integration card fixtures");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let familiar = scenario.add_real_card(P0, "Obstinate Familiar", Zone::Battlefield, db);
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, island, false, vec![]); 3],
+    );
+    scenario.with_library_top(P0, &["First", "Second", "Third"]);
+    let spells =
+        std::array::from_fn(|_| scenario.add_real_card(P0, "Reach Through Mists", Zone::Hand, db));
+    let mut runner = scenario.build();
+    runner.cast(spells[0]).resolve();
+    let state = runner.state();
+    crate::support::assert_legacy_replacement(state, ReplacementChoiceKind::OptionalBranch);
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        remember_identity: Some(key),
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected the owner's optional draw replacement, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].source_id, familiar);
+    assert_eq!(key.player, P0);
+    assert_eq!(key.event, ReplacementEvent::Draw);
+    assert_eq!(key.kind, ReplacementChoiceKind::OptionalBranch);
+    // ReplacementModal enables the checkbox from the serialized owner identity.
+    let owner = serde_json::to_value(filter_state_for_viewer(state, P0)).unwrap();
+    assert_eq!(
+        owner["waiting_for"]["data"]["remember_identity"],
+        serde_json::json!(key)
+    );
+    let other = serde_json::to_value(filter_state_for_viewer(state, P1)).unwrap();
+    assert!(other["waiting_for"]["data"]
+        .get("remember_identity")
+        .is_none());
+    (runner, spells)
+}
+
+fn assert_draw_complete(state: &GameState, remaining: usize, hand: usize) {
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[0].library.len(), remaining);
+    assert_eq!(state.players[0].hand.len(), hand);
+}
+
+#[test]
+fn obstinate_familiar_replays_the_owners_answer_on_the_next_draw() {
+    for index in 0..2 {
+        let (mut runner, spells) = familiar_draws();
+        runner.act(remember_optional(index)).unwrap();
+        // CR 614.10: accepting skips the draw, declining draws one card.
+        assert_draw_complete(runner.state(), 3 - index, 2 + index);
+        let saved = runner.state().replacement_auto_choices.clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].choice, ReplacementAutoChoice::Optional { index });
+        runner.cast(spells[1]).resolve();
+        assert_draw_complete(runner.state(), 3 - 2 * index, 1 + 2 * index);
+        assert_eq!(runner.state().replacement_auto_choices, saved);
+    }
+}
+
+#[test]
+fn obstinate_familiar_suspends_the_owners_skip_under_delegated_control() {
+    let (mut runner, spells) = familiar_draws();
+    runner.act(remember_optional(0)).unwrap();
+    assert_draw_complete(runner.state(), 3, 2);
+    let saved = runner.state().replacement_auto_choices.clone();
+    assert_eq!(saved.len(), 1);
+
+    set_turn_controller(&mut runner, Some(P1));
+    assert_eq!(authorized_submitter_for_player(runner.state(), P0), P1);
+    runner.cast(spells[1]).resolve();
+    crate::support::assert_legacy_replacement(
+        runner.state(),
+        ReplacementChoiceKind::OptionalBranch,
+    );
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ReplacementChoice {
+        player: P0, remember_identity: None, candidates, ..
+    } if candidates.len() == 2)
+    );
+    assert_eq!(runner.state().replacement_auto_choices, saved);
+    // CR 723.5b: the controller cannot change the owner's saved preferences.
+    assert_delegated_remember_rejected(&mut runner, remember_optional(1));
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseReplacement { index: 1 },
+    )
+    .unwrap();
+    assert_draw_complete(runner.state(), 2, 2);
+    assert_eq!(runner.state().replacement_auto_choices, saved);
+
+    set_turn_controller(&mut runner, None);
+    assert_eq!(authorized_submitter_for_player(runner.state(), P0), P0);
+    runner.cast(spells[2]).resolve();
+    assert_draw_complete(runner.state(), 2, 1);
+    assert_eq!(runner.state().replacement_auto_choices, saved);
+}
+
 #[test]
 fn remembered_order_is_owner_only_and_suspends_until_control_ends() {
     assert_owner_preferences_suspend_under_control(false);
 }
 
 #[test]
-fn remembered_optional_branch_is_owner_only_and_suspends_until_control_ends() {
+fn synthetic_optional_life_gain_preference_suspends_under_control() {
     assert_owner_preferences_suspend_under_control(true);
 }
 
@@ -1065,7 +1180,10 @@ fn interactive_leading_damage_continuation_is_ineligible_and_keeps_ordinary_sele
         .act(GameAction::DecideOptionalEffect { accept: false })
         .unwrap();
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&target].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        4
+    );
     assert!(!matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { .. }

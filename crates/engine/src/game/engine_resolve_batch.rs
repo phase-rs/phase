@@ -14,7 +14,7 @@ use super::engine::{
     resume_stack_resolution_session_runner, take_and_restore_stack_resolution_session, EngineError,
     PublicFinalizeMode,
 };
-use super::public_state::{bump_state_revision, finalize_display_state};
+use super::public_state::{advance_priority_window, bump_state_revision, finalize_display_state};
 use super::{interaction, stack, topology, turn_control};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,13 +152,7 @@ impl RestoredStackAutomationResume {
             RestoredStackAutomationResult::Noop(_) => (RestoredStackAutomationOutcome::Noop, 0),
             RestoredStackAutomationResult::Progressed(action_result) => (
                 RestoredStackAutomationOutcome::Progressed,
-                action_result
-                    .events
-                    .iter()
-                    .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX),
+                stack_resolved_count(&action_result.events),
             ),
             RestoredStackAutomationResult::ZeroResolutionRepair(_) => {
                 (RestoredStackAutomationOutcome::ZeroResolutionRepair, 0)
@@ -245,7 +239,7 @@ pub fn resolve_all_ready_prefix_with(
 ) -> Result<ResolveAllFastForwardResult, EngineError> {
     // A rejected public batch must leave the game exactly as its caller found
     // it. Prefix progress made by earlier iterations is not committed if a
-    // later iteration proves a life change unrepresentable.
+    // later iteration proves a player-counter or energy change unrepresentable.
     //
     // The frame also owns the lifecycle observations emitted by accepted inner
     // boundaries: they are held until this whole public call succeeds, so a
@@ -297,9 +291,9 @@ fn resolve_all_ready_prefix_with_inner(
     // Ready is deliberately inert. Materialize the saved priority checkpoint
     // only inside this Resolve All consumer; ordinary actions can never pass
     // through Ready.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
 
     let resolution_cap = run.max_resolutions.max_resolutions().unwrap_or(u32::MAX);
 
@@ -349,6 +343,7 @@ fn resolve_all_ready_prefix_with_inner(
         events.extend(boundary.events);
         log_entries.extend(boundary.log_entries);
         recorded_actions.append(&mut actions);
+        super::engine::emit_power_toughness_presentation(state, &proof, &mut events);
         *state = proof;
     }
 
@@ -357,6 +352,10 @@ fn resolve_all_ready_prefix_with_inner(
     // requested cap: it only rejects collapsing this sequence, not the
     // requester's durable intent to avoid manual priority passes.
     turn_control::invalidate_resolve_all_consent(state);
+    // Whether the auto-pass remainder's own drive advanced the game. Each proven item already
+    // opened its window through the ordinary writer (`materialize_one_consented_resolution`
+    // runs the action boundary on the proof clone), so only the remainder's drive owes one.
+    let mut resumed_advanced = false;
     if continuation == ResolveAllContinuation::AutoPassRemainder {
         if proof_stopped
             && !state
@@ -380,7 +379,7 @@ fn resolve_all_ready_prefix_with_inner(
             total,
             recorded_actions,
         };
-        super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
+        resumed_advanced = super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
         events = resumed.events;
         log_entries = resumed.log_entries;
         items_resolved = resumed.items_resolved;
@@ -388,6 +387,12 @@ fn resolve_all_ready_prefix_with_inner(
     }
     finalize_display_state(state);
     interaction::ensure_interaction_authority(state);
+    // CR 117.3d / CR 117.4 + CR 117.3b: the remainder's drive advanced (a pass handed priority
+    // to the next player, a further object resolved, or the step ended), so a settled ordinary
+    // Priority is a new decision. A refused prefix or a latch repair publishes none.
+    if resumed_advanced {
+        advance_priority_window(state);
+    }
 
     Ok(ResolveAllFastForwardResult {
         events,
@@ -575,7 +580,13 @@ pub fn resume_restored_stack_automation(
     let lifecycle = super::lifecycle::enter_action_frame();
     let entry = state.clone();
     let completed = (|| -> Result<RestoredStackAutomationResult, EngineError> {
-        Ok(match classify_restored_stack_automation(state) {
+        let check_reserve = |state: &GameState| {
+            state
+                .refuse_exhausted_rules_journal()
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))
+        };
+        check_reserve(state)?;
+        let result = match classify_restored_stack_automation(state) {
             RestoredStackAutomation::None => RestoredStackAutomationResult::Noop(
                 ActionResult::applied(Vec::new(), state.waiting_for.clone()),
             ),
@@ -591,7 +602,9 @@ pub fn resume_restored_stack_automation(
             RestoredStackAutomation::Repair => RestoredStackAutomationResult::ZeroResolutionRepair(
                 repair_restored_stack_automation(state),
             ),
-        })
+        };
+        check_reserve(state)?;
+        Ok(result)
     })();
     match completed {
         Ok(completed) => {
@@ -691,9 +704,9 @@ fn materialize_restored_legacy_ready_session(state: &mut GameState) {
         .iter()
         .map(|participant| participant.representative)
         .collect();
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
     install_stack_resolution_session(
         state,
         representatives,
@@ -740,7 +753,7 @@ fn restore_ordinary_priority_after_stack_automation_repair(state: &mut GameState
         .then_some(preferred)
         .or_else(|| topology::priority_pass_participants(state).first().copied())
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = turn_control::authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();
@@ -799,7 +812,7 @@ fn materialize_one_consented_resolution(
         actor,
         player,
         GameAction::PassPriority,
-        PublicFinalizeMode::DeferredDisplay,
+        PublicFinalizeMode::RulesOnly,
         Some(1),
     ) {
         Ok(boundary) => boundary,
@@ -865,7 +878,8 @@ pub fn resolve_all_fast_forward<F>(
 where
     F: FnMut(&GameState, PlayerId) -> ResolveAllCallbackDecision,
 {
-    // An unrepresentable life change rejects the public batch atomically.
+    // An unrepresentable player-counter or energy change rejects the public
+    // batch atomically.
     // Non-representability is the only failure that escalates out of the
     // per-boundary stop policy; every other engine error keeps the established
     // greatest-safe-prefix stop below. The public frame owns the lifecycle
@@ -1109,10 +1123,13 @@ where
     PriorityCycleFastForward::Seeded
 }
 
-fn stack_resolved_count(events: &[GameEvent]) -> u32 {
+pub(super) fn stack_resolved_count(events: &[GameEvent]) -> u32 {
     events
         .iter()
-        .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
+        .filter(|event| {
+            matches!(event, GameEvent::StackResolved { outcome, .. }
+            if outcome.counts_as_resolution_attempt())
+        })
         .count() as u32
 }
 
@@ -1128,9 +1145,8 @@ mod tests {
 
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityCost, AbilityDefinition, AbilityKind, CopyRetargetPermission,
-        DelayedTriggerCondition, Effect, ManaContribution, ManaProduction, QuantityExpr,
-        ResolvedAbility, TargetFilter,
+        AbilityCost, AbilityDefinition, AbilityKind, CopyRetargetPermission, Effect,
+        ManaContribution, ManaProduction, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
     };
     use crate::types::actions::{ResolveAllConsentDecision, ResolveAllScope};
     use crate::types::card_type::{CardType, CoreType};
@@ -1165,56 +1181,98 @@ mod tests {
         }
     }
 
+    /// `controller`'s stack entry `id` activating the ability of the printed
+    /// card `name` whose effect `is_wanted` picks, read from the card data, with
+    /// `targets`. The entry's source, `ObjectId(id)`, is on no zone: CR 113.7a,
+    /// an ability on the stack exists independently of its source.
+    fn printed_activation_entry(
+        id: u64,
+        controller: PlayerId,
+        name: &str,
+        is_wanted: impl Fn(&Effect) -> bool,
+        targets: Vec<TargetRef>,
+    ) -> StackEntry {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card data"));
+        let mut wanted = face
+            .abilities
+            .iter()
+            .filter(|ability| is_wanted(ability.effect.as_ref()));
+        let ability = wanted
+            .next()
+            .unwrap_or_else(|| panic!("reach guard: {name}'s ability is in the card data"));
+        assert!(
+            wanted.next().is_none(),
+            "reach guard: {name} has exactly one such ability"
+        );
+        let object_id = ObjectId(id);
+        StackEntry {
+            id: object_id,
+            source_id: object_id,
+            controller,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: object_id,
+                ability: Box::new(
+                    crate::game::ability_utils::build_resolved_from_def_with_targets(
+                        ability, object_id, controller, targets,
+                    ),
+                ),
+            },
+        }
+    }
+
+    /// Mishra's Bauble's "{T}, Sacrifice this artifact: Look at the top card of
+    /// target player's library. Draw a card at the beginning of the next turn's
+    /// upkeep.", targeting `controller`: its resolution installs the delayed
+    /// draw.
     fn delayed_trigger_entry(id: u64, controller: PlayerId) -> StackEntry {
-        let object_id = ObjectId(id);
-        StackEntry {
-            id: object_id,
-            source_id: object_id,
+        printed_activation_entry(
+            id,
             controller,
-            kind: StackEntryKind::ActivatedAbility {
-                source_id: object_id,
-                ability: Box::new(ResolvedAbility::new(
-                    Effect::CreateDelayedTrigger {
-                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-                        effect: Box::new(AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp)),
-                        uses_tracked_set: false,
-                    },
-                    vec![],
-                    object_id,
-                    controller,
-                )),
-            },
-        }
+            "Mishra's Bauble",
+            |effect| matches!(effect, Effect::Dig { .. }),
+            vec![TargetRef::Player(controller)],
+        )
     }
 
-    fn life_gain_entry(id: u64, controller: PlayerId, amount: u32) -> StackEntry {
-        let object_id = ObjectId(id);
-        StackEntry {
-            id: object_id,
-            source_id: object_id,
+    /// Spike Feeder's "Remove a +1/+1 counter from this creature: You gain 2
+    /// life."
+    fn life_gain_entry(id: u64, controller: PlayerId) -> StackEntry {
+        printed_activation_entry(
+            id,
             controller,
-            kind: StackEntryKind::ActivatedAbility {
-                source_id: object_id,
-                ability: Box::new(ResolvedAbility::new(
-                    Effect::GainLife {
-                        amount: QuantityExpr::Fixed {
-                            value: amount as i32,
-                        },
-                        player: TargetFilter::Controller,
-                    },
-                    vec![],
-                    object_id,
-                    controller,
-                )),
-            },
-        }
+            "Spike Feeder",
+            |effect| matches!(effect, Effect::GainLife { .. }),
+            Vec::new(),
+        )
     }
 
-    fn life_batch_entries(amount: u32) -> Vec<StackEntry> {
+    fn life_batch_entries() -> Vec<StackEntry> {
         // Stack entries are stored bottom-to-top: the delayed-trigger install is
-        // the first successful item, followed by the representability boundary.
+        // the first successful item, followed by the later life-gain boundary.
         vec![
-            life_gain_entry(22, PlayerId(0), amount),
+            life_gain_entry(22, PlayerId(0)),
+            delayed_trigger_entry(21, PlayerId(0)),
+        ]
+    }
+
+    /// Fabrication Module's "{4}, {T}: You get {E}."
+    fn energy_gain_entry(id: u64, controller: PlayerId) -> StackEntry {
+        printed_activation_entry(
+            id,
+            controller,
+            "Fabrication Module",
+            |effect| matches!(effect, Effect::GainEnergy { .. }),
+            Vec::new(),
+        )
+    }
+
+    fn energy_batch_entries() -> Vec<StackEntry> {
+        // As `life_batch_entries`, with an energy gain as the later boundary: an
+        // energy total past `u32::MAX` is still unrepresentable.
+        vec![
+            energy_gain_entry(22, PlayerId(0)),
             delayed_trigger_entry(21, PlayerId(0)),
         ]
     }
@@ -1350,12 +1408,33 @@ mod tests {
                 matches!(
                     event,
                     GameEvent::StackResolved {
-                        object_id: ObjectId(1)
+                        object_id: ObjectId(1),
+                        ..
                     }
                 )
             }),
             "net-flat resolution must count StackResolved even when stack depth remains unchanged"
         );
+    }
+
+    #[test]
+    fn completed_attempt_count_excludes_placement_removals() {
+        use crate::types::events::StackResolutionOutcome::*;
+        let events: Vec<_> = [
+            Resolved,
+            AllTargetsIllegal,
+            InterveningIfFalse,
+            NoLegalTarget,
+            Countered,
+        ]
+        .into_iter()
+        .map(|outcome| GameEvent::StackResolved {
+            object_id: ObjectId(1),
+            outcome,
+        })
+        .collect();
+        assert_eq!(stack_resolved_count(&events), 3);
+        assert_eq!(stack_resolved_count(&events[3..]), 0);
     }
 
     #[test]
@@ -1911,9 +1990,27 @@ mod tests {
     }
 
     #[test]
-    fn ready_prefix_rejects_a_later_overflow_and_discards_prefix_lifecycle_facts() {
-        let mut state = ready_state(life_batch_entries(2));
+    fn ready_prefix_saturates_a_later_life_counter_and_merges_prefix_lifecycle_facts() {
+        let mut state = ready_state(life_batch_entries());
         state.players[0].life_gained_this_turn = u32::MAX - 1;
+        let parent = super::super::lifecycle::enter_action_frame();
+
+        let result = resolve_all_ready_prefix_with(
+            &mut state,
+            PlayerId(0),
+            ResolveAllContinuation::StopAtPriority,
+        )
+        .expect("the later gain saturates the gained-this-turn counter");
+
+        assert_eq!(result.items_resolved, 2);
+        assert_eq!(state.players[0].life_gained_this_turn, u32::MAX);
+        assert_delayed_installation_merged(parent, "Ready-prefix saturated counter");
+    }
+
+    #[test]
+    fn ready_prefix_rejects_a_later_energy_overflow_and_discards_prefix_lifecycle_facts() {
+        let mut state = ready_state(energy_batch_entries());
+        state.players[0].energy = u32::MAX;
         let entry = state.clone();
         let parent = super::super::lifecycle::enter_action_frame();
 
@@ -1934,12 +2031,12 @@ mod tests {
             state, entry,
             "the rejected call restores its full Ready entry state, including revision, journal, RNG, consent, and session"
         );
-        assert_no_delayed_installation(parent, "Ready-prefix overflow");
+        assert_no_delayed_installation(parent, "Ready-prefix energy overflow");
     }
 
     #[test]
     fn ready_prefix_merges_lifecycle_facts_for_a_representable_pair() {
-        let mut state = ready_state(life_batch_entries(2));
+        let mut state = ready_state(life_batch_entries());
         state.players[0].life_gained_this_turn = u32::MAX - 3;
         let parent = super::super::lifecycle::enter_action_frame();
 
@@ -1956,9 +2053,25 @@ mod tests {
     }
 
     #[test]
-    fn fast_forward_rejects_a_later_overflow_and_discards_prefix_lifecycle_facts() {
-        let mut state = priority_state(PlayerId(0), life_batch_entries(2));
+    fn fast_forward_saturates_a_later_life_counter_and_merges_prefix_lifecycle_facts() {
+        let mut state = priority_state(PlayerId(0), life_batch_entries());
         state.players[0].life_gained_this_turn = u32::MAX - 1;
+        let parent = super::super::lifecycle::enter_action_frame();
+
+        let result = resolve_all_fast_forward(&mut state, PlayerId(0), 0, |_, _| {
+            ResolveAllCallbackDecision::Action(GameAction::PassPriority)
+        })
+        .expect("the later gain saturates the gained-this-turn counter");
+
+        assert_eq!(result.items_resolved, 2);
+        assert_eq!(state.players[0].life_gained_this_turn, u32::MAX);
+        assert_delayed_installation_merged(parent, "fast-forward saturated counter");
+    }
+
+    #[test]
+    fn fast_forward_rejects_a_later_energy_overflow_and_discards_prefix_lifecycle_facts() {
+        let mut state = priority_state(PlayerId(0), energy_batch_entries());
+        state.players[0].energy = u32::MAX;
         let entry = state.clone();
         let parent = super::super::lifecycle::enter_action_frame();
 
@@ -1977,12 +2090,12 @@ mod tests {
             state, entry,
             "the rejected call restores its full public entry state, including revision, journal, RNG, and stack"
         );
-        assert_no_delayed_installation(parent, "fast-forward overflow");
+        assert_no_delayed_installation(parent, "fast-forward energy overflow");
     }
 
     #[test]
     fn fast_forward_merges_lifecycle_facts_for_a_representable_pair() {
-        let mut state = priority_state(PlayerId(0), life_batch_entries(2));
+        let mut state = priority_state(PlayerId(0), life_batch_entries());
         state.players[0].life_gained_this_turn = u32::MAX - 3;
         let parent = super::super::lifecycle::enter_action_frame();
 
@@ -1997,13 +2110,93 @@ mod tests {
     }
 
     #[test]
-    fn restored_resume_rolls_back_after_later_overflow_for_active_and_legacy_states() {
+    fn restored_resume_preserves_journal_reserve_and_discards_rejected_observations() {
+        let limit = u64::MAX - crate::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        for ordinal in [limit, u64::MAX] {
+            let mut state = ready_state(life_batch_entries());
+            let mut journal = serde_json::to_value(&state.resolved_rules_journal).unwrap();
+            journal["next_command_ordinal"] = ordinal.into();
+            state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+            assert_eq!(
+                state.refuse_exhausted_rules_journal().is_ok(),
+                ordinal == limit
+            );
+            assert_eq!(
+                classify_restored_stack_automation(&state),
+                RestoredStackAutomation::LegacyResolveAllReady
+            );
+            let entry = state.clone();
+            let parent = super::super::lifecycle::enter_action_frame();
+            let error = resume_restored_stack_automation(&mut state)
+                .expect_err("resume must leave enough journal capacity to restore again");
+            assert!(
+                error
+                    .to_string()
+                    .contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(state, entry);
+            assert_eq!(
+                state.resolved_rules_journal.next_command_ordinal().0,
+                ordinal
+            );
+            assert_no_delayed_installation(parent, "restored-resume journal exhaustion");
+        }
+    }
+
+    #[test]
+    fn restored_resume_saturates_a_later_life_counter_for_active_and_legacy_states() {
         for legacy in [false, true] {
             let make_state = || {
                 if legacy {
-                    ready_state(life_batch_entries(2))
+                    ready_state(life_batch_entries())
                 } else {
-                    active_restored_state(life_batch_entries(2))
+                    active_restored_state(life_batch_entries())
+                }
+            };
+            let expected_class = if legacy {
+                RestoredStackAutomation::LegacyResolveAllReady
+            } else {
+                RestoredStackAutomation::ActiveSession
+            };
+
+            let mut saturated = make_state();
+            assert_eq!(
+                classify_restored_stack_automation(&saturated),
+                expected_class
+            );
+            saturated.players[0].life_gained_this_turn = u32::MAX - 1;
+            let parent = super::super::lifecycle::enter_action_frame();
+            resume_restored_stack_automation(&mut saturated)
+                .expect("the resumed runner saturates the later gained-this-turn counter");
+            assert!(
+                saturated.stack.is_empty(),
+                "legacy={legacy}: both entries resolve"
+            );
+            assert_eq!(saturated.players[0].life_gained_this_turn, u32::MAX);
+            assert_delayed_installation_merged(parent, "restored-resume saturated counter");
+
+            let mut control = make_state();
+            control.players[0].life_gained_this_turn = u32::MAX - 3;
+            let parent = super::super::lifecycle::enter_action_frame();
+            resume_restored_stack_automation(&mut control)
+                .expect("the adjacent counter value is representable");
+            assert!(
+                control.stack.is_empty(),
+                "legacy={legacy}: both entries resolve"
+            );
+            assert_delayed_installation_merged(parent, "restored-resume control");
+        }
+    }
+
+    #[test]
+    fn restored_resume_rolls_back_after_a_later_energy_overflow_for_active_and_legacy_states() {
+        for legacy in [false, true] {
+            let make_state = || {
+                if legacy {
+                    ready_state(energy_batch_entries())
+                } else {
+                    active_restored_state(energy_batch_entries())
                 }
             };
             let expected_class = if legacy {
@@ -2017,11 +2210,11 @@ mod tests {
                 classify_restored_stack_automation(&rejected),
                 expected_class
             );
-            rejected.players[0].life_gained_this_turn = u32::MAX - 1;
+            rejected.players[0].energy = u32::MAX;
             let entry = rejected.clone();
             let parent = super::super::lifecycle::enter_action_frame();
             let error = resume_restored_stack_automation(&mut rejected)
-                .expect_err("the resumed runner must reject the later counter overflow");
+                .expect_err("the resumed runner must reject the later energy overflow");
 
             assert!(matches!(
                 error,
@@ -2033,13 +2226,13 @@ mod tests {
                 rejected, entry,
                 "legacy={legacy}: restore-resume must restore the whole pre-materialization state"
             );
-            assert_no_delayed_installation(parent, "restored-resume overflow");
+            assert_no_delayed_installation(parent, "restored-resume energy overflow");
 
             let mut control = make_state();
-            control.players[0].life_gained_this_turn = u32::MAX - 3;
+            control.players[0].energy = u32::MAX - 2;
             let parent = super::super::lifecycle::enter_action_frame();
             resume_restored_stack_automation(&mut control)
-                .expect("the adjacent counter value is representable");
+                .expect("the control's energy gain from u32::MAX - 2 is representable");
             assert!(
                 control.stack.is_empty(),
                 "legacy={legacy}: both entries resolve"

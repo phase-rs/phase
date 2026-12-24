@@ -11,6 +11,7 @@
 //! swap that conjunct for a grant to the Saga itself.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::turns::execute_cleanup;
@@ -229,7 +230,7 @@ fn every_multiply_pt_arm_fails_closed_on_a_trailing_tail() {
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -318,7 +319,11 @@ fn world_war_hulk_chapter_three_doubles_and_grants_trample_until_end_of_turn() {
         "reach: chapter III went on the stack"
     );
     let obj = &runner.state().objects[&bears];
-    assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)), "doubled");
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(4), Some(4)),
+        "doubled"
+    );
     assert!(obj.has_keyword(&Keyword::Trample), "gained trample");
     assert!(
         runner.state().unimplemented_oracle_ids.is_empty(),
@@ -332,7 +337,7 @@ fn world_war_hulk_chapter_three_doubles_and_grants_trample_until_end_of_turn() {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&bears];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "the doubling ends at cleanup"
     );
@@ -381,7 +386,7 @@ fn saga_self_grant_chapter_three_fails_closed_without_partial_doubling() {
     );
     let obj = &runner.state().objects[&bears];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "no partial doubling: the clause is unsupported as a whole"
     );

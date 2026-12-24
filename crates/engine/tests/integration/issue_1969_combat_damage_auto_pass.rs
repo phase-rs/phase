@@ -54,6 +54,7 @@ fn until_end_of_turn_auto_pass_still_deals_combat_damage() {
         .act(GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         })
         .expect("enable pass-to-end");

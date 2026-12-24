@@ -75,6 +75,7 @@ pub(crate) fn blightable_creatures(
                     *id,
                     CounterType::Minus1Minus1,
                     count,
+                    crate::types::proposed_event::CounterCause::Other,
                 )
         })
     })
@@ -175,7 +176,8 @@ pub fn resolve(
     // CR 701.68a: The blighting player chooses exactly one creature they control.
     // `count` (in EffectZoneChoice) is the number of creatures chosen (1);
     // `count_param` carries N — the number of -1/-1 counters to place.
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: blighting_player,
         cards: eligible,
@@ -206,7 +208,7 @@ pub fn resolve(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
 
     Ok(())
 }
@@ -229,6 +231,7 @@ mod tests {
     use super::*;
     use crate::game::engine::apply;
     use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+    use crate::game::object_reads::Reader;
     use crate::game::zones;
     use crate::types::ability::TargetFilter;
     use crate::types::actions::GameAction;
@@ -244,10 +247,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -302,7 +305,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(2),
             "blight 2 must place 2 -1/-1 counters"
         );
@@ -457,7 +462,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(1),
             "blight ignores hexproof — it is a choice, not a target"
         );
@@ -519,7 +526,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(2),
             "counter-doubling replacement (CR 614.1a) must double blight's counters"
         );
@@ -597,7 +606,7 @@ mod tests {
                 .objects
                 .get(&theirs)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied(),
             Some(2),
@@ -608,7 +617,7 @@ mod tests {
                 .objects
                 .get(&mine)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Minus1Minus1),
             "the controller's creature is untouched when the opponent blights"
         );
@@ -719,7 +728,7 @@ mod tests {
         .expect("the blighting seat chooses its creature");
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied(),
             Some(1)

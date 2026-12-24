@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::engine::apply_as_current;
@@ -101,7 +102,7 @@ fn evelyn_play_permission_uses_live_static_and_exile_provenance() {
     assert_eq!(exiled_forest.zone, Zone::Exile);
     assert_eq!(
         exiled_forest
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("collection".to_string())),
         Some(&1)
     );

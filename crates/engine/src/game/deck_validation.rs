@@ -9,9 +9,10 @@ use crate::game::ante::face_uses_ante;
 use crate::game::companion::{
     companion_starting_deck_from_decklist, is_eligible_companion_with_min_deck_size,
 };
-use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry};
+use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry, PlayerDeckList};
+use crate::game::stickers::canonical_sheet_name;
 use crate::parser::oracle::{compute_deck_copy_limit_from_text, oracle_text_allows_commander};
-use crate::types::card::{CardFace, CardRules, PrintedCardRef};
+use crate::types::card::{CardFace, CardRules, LayoutKind, PrintedCardRef};
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::custom_format::{
     passes_legacy_axis_gate, AntePolicy, CommandZoneMode, LegalityRules, SetCode,
@@ -40,6 +41,12 @@ pub struct DeckCompatibilityRequest {
     pub planar_deck: Vec<String>,
     #[serde(default)]
     pub scheme_deck: Vec<String>,
+    #[serde(default)]
+    pub attraction_deck: Vec<String>,
+    #[serde(default)]
+    pub contraption_deck: Vec<String>,
+    #[serde(default)]
+    pub sticker_sheets: Vec<String>,
     /// Oathbreaker RC: the signature spell card name. Empty for all non-Oathbreaker
     /// formats. Included in `all_deck_cards` so copy-count and identity checks are
     /// accurate regardless of which validation path is active.
@@ -100,6 +107,9 @@ impl DeckCompatibilityRequest {
             && self.planar_deck.is_empty()
             && self.scheme_deck.is_empty()
             && self.signature_spell.is_empty()
+            && self.attraction_deck.is_empty()
+            && self.contraption_deck.is_empty()
+            && self.sticker_sheets.is_empty()
     }
 
     /// CR 100.2b + CR 702.139b: the minimum deck size a "minimum deck size"
@@ -385,6 +395,25 @@ pub struct CompatibilityCheck {
     pub reasons: Vec<String>,
 }
 
+impl CompatibilityCheck {
+    fn with_supplementary_decks(
+        mut self,
+        db: &CardDatabase,
+        request: &DeckCompatibilityRequest,
+        rules: &FormatConfig,
+    ) -> Self {
+        self.reasons.extend(supplementary_deck_violations(
+            db,
+            rules,
+            &request.attraction_deck,
+            &request.contraption_deck,
+            &request.sticker_sheets,
+        ));
+        self.compatible &= self.reasons.is_empty();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeckColorDistributionEntry {
     pub color: ManaColor,
@@ -408,6 +437,13 @@ pub struct DeckCompatibilityResult {
     /// Each entry is a single-letter color code: "W", "U", "B", "R", or "G".
     #[serde(default)]
     pub color_identity: Vec<String>,
+    /// CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order: their printed
+    /// identities plus the colors the deck fixes for a pre-game color choice, the identity
+    /// the commander validators check every card against. Empty when the deck names no
+    /// commander. Unlike `color_identity`, a card outside the commanders' identity never
+    /// widens it.
+    #[serde(default)]
+    pub commander_color_identity: Vec<ManaColor>,
     /// Per-color distribution of known main-deck cards, in WUBRG order.
     #[serde(default)]
     pub color_distribution: Vec<DeckColorDistributionEntry>,
@@ -426,6 +462,24 @@ pub struct DeckCompatibilityResult {
 pub struct UnsupportedCard {
     pub name: String,
     pub gaps: Vec<String>,
+    /// The same gaps as `gaps`, in the order and shape the coverage report uses,
+    /// each with the printed clause or unhandled feature that makes the card
+    /// unsupported. The deck editor shows these as the reasons. Built by the
+    /// report's own authority (`CardFaceCoverage::explained_gap_details`), so for
+    /// a face the two are equal except for the deck-only entry-projection gaps
+    /// (`ENTRY_PROJECTION_GAP`, `ENTRY_CONSUMER_GAP`), which the verdict lists
+    /// and the report omits by policy. Those two carry the engine's own
+    /// plain-English explanation of the projection limit, not a printed clause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gap_details: Vec<crate::game::coverage::GapDetail>,
+    /// Every deck-request spelling (main, sideboard, commander, signature
+    /// spell, companion) that resolves to this card, sorted and deduplicated,
+    /// byte-exact as requested. The deck editor keys its unsupported-reason
+    /// lookup by the entry spelling the user typed, so a composite, glued or
+    /// alias spelling ("Fire//Ice", "Fire/Ice", "Nazgul") must be listed here
+    /// to reach the same card as its resolved face name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_names: Vec<String>,
     /// Number of copies of this card in the deck (main + sideboard + commander).
     #[serde(default = "default_one")]
     pub copies: usize,
@@ -473,6 +527,7 @@ pub fn evaluate_deck_compatibility(
     // time, so they are never BO3-ready regardless of slot occupancy.
     let bo3_ready = !request.sideboard.is_empty() && request.commander.is_empty();
     let color_identity = collect_color_identity(db, request);
+    let commander_color_identity = collect_commander_color_identity(db, request);
     let color_distribution = collect_main_deck_color_distribution(db, request);
 
     let (mut selected_format_compatible, mut selected_format_reasons) =
@@ -525,6 +580,7 @@ pub fn evaluate_deck_compatibility(
         selected_format_compatible,
         selected_format_reasons,
         color_identity,
+        commander_color_identity,
         color_distribution,
         coverage: Some(coverage),
         format_legality,
@@ -575,6 +631,7 @@ fn evaluate_deck_compatibility_summary(
         selected_format_compatible,
         selected_format_reasons,
         color_identity: collect_color_identity(db, request),
+        commander_color_identity: collect_commander_color_identity(db, request),
         color_distribution: collect_main_deck_color_distribution(db, request),
         coverage: None,
         format_legality: BTreeMap::new(),
@@ -595,7 +652,7 @@ pub fn validate_deck_for_format(
         return Ok(());
     }
     // The AUTHORITATIVE game-creation gate: this function is what
-    // `validate_name_deck_for_format_full` runs, and that is called at the real
+    // `validate_player_deck_for_format` runs, and that is called at the real
     // `CreateGameWithSettings` / `initialize_game` boundaries
     // (`phase-server/src/main.rs`, `engine-wasm/src/lib.rs`). It therefore fails
     // closed *on its own* whenever the selected format cannot resolve real
@@ -607,7 +664,7 @@ pub fn validate_deck_for_format(
     // deliberately downgrades this exact sentinel to "no opinion") can never
     // reopen this gate by accident. Once `rules()` succeeds — as it always
     // does for a trusted `Resolved` Custom config, e.g. one built by
-    // `validate_name_deck_for_format_full` itself — this guard steps aside and
+    // `validate_player_deck_for_format` itself — this guard steps aside and
     // `evaluate_selected_format`'s own `evaluate_custom_format` arm decides on
     // the real, resolved rules. Same shared wording as every other
     // unresolvable-format rejection, so the two paths agree on one sentence —
@@ -770,7 +827,7 @@ pub fn validate_name_deck_for_format_full(
     selected_match_type: Option<MatchType>,
     player_count: usize,
 ) -> Result<(), Vec<String>> {
-    let request = DeckCompatibilityRequest {
+    let deck = PlayerDeckList {
         main_deck: main_deck.to_vec(),
         sideboard: sideboard.to_vec(),
         commander: commander.to_vec(),
@@ -778,6 +835,37 @@ pub fn validate_name_deck_for_format_full(
         planar_deck: planar_deck.to_vec(),
         scheme_deck: scheme_deck.to_vec(),
         signature_spell: signature_spell.to_vec(),
+        ..Default::default()
+    };
+    validate_player_deck_for_format(
+        db,
+        deck,
+        draft_set_codes,
+        format_config,
+        selected_match_type,
+        player_count,
+    )
+}
+
+pub fn validate_player_deck_for_format(
+    db: &CardDatabase,
+    deck: PlayerDeckList,
+    draft_set_codes: &[String],
+    format_config: &FormatConfig,
+    selected_match_type: Option<MatchType>,
+    player_count: usize,
+) -> Result<(), Vec<String>> {
+    let request = DeckCompatibilityRequest {
+        main_deck: deck.main_deck,
+        sideboard: deck.sideboard,
+        commander: deck.commander,
+        companion: deck.companion,
+        planar_deck: deck.planar_deck,
+        scheme_deck: deck.scheme_deck,
+        signature_spell: deck.signature_spell,
+        attraction_deck: deck.attraction_deck,
+        contraption_deck: deck.contraption_deck,
+        sticker_sheets: deck.sticker_sheets,
         // The sole production construction site of `SelectedFormat::Resolved`
         // (Wire-Inertness Invariant clause (2) on `SelectedFormat`) — trusted
         // Rust handing off the `&FormatConfig` it already holds.
@@ -790,6 +878,128 @@ pub fn validate_name_deck_for_format_full(
         draft_set_codes: draft_set_codes.to_vec(),
     };
     validate_deck_for_format(db, &request)
+}
+
+/// Check a Horde seat that receives its challenge library from the engine.
+/// Accept both submitted names and resolved card entries.
+pub fn validate_supplied_horde_seat_supplementary_decks<T>(
+    attractions: &[T],
+    contraptions: &[T],
+    sheets: &[String],
+) -> Result<(), Vec<String>> {
+    if attractions.is_empty() && contraptions.is_empty() && sheets.is_empty() {
+        return Ok(());
+    }
+    Err(vec![
+        "Horde challenge seats do not use submitted Attraction decks, Contraption decks, or sticker sheets"
+            .into(),
+    ])
+}
+
+/// Check only the optional supplementary registrations of one submitted seat.
+pub fn supplementary_deck_violations(
+    db: &CardDatabase,
+    rules: &FormatConfig,
+    attractions: &[String],
+    contraptions: &[String],
+    sheets: &[String],
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let limited = rules.format.uses_limited_construction();
+    if !attractions.is_empty() || !contraptions.is_empty() {
+        let declared;
+        let pool = if matches!(rules.format, GameFormat::Custom(_)) {
+            match custom_format_pool(db, rules) {
+                Ok(pool) => {
+                    declared = pool;
+                    Some(CardPoolAuthority::Declared(&declared))
+                }
+                Err(reason) => {
+                    reasons.push(reason);
+                    None
+                }
+            }
+        } else {
+            Some(CardPoolAuthority::for_format(rules.format))
+        };
+        // CR 717.2a and CR 717.2b: constructed Attractions have distinct
+        // English names. Unstable applies its own 15-card constructed minimum
+        // to Contraptions and permits any number from a Limited pool.
+        for (names, subtype, minimum) in [
+            (attractions, "Attraction", if limited { 3 } else { 10 }),
+            (contraptions, "Contraption", if limited { 1 } else { 15 }),
+        ] {
+            if !names.is_empty() && names.len() < minimum {
+                reasons.push(format!("{subtype} deck requires at least {minimum} cards"));
+            }
+            let mut seen = HashSet::new();
+            for name in names {
+                let Some(face) = db.get_face_by_name(name) else {
+                    reasons.push(format!("{subtype} deck: unknown card {name}"));
+                    continue;
+                };
+                if !face
+                    .card_type
+                    .subtypes
+                    .iter()
+                    .any(|kind| kind.eq_ignore_ascii_case(subtype))
+                {
+                    reasons.push(format!(
+                        "{subtype} deck: {} has the wrong subtype",
+                        face.name
+                    ));
+                    continue;
+                }
+                let Some(pool) = pool else { continue };
+                let status = pool.status(db, &face.name);
+                if !matches!(
+                    status,
+                    Some(LegalityStatus::Legal | LegalityStatus::Restricted)
+                ) || (rules.format == GameFormat::TinyLeaders
+                    && tiny_leaders_category_banned(face))
+                {
+                    reasons.push(format!(
+                        "{subtype} deck: {} is not legal in {}",
+                        face.name,
+                        rules.format.label()
+                    ));
+                }
+                if (!limited || status == Some(LegalityStatus::Restricted))
+                    && !seen.insert(face.name.to_ascii_lowercase())
+                {
+                    reasons.push(format!("{subtype} deck: duplicate card {}", face.name));
+                }
+            }
+        }
+    }
+    // CR 123.2, CR 123.2a and CR 123.2b: numbered inserts have their own
+    // identities. Limited players can choose multiple copies they opened.
+    if !sheets.is_empty() {
+        if limited && sheets.len() > 3 {
+            reasons.push("Sticker sheets: choose at most 3 in Limited play".into());
+        } else if !limited && sheets.len() < 10 {
+            reasons.push("Sticker sheets: register at least 10 in constructed play".into());
+        }
+        let mut seen = HashSet::new();
+        for name in sheets {
+            match canonical_sheet_name(name) {
+                None => reasons.push(format!("Sticker sheets: unknown sheet {name}")),
+                Some(canonical) if !limited && !seen.insert(canonical) => {
+                    reasons.push(format!("Sticker sheets: duplicate sheet {name}"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if rules.format.supplies_fixed_deck()
+        && (!attractions.is_empty() || !contraptions.is_empty() || !sheets.is_empty())
+    {
+        reasons.push(format!(
+            "{} does not use Attraction decks, Contraption decks, or sticker sheets",
+            rules.format.label()
+        ));
+    }
+    reasons
 }
 
 /// Format-INDEPENDENT reference column — `evaluate_deck_compatibility:222` is
@@ -807,14 +1017,16 @@ fn evaluate_standard(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::standard();
     evaluate_constructed(
         db,
         request,
         unknown_cards,
-        &FormatConfig::standard(),
+        &rules,
         CardPoolAuthority::LegalityTable(LegalityFormat::Standard),
         "Standard",
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 /// Where a constructed-shaped evaluation's per-card legality verdict comes
@@ -1627,13 +1839,15 @@ fn evaluate_commander(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::commander();
     evaluate_commander_with_format(
         db,
         request,
         unknown_cards,
         CommanderVariantRules::commander(),
-        &FormatConfig::commander(),
+        &rules,
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 struct CommanderVariantRules {
@@ -2051,14 +2265,10 @@ fn evaluate_commander_with_format(
         }
     }
 
-    // CR 903.4: Each non-commander card's color identity must be a subset of
-    // the commander(s)' combined color identity.
-    let mut commander_identity = HashSet::new();
-    for name in &request.commander {
-        if let Some(face) = db.get_face_by_name(name) {
-            commander_identity.extend(card_color_identity(face));
-        }
-    }
+    // CR 903.4 + CR 903.4b: Each non-commander card's color identity must be a subset of
+    // the commander(s)' combined color identity, including a color a commander chose before
+    // the game begins.
+    let commander_identity = request_commander_color_identity(db, request);
     let identity_violations = color_identity_violations(
         db,
         &request.main_deck,
@@ -2215,12 +2425,13 @@ fn evaluate_brawl(
         ));
     }
 
-    // CR 903.4: Each non-commander card's color identity must be a subset of
-    // the commander's color identity.
+    // CR 903.4 + CR 903.12a + CR 903.4b: Each non-commander card's color identity must be a
+    // subset of the commander's color identity, including a color the commander chose before
+    // the game begins (Brawl uses the normal Commander rules).
     if request.commander.len() == 1 {
         let cmd_name = &request.commander[0];
-        if let Some(face) = db.get_face_by_name(cmd_name) {
-            let commander_identity = card_color_identity(face);
+        if db.get_face_by_name(cmd_name).is_some() {
+            let commander_identity = request_commander_color_identity(db, request);
             // Same CR 903.5c subset check as the other command-zone formats —
             // share the one authority instead of re-deriving it, so the
             // command-zone skip and the violation keys stay resolved on both
@@ -2429,12 +2640,9 @@ fn evaluate_tiny_leaders(
         ));
     }
 
-    let mut commander_identity = HashSet::new();
-    for name in &request.commander {
-        if let Some(face) = db.get_face_by_name(name) {
-            commander_identity.extend(card_color_identity(face));
-        }
-    }
+    // CR 903.4 + CR 903.4b: the commanders' identity, including a color a commander chose
+    // before the game begins, bounds both the identity and the basic-land-type checks below.
+    let commander_identity = request_commander_color_identity(db, request);
 
     let mut identity_violations = BTreeSet::new();
     let mut basic_land_type_violations = BTreeSet::new();
@@ -2585,10 +2793,21 @@ fn tiny_leaders_cost_identity_ok(db: &CardDatabase, name: &str) -> bool {
 fn tiny_leaders_face_cost_identity_ok(db: &CardDatabase, face: &CardFace) -> bool {
     // CR 202.3d + CR 709.4b: off the stack a split card's mana value is the COMBINED
     // value of both halves, so the Tiny Leaders MV <= 3 cap must use the combined
-    // value (a Fire // Ice-style card is MV 4, not 2). `off_stack_mana_value_for_face`
-    // combines for split cards and is the face's own value for every other layout,
-    // preserving the per-face check for DFC/MDFC/Adventure cards.
-    db.off_stack_mana_value_for_face(face) <= 3
+    // value (a Fire // Ice-style card is MV 4, not 2). Every other layout keeps the
+    // format's per-face check (each DFC/MDFC/Adventure face's own cost), so only a
+    // split card reads the whole-card off-stack value, which for any other layout
+    // is the front face's (CR 712.8a).
+    let is_split = face
+        .scryfall_oracle_id
+        .as_deref()
+        .and_then(|oracle_id| db.get_layout_kind(oracle_id))
+        == Some(LayoutKind::Split);
+    let mana_value = if is_split {
+        db.off_stack_mana_value_for_face(face)
+    } else {
+        face.mana_cost.mana_value()
+    };
+    mana_value <= 3
         && face.keywords.iter().all(|keyword| match keyword {
             Keyword::Prototype { cost, .. } => cost.mana_value() <= 3,
             _ => true,
@@ -3293,6 +3512,13 @@ fn evaluate_selected_format_summary(
         ));
     }
 
+    reasons.extend(supplementary_deck_violations(
+        db,
+        &format_rules,
+        &request.attraction_deck,
+        &request.contraption_deck,
+        &request.sticker_sheets,
+    ));
     (Some(reasons.is_empty()), reasons, result.unknown_cards)
 }
 
@@ -3464,7 +3690,6 @@ fn quick_commander_check(
         ));
     }
 
-    let mut commander_identity = HashSet::new();
     for name in &request.commander {
         let Some(face) = db.get_face_by_name(name) else {
             return QuickCheckResult::unknown(name);
@@ -3472,8 +3697,10 @@ fn quick_commander_check(
         if !(rules.eligible)(face) {
             return QuickCheckResult::incompatible(format!("{}: {name}", rules.eligibility_error));
         }
-        commander_identity.extend(card_color_identity(face));
     }
+    // CR 903.4 + CR 903.4b: the full-path twin's commander identity, including a color a
+    // commander chose before the game begins.
+    let commander_identity = request_commander_color_identity(db, request);
     if request.commander.len() == 2 {
         let face_a = db.get_face_by_name(&request.commander[0]);
         let face_b = db.get_face_by_name(&request.commander[1]);
@@ -3673,28 +3900,32 @@ fn evaluate_selected_format(
         return (Some(false), vec![CUSTOM_FORMAT_UNRESOLVED.to_string()]);
     };
 
+    let supplementary = supplementary_deck_violations(
+        db,
+        &format_rules,
+        &request.attraction_deck,
+        &request.contraption_deck,
+        &request.sticker_sheets,
+    );
+    let mut reasons = Vec::new();
     if format_rules.companion_slot() == CompanionSlot::SideboardOnly
         && !request.companion.is_empty()
     {
-        return (
-            Some(false),
-            vec![format!(
-                "{} does not use a dedicated companion slot",
-                format.label()
-            )],
-        );
+        reasons.push(format!(
+            "{} does not use a dedicated companion slot",
+            format.label()
+        ));
+    } else if format != GameFormat::Oathbreaker && !request.signature_spell.is_empty() {
+        reasons.push(format!(
+            "{} does not use a signature spell slot",
+            format.label()
+        ));
     }
-    if format != GameFormat::Oathbreaker && !request.signature_spell.is_empty() {
-        return (
-            Some(false),
-            vec![format!(
-                "{} does not use a signature spell slot",
-                format.label()
-            )],
-        );
+    if !reasons.is_empty() {
+        reasons.extend(supplementary);
+        return (Some(false), reasons);
     }
 
-    let mut reasons = Vec::new();
     let mut compatible = match format {
         GameFormat::Standard => {
             let check = evaluate_constructed(
@@ -3940,6 +4171,8 @@ fn evaluate_selected_format(
         reasons.push("BO3 requires a sideboard".to_string());
     }
 
+    compatible &= supplementary.is_empty();
+    reasons.extend(supplementary);
     (Some(compatible), reasons)
 }
 
@@ -3961,9 +4194,17 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
     // entry counted once — not N entries each claiming the full copy count.
     let mut copy_counts: HashMap<String, usize> = HashMap::new();
     let mut unique_names: HashMap<String, &str> = HashMap::new();
+    // Every requested spelling per canonical key, keyed by the same
+    // `canonical_deck_count_key` as `unique_names`, so an unsupported card can
+    // state the spellings the deck editor must key its reason lookup by.
+    let mut spellings: HashMap<String, BTreeSet<String>> = HashMap::new();
     for name in all_deck_cards(request) {
         let canonical = canonical_deck_count_key(db, name);
         *copy_counts.entry(canonical.clone()).or_insert(0) += 1;
+        spellings
+            .entry(canonical.clone())
+            .or_default()
+            .insert(name.to_string());
         unique_names.entry(canonical).or_insert(name);
     }
 
@@ -3992,7 +4233,14 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
                 let copies = copy_counts.get(canonical).copied().unwrap_or(1);
                 unsupported_cards.push(UnsupportedCard {
                     name: face.name.clone(),
+                    entry_names: spellings
+                        .get(canonical)
+                        .map(|names| names.iter().cloned().collect())
+                        .unwrap_or_default(),
                     gaps: coverage.gap_handlers(),
+                    // The census is looked up by the database export key, which
+                    // `lookup_key` resolves for an alias or composite spelling too.
+                    gap_details: coverage.explained_gap_details(&db.lookup_key(name), face),
                     oracle_text: face.oracle_text.clone(),
                     parse_details: coverage.parse_details,
                     copies,
@@ -4018,7 +4266,15 @@ fn evaluate_format_legality(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
 ) -> BTreeMap<String, String> {
-    let unique_names: HashSet<&str> = all_deck_cards(request).collect();
+    let unique_names: HashSet<&str> = all_deck_cards(request)
+        .chain(
+            request
+                .attraction_deck
+                .iter()
+                .chain(&request.contraption_deck)
+                .map(String::as_str),
+        )
+        .collect();
     let mut result = BTreeMap::new();
 
     for format in LegalityFormat::ALL {
@@ -4034,7 +4290,6 @@ fn evaluate_format_legality(
                 }
                 LegalityStatus::NotLegal => {
                     worst = LegalityStatus::NotLegal;
-                    break; // Deck is already illegal — no need to scan further
                 }
                 LegalityStatus::Restricted | LegalityStatus::Legal => {}
             }
@@ -4136,6 +4391,224 @@ pub fn card_color_identity(face: &CardFace) -> HashSet<ManaColor> {
     colors
 }
 
+/// CR 903.4b: how a group of counted cards fixes its commanders' pre-game color choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PregameChoiceFit {
+    /// No commander chooses its color before the game begins.
+    NoChoice,
+    /// The colors the cards need beyond the commanders' printed identity fit the number of
+    /// choices, so they are the choice. A choice the cards leave open adds no color.
+    Covers(Vec<ManaColor>),
+    /// The cards need more colors than the commanders choose, so no choice makes every card
+    /// legal (CR 903.5c). The colors are the choice the validators report against.
+    Exceeds(Vec<ManaColor>),
+}
+
+/// CR 903.4b: fits `cards` to the pre-game color choices of `commanders`.
+///
+/// Both arguments are counted faces, as [`pregame_chosen_colors`] documents.
+///
+/// 1. The choice count is, over the commanders that choose a color before the game begins,
+///    the sum of copies times the colors each chooses. Without one the result is
+///    [`PregameChoiceFit::NoChoice`] and the cards are never read, which is the branch nearly
+///    every deck takes.
+/// 2. The printed identity is the commanders' own identities combined (CR 903.4 +
+///    CR 702.124c).
+/// 3. A card needs the choice to supply its colors outside the printed identity. A card with
+///    none, such as a commander listed in its own deck, changes nothing.
+/// 4. When the needed colors fit the choice count, they are the choice. A choice the cards
+///    leave open adds no color: asking the player for it is a current limitation, pending
+///    phase-rs/phase#5819.
+/// 5. When the needed colors exceed the choice count, no choice makes every card legal
+///    (CR 903.5c), and the result names the choice the validators report against.
+///
+/// Colors are in WUBRG order, without duplicates.
+fn fit_pregame_choice<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    cards: impl IntoIterator<Item = (&'a CardFace, u32)>,
+) -> PregameChoiceFit {
+    let mut choice_count: usize = 0;
+    let mut printed_identity: HashSet<ManaColor> = HashSet::new();
+    for (face, copies) in commanders {
+        printed_identity.extend(card_color_identity(face));
+        if let Some(choice) = face.pregame_color_choice {
+            // Copies can arrive from a transport payload as any count, so the sum saturates
+            // instead of overflowing. Five choices already cover every color.
+            let copy_count = usize::try_from(*copies).unwrap_or(usize::MAX);
+            let colors_chosen = choice.color_count().saturating_mul(copy_count);
+            choice_count = choice_count.saturating_add(colors_chosen);
+        }
+    }
+    if choice_count == 0 {
+        return PregameChoiceFit::NoChoice;
+    }
+
+    let mut needed_colors: HashSet<ManaColor> = HashSet::new();
+    let mut copies_needing_colors: Vec<(HashSet<ManaColor>, u32)> = Vec::new();
+    for (face, copies) in cards {
+        let extra_colors: HashSet<ManaColor> = card_color_identity(face)
+            .difference(&printed_identity)
+            .copied()
+            .collect();
+        if extra_colors.is_empty() {
+            continue;
+        }
+        needed_colors.extend(&extra_colors);
+        copies_needing_colors.push((extra_colors, copies));
+    }
+
+    let needed_in_wubrg: Vec<ManaColor> = ManaColor::ALL
+        .into_iter()
+        .filter(|color| needed_colors.contains(color))
+        .collect();
+    if needed_in_wubrg.len() <= choice_count {
+        return PregameChoiceFit::Covers(needed_in_wubrg);
+    }
+
+    // Which choice the report assumes is this engine's reporting policy, not a rule: no
+    // choice makes the cards legal, so the choice that admits the most copies (ties to the
+    // earlier WUBRG color list) leaves the fewest cards to remove. Mask order is not that
+    // order once two colors are chosen, so the comparison is explicit.
+    //
+    // At most five colors are needed, so there are at most 32 masks to try.
+    let mask_count = 1_u32 << needed_in_wubrg.len();
+    #[expect(clippy::disallowed_methods, reason = "deck construction report policy")]
+    let best_fit = (0..mask_count)
+        .filter(|mask| mask.count_ones() as usize == choice_count)
+        .map(|mask| {
+            let candidate: Vec<ManaColor> = needed_in_wubrg
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| (mask & (1_u32 << *index)) != 0)
+                .map(|(_, color)| *color)
+                .collect();
+            let admitted_copies: u64 = copies_needing_colors
+                .iter()
+                .filter(|(extra_colors, _)| {
+                    extra_colors.iter().all(|color| candidate.contains(color))
+                })
+                .map(|(_, copies)| u64::from(*copies))
+                .sum();
+            (admitted_copies, candidate)
+        })
+        .max_by(|(left_copies, left_colors), (right_copies, right_colors)| {
+            left_copies
+                .cmp(right_copies)
+                .then_with(|| right_colors.cmp(left_colors))
+        })
+        .map(|(_, candidate)| candidate)
+        .expect("a choice count below the needed colors always leaves a candidate subset");
+    PregameChoiceFit::Exceeds(best_fit)
+}
+
+/// CR 903.4b: the colors a deck fixes for its commanders' pre-game color choices.
+///
+/// CR 903.4b: "If a commander has a static ability that causes a player to choose its color
+/// before the game begins, that choice applies during deck construction and throughout the
+/// game, even as the commander changes zones. That choice affects the commander's color
+/// identity. The player reveals that choice as they put their commander into the command zone
+/// before the game begins. See rules 103.2c and 607.2p."
+///
+/// `commanders` and `starting_deck` are counted faces: each `(face, copies)` pair stands for
+/// `copies` cards of one face. The validators pass one copy per listed name, and the deck
+/// loader passes `DeckEntry::count`, so two commanders of one name make two choices
+/// (CR 903.13e) wherever the choice is computed.
+///
+/// The starting deck fixes the choice first, because every card in it must fit the commanders'
+/// color identity (CR 903.5c). The companion is a card outside the game (CR 702.139a), so it
+/// joins the choice only when one choice covers it and the starting deck together. Otherwise
+/// the starting deck alone fixes the choice, and [`companion_fits_commander_identity`] refuses
+/// the companion. `fit_pregame_choice` says how cards fix a choice, including the choice the
+/// validators report against when the starting deck needs more colors than the commanders
+/// choose.
+///
+/// Returns the chosen colors in WUBRG order, without duplicates.
+pub fn pregame_chosen_colors<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)> + Clone,
+    companion: Option<&'a CardFace>,
+) -> Vec<ManaColor> {
+    if let Some(companion) = companion {
+        let with_companion = starting_deck.clone().chain(std::iter::once((companion, 1)));
+        if let PregameChoiceFit::Covers(colors) = fit_pregame_choice(commanders, with_companion) {
+            return colors;
+        }
+    }
+    match fit_pregame_choice(commanders, starting_deck) {
+        PregameChoiceFit::NoChoice => Vec::new(),
+        PregameChoiceFit::Covers(colors) | PregameChoiceFit::Exceeds(colors) => colors,
+    }
+}
+
+/// CR 903.11a + CR 903.4b: whether a companion fits its commanders' color identity during deck
+/// construction.
+///
+/// A companion inside the commanders' printed identity fits whatever they choose. One that
+/// needs a chosen color fits only when one choice covers the colors the starting deck and the
+/// companion need together: the starting deck must fit the choice (CR 903.5c), so the
+/// companion can take only a choice the starting deck leaves open. The choice the validators
+/// report against, for a starting deck no choice makes legal, never admits one. The arguments
+/// are counted faces, as [`pregame_chosen_colors`] documents.
+pub fn companion_fits_commander_identity<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)>,
+    companion: &'a CardFace,
+) -> bool {
+    let printed_identity: HashSet<ManaColor> = commanders
+        .iter()
+        .flat_map(|(face, _)| card_color_identity(face))
+        .collect();
+    if card_color_identity(companion).is_subset(&printed_identity) {
+        return true;
+    }
+    let with_companion = starting_deck.chain(std::iter::once((companion, 1)));
+    matches!(
+        fit_pregame_choice(commanders, with_companion),
+        PregameChoiceFit::Covers(_)
+    )
+}
+
+/// CR 903.4 + CR 903.4b: this request's commanders' color identity during deck construction.
+///
+/// The commanders' printed identities combined (CR 702.124c), plus the colors the deck fixes
+/// for their pre-game color choices ([`pregame_chosen_colors`]). The one place deck
+/// construction derives a request's commander identity: the validators
+/// `evaluate_commander_with_format`, `quick_commander_check`, `evaluate_brawl` and
+/// `evaluate_tiny_leaders` check against it, and `DeckCompatibilityResult` reports it as
+/// `commander_color_identity`. Each listed commander that resolves counts as one copy, so two
+/// commanders of one name make two choices (CR 903.13e). The main deck fixes the choice, and
+/// the registered companion joins it when one choice covers both. A deck registers at most one
+/// companion (`validate_commander_companion` refuses more), so only the first is read. The
+/// sideboard never fixes the choice: it is set aside before the starting deck is fixed
+/// (CR 103.2a), and Commander games use none (CR 903.5e). An unknown name resolves to no face
+/// and is skipped, as the legality checks already report it.
+fn request_commander_color_identity(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> HashSet<ManaColor> {
+    let commanders: Vec<(&CardFace, u32)> = request
+        .commander
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1))
+        .collect();
+    let main_deck = request
+        .main_deck
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1));
+    let companion = request
+        .companion
+        .first()
+        .and_then(|name| db.get_face_by_name(name));
+    let mut identity: HashSet<ManaColor> = commanders
+        .iter()
+        .flat_map(|(face, _)| card_color_identity(face))
+        .collect();
+    identity.extend(pregame_chosen_colors(&commanders, main_deck, companion));
+    identity
+}
+
 /// Collects the combined color identity of all cards in the deck from their mana costs
 /// and color overrides, returned as single-letter codes in WUBRG order.
 fn collect_color_identity(db: &CardDatabase, request: &DeckCompatibilityRequest) -> Vec<String> {
@@ -4155,6 +4628,19 @@ fn collect_color_identity(db: &CardDatabase, request: &DeckCompatibilityRequest)
         .iter()
         .filter(|c| colors.contains(c))
         .map(mana_color_letter)
+        .collect()
+}
+
+/// The request's commanders' color identity ([`request_commander_color_identity`]) in WUBRG
+/// order, for the deck builder to show as the engine computed it.
+fn collect_commander_color_identity(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> Vec<ManaColor> {
+    let identity = request_commander_color_identity(db, request);
+    ManaColor::ALL
+        .into_iter()
+        .filter(|color| identity.contains(color))
         .collect()
 }
 
@@ -5869,6 +6355,7 @@ mod tests {
             player_count,
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -5920,6 +6407,7 @@ mod tests {
             player_count: 4,
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -6279,6 +6767,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6309,6 +6798,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6522,6 +7012,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let counts = combined_copy_counts(&db, &request, CommandZoneNetting::NetAgainstMainDeck);
@@ -6594,6 +7085,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unknown: Vec<String> = collect_unknown_cards(&db, &request).into_iter().collect();
@@ -6633,6 +7125,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6659,6 +7152,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -6965,6 +7459,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: true,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6995,6 +7490,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7053,6 +7549,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7098,6 +7595,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7141,6 +7639,7 @@ mod tests {
             min_deck_size: session_minimum,
             draft_set_codes: Vec::new(),
             selected_challenge_deck: None,
+            ..Default::default()
         }
     }
 
@@ -7299,6 +7798,7 @@ mod tests {
             draft_set_codes: Vec::new(),
             selected_challenge_deck: None,
             min_deck_size: None,
+            ..Default::default()
         };
 
         let candidates = companion_candidates(&db, &request);
@@ -7340,6 +7840,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7374,6 +7875,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let with_sideboard = DeckCompatibilityRequest {
             sideboard: vec!["Legal Standard".to_string()],
@@ -7410,6 +7912,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7441,6 +7944,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7557,7 +8061,7 @@ mod tests {
     }
 
     /// The production constructor path enforces the per-deck survivor shape:
-    /// `validate_name_deck_for_format_full` builds its request with
+    /// `validate_player_deck_for_format` builds its request with
     /// `selected_challenge_deck: None` and a resolved Sauron `FormatConfig`,
     /// so the Commander checks must come from the resolved ruleset — a valid
     /// 100-card EDH deck passes and a 60-card constructed deck is rejected.
@@ -7873,6 +8377,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7912,6 +8417,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7940,6 +8446,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7972,6 +8479,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8014,6 +8522,7 @@ mod tests {
             player_count: 4,
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -8134,6 +8643,7 @@ mod tests {
             player_count: 4,
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -8264,6 +8774,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8342,6 +8853,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8419,6 +8931,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8451,6 +8964,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8480,6 +8994,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let thg_request = DeckCompatibilityRequest {
             signature_spell: Vec::new(),
@@ -8517,6 +9032,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let commander_request = DeckCompatibilityRequest {
             main_deck: expand("Legal Standard", 99),
@@ -8533,6 +9049,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let standard_result = evaluate_deck_compatibility(&db, &standard_request);
@@ -8574,6 +9091,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &legal_request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -8597,6 +9115,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8622,6 +9141,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8651,6 +9171,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8681,6 +9202,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &commander_request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8704,6 +9226,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &oversize_sideboard);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8729,6 +9252,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &copy_limit);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8824,6 +9348,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -8903,6 +9428,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &illegal_request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8932,6 +9458,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let check = evaluate_constructed(
             &db,
@@ -8987,6 +9514,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: true,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         const GUARD: &str = "Brawl decks require exactly 1 commander";
 
@@ -9090,6 +9618,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         // Fixture A — 0 commanders. Pins the Standard column to `NoCommander`
@@ -9319,6 +9848,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -9342,6 +9872,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -9365,6 +9896,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9395,6 +9927,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9422,6 +9955,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9449,6 +9983,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9476,6 +10011,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9519,6 +10055,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9552,6 +10089,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9586,6 +10124,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10256,6 +10795,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = validate_deck_for_format(&db, &request);
         assert!(result.is_err());
@@ -10292,6 +10832,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10314,6 +10855,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -10355,6 +10897,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10377,6 +10920,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -10414,6 +10958,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10439,6 +10984,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -10467,6 +11013,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10497,6 +11044,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10525,6 +11073,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10554,6 +11103,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10610,6 +11160,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10639,6 +11190,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(!result.commander.compatible);
@@ -10669,6 +11221,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -10736,6 +11289,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -10802,6 +11356,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -10833,6 +11388,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -10864,6 +11420,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let err = validate_deck_for_format(&db, &request)
             .expect_err("16-card sideboard must be rejected at registration");
@@ -10891,6 +11448,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &no_sideboard);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10925,6 +11483,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = validate_deck_for_format(&db, &request);
         assert!(result.is_err());
@@ -11032,6 +11591,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11061,6 +11621,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11090,6 +11651,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11123,6 +11685,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11188,6 +11751,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -11222,6 +11786,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -11260,6 +11825,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -11288,6 +11854,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -11873,6 +12440,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unthreaded =
@@ -11932,6 +12500,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unthreaded =

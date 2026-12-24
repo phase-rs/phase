@@ -3,21 +3,18 @@ import { useTranslation } from "react-i18next";
 import type { ScryfallCard } from "../../services/scryfall";
 import type { CommanderDeckComposition } from "../../adapter/engine-queries";
 import type { DeckEntry } from "../../services/deckParser";
-import type { DeckSizeRule } from "../../adapter/types";
-import {
-  getCombinedColorIdentity,
-} from "./commanderUtils";
+import type { DeckSizeRule, ManaColor } from "../../adapter/types";
 import { mouseHoverPreview } from "./hoverPreview";
 import type { CardHoverHandler } from "./hoverPreview";
 
-const WUBRG_COLORS = ["W", "U", "B", "R", "G"] as const;
+const WUBRG: readonly ManaColor[] = ["White", "Blue", "Black", "Red", "Green"];
 
-const COLOR_PIP_STYLES: Record<string, string> = {
-  W: "bg-amber-100 text-amber-900",
-  U: "bg-blue-500 text-white",
-  B: "bg-gray-800 text-gray-100 ring-1 ring-gray-600",
-  R: "bg-red-600 text-white",
-  G: "bg-green-600 text-white",
+const IDENTITY_PIPS: Record<ManaColor, { symbol: string; style: string }> = {
+  White: { symbol: "W", style: "bg-amber-100 text-amber-900" },
+  Blue: { symbol: "U", style: "bg-blue-500 text-white" },
+  Black: { symbol: "B", style: "bg-gray-800 text-gray-100 ring-1 ring-gray-600" },
+  Red: { symbol: "R", style: "bg-red-600 text-white" },
+  Green: { symbol: "G", style: "bg-green-600 text-white" },
 };
 
 /**
@@ -80,6 +77,13 @@ interface CommanderPanelProps {
   onCardHover?: CardHoverHandler;
   /** Engine evaluateDeckCompatibility reasons for the active format. */
   formatValidationReasons?: string[];
+  /**
+   * CR 903.4 + CR 903.4b: the engine's `commander_color_identity` from
+   * evaluateDeckCompatibility, a pre-game chosen color included, or empty
+   * until the engine answers. Rendered as given; printed card data cannot show
+   * a chosen color.
+   */
+  commanderColorIdentity: ManaColor[];
 }
 
 
@@ -102,9 +106,9 @@ export function CommanderPanel({
   onRemoveCompanion = () => {},
   onCardHover,
   formatValidationReasons = [],
+  commanderColorIdentity,
 }: CommanderPanelProps) {
   const { t } = useTranslation("deck-builder");
-  const identity = getCombinedColorIdentity(commanders, cardDataCache);
   const hoverInfo = (name: string) => ({
     name,
     scryfallId: cardDataCache.get(name)?.id,
@@ -153,16 +157,16 @@ export function CommanderPanel({
       {commanders.length > 0 && (
         <div className="flex items-center gap-1">
           <span className="text-[10px] text-gray-500">{t("commanderPanel.identity")}</span>
-          {WUBRG_COLORS.map((c) => (
+          {WUBRG.map((color) => (
             <span
-              key={c}
+              key={color}
               className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-bold ${
-                identity.includes(c)
-                  ? COLOR_PIP_STYLES[c]
+                commanderColorIdentity.includes(color)
+                  ? IDENTITY_PIPS[color].style
                   : "bg-gray-800 text-gray-600"
               }`}
             >
-              {c}
+              {IDENTITY_PIPS[color].symbol}
             </span>
           ))}
         </div>

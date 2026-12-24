@@ -1,7 +1,10 @@
+use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AggregateFunction, AttachSelection,
@@ -27,6 +30,9 @@ use engine::types::zones::Zone;
 
 // Complete Oracle text from MTGJSON AtomicCards.json; live parsing avoids stale fixtures.
 const NAZAHN: &str = "When Nazahn enters, search your library for an Equipment card and reveal it. If you reveal a card named Hammer of Nazahn this way, put it onto the battlefield. Otherwise, put that card into your hand. Then shuffle.\nWhenever an equipped creature you control attacks, you may tap target creature defending player controls.";
+// Hammer of Nazahn and Bonesplitter, complete MTGJSON Oracle text.
+const HAMMER_OF_NAZAHN: &str = "Whenever Hammer of Nazahn or another Equipment you control enters, you may attach that Equipment to target creature you control.\nEquipped creature gets +2/+0 and has indestructible.\nEquip {4}";
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
 const SELFIE: &str = "Search your library for a basic land card and reveal it. If there's a tree in its art, put it onto the battlefield tapped. Otherwise, put it into your hand. Then shuffle.";
 const PATHMAKER: &str = "Vigilance\nWhen this Vehicle enters, you may search your library for an artifact card and reveal it. Put it onto the battlefield if its mana value is 2 or less. Otherwise, put it into your hand. If you search your library this way, shuffle.\nCrew 2";
 const FARMER: &str = "When this creature enters, search your library for a basic Plains card and reveal it. If an opponent controls more lands than you, put it onto the battlefield tapped. Otherwise, put it into your hand. Then shuffle.\nForetell {1}{W} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)";
@@ -589,138 +595,316 @@ fn conditional_search_empty_pick_drains_without_borrowing_a_result() {
     }
 }
 
-/// CR 608.2c + CR 701.23a: the found Equipment never denotes Nazahn itself.
-/// TR1 keeps BOTH named destinations unsupported. The supported prefix reveals
-/// the selected card in its library and the independent shuffle still settles.
-#[test]
-fn nazahn_search_result_never_rebinds_to_the_entering_source() {
-    for (name, select) in [
-        (Some("Other Equipment"), true),
-        (Some("Hammer of Nazahn"), true),
-        (Some("Other Equipment"), false),
-        (Some("Hammer of Nazahn"), false),
-        (None, false),
-    ] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let source = scenario
-            .add_creature_to_hand_from_oracle(P0, "Nazahn, Revered Bladesmith", 5, 4, NAZAHN)
+struct NazahnTable {
+    runner: GameRunner,
+    nazahn: ObjectId,
+    hammer: Option<ObjectId>,
+    bonesplitter: Option<ObjectId>,
+    bears: ObjectId,
+    cover: ObjectId,
+}
+
+/// Nazahn in hand with its printed {4}{G}{W} funded, Grizzly Bears (printed
+/// vanilla 2/2) on the battlefield, and Divination in the library alongside
+/// the requested Equipment.
+fn nazahn_setup(hammer: bool, bonesplitter: bool) -> NazahnTable {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nazahn = scenario
+        .add_creature_to_hand_from_oracle(P0, "Nazahn, Revered Bladesmith", 5, 4, NAZAHN)
+        .as_legendary()
+        .with_subtypes(vec!["Cat", "Artificer"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::Green, ManaCostShard::White],
+        })
+        .id();
+    fund(&mut scenario, 4, &[ManaType::Green, ManaType::White]);
+    let db = shared_card_db().expect("integration card database");
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let bonesplitter = bonesplitter.then(|| {
+        scenario
+            .add_artifact_to_hand_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+            .with_subtypes(vec!["Equipment"])
+            .with_mana_cost(ManaCost::generic(1))
+            .id()
+    });
+    let hammer = hammer.then(|| {
+        scenario
+            .add_artifact_to_hand_from_oracle(P0, "Hammer of Nazahn", HAMMER_OF_NAZAHN)
             .as_legendary()
-            .with_subtypes(vec!["Cat", "Artificer"])
-            .with_mana_cost(ManaCost::Cost {
-                generic: 4,
-                shards: vec![ManaCostShard::Green, ManaCostShard::White],
-            })
-            .id();
-        fund(&mut scenario, 4, &[ManaType::Green, ManaType::White]);
-        let found = name.map(|name| {
-            scenario
-                .add_creature_to_hand(P0, name, 1, 1)
-                .as_artifact()
-                .with_subtypes(vec!["Equipment"])
-                .id()
-        });
-        let cover = scenario
-            .add_spell_to_library_top(P0, "Non-Equipment cover", false)
-            .id();
-        let mut runner = scenario.build();
-        if let Some(found) = found {
-            assert!(!move_object_for_test(
-                runner.state_mut(),
-                ZoneMoveRequest::pregame(found, Zone::Library),
-                &mut Vec::new()
-            ));
-        }
-        assert_library_order(
-            &runner,
-            &std::iter::once(cover).chain(found).collect::<Vec<_>>(),
+            .with_subtypes(vec!["Equipment"])
+            .with_mana_cost(ManaCost::generic(4))
+            .id()
+    });
+    let cover = scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    let mut runner = scenario.build();
+    for id in bonesplitter.iter().chain(hammer.iter()) {
+        assert!(!move_object_for_test(
+            runner.state_mut(),
+            ZoneMoveRequest::pregame(*id, Zone::Library),
+            &mut Vec::new()
+        ));
+    }
+    assert_library_order(
+        &runner,
+        &std::iter::once(cover)
+            .chain(bonesplitter)
+            .chain(hammer)
+            .collect::<Vec<_>>(),
+    );
+    assert!(runner.state().players[0].hand.contains(&nazahn));
+    NazahnTable {
+        runner,
+        nazahn,
+        hammer,
+        bonesplitter,
+        bears,
+        cover,
+    }
+}
+
+/// Cast Nazahn for its real six mana and advance priority until its ETB search
+/// pauses for a choice or settles. Returns every event and the last action's.
+fn cast_nazahn(table: &mut NazahnTable) -> (Vec<GameEvent>, Vec<GameEvent>) {
+    table.runner.cast(table.nazahn).commit();
+    // CR 601.2h: the actual {4}{G}{W} is paid before the ETB can trigger.
+    assert!(table.runner.state().players[0].mana_pool.is_empty());
+    assert_eq!(
+        table.runner.state().objects[&table.nazahn].zone,
+        Zone::Stack
+    );
+    let mut events = Vec::new();
+    let last = pass_to_pause(&mut table.runner, &mut events);
+    (events, last)
+}
+
+fn assert_nazahn_never_moved(table: &NazahnTable, events: &[GameEvent]) {
+    assert_eq!(
+        table.runner.state().objects[&table.nazahn].zone,
+        Zone::Battlefield
+    );
+    assert!(!events.iter().any(|event| matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), .. } if *object_id == table.nazahn
+    )));
+}
+
+fn shuffle_count(events: &[GameEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// CR 608.2c + CR 701.20a + CR 701.23a + CR 701.24a: Nazahn finds and reveals
+/// Hammer of Nazahn, so "If you reveal a card named Hammer of Nazahn this way"
+/// is true and the found card goes onto the battlefield; then shuffle.
+/// CR 603.3 + CR 603.5 + CR 603.6a: Hammer's own optional ETB then goes on the
+/// stack and is answered through public actions.
+#[test]
+fn nazahn_reveals_hammer_of_nazahn_onto_the_battlefield() {
+    let mut table = nazahn_setup(true, false);
+    let hammer = table.hammer.unwrap();
+    let (source, bears, cover) = (table.nazahn, table.bears, table.cover);
+    let (mut events, _) = cast_nazahn(&mut table);
+    assert_search_prompt(&table.runner, &[hammer], true);
+    assert_pending_result(&table.runner, &events, source, hammer);
+    let selection = table
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![hammer],
+        })
+        .unwrap()
+        .events;
+    events.extend(selection.clone());
+    // The selection action itself reveals, then delivers, then shuffles.
+    let revealed = selection
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardsRevealed { card_ids, .. } if card_ids == &vec![hammer]))
+        .expect("the found Hammer is revealed by the selection action");
+    let entered = selection
+        .iter()
+        .position(|event| {
+            matches!(event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Library), to: Zone::Battlefield, .. }
+                    if *object_id == hammer
+            )
+        })
+        .expect("the guard is true, so Hammer goes onto the battlefield");
+    let shuffled = selection
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .expect("then shuffle");
+    assert!(revealed < entered && entered < shuffled);
+    assert_search_reveal_and_delivery(
+        &table.runner,
+        &events,
+        source,
+        Some((hammer, Zone::Battlefield)),
+        cover,
+        true,
+    );
+    assert_eq!(shuffle_count(&events), 1);
+    assert!(
+        !events.iter().any(|event| matches!(event,
+            GameEvent::ZoneChanged { object_id, to: Zone::Hand, .. } if *object_id == hammer
+        )),
+        "the true guard's found card never goes to hand"
+    );
+    assert_nazahn_never_moved(&table, &events);
+
+    // CR 603.3 + CR 603.6a: Hammer's ETB is put on the stack once Nazahn's
+    // ability has finished resolving. Two creatures make its target a choice.
+    let _ = pass_to_pause(&mut table.runner, &mut events);
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &table.runner.state().waiting_for
+    else {
+        panic!(
+            "expected Hammer's target announcement, got {:?}",
+            table.runner.state().waiting_for
         );
-        runner.cast(source).commit();
-        // CR 601.2h: this is the actual six-mana cast, before ETB resolution.
-        assert!(runner.state().players[0].mana_pool.is_empty());
-        assert_eq!(runner.state().objects[&source].zone, Zone::Stack);
-        let mut events = Vec::new();
-        let resolving_action = pass_to_pause(&mut runner, &mut events);
-        let last = if let Some(found) = found {
-            assert_search_prompt(&runner, &[found], true);
-            assert_pending_result(&runner, &events, source, found);
-            assert_eq!(runner.state().objects[&cover].zone, Zone::Library);
-            // CR 701.23b: a quality search permits an explicit empty selection.
-            let last = runner
-                .act(GameAction::SelectCards {
-                    cards: if select { vec![found] } else { vec![] },
-                })
+    };
+    assert_eq!(target_slots.len(), 1);
+    let legal = &target_slots[0].legal_targets;
+    assert_eq!(legal.len(), 2, "{legal:?}");
+    assert!(legal.contains(&TargetRef::Object(source)));
+    assert!(legal.contains(&TargetRef::Object(bears)));
+    events.extend(
+        table
+            .runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bears)],
+            })
+            .expect("announce Grizzly Bears as Hammer's target")
+            .events,
+    );
+    // CR 603.5: the attach is optional, so resolution asks before attaching.
+    let _ = pass_to_pause(&mut table.runner, &mut events);
+    assert_optional_prompt(&table.runner);
+    events.extend(
+        table
+            .runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap()
+            .events,
+    );
+    // CR 701.3a: the chosen target, not merely "a creature", receives Hammer.
+    assert_eq!(
+        table.runner.state().objects[&hammer].attached_to,
+        Some(AttachTarget::Object(bears))
+    );
+    assert_settled(&table.runner);
+}
+
+/// CR 608.2c + CR 701.23b: another Equipment goes to hand even while Hammer of
+/// Nazahn waits in the same library. The guard reads the found card, not any
+/// card with that name.
+#[test]
+fn nazahn_reveals_other_equipment_into_hand_while_hammer_waits_in_library() {
+    let mut table = nazahn_setup(true, true);
+    let hammer = table.hammer.unwrap();
+    let bonesplitter = table.bonesplitter.unwrap();
+    let (source, cover) = (table.nazahn, table.cover);
+    let (mut events, _) = cast_nazahn(&mut table);
+    let WaitingFor::SearchChoice {
+        player,
+        cards,
+        count,
+        reveal,
+        ..
+    } = &table.runner.state().waiting_for
+    else {
+        panic!(
+            "expected Nazahn's search choice, got {:?}",
+            table.runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*count, 1);
+    assert!(*reveal);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = vec![bonesplitter, hammer];
+    expected.sort();
+    assert_eq!(offered, expected, "only the two Equipment are candidates");
+    assert_pending_result(&table.runner, &events, source, bonesplitter);
+    let last = table
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![bonesplitter],
+        })
+        .unwrap()
+        .events;
+    events.extend(last.clone());
+    assert_complete(&table.runner, &last);
+    assert_search_reveal_and_delivery(
+        &table.runner,
+        &events,
+        source,
+        Some((bonesplitter, Zone::Hand)),
+        cover,
+        true,
+    );
+    assert_eq!(shuffle_count(&events), 1);
+    assert_eq!(table.runner.state().objects[&hammer].zone, Zone::Library);
+    assert!(
+        !events.iter().any(|event| matches!(event,
+            GameEvent::ZoneChanged { object_id, .. } if *object_id == hammer
+        )),
+        "the unselected Hammer cannot satisfy the guard"
+    );
+    assert_nazahn_never_moved(&table, &events);
+}
+
+/// CR 701.23b + CR 701.24a: finding nothing moves nothing and only shuffles,
+/// whether no Equipment is present or Hammer is present and not chosen.
+#[test]
+fn nazahn_fail_to_find_only_shuffles() {
+    for hammer_present in [false, true] {
+        let mut table = nazahn_setup(hammer_present, false);
+        let (source, cover) = (table.nazahn, table.cover);
+        let (mut events, resolving_action) = cast_nazahn(&mut table);
+        let last = if let Some(hammer) = table.hammer {
+            assert_search_prompt(&table.runner, &[hammer], true);
+            assert_pending_result(&table.runner, &events, source, hammer);
+            let last = table
+                .runner
+                .act(GameAction::SelectCards { cards: vec![] })
                 .unwrap()
                 .events;
             events.extend(last.clone());
-            assert_eq!(runner.state().objects[&found].zone, Zone::Library);
-            assert!(
-                !events.iter().any(|event| matches!(event,
-                    GameEvent::ZoneChanged { object_id, .. } if *object_id == found
-                )),
-                "a refused conditional must supply neither destination"
-            );
+            assert_eq!(table.runner.state().objects[&hammer].zone, Zone::Library);
             last
         } else {
             // SearchLibrary's synchronous no-quality-match branch supplies no prompt.
             resolving_action
         };
-        assert_complete(&runner, &last);
-        assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&cover].zone, Zone::Library);
-        assert!(!events.iter().any(|event| matches!(event,
-            GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), .. } if *object_id == source
-        )));
-        assert!(
-            !events.iter().any(|event| matches!(
-                event,
-                GameEvent::ZoneChanged {
-                    from: Some(Zone::Library),
-                    ..
-                }
-            )),
-            "neither the selected result nor the hidden cover may move"
-        );
-        assert!(events.iter().any(|event| matches!(event,
-            GameEvent::EffectResolved { kind: EffectKind::SearchLibrary, source_id, .. } if *source_id == source
-        )));
-        let reveals: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::CardsRevealed { card_ids, .. } => Some(card_ids.clone()),
-                _ => None,
-            })
-            .collect();
-        // CR 701.20a + CR 701.20b: revealing only the selected card leaves it
-        // in its library; this is gap safety, not full named-predicate support.
-        assert_eq!(
-            reveals,
-            if select {
-                vec![vec![found.unwrap()]]
-            } else {
-                vec![]
-            }
-        );
-        let shuffled = events
-            .iter()
-            .position(|event| {
-                matches!(
-                    event,
-                    GameEvent::PlayerPerformedAction {
-                        player_id: P0,
-                        action: PlayerActionKind::ShuffledLibrary,
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        if select {
-            let revealed = events
-                .iter()
-                .position(|event| matches!(event, GameEvent::CardsRevealed { .. }))
-                .unwrap();
-            assert!(revealed < shuffled);
-        }
+        assert_complete(&table.runner, &last);
+        assert_search_reveal_and_delivery(&table.runner, &events, source, None, cover, true);
+        assert_eq!(shuffle_count(&events), 1);
+        assert_nazahn_never_moved(&table, &events);
+        assert!(table.runner.state().players[0].hand.is_empty());
     }
 }
 
@@ -908,7 +1092,6 @@ fn activate_chest_twenty(
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. } if *object_id == source
     )), "sacrifice must be an actual paid activation cost");
     runner.state_mut().rng_seed = 19;
-    runner.state_mut().rng_word_pos = 0;
     runner.state_mut().rng = GameRng::seed_from_u64(19);
     let last = pass_to_pause(runner, &mut events);
     // CR 706.2: the emitted final result is the table-selection authority.
@@ -1535,7 +1718,7 @@ fn declined_search_damage_all_keeps_independent_player_audience() {
         for id in [first, second] {
             assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
             assert_eq!(
-                runner.state().objects[&id].damage_marked,
+                runner.state().objects[&id].damage_marked(Reader::Outside),
                 object_damage,
                 "{label}"
             );
@@ -1716,27 +1899,32 @@ fn declined_search_keeps_described_counter_survivors() {
             // CR 701.10e: each existing counter kind doubles; the typed sibling
             // changes only the named kind. Hostile objects already have counters.
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&survivor].counters(Reader::Outside)
+                    [&CounterType::Plus1Plus1],
                 4
             );
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Lore],
+                runner.state().objects[&survivor].counters(Reader::Outside)[&CounterType::Lore],
                 if typed { 3 } else { 6 }
             );
             for id in [other, another, opponent] {
                 assert_eq!(
-                    runner.state().objects[&id].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                     2
                 );
-                assert_eq!(runner.state().objects[&id].counters[&CounterType::Lore], 3);
+                assert_eq!(
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Lore],
+                    3
+                );
             }
             if accept {
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&found].counters(Reader::Outside)
+                        [&CounterType::Plus1Plus1],
                     4
                 );
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Lore],
+                    runner.state().objects[&found].counters(Reader::Outside)[&CounterType::Lore],
                     if typed { 3 } else { 6 }
                 );
             }
@@ -2199,7 +2387,7 @@ fn declined_search_impossible_counter_unit_keeps_later_player_work() {
             .unwrap();
         assert_eq!(runner.state().players[0].life, 23);
         assert_eq!(
-            runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().objects[&found].zone, Zone::Library);
@@ -2343,11 +2531,11 @@ fn declined_search_keeps_chosen_counter_target_and_player_double_roles() {
             );
         }
         assert_eq!(
-            runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             if counters { 4 } else { 2 }
         );
         assert_eq!(
-            runner.state().objects[&other].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&other].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().players[0].life, if life { 40 } else { 20 });
@@ -2527,7 +2715,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         // scalars and repeats still remove only that dependent instruction.
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2535,7 +2723,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         );
         for id in [twin, other, found, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -3035,7 +3223,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3043,7 +3231,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
         );
         for id in [other, found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -3665,7 +3853,7 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
             assert_optional_prompt(&runner);
             assert_eq!(runner.state().players[1].life, 21);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 1
             );
             runner
@@ -3673,11 +3861,11 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
                 .unwrap();
             let object_index = usize::from(!object_first);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 if index == object_index { 3 } else { 1 }
             );
             assert!(!runner.state().objects[&other]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
             assert_eq!(runner.state().players[0].life, 23);
             assert_eq!(runner.state().players[1].life, 21);
@@ -4201,13 +4389,13 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
         for id in [found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);

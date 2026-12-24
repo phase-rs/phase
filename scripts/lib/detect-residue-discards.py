@@ -67,12 +67,14 @@ LEDGER = "scripts/residue-ratchet.txt"
 # `resolve_counter_target_with_remainder` (mass counter removal) is the same
 # kind of wrapper: its `(filter, remainder)` result is projected with `.0` by
 # `resolve_counter_target`, which still discards the remainder.
-HELPERS = frozenset(("parse_target", "parse_target_with_ctx", "parse_target_with_syntax",
-                     "parse_target_disjunction", "parse_target_with_disjunctive_restriction",
-                     "parse_fight_target", "parse_type_phrase_folding",
-                     "parse_type_phrase_folding_with_ctx", "fold_type_union",
-                     "parse_filter_phrase_union",
-                     "resolve_counter_target_with_remainder"))
+THREE_VALUE_HELPERS = frozenset(("parse_target_with_syntax", "parse_return_target_with_syntax"))
+HELPERS = THREE_VALUE_HELPERS | frozenset((
+    "parse_target", "parse_target_with_ctx",
+    "parse_target_disjunction", "parse_target_with_disjunctive_restriction",
+    "parse_fight_target", "parse_type_phrase_folding",
+    "parse_type_phrase_folding_with_ctx", "fold_type_union",
+    "parse_filter_phrase_union", "resolve_counter_target_with_remainder",
+))
 # ParseContext methods verified to return `f(...)` unchanged (context.rs).
 # Values are total argument counts; only the last argument is the closure.
 RESULT_WRAPPERS = {"with_player_antecedents": 1, "with_player_scope": 2}
@@ -563,7 +565,7 @@ def find_discards(relpath, lines):
                 # Classify the whole initializer, including postfixes after the block.
                 end = ex.end(end, {";", "{", "}", "else"})
             origin = ex.origin(equals + 1, end)
-            arity = 3 if origin and origin[1] == "parse_target_with_syntax" else 2
+            arity = 3 if origin and origin[1] in THREE_VALUE_HELPERS else 2
             pattern_end = ex.end(i + 1, {":"}, equals)
             patterns = list(ex.discard_patterns(i + 1, pattern_end, arity))
             for site, family in patterns:
@@ -572,7 +574,7 @@ def find_discards(relpath, lines):
             end = ex.end(i + 1, {"{"})
             origin = ex.origin(i + 1, end)
             if origin and end < len(v):
-                arity = 3 if origin[1] == "parse_target_with_syntax" else 2
+                arity = 3 if origin[1] in THREE_VALUE_HELPERS else 2
                 for a, b in ex.match_patterns(end + 1, ex.pairs[end]):
                     for site, family in ex.discard_patterns(a, b, arity):
                         add(origin, family, site)
@@ -608,7 +610,7 @@ def find_discards(relpath, lines):
                     and not (start > 1 and v[start - 2] == ".")):
                 continue
             origin = ex.origin(start, i)
-            if origin and (v[i + 1] == "0" or origin[1] == "parse_target_with_syntax"):
+            if origin and (v[i + 1] == "0" or origin[1] in THREE_VALUE_HELPERS):
                 add(origin, "projection")
         if value == "drop" and i + 1 < len(v):
             opened = ex.turbofish_end(i + 1)

@@ -6,8 +6,8 @@
 //! then keep an EVENT-guarded body alive:
 //!
 //! - **O1a** — CR 614.1a + CR 608.2n: a graveyard-redirect rider that is the direct
-//!   `sub_ability` of an `Effect::CastFromZone`. Corpus-backed: V3/V4/V5 are verbatim
-//!   Torrential Gearhulk / Mission Briefing / Power Pack.
+//!   `sub_ability` of an `Effect::CastFromZone`, or metadata on a timed casting grant.
+//!   V3/V4/V5 are verbatim Torrential Gearhulk / Mission Briefing / Power Pack.
 //! - **O1b** — CR 608.2c + CR 614.1a: an exile rider that is the direct `sub_ability`
 //!   of an `Effect::Counter`. **A FORWARD GUARD WITH NO CORPUS MEMBER, and the arm's own
 //!   comment naming Force of Negation and No More Lies does not make it one.** Both print
@@ -43,8 +43,8 @@
 
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    AbilityCondition, AbilityDefinition, Effect, SpellStackToGraveyardReplacement, SubAbilityLink,
-    TargetFilter,
+    AbilityCondition, AbilityDefinition, CastingPermission, Effect,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetFilter,
 };
 use engine::types::ability_visit::{
     visit_ability_def, visit_replacement, visit_static, visit_trigger,
@@ -282,15 +282,15 @@ fn chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
 //
 //   * The clause is a STATE guard (CR 608.2c — no "would"), and under the amended rule
 //     only the EVENT reading gaps, so it falls through to base behaviour by design.
-//   * The guard is VACUOUS, not merely unowned: its truth condition is entailed by the
-//     effect it gates. `Effect::SearchLibrary`'s own doc says the trailing sentence "is
-//     the effect's own Shuffle sub-ability and is always reached in the multi-zone case
-//     because Library is in the set", and `swallow_check`'s escape for it says "the
-//     engine's SearchLibrary effect auto-shuffles, so the 'if' gates nothing". Gapping it
-//     would DELETE a correctly-represented instruction, and two pre-existing rows assert
-//     that `Shuffle` on this very sentence:
+//   * The guard is represented, not unowned: it lowers to `ScopedPlayerMatches`
+//     `PerformedActionThisWay { Controller, SearchedLibrary }` on the sentence's own `Shuffle`
+//     (`library_search_this_way.rs`), true only when the chain's own search looked through the
+//     library (a `CantSearchLibrary` effect leaves a graveyard-only search without it).
+//     Gapping it would DELETE a correctly-represented instruction, and two rows assert the
+//     gated `Shuffle` on this very sentence:
 //     `oracle_effect::tests::hunger_tide_rises_chapter_iv_sacrifice_search_put_chain` and
-//     `oracle_effect::tests::claim_jumper_parses_repeat_once_while_opponent_lands`.
+//     `oracle_effect::tests::claim_jumper_parses_repeat_once_while_opponent_lands` (the latter
+//     previously asserted the repeat, not the `Shuffle`, before the guard was lowered).
 //
 // The claim V1 was meant to carry — a non-candidate guard gaps at the seam with no body
 // emitted — is true of the EVENT reading, and V13 already carries exactly that claim at
@@ -340,30 +340,32 @@ fn v3_o1a_rider_under_its_cast_from_zone_owner_survives() {
     assert_no_live_guard_mark(&parsed, "V3");
 }
 
-/// V4. The same body, the same guard, under a head that consumes nothing: Mission
-/// Briefing's rider hangs below `GrantCastingPermission`, which carries no redirect.
-/// Owning by *shape* rather than by *parent* would keep it.
+/// V4. Mission Briefing's grant carries the redirect for a future cast.
 #[test]
-fn v4_o1a_body_under_a_non_consuming_head_gaps() {
-    let parsed = parse(MISSION_BRIEFING, "Mission Briefing", &[], &["Sorcery"]);
+fn v4_o1a_body_is_consumed_by_timed_cast_grant() {
+    let parsed = parse(MISSION_BRIEFING, "Mission Briefing", &[], &["Instant"]);
 
-    // Reach-guard: the chain assembled far enough to reach the non-consuming head.
     assert!(
-        all_effects(&parsed)
-            .iter()
-            .any(|effect| matches!(effect, Effect::GrantCastingPermission { .. })),
-        "V4 reach-guard: the GrantCastingPermission head must be present"
+        all_effects(&parsed).iter().any(|effect| matches!(
+            effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: Some(SpellStackToGraveyardReplacement::Exile),
+                    ..
+                },
+                ..
+            }
+        )),
+        "V4: the grant must carry the exile redirect"
     );
     assert!(
-        gap_names(&parsed)
-            .iter()
-            .any(|i| i == "unparsed_replacement"),
-        "V4: the EVENT guard's body must be recorded as an unparsed_replacement, got {:?}",
+        gaps(&parsed).is_empty(),
+        "V4: the owned rider gaps nowhere, got {:?}",
         gaps(&parsed)
     );
     assert!(
         !has_exile_parent_target_rider(&parsed),
-        "V4: the rider must be emitted nowhere — it has no owner here"
+        "V4: the rider belongs on the grant, with no immediate move"
     );
     assert_no_live_guard_mark(&parsed, "V4");
 }

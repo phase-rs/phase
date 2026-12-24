@@ -3,6 +3,7 @@ import type {
   DeckCopyLimit,
   FormatConfig,
   GameFormat,
+  HordeSeating,
   MatchType,
   SideboardPolicy,
   TokenCharacteristics,
@@ -23,6 +24,14 @@ import {
  * engine instance in the tab is enough to exhaust iOS Safari's memory.
  */
 const engine = () => getSharedAdapter();
+
+export function getAmountAssignmentControls(
+  rows: [max: number, amount: number][],
+  maxTotal?: number,
+  minTotal?: number,
+) {
+  return engine().query("amountAssignmentControls", rows, maxTotal, minTotal);
+}
 
 export async function getCardFaceData(cardName: string) {
   return engine().getCardFaceData(cardName);
@@ -281,6 +290,18 @@ export async function sideboardPolicyForFormat(
   formatConfig: FormatConfig,
 ): Promise<SideboardPolicy> {
   return (await engine().query("sideboardPolicyForFormat", formatConfig)) as SideboardPolicy;
+}
+
+/**
+ * Horde Magic pregame seating for `formatConfig` under the AI-seat layout
+ * `isAi` (entry i is true iff seat i is AI-piloted); null for non-Horde
+ * formats. The engine owns the roster and anchor rule.
+ */
+export async function hordeSeatingForFormat(
+  formatConfig: FormatConfig,
+  isAi: readonly boolean[],
+): Promise<HordeSeating | null> {
+  return (await engine().query("hordeSeatingForFormat", formatConfig, isAi)) as HordeSeating | null;
 }
 
 /**

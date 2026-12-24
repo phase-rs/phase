@@ -225,11 +225,18 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             };
             cmp_val(a0, b0)
         }
-        GameAction::TapLandForMana { selection: a0 } => {
-            let GameAction::TapLandForMana { selection: b0 } = b else {
+        GameAction::TapLandForMana {
+            selection: a0,
+            payment_mode: a1,
+        } => {
+            let GameAction::TapLandForMana {
+                selection: b0,
+                payment_mode: b1,
+            } = b
+            else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
-            a0.cmp_stable(b0)
+            a0.cmp_stable(b0).then_with(|| cmp_val(a1, b1))
         }
         GameAction::ActivateManaSource { selection: a0 } => {
             let GameAction::ActivateManaSource { selection: b0 } = b else {
@@ -264,6 +271,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             {
                 cmp_val(a0, b0)
             }
+        }
+        GameAction::ArrangeLibraryTop { arrangements: a0 } => {
+            let GameAction::ArrangeLibraryTop { arrangements: b0 } = b else {
+                unreachable!()
+            };
+            a0.cmp(b0)
         }
         GameAction::SelectCards { cards: a0 } => {
             let GameAction::SelectCards { cards: b0 } = b else {
@@ -478,6 +491,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
         }
         GameAction::ChooseStartingPlayer { player: a0 } => {
             let GameAction::ChooseStartingPlayer { player: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+        }
+        GameAction::ChooseDrawStepPlayer { player: a0 } => {
+            let GameAction::ChooseDrawStepPlayer { player: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)
@@ -736,6 +755,26 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             {
                 cmp_val(a0, b0)
             }
+        }
+        GameAction::SayPhrase {
+            payment: a0,
+            seq: a1,
+            at_ms: a2,
+            report: a3,
+        } => {
+            let GameAction::SayPhrase {
+                payment: b0,
+                seq: b1,
+                at_ms: b2,
+                report: b3,
+            } = b
+            else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+                .then_with(|| cmp_val(a1, b1))
+                .then_with(|| cmp_val(a2, b2))
+                .then_with(|| cmp_val(a3, b3))
         }
         GameAction::ChooseUnlessCostBranch { choice: a0 } => {
             let GameAction::ChooseUnlessCostBranch { choice: b0 } = b else {
@@ -1011,11 +1050,18 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
                 cmp_val(a0, b0)
             }
         }
-        GameAction::SetPriorityPassingMode { mode: a0 } => {
-            let GameAction::SetPriorityPassingMode { mode: b0 } = b else {
+        GameAction::SetPriorityPassingMode {
+            mode: a0,
+            boundary: a1,
+        } => {
+            let GameAction::SetPriorityPassingMode {
+                mode: b0,
+                boundary: b1,
+            } = b
+            else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
-            cmp_val(a0, b0)
+            cmp_val(a0, b0).then_with(|| cmp_val(a1, b1))
         }
         GameAction::SetPriorityYield { op: a0 } => {
             let GameAction::SetPriorityYield { op: b0 } = b else {
@@ -1037,6 +1083,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
         }
         GameAction::SetTriggerOrderTemplate { op: a0 } => {
             let GameAction::SetTriggerOrderTemplate { op: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+        }
+        GameAction::SetLoopRecordingKey { key: a0 } => {
+            let GameAction::SetLoopRecordingKey { key: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)
@@ -1079,8 +1131,8 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             };
             cmp_val(a0, b0)
         }
-        GameAction::ChooseCountersToRemove { selections: a0 } => {
-            let GameAction::ChooseCountersToRemove { selections: b0 } = b else {
+        GameAction::ChooseCountersToRemove { response: a0 } => {
+            let GameAction::ChooseCountersToRemove { response: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)
@@ -1915,6 +1967,55 @@ mod tests {
                 1,
                 CastPaymentMode::Auto
             )),
+            Ordering::Less
+        );
+    }
+
+    fn land_tap(object_id: u64, payment_mode: CastPaymentMode) -> GameAction {
+        GameAction::TapLandForMana {
+            selection: crate::types::mana::ManaSourceSelection {
+                source: crate::types::identifiers::ObjectIncarnationRef {
+                    object_id: ObjectId(object_id),
+                    incarnation: 0,
+                },
+                ability_index: Some(0),
+                mana_type: crate::types::mana::ManaType::Green,
+                output: crate::types::mana::ManaSourceOutput::Concrete(
+                    crate::types::mana::ManaType::Green,
+                ),
+                atomic_combination: None,
+                restrictions: Vec::new(),
+                penalty: crate::types::mana::ManaSourcePenalty::None,
+                taps_for_mana: Vec::new(),
+            },
+            payment_mode,
+        }
+    }
+
+    /// CR 605.3a + CR 602.2b: a land tap's payment mode is part of its payload,
+    /// as an activation's is: the Auto and Manual siblings of one land tap are
+    /// distinct actions with a total, antisymmetric order, compared after the
+    /// selection.
+    #[test]
+    fn tap_land_for_mana_orders_its_payment_mode_after_the_selection() {
+        let modes = [
+            CastPaymentMode::Auto,
+            CastPaymentMode::AutoExceptSacrificialMana,
+            CastPaymentMode::Manual,
+        ];
+        for (i, a) in modes.iter().enumerate() {
+            for b in modes.iter().skip(i + 1) {
+                assert_distinct_order(land_tap(3, *a), land_tap(3, *b));
+            }
+            assert_eq!(
+                land_tap(3, *a).cmp_stable(&land_tap(3, *a)),
+                Ordering::Equal,
+                "an identical land-tap payload compares equal"
+            );
+        }
+        // The selection still takes precedence over the mode.
+        assert_eq!(
+            land_tap(3, CastPaymentMode::Manual).cmp_stable(&land_tap(4, CastPaymentMode::Auto)),
             Ordering::Less
         );
     }

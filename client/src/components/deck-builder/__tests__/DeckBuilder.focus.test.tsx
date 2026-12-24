@@ -15,10 +15,6 @@ vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
 }));
 
-vi.mock("../../../hooks/usePrintingsLoaded", () => ({
-  usePrintingsLoaded: () => true,
-}));
-
 vi.mock("../../../services/scryfall", () => ({
   IMAGE_SIZE_WIDTHS: { small: 146, normal: 488 },
   deriveImageUrl: (src: string) => src,

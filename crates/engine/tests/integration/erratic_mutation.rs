@@ -1,4 +1,5 @@
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
@@ -107,8 +108,8 @@ fn erratic_mutation_single_target_and_cards_to_bottom() {
     // 3. Check victim P/T: base is 2/5. With +3/-3 from revealed Divination (MV 3), should be 5/2.
     evaluate_layers(runner.state_mut());
     let victim_obj = &runner.state().objects[&victim];
-    assert_eq!(victim_obj.power, Some(5));
-    assert_eq!(victim_obj.toughness, Some(2));
+    assert_eq!(victim_obj.power(Reader::Outside), Some(5));
+    assert_eq!(victim_obj.toughness(Reader::Outside), Some(2));
 }
 
 /// CR 608.2c + CR 401.4 + CR 701.20a: "Put all cards revealed this way on the bottom of your
@@ -163,7 +164,10 @@ fn erratic_mutation_custom_bottom_order_permutation() {
     // CR 608.2c + CR 701.20b: the pump has already resolved when the pile placement
     // pauses, and the revealed cards are still where the reveal found them.
     evaluate_layers(committed.state_mut());
-    assert_eq!(committed.state().objects[&victim].power, Some(5));
+    assert_eq!(
+        committed.state().objects[&victim].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(
         committed.state().players[P0.0 as usize]
             .library
@@ -235,8 +239,8 @@ fn erratic_mutation_custom_bottom_order_permutation() {
     // Check victim P/T: base 2/5 with +3/-3 from Divination (MV 3) -> 5/2.
     evaluate_layers(committed.state_mut());
     let victim_obj = &committed.state().objects[&victim];
-    assert_eq!(victim_obj.power, Some(5));
-    assert_eq!(victim_obj.toughness, Some(2));
+    assert_eq!(victim_obj.power(Reader::Outside), Some(5));
+    assert_eq!(victim_obj.toughness(Reader::Outside), Some(2));
 }
 
 /// CR 701.20a + CR 608.2c: "Put those land cards onto the battlefield tapped and
@@ -358,6 +362,8 @@ fn compound_exile_grants_casting_permission_over_full_tracked_set() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             },
             target: TargetFilter::TrackedSet {
                 id: engine::types::identifiers::TrackedSetId(0),
@@ -670,6 +676,7 @@ fn clone_shell_dies_trigger_puts_exiled_creature_onto_battlefield() {
             source_id: shell,
             exiled_id: exiled_creature,
             kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
     runner.cast(murder).target_object(shell).resolve();
@@ -725,6 +732,7 @@ fn clone_shell_dies_trigger_leaves_non_creature_in_exile() {
             source_id: shell,
             exiled_id: exiled_spell,
             kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
     runner.cast(murder).target_object(shell).resolve();
@@ -880,8 +888,8 @@ fn goblin_machinist_activation_pump_and_owner_arranged_bottom() {
     // Verify pump applied: base 0/5 + Divination MV 3 -> 3/5
     evaluate_layers(runner.state_mut());
     let machinist_obj = &runner.state().objects[&machinist];
-    assert_eq!(machinist_obj.power, Some(3));
-    assert_eq!(machinist_obj.toughness, Some(5));
+    assert_eq!(machinist_obj.power(Reader::Outside), Some(3));
+    assert_eq!(machinist_obj.toughness(Reader::Outside), Some(5));
 
     // Verify engine paused on EffectZoneChoice with mass library ordering
     match &runner.state().waiting_for {
@@ -949,8 +957,8 @@ fn goblin_machinist_activation_pump_and_owner_arranged_bottom() {
     // Final P/T check
     evaluate_layers(runner.state_mut());
     let machinist_obj = &runner.state().objects[&machinist];
-    assert_eq!(machinist_obj.power, Some(3));
-    assert_eq!(machinist_obj.toughness, Some(5));
+    assert_eq!(machinist_obj.power(Reader::Outside), Some(3));
+    assert_eq!(machinist_obj.toughness(Reader::Outside), Some(5));
 }
 
 const GRIPTIDE_ORACLE: &str = "Put target creature on top of its owner's library.";
@@ -1096,8 +1104,8 @@ fn goblin_machinist_reordering_revealed_commander_offers_no_extra_command_zone_r
     // Verify pump applied from Krenko's MV (4): base 0/5 + 4 -> 4/5
     evaluate_layers(runner.state_mut());
     let machinist_obj = &runner.state().objects[&machinist];
-    assert_eq!(machinist_obj.power, Some(4));
-    assert_eq!(machinist_obj.toughness, Some(5));
+    assert_eq!(machinist_obj.power(Reader::Outside), Some(4));
+    assert_eq!(machinist_obj.toughness(Reader::Outside), Some(5));
 }
 
 /// CR 701.20b + CR 701.20d + CR 903.9b: Goblin Machinist reveals multiple cards
@@ -1264,8 +1272,8 @@ fn goblin_machinist_reordering_multiple_revealed_cards_with_commander_offers_no_
     // Verify pump applied from Krenko's MV (4): base 0/5 + 4 -> 4/5
     evaluate_layers(runner.state_mut());
     let machinist_obj = &runner.state().objects[&machinist];
-    assert_eq!(machinist_obj.power, Some(4));
-    assert_eq!(machinist_obj.toughness, Some(5));
+    assert_eq!(machinist_obj.power(Reader::Outside), Some(4));
+    assert_eq!(machinist_obj.toughness(Reader::Outside), Some(5));
 }
 
 /// CR 401.2 + CR 401.4 + CR 701.20d: after the owner arranges the revealed
@@ -1539,7 +1547,10 @@ fn erratic_mutation_owner_order_reorders_in_library_without_consulting_zone_repl
     // Reach guard: the pump already resolved and the owner is arranging the
     // revealed pile while it is still on top of the library (CR 701.20b).
     evaluate_layers(committed.state_mut());
-    assert_eq!(committed.state().objects[&victim].power, Some(5));
+    assert_eq!(
+        committed.state().objects[&victim].power(Reader::Outside),
+        Some(5)
+    );
     match &committed.state().waiting_for {
         WaitingFor::EffectZoneChoice { player, cards, .. } => {
             assert_eq!(*player, P0);
@@ -1595,8 +1606,14 @@ fn erratic_mutation_owner_order_reorders_in_library_without_consulting_zone_repl
     assert!(state.active_batch_delivery().is_none());
     assert!(state.stack.is_empty());
     evaluate_layers(committed.state_mut());
-    assert_eq!(committed.state().objects[&victim].power, Some(5));
-    assert_eq!(committed.state().objects[&victim].toughness, Some(2));
+    assert_eq!(
+        committed.state().objects[&victim].power(Reader::Outside),
+        Some(5)
+    );
+    assert_eq!(
+        committed.state().objects[&victim].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// Printed Proteus Staff Oracle text (MTGJSON).
@@ -1632,10 +1649,10 @@ fn configure_kept_creature(state: &mut engine::types::game_state::GameState, id:
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
 }
 
 /// CR 701.20d + CR 701.20a + CR 608.2c: Proteus Staff's "the rest on the bottom

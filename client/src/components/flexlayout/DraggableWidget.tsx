@@ -3,6 +3,8 @@ import { motion, useTransform } from "framer-motion";
 import {
   useDraggableWidget,
   type DraggableTarget,
+  type WidgetOffsetBounds,
+  type WidgetReleaseLimits,
 } from "../../hooks/useDraggableWidget.ts";
 import { type FlexScaleKey } from "../../stores/preferencesStore.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -20,8 +22,16 @@ interface DraggableWidgetProps {
   /** If set, the widget shows a corner resize grip in edit mode that scales
    *  `scales[scaleKey]`. */
   scaleKey?: FlexScaleKey;
+  /** The largest the box may be drawn, whatever the saved scale says. */
+  maxScale?: number;
   /** Corner the resize grip sits at (default bottom-right). */
   resizeCorner?: "br" | "bl";
+  /** A temporary home position, without overwriting the saved expanded offset. */
+  offsetMode?: "saved" | "home";
+  /** Optional board-relative translation bounds; saved preferences stay intact. */
+  offsetBounds?: WidgetOffsetBounds;
+  /** Optional sideways limits for where a drag lands and for a saved offset. */
+  releaseLimits?: WidgetReleaseLimits;
   children: React.ReactNode;
 }
 
@@ -38,7 +48,11 @@ export function DraggableWidget({
   className,
   style,
   scaleKey,
+  maxScale,
   resizeCorner,
+  offsetMode = "saved",
+  offsetBounds,
+  releaseLimits,
   children,
 }: DraggableWidgetProps) {
   const {
@@ -48,13 +62,17 @@ export function DraggableWidget({
     dragMomentum,
     dragElastic,
     onDragStart,
+    onDrag,
     onDragEnd,
     onClickCapture,
     dragging,
     x,
     y,
     scale,
-  } = useDraggableWidget(target);
+  } = useDraggableWidget(target, offsetBounds, maxScale, releaseLimits);
+  // A temporary home request takes effect only after the pointer releases.
+  const useHomeOffset = offsetMode === "home" && !dragging;
+  const dragEnabled = !useHomeOffset && drag;
   // Counter-translate a ghost outline to the docked home position: the node is
   // transformed by `translate(x,y) scale(s)`, so the ghost's own translate lands
   // in scaled space — dividing by `s` cancels it, placing the ghost exactly on
@@ -65,20 +83,29 @@ export function DraggableWidget({
     <motion.div
       ref={ref}
       data-flex-zone={flexZone}
-      drag={drag}
+      data-widget-dragging={dragEnabled && dragging ? "" : undefined}
+      drag={dragEnabled}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
       onDragStart={onDragStart}
+      onDrag={onDrag}
       onDragEnd={onDragEnd}
-      onClickCapture={onClickCapture}
+      onClickCapture={dragEnabled ? onClickCapture : undefined}
       // In edit mode force the node grabbable even if its normal className is
       // `pointer-events-none` (e.g. a zone rail whose dead space must not block
       // the board during play). Outside edit mode, defer to the className.
-      style={{ ...style, ...motionStyle, pointerEvents: drag ? "auto" : undefined }}
+      style={{
+        ...style,
+        ...motionStyle,
+        // A mark that keeps one size inside the widget divides by this.
+        ...(scale !== 1 ? { "--widget-scale": scale } : {}),
+        ...(useHomeOffset ? { x: 0, y: 0 } : {}),
+        pointerEvents: dragEnabled ? "auto" : undefined,
+      }}
       // Grab cursor in edit mode signals the whole widget is draggable.
-      className={drag ? `${className ?? ""} cursor-grab active:cursor-grabbing` : className}
+      className={dragEnabled ? `${className ?? ""} cursor-grab active:cursor-grabbing` : className}
     >
-      {dragging && (
+      {dragEnabled && dragging && (
         <motion.div
           aria-hidden
           style={{ x: ghostX, y: ghostY }}
@@ -86,7 +113,7 @@ export function DraggableWidget({
         />
       )}
       {children}
-      {drag && scaleKey && <ResizeHandle scaleKey={scaleKey} corner={resizeCorner} />}
+      {dragEnabled && scaleKey && <ResizeHandle scaleKey={scaleKey} corner={resizeCorner} />}
     </motion.div>
   );
 }

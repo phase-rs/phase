@@ -256,8 +256,11 @@ impl CostReductionAnalysis {
 /// `WaitingFor::AbilityModeChoice`) until it reaches the stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivationCostSnapshot {
-    /// The activation cost before any modifier: the printed cost.
+    /// The activation cost before modifiers, with any text-defined X substituted.
     pub base_cost: AbilityCost,
+    /// CR 107.3c: the value supplied by this ability before cost modifiers apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_x: Option<u32>,
     /// The sum of every applying raise. Raises are generic-only and are all
     /// applied before any reduction (CR 601.2f), so only their sum is
     /// observable; they never enter the election.

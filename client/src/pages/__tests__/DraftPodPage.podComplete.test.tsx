@@ -67,6 +67,8 @@
  * on BOTH trees, which would collapse (1) onto (2) the same way.
  */
 
+import "fake-indexeddb/auto";
+import { clear as idbClear } from "idb-keyval";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -135,12 +137,13 @@ const stubConfig: {
 // 5's persisted record would read back as `null`.
 const ROOM_CODE = "PDABC";
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
-  return {
-    ...original,
+  const MockDraftAdapter = Object.assign(
     // `function`, not an arrow: production calls `new DraftAdapter()`.
-    DraftAdapter: vi.fn().mockImplementation(function () {
+    vi.fn().mockImplementation(function () {
       // Per-instance clocks. See the header: clock (a) is the accumulating
       // submitted-seat set (draft-core session.rs:895), clock (b) is the
       // pairingsGenerated boolean (session.rs:903 then :254).
@@ -156,6 +159,8 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
 
       const viewFor = (seat: number) => ({
         status: statusNow(),
+        deck_submission_open: statusNow() === "Deckbuilding",
+        addable_cards: ["Forest"],
         kind: stubConfig.postDraftPlay === "CompleteImmediately" ? "CommanderDraft" : "Premier",
         launch_capability: stubConfig.postDraftPlay === "CompleteImmediately"
           ? "CommanderMultiplayer"
@@ -177,7 +182,14 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // `catch` is bare — so it produces NO error event at all and the rows
         // would red through their reach-guards with nothing naming the cause.
         pool: Array.from({ length: stubConfig.poolSize }, (_, i) => ({
-          card_instance_id: `c${i}`,
+          instance_id: `c${i}`,
+          name: "Forest",
+          set_code: "M21",
+          collector_number: "272",
+          rarity: "common",
+          colors: [],
+          cmc: 0,
+          type_line: "Basic Land — Forest",
         })),
         standings: [],
         next_pairing_round: 1,
@@ -209,9 +221,21 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // (no seat has submitted), so `startDraftInner`'s bot-pick branch —
         // gated on `Drafting` — is not entered and neither clock moves.
         createMultiplayerDraft: vi.fn(async () => {}),
-        submitDeckForSeat: vi.fn(async (seat: number) => {
+        submitDeckForSeat: vi.fn(async (
+          seat: number, mainDeck: string[], commanders: string[], companion?: string,
+          copySelection?: Array<string | null>,
+        ) => {
           submitted.add(seat);
-          return viewFor(seat);
+          const view = viewFor(seat);
+          return {
+            ...view,
+            accepted_deck: {
+              mainDeck, commanders, companion: companion ?? null, printings: [], copySelection,
+              sideboardCopyIds: copySelection === undefined ? undefined : view.pool
+                .map((card) => card.instance_id)
+                .filter((id) => !copySelection.includes(id)),
+            },
+          };
         }),
         getViewForSeat: vi.fn(async (seat: number) => viewFor(seat)),
         generatePairings: vi.fn(async () => {
@@ -227,6 +251,17 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         }),
       };
     }),
+    {
+      forLease(_lease: unknown, binding: unknown) {
+        return binding;
+      },
+    },
+  );
+  return {
+    ...original,
+    // draft-core's workspace operations: contract-faithful fakes.
+    ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+    DraftAdapter: MockDraftAdapter,
   };
 });
 
@@ -353,14 +388,16 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
     localStorage.clear();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: true, text: async () => "{}" })),
+      vi.fn(async () => new Response("{}", { status: 200 })),
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     clearActiveDraftPod();
     localStorage.clear();
+    const { getDraftStore } = await import("../../services/draftPersistence");
+    await idbClear(getDraftStore());
     vi.unstubAllGlobals();
   });
 
@@ -494,7 +531,9 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
       useMultiplayerDraftStore.setState({ phase: "deckbuilding" });
       trajectory.length = 0;
 
-      await useMultiplayerDraftStore.getState().submitDeck(["Human Legend"]);
+      useMultiplayerDraftStore.getState().addBasicLand("Forest");
+      await useMultiplayerDraftStore.getState().submitDeck();
+      expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
 
       // Reach guard, TRUE ON BOTH TREES: a harness whose `hostDraft` threw
       // (its catch SWALLOWS) yields an empty trajectory, and "does not contain

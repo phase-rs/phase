@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add CastManaObjectScope::ResolvingActivation and record each activation's mana sources (NotedManaPayment.mana_spent_source_snapshots; GameObject::mana_spent_to_activate becomes an object); an older peer cannot decode a state carrying the new scope, and reads an activation's Treasure mana as none"
+}

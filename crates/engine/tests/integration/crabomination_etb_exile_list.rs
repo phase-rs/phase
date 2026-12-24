@@ -11,6 +11,7 @@
 //! Every test drives the real enters trigger: the creature is cast, resolves,
 //! and its trigger resolves through the scenario runner.
 
+use engine::game::object_reads::Reader;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
@@ -452,6 +453,7 @@ fn crabomination_prior_exile_linked_to_it_is_not_offered() {
         exiled_id: prior,
         source_id: crab,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     let linked = |runner: &GameRunner| -> Vec<ObjectId> {
         linked_exile_cards_for_source(runner.state(), crab)
@@ -513,7 +515,7 @@ fn crabomination_exiles_are_one_batch_for_laelia() {
 
     runner.advance_until_stack_empty();
     let counters = runner.state().objects[&laelia]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

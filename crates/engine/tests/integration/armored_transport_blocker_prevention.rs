@@ -16,6 +16,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -187,12 +188,12 @@ fn armored_transport_prevented_damage_from_its_blocker() {
          so the 2/1 survives"
     );
     assert_eq!(
-        runner.state().objects[&transport].damage_marked,
+        runner.state().objects[&transport].damage_marked(Reader::Outside),
         0,
         "the blocker's 3 combat damage must not be marked on the Transport"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         2,
         "the Transport's own 2 combat damage to the blocking creature is dealt (CR 510.1c)"
     );

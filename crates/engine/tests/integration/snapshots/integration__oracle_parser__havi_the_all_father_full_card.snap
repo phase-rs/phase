@@ -32,7 +32,7 @@ expression: "&parsed"
                   "qty": {
                     "type": "ObjectManaValue",
                     "scope": {
-                      "type": "CostPaidObject"
+                      "type": "EventSource"
                     }
                   }
                 }

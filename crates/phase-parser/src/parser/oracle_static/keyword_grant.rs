@@ -5,7 +5,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use nom::character::complete::alphanumeric1;
-use nom::combinator::not;
+use nom::combinator::{not, peek};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuleStaticPredicate {
@@ -495,10 +495,9 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         return Some(def);
     }
 
-    // Pattern 2: "Creature cards you own that aren't on the battlefield have flash"
-    // This grants flash to cards in non-battlefield zones. The subject-to-filter
-    // grammar is shared with the land type-change compound handler (Dune
-    // Chanter) via `parse_owned_off_battlefield_subject_filter`.
+    // Pattern 2: "Creature cards you own that aren't on the battlefield have flash" (Teferi,
+    // Mage of Zhalfir). The static functions while Teferi is on the battlefield (CR 113.6);
+    // each card is checked in the zone it's cast from.
     if nom_primitives::scan_contains(subject, "cards you own that aren't on the battlefield") {
         let subject_original = &tp.original[..subject.len()];
         let affected = parse_owned_off_battlefield_subject_filter(subject_original)?;
@@ -839,11 +838,11 @@ pub(crate) fn parse_chosen_qualifier_subject(tp: &TextPair<'_>) -> Option<Target
         .or_else(|_| nom_primitives::split_once_on(rest, "of that type"));
 
     if let Ok((_, (before, after))) = color_split {
-        chosen_prop = FilterProp::IsChosenColor;
+        chosen_prop = FilterProp::CHOSEN_COLOR;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else if let Ok((_, (before, after))) = type_split {
-        chosen_prop = FilterProp::IsChosenCreatureType;
+        chosen_prop = FilterProp::CHOSEN_CREATURE_TYPE;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else {
@@ -1367,7 +1366,41 @@ fn parse_last_chosen_characteristic_list(
     .parse(input)
 }
 
+/// Split a leading restriction from the change conjunct, keeping the change
+/// verb and the original text of any quoted ability in the continuation.
+/// The embedded " this turn" duration is stripped off the restriction chunk
+/// ("can't block this turn" → "can't block") before `parse_restriction_modes`,
+/// since the bare CantBlock/CantAttack atoms don't consume it themselves.
+pub(super) fn split_leading_restriction(text: &str) -> Option<(Vec<StaticMode>, &str)> {
+    let (prefix, _, continuation) = nom_primitives::scan_preceded(text, |input| {
+        terminated(
+            tag_no_case("and "),
+            peek(alt((
+                tag_no_case("becomes "),
+                tag_no_case("become "),
+                tag_no_case("gets "),
+                tag_no_case("get "),
+                tag_no_case("gains "),
+                tag_no_case("gain "),
+                tag_no_case("has "),
+                tag_no_case("have "),
+            ))),
+        )
+        .parse(input)
+    })?;
+    let lower = prefix.trim().to_lowercase();
+    let (restriction, _) = strip_trailing_duration(&lower);
+    Some((parse_restriction_modes(restriction)?, continuation))
+}
+
 pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModification> {
+    parse_continuous_modifications_for(text, None)
+}
+
+pub(super) fn parse_continuous_modifications_for(
+    text: &str,
+    affected: Option<&TargetFilter>,
+) -> Vec<ContinuousModification> {
     // Strip "where X is [quantity]" before parsing modifications,
     // but only if the text doesn't contain quoted abilities (which have their
     // own "where X is" handling inside the quote).
@@ -1505,10 +1538,29 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     } else if let Some(rest_tp) =
         nom_tag_tp(&unquoted_tp, "gets ").or_else(|| nom_tag_tp(&unquoted_tp, "get "))
     {
-        let after = rest_tp.original.trim();
-        if let Some((p, t)) = parse_pt_mod(after) {
+        let (pt, colors) =
+            if let Ok((suffix, pt)) = nom_primitives::parse_pt_modifier(rest_tp.lower.trim()) {
+                // Leave longer predicates such as "is a black Zombie in addition to ..."
+                // to the additive type and color parser below.
+                let colors = all_consuming(preceded(
+                    (tag(" and "), alt((tag("is "), tag("are ")))),
+                    parse_clause_before_optional_period,
+                ))
+                .parse(suffix)
+                .ok()
+                .and_then(|(_, predicate)| parse_color_predicate(predicate));
+                (Some(pt), colors)
+            } else {
+                (parse_pt_mod(rest_tp.original.trim()), None)
+            };
+        if let Some((p, t)) = pt {
+            // CR 208.1 + CR 613.4c: signed adjustments modify power and toughness in layer 7c.
             modifications.push(ContinuousModification::AddPower { value: p });
             modifications.push(ContinuousModification::AddToughness { value: t });
+            // CR 105.3 + CR 613.1e: a bare color predicate replaces all previous colors in layer 5.
+            if let Some(colors) = colors {
+                modifications.push(ContinuousModification::SetColor { colors });
+            }
         }
     } else if let Some((p, t)) = parse_fixed_pt_in_text(unquoted_tp.lower) {
         modifications.push(ContinuousModification::AddPower { value: p });
@@ -1532,7 +1584,7 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
         modifications.push(ContinuousModification::RemoveType { core_type });
     }
 
-    // CR 510.1c: Aura/Equipment-style compound statics can attach the
+    // CR 510.1a + CR 101.1: Aura/Equipment-style compound statics can attach the
     // toughness-combat-damage rule to the same affected object as a P/T
     // modification ("Enchanted creature gets +0/+2 and assigns…"). The same
     // predicate also rides one-shot duration-bound continuous effects whose
@@ -1546,7 +1598,9 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     )
     .is_some()
     {
-        modifications.push(ContinuousModification::AssignDamageFromToughness);
+        modifications.push(ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness,
+        });
     }
 
     // CR 701.15b: Positive goaded designation on token anaphors and compound
@@ -1624,7 +1678,7 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     // CR 613.4c: Scan for "get +X/+X" / "gets +X/+X" anywhere in the text
     // for dynamic P/T modification (e.g., Craterhoof Behemoth)
     if let Some(dynamic_mods) =
-        parse_dynamic_pt_in_text(&unquoted_lower, where_x_expression.as_deref())
+        parse_dynamic_pt_in_text(&unquoted_lower, where_x_expression.as_deref(), affected)
     {
         modifications.extend(dynamic_mods);
     }
@@ -1694,43 +1748,18 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     // `parse_restriction_modes` itself gates on the "can't"/"cannot" prefix and
     // is `all_consuming`, so a non-restriction prefix yields `None`. The
     // grant-propagation dedup mirrors the base-PT restriction block above.
-    if let Some((restriction_prefix, _)) =
-        nom_primitives::scan_split_at_phrase(&unquoted_lower, |i| {
-            (
-                tag("and "),
-                alt((
-                    tag("becomes "),
-                    tag("become "),
-                    tag("gets "),
-                    tag("get "),
-                    tag("gains "),
-                    tag("gain "),
-                    tag("has "),
-                    tag("have "),
-                )),
-            )
-                .parse(i)
-        })
-    {
-        // Strip the embedded " this turn" duration off the restriction chunk
-        // ("can't block this turn" → "can't block") via the shared combinator
-        // duration grammar before delegating dispatch to
-        // `parse_restriction_modes`; the bare CantBlock/CantAttack atoms do not
-        // themselves consume a trailing " this turn" (unlike "be blocked").
-        let (restriction_prefix, _) = strip_trailing_duration(restriction_prefix.trim());
-        if let Some(modes) = parse_restriction_modes(restriction_prefix) {
-            for mode in modes {
-                if static_mode_needs_grant_propagation(&mode)
-                    && !modifications.iter().any(|existing| {
-                        matches!(
-                            existing,
-                            ContinuousModification::AddStaticMode { mode: existing_mode }
-                                if *existing_mode == mode
-                        )
-                    })
-                {
-                    modifications.push(ContinuousModification::AddStaticMode { mode });
-                }
+    if let Some((modes, _)) = split_leading_restriction(&unquoted_lower) {
+        for mode in modes {
+            if static_mode_needs_grant_propagation(&mode)
+                && !modifications.iter().any(|existing| {
+                    matches!(
+                        existing,
+                        ContinuousModification::AddStaticMode { mode: existing_mode }
+                            if *existing_mode == mode
+                    )
+                })
+            {
+                modifications.push(ContinuousModification::AddStaticMode { mode });
             }
         }
     }
@@ -1772,13 +1801,49 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
             }
         }
     } else if let Some(keyword_text) = extract_keyword_clause(&unquoted_text) {
-        for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
+        // CR 113.10 + CR 105.3: a bare color change alongside a grant replaces
+        // prior colors. Parse the whole predicate before splitting the keyword list.
+        let (keywords, colors) = nom_primitives::scan_preceded(keyword_text, |input| {
+            all_consuming(preceded(
+                (
+                    tag_no_case("and "),
+                    alt((tag_no_case("becomes "), tag_no_case("become "))),
+                ),
+                parse_clause_before_optional_period,
+            ))
+            .parse(input)
+        })
+        .and_then(|(prefix, predicate, _)| {
+            parse_color_predicate(&predicate.to_lowercase()).map(|colors| (prefix, Some(colors)))
+        })
+        .unwrap_or((keyword_text, None));
+        for part in split_keyword_list(keywords) {
             push_grant_clause_modifications(
                 &mut modifications,
                 part.as_ref(),
                 where_x_expression.as_deref(),
             );
         }
+        // CR 105.2c: colorless replaces the old colors with the empty set.
+        if let Some(colors) = colors {
+            modifications.push(ContinuousModification::SetColor { colors });
+        }
+    }
+
+    // CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct in any
+    // position of a coordinated predicate. `extract_keyword_clause` keeps only
+    // the tail after the last grant verb, so an interior conjunct is dropped
+    // there (Wings of Velis Vel: "has base power and toughness 4/4, gains all
+    // creature types, and gains flying"). The list path above already pushed
+    // the grant when the conjunct is the tail.
+    if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
+        && nom_primitives::scan_at_word_boundaries(
+            &unquoted_lower,
+            parse_all_creature_types_grant_conjunct,
+        )
+        .is_some()
+    {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
 
     // CR 613.1f: Pre-quote keyword recovery for compound lines like Swashbuckler's
@@ -1802,6 +1867,8 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
 
     // CR 702: "lose [keyword]" / "loses [keyword]" — keyword removal.
     if let Some(keyword_text) = extract_lose_keyword_clause(&unquoted_text) {
+        // "loses all creature types" maps to no keyword: its layer-4 removal
+        // comes from `scan_loss_enumeration` (CR 205.1a + CR 613.1d).
         for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
             if let Some(kw) = map_keyword(part.trim().trim_end_matches('.')) {
                 modifications.push(ContinuousModification::RemoveKeyword { keyword: kw });
@@ -1820,6 +1887,17 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     ));
 
     modifications
+}
+
+/// nom combinator: a "gain(s)/has/have all creature types" conjunct ending at a
+/// conjunct boundary (",", " and ", " until", ".", or the end). The grant verb
+/// keeps "loses all creature types" out.
+fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = alt((tag("gains "), tag("gain "), tag("has "), tag("have "))).parse(input)?;
+    let (input, _) = tag("all creature types").parse(input)?;
+    let (input, _) =
+        peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;
+    Ok((input, ()))
 }
 
 /// The clause-probe recipe the by-reference grant match evaluates: lowercase →
@@ -1902,8 +1980,10 @@ fn rebind_source_scope_to_recipient(
     match qty {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            ..
         } => QuantityRef::Power {
             scope: ObjectScope::Recipient,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         QuantityRef::BasePower {
             scope: ObjectScope::Source,
@@ -2027,6 +2107,13 @@ pub(crate) fn push_grant_clause_modifications(
             });
             return;
         }
+    }
+
+    // CR 205.3 + CR 613.1d: "gain(s) all creature types" is a layer-4 type
+    // change, not a granted Changeling keyword (CR 702.73a is the CDA form).
+    if is_all_creature_types_phrase(part_trimmed) {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
+        return;
     }
 
     if let Some(kw) = map_keyword(part_trimmed) {

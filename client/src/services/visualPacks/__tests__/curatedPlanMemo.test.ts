@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrintingEntry } from "../../scryfall.ts";
+import type { PrintingEntry, ShardWarmOutcome } from "../../scryfall.ts";
 import { STORAGE_KEY_PREFIX } from "../../../constants/storage.ts";
 import type { DeckEntry } from "../../deckParser.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { ArtChainEntry } from "../../../stores/preferencesStore.ts";
 import { planCuratedMembership } from "../curatedMembership.ts";
 import { planCuratedPack } from "../curatedPack.ts";
+import { decodeCandidateKey } from "../candidateKeys.ts";
 
 /**
  * The card data the planner reads, swapped per test.
@@ -16,8 +17,10 @@ import { planCuratedPack } from "../curatedPack.ts";
  * planner under test.
  */
 const data = vi.hoisted(() => ({
+  oracleIds: new Map<string, string>(),
   cards: null as unknown,
   printings: null as unknown,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   /** Held open by the window test below, so the plan can be parked exactly
    *  where production parks it: inside `loadScryfallData`. */
   gate: Promise.resolve(),
@@ -30,6 +33,8 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
     return data.cards;
   },
   loadPrintingsData: async () => data.printings,
+  warmPrintingsShards: async () => data.shardsWarm,
+  resolveOracleIdSync: (name: string) => data.oracleIds.get(name) ?? null,
 }));
 
 /** The real planner, counted. This is the 130-330 ms the memo exists to skip;
@@ -127,11 +132,66 @@ function coldStart(artChain: ArtChainEntry[] = NEWEST()): void {
 
 describe("curated plan memo", () => {
   beforeEach(() => {
+    data.oracleIds.clear();
     data.cards = CARDS;
     data.printings = PRINTINGS;
+    data.shardsWarm = "warmed";
     data.gate = Promise.resolve();
     localStorage.clear();
     plan.mockClear();
+  });
+
+  it("passes the commander and retained main and sideboard printings to the real planner", async () => {
+    coldStart([{ type: "source_printing" }]);
+    const minstrelOracle = "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc";
+    const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
+    const boltOracle = "4457ed35-7c10-48c8-9776-456485fdf070";
+    const name = "The Wandering Minstrel";
+    data.oracleIds.set(name, minstrelOracle);
+    data.oracleIds.set("Gandalf the Grey", gandalfOracle);
+    data.oracleIds.set("Lightning Bolt", boltOracle);
+    const gandalf = { setCode: "ltr", collectorNumber: "207" };
+    const bolt = { setCode: "m11", collectorNumber: "149" };
+    const gandalfId = "e2b975e6-e709-481f-bfbc-41a832508283";
+    const boltId = "e768c957-3a1f-42f5-853a-96942f645df5";
+    const fin249 = "77bc419d-ff69-4e7c-afe6-faca383a5ed7";
+    const fin403 = "f39b9892-9b82-4dea-bae0-e1735618341e";
+    data.cards = {
+      [minstrelOracle]: cardEntry(minstrelOracle, name, name.toLowerCase()),
+      [gandalfOracle]: cardEntry(gandalfOracle, "Gandalf the Grey", "gandalf the grey"),
+      [boltOracle]: cardEntry(boltOracle, "Lightning Bolt", "lightning bolt"),
+    };
+    data.printings = {
+      [minstrelOracle]: [
+        { ...printing(fin249, "fin", "2025-06-13"), collector_number: "249" },
+        { ...printing(fin403, "fin", "2025-06-13"), collector_number: "403" },
+      ],
+      [gandalfOracle]: [{ ...printing(gandalfId, "ltr", "2023-06-23"), collector_number: "207" }],
+      [boltOracle]: [{ ...printing(boltId, "m11", "2010-07-16"), collector_number: "149" }],
+    };
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Curated YoshiP", JSON.stringify({
+      format: "Commander", commander: [{
+        name, sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil",
+      }],
+      main: [
+        { count: 48, name: "Forest" },
+        { count: 1, name, sourcePrinting: { setCode: "fin", collectorNumber: "249" } },
+        { count: 1, name: "Gandalf the Grey", sourcePrinting: gandalf },
+        { count: 48, name: "Island" },
+      ],
+      sideboard: [{ count: 1, name: "Lightning Bolt", sourcePrinting: bolt }],
+    }));
+    const membership = await planCuratedPack();
+    expect(plan).toHaveBeenCalledOnce();
+    expect(plan.mock.calls[0][0].deckPrintings).toEqual([
+      { oracleId: gandalfOracle, source: gandalf }, { oracleId: boltOracle, source: bolt },
+      { oracleId: minstrelOracle, source: { setCode: "fin", collectorNumber: "403" } },
+    ]);
+    const keys = membership.descriptors.flatMap(({ candidateKeys }) => candidateKeys.map(decodeCandidateKey));
+    const exact = keys.flatMap(([kind, parts]) => kind === "english_printing" ? [parts[0]] : []);
+    expect(new Set(exact)).toEqual(new Set([gandalfId, boltId, fin403]));
+    const sources = keys.flatMap(([kind, parts]) => kind === "source_printing" ? [parts.slice(0, 2).join("/")] : []);
+    expect(new Set(sources)).toEqual(new Set(["ltr/207", "m11/149", "fin/403"]));
   });
 
   it("plans once for repeated calls at unchanged preferences", async () => {
@@ -286,6 +346,34 @@ describe("curated plan memo", () => {
     // an English phrase here would appear untranslated under a translated one.
     await expect(planCuratedPack()).rejects.toMatchObject({ kind: "network", detail: null });
     expect(plan).not.toHaveBeenCalled();
+  });
+
+  it("reports a transiently failed shard family as network and does not remember it", async () => {
+    coldStart();
+    data.shardsWarm = "failed";
+    await expect(planCuratedPack()).rejects.toMatchObject({ kind: "network", detail: null });
+    expect(plan).not.toHaveBeenCalled();
+
+    data.shardsWarm = "warmed";
+    expect((await planCuratedPack()).descriptors.length).toBeGreaterThan(0);
+  });
+
+  it("plans when no shard is served", async () => {
+    // The real warm-up (the actual module, not the mock the planner reads) over
+    // a data host that serves no shard of the family.
+    const actual = await vi.importActual<typeof import("../../scryfall.ts")>("../../scryfall.ts");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      data.shardsWarm = await actual.warmPrintingsShards();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(data.shardsWarm).toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    coldStart();
+    expect((await planCuratedPack()).descriptors.length).toBeGreaterThan(0);
   });
 
   it("does not remember a failed plan as the answer", async () => {

@@ -124,6 +124,25 @@ describe("useTurnStatus", () => {
     expect(result.current.reason).toBeNull();
   });
 
+  it.each([
+    ["holds no answer", false],
+    ["holds the answers", true],
+  ])("narrates no seat for the consent prompt when the client %s", (_label, answers) => {
+    setup({
+      seat: 0,
+      waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
+    });
+    useGameStore.setState({
+      legalActions: answers
+        ? [{ type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } }]
+        : [],
+    });
+    const { result } = renderHook(() => useTurnStatus());
+    expect(result.current.canIActNow).toBe(answers);
+    expect(result.current.waitingSeatId).toBeNull();
+    expect(result.current.waitingOnOpponent).toBe(false);
+  });
+
   it("resolves the semantic actor for delegated decisions (Assist helper, not caster)", () => {
     // CR 702.132a: the chosen helper acts, not the caster. waitingPlayer routes
     // this; useTurnStatus must surface the helper as the waiting seat.

@@ -1,4 +1,5 @@
 import {
+  useContext,
   memo,
   useCallback,
   useEffect,
@@ -9,10 +10,15 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useReducedMotion } from "framer-motion";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { attackSlidePx, attackStepPx, useAttackRoom } from "../../animation/attackSlide.ts";
 
 import type { AttackerInfo, GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../viewmodel/battlefieldProps";
 import {
@@ -26,17 +32,31 @@ import {
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { type BlockerAssignments, useUiStore } from "../../stores/uiStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { blockersByAttacker, blockTargetSelection, partitionBlockTargets } from "../../utils/combat.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
+import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
+import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
+import { KEEP_SCALED_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
 
 interface GroupedPermanentProps {
   group: GroupedPermanentType;
   rowType: BattlefieldRowType;
   renderMode: GroupRenderMode;
+  /** A fitted lane can show a participating copy without losing the group's coverage. */
+  representativeId?: ObjectId;
+  /** A mixed fallback front represents the group without advancing its members. */
+  pileAttack?: "advancing" | "stationary";
+  /** When a fitted row folds, its total replaces the representative's group count. */
+  rowTotal?: PermanentCount & { memberIds: readonly ObjectId[] };
+  /** List the group size in the drawer even during a forced expansion. */
+  showExpandedPileCount?: boolean;
+  /** The player's own expansion is open and may be collapsed right now. */
+  canCollapse?: boolean;
   onExpand: () => void;
 }
 
@@ -57,59 +77,30 @@ interface CollapsedPickerPosition {
   maxHeight: number;
 }
 
-function waitingForPlayer(waitingFor: WaitingFor | null | undefined): number | null {
-  switch (waitingFor?.type) {
-    case "TargetSelection":
-    case "DeclareAttackers":
-    case "DeclareBlockers":
-    case "EquipTarget":
-    case "CopyTargetChoice":
-    case "ExploreChoice":
-    case "PopulateChoice":
-    case "ReturnAsAuraTarget":
-    case "ChooseTokenHost":
-    case "TriggerTargetSelection":
-    case "RetargetChoice":
-    case "ChooseObjectsSelection":
-    case "PayCost":
-    case "EffectZoneChoice":
-    case "WardSacrificeChoice":
-    case "UnlessBounceChoice":
-    case "ChooseRingBearer":
-    case "BlightChoice":
-    case "UnlessBlightChoice":
-    case "CrewVehicle":
-    case "StationTarget":
-    case "SaddleMount":
-    case "HarmonizeTapChoice":
-    case "KeepWithinTotalPowerChoice":
-    case "KeepExactPermanentsChoice":
-    case "UntapChoice":
-    case "ChooseUntapSubset":
-      return waitingFor.data.player;
-    default:
-      return null;
-  }
-}
-
 export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   group,
   rowType,
   renderMode,
+  representativeId = group.ids[0],
+  pileAttack = "advancing",
+  rowTotal,
+  showExpandedPileCount = false,
+  canCollapse = true,
   onExpand,
 }: GroupedPermanentProps) {
   const { t } = useTranslation("game");
   const [pickerOpen, setPickerOpen] = useState(false);
   const collapsedAnchorRef = useRef<HTMLDivElement | null>(null);
-  const playerId = usePlayerId();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer, assignments: blockerAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
+  const isCompactHeight = useIsCompactHeight();
+  const groupTilted = useTiltHold(group.representative?.tapped ? 1 : 0) > 0;
+  const groupHoldsTapRoom = useContext(TapRoomContext) || groupTilted;
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const setGroupSelectedAttackers = useUiStore((s) => s.setGroupSelectedAttackers);
-  const blockerAssignments = useUiStore((s) => s.blockerAssignments);
-  const pendingBlocker = useUiStore((s) => s.pendingBlocker);
-  const setGroupBlockerAssignments = useUiStore((s) => s.setGroupBlockerAssignments);
+  const pendingBlocker = useUiStore((s) => (offer ? s.pendingBlocker : null));
   const combatClickHandler = useUiStore((s) => s.combatClickHandler);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
   const setGroupSelectedCards = useUiStore((s) => s.setGroupSelectedCards);
@@ -120,22 +111,42 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const {
     boardChoiceObjectIds,
     committedAttackerIds,
+    committedBlockerIds,
     validAttackerIds,
     validTargetObjectIds,
   } = useBoardInteractionState();
+  const perspectivePlayerId = usePerspectivePlayerId();
+  const compact = isCompactHeight;
+  const reduced = useReducedMotion() === true;
+  const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pileStill = reduced || !(animationSpeed > 0);
+  const pileObject = gameObjects?.[representativeId];
+  // Only a counted pile moves as one object. Expanded/staggered members use
+  // PermanentCard's own clearance-limited attack step.
+  const pileAttacking = pileAttack === "advancing" && renderMode === "collapsed" && group.ids.every(id => committedAttackerIds.has(id)
+    || (combatMode === "attackers" && selectedAttackers.includes(id)));
+  // What is measured is the pile's card, which turns inside the pile; the wrapper around it is what steps.
+  const pileCardRef = useRef<HTMLElement | null>(null);
+  const setPileVisual = useCallback((visual: HTMLDivElement | null) => {
+    pileCardRef.current = visual?.querySelector<HTMLElement>("[data-permanent-card]") ?? null;
+  }, []);
+  const pileDirection = pileObject?.controller === perspectivePlayerId ? -1 : 1;
+  const pileAngle = permanentTapAngle(compact, tapRotation);
+  // Measured as a single card is: already turned when a small tilt arrives with the declaration.
+  const { room: pileRoom } = useAttackRoom(pileCardRef, pileAttacking, pileDirection, pileObject?.tapped || pileAngle <= 45 ? pileAngle : 0);
+  const pileStep = attackStepPx(pileRoom, attackSlidePx(compact));
+  const pileTransform = pileAttacking ? `translateY(${pileDirection * pileStep}px)` : undefined;
 
   const pickerContext = useMemo<PickerContext | null>(() => {
-    if (renderMode !== "collapsed") return null;
+    if (renderMode !== "collapsed" || !canActForWaitingState) return null;
 
     const boardChoice = getBoardChoiceView(waitingFor, gameObjects);
-    if (boardChoice && canActForWaitingState) {
+    if (boardChoice) {
       const eligibleIds = group.ids.filter((id) => boardChoiceObjectIds.has(id));
       return eligibleIds.length > 0
         ? { mode: "boardChoice", eligibleIds, choice: boardChoice }
         : null;
     }
-
-    if (waitingForPlayer(waitingFor) !== playerId) return null;
 
     if (combatMode === "attackers") {
       const eligibleIds = group.ids.filter((id) => validAttackerIds.has(id));
@@ -149,18 +160,15 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
       // per controller, and attackers and this defender's blockers belong to
       // different controllers.
       const validTargetsForPending = new Set(waitingFor.data.valid_block_targets[pendingBlocker] ?? []);
-      const eligibleIds = group.ids.filter((id) => validTargetsForPending.has(id));
-      if (eligibleIds.length > 0) {
+      const held = blockerAssignments.get(pendingBlocker);
+      const eligibleIds = group.ids.filter((id) => validTargetsForPending.has(id) || held?.has(id));
+      if (eligibleIds.some((id) => canToggleBlock(offer, blockerAssignments, pendingBlocker, id))) {
         return { mode: "blockTargets", eligibleIds, blockerId: pendingBlocker };
       }
     }
 
     if (combatMode === "blockers" && waitingFor?.type === "DeclareBlockers" && combatClickHandler) {
-      const validBlockerIds = new Set(waitingFor.data.valid_blocker_ids);
-      const eligibleIds = group.ids.filter((id) =>
-        validBlockerIds.has(id)
-        && (waitingFor.data.valid_block_targets[id]?.length ?? 0) > 0,
-      );
+      const eligibleIds = group.ids.filter((id) => canPickBlocker(offer, blockerAssignments, id));
       return eligibleIds.length > 0 ? { mode: "blockers", eligibleIds } : null;
     }
 
@@ -195,8 +203,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     combatMode,
     gameObjects,
     group.ids,
+    offer,
     pendingBlocker,
-    playerId,
     renderMode,
     validAttackerIds,
     validTargetObjectIds,
@@ -224,89 +232,78 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     : 0;
   const canOpenPicker = pickerContext != null;
 
+  const committedBlockerCount = group.ids.filter((id) => committedBlockerIds.has(id)).length;
+  const hasPendingBlocker = combatMode === "blockers"
+    && pendingBlocker !== null && group.ids.includes(pendingBlocker);
   const aggregateRingClass =
-    selectedAttackerCount > 0 || assignedBlockerCount > 0 || committedAttackerCount > 0
-      ? "ring-2 ring-orange-500 shadow-[0_0_12px_3px_rgba(249,115,22,0.7)]"
+    selectedAttackerCount > 0 || committedAttackerCount > 0
+      ? ATTACK_RING
+      : assignedBlockerCount > 0 || committedBlockerCount > 0 || hasPendingBlocker
+        ? BLOCK_RING
       : selectedTapCount > 0
         ? "ring-2 ring-emerald-400 shadow-[0_0_14px_4px_rgba(52,211,153,0.55)]"
+        : pickerContext?.mode === "attackers"
+          ? ATTACK_MARK
+          : pickerContext?.mode === "blockers"
+            ? BLOCK_MARK
         : canOpenPicker
-          ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+          ? TARGET_MARK
           : "";
+  const countValue = group.isUnboundedPile ? "∞" : group.count;
 
   if (renderMode === "single") {
-    // SHOULD-FIX #1 (singleton trap): getGroupRenderMode returns "single" for
-    // count <= 1, which normally renders no count badge. The ∞ semantics are
-    // COUNT-INDEPENDENT (an accepted object-growth pile is ∞ regardless of how many
-    // members are currently visible), so a single-member pile must still show ∞.
-    if (group.isUnboundedPile) {
-      return (
-        <div className="relative">
-          <PermanentCard objectId={group.ids[0]} />
-          <span className="absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500">
-            ∞
-          </span>
-        </div>
-      );
-    }
-    if (group.representative?.isMelded) {
-      return (
-        <MeldedCardFrame>
-          <PermanentCard objectId={group.ids[0]} />
-        </MeldedCardFrame>
-      );
-    }
-    return <PermanentCard objectId={group.ids[0]} />;
+    // An accepted unbounded pile is ∞ even when only one member is visible.
+    const face = <PermanentCard objectId={representativeId}
+      statusMemberIds={rowTotal?.memberIds}
+      countBadge={rowTotal ?? (group.isUnboundedPile ? { kind: "pile", value: countValue } : undefined)} />;
+    return group.representative?.isMelded ? <MeldedCardFrame>{face}</MeldedCardFrame> : face;
   }
 
   if (renderMode === "expanded") {
     return (
-      <div className="relative flex flex-wrap items-end gap-1">
-        {group.ids.map((id) => (
-          <PermanentCard key={id} objectId={id} />
+      <div
+        className="relative flex flex-wrap items-end gap-1"
+        data-board-surface=""
+        // Cards of an expanded tapped group that wrap onto a second line keep the tilt's block overhang between the lines.
+        style={groupTilted
+          ? { rowGap: `calc(0.25rem + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).block})` }
+          : undefined}
+      >
+        {!canCollapse && showExpandedPileCount && (
+          <span className="basis-full text-xs font-bold tabular-nums text-slate-300">
+            {group.isUnboundedPile ? "∞" : `×${group.count}`}
+          </span>
+        )}
+        {group.ids.map((id, index) => (
+          <PermanentCard key={id} objectId={id} countBadge={index === 0 && canCollapse ? {
+            kind: "collapse",
+            value: countValue,
+            action: { run: onExpand, label: t("permanent.collapseGroup", { name: group.name }) },
+          } : undefined} />
         ))}
-        {/* Collapse affordance anchored to the same screen position the
-            expand badge occupied before expansion, so users return to a
-            stacked group via the spot they clicked to expand it. */}
-        <button
-          type="button"
-          onClick={onExpand}
-          className="absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black"
-          aria-label={t("permanent.collapseGroup", { name: group.name })}
-          title={t("permanent.collapseGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : group.count}
-        </button>
       </div>
     );
   }
 
+  const expandAction = { run: onExpand, label: t("permanent.expandGroup", { name: group.name }) };
+
   if (renderMode === "collapsed") {
     return (
-      <div ref={collapsedAnchorRef} className={`relative ${canOpenPicker ? "z-40" : ""}`}>
-        <div className={`relative rounded-lg ${aggregateRingClass}`}>
+      <div ref={collapsedAnchorRef} data-group-shell="" className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
+        <div ref={setPileVisual} data-group-visual="" className="relative flex"
+          style={{ transform: pileTransform, transition: pileStill ? "none" : "transform 220ms cubic-bezier(.3,.8,.3,1)" }}>
           <PermanentCard
-            objectId={group.ids[0]}
+            objectId={representativeId}
             coveredIds={group.ids}
+            movesWithPile
+            pileRingClass={aggregateRingClass}
+            statusMemberIds={rowTotal?.memberIds ?? group.ids}
+            keywordMemberIds={group.ids}
+            countBadge={rowTotal ?? { kind: "pile", value: countValue, action: expandAction }}
+            pileAttack={pileAttacking ? "advancing" : "stationary"}
             onPrimaryClickOverride={canOpenPicker ? () => setPickerOpen(true) : undefined}
           />
-          {aggregateRingClass && (
-            <div
-              aria-hidden
-              className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${aggregateRingClass}`}
-            />
-          )}
         </div>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpand();
-          }}
-          className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
-          aria-label={t("permanent.expandGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : `×${group.count}`}
-        </button>
         {canOpenPicker && (
           <button
             type="button"
@@ -314,7 +311,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               event.stopPropagation();
               setPickerOpen((open) => !open);
             }}
-            className="absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
+          style={KEEP_SCALED_TAP_SIZE}
+            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300 [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:left-1/2 [@media(pointer:coarse)]:before:top-1/2 [@media(pointer:coarse)]:before:h-[44px] [@media(pointer:coarse)]:before:w-full [@media(pointer:coarse)]:before:min-w-[44px] [@media(pointer:coarse)]:before:-translate-x-1/2 [@media(pointer:coarse)]:before:-translate-y-1/2 [@media(pointer:coarse)]:before:content-['']"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}
           >
@@ -340,8 +338,6 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             setGroupSelectedCards={setGroupSelectedCards}
             waitingFor={waitingFor}
             combatAttackers={combatAttackers}
-            blockerAssignments={blockerAssignments}
-            setGroupBlockerAssignments={setGroupBlockerAssignments}
             combatClickHandler={combatClickHandler}
             onClose={() => setPickerOpen(false)}
           />
@@ -351,13 +347,25 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   }
 
   const staggerPx = groupStaggerPx(rowType);
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
+  const tiltLayer = groupTilted && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : 0;
+  const tiltInset = groupHoldsTapRoom
+    ? tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", tapAngle, 1).inline
+    : undefined;
+  const frontIndex = group.ids.reduce((front, id, i) =>
+    manaPaymentPreviewSourceIds.includes(id) ? i : front, group.ids.length - 1);
 
   return (
     <div
-      className="relative"
+      className="permanent-count-slot relative isolate"
+      data-board-surface=""
+      data-staggered-group=""
       style={{
-        // Reserve width for staggered cards beyond the first
-        paddingRight: `${(group.count - 1) * staggerPx}px`,
+        ...permanentCountSlotStyle(battlefieldCardDisplay, gameObjects?.[group.ids[0]]?.tapped ? tapAngle : 0, tiltInset, countValue),
+        zIndex: tiltLayer || undefined,
+        // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
+        // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
+        paddingRight: tiltInset === undefined ? `${(group.count - 1) * staggerPx}px` : `calc(${(group.count - 1) * staggerPx}px + 2 * ${tiltInset})`,
       }}
     >
       {/* Each card staggered to the right, last card on top */}
@@ -367,39 +375,32 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           className="absolute top-0"
           style={{
             left: `${i * staggerPx}px`,
-            // A preview source must rise above unselected cards in this local
-            // stacking context; its own outline cannot escape this wrapper.
-            zIndex: manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i,
+            // Each member keeps its own stacking context, including the mana preview lift.
+            zIndex: tiltLayer + (manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i),
           }}
         >
-          <PermanentCard objectId={id} />
+          <PermanentCard
+            objectId={id}
+            countBadge={i === 0 ? "fan" : undefined}
+            statusMemberIds={i === frontIndex ? group.ids : null}
+            keywordMemberIds={group.ids}
+          />
         </div>
       ))}
 
-      {/* Invisible spacer sized to first card for layout */}
+      {/* Invisible spacer sized to first card for layout. `invisible` keeps
+          its size and tells anything measuring painted boxes (the first-run
+          hint's yield) that it draws nothing. */}
       <div
         aria-hidden="true"
-        className="pointer-events-none"
+        className="invisible pointer-events-none"
         style={
           battlefieldCardDisplay === "art_crop"
             ? { width: "var(--art-crop-w)", height: "var(--art-crop-h)" }
             : { width: "var(--card-w)", height: "var(--card-h)" }
         }
       />
-
-      {/* Count badge — orange glow during blocker mode to hint at expansion */}
-      <button
-        type="button"
-        onClick={onExpand}
-        className={`absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white transition-colors hover:bg-black ${
-          combatMode === "blockers"
-            ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
-            : "ring-1 ring-gray-500"
-        }`}
-        aria-label={`Expand ${group.name} group`}
-      >
-        {group.isUnboundedPile ? "∞" : group.count}
-      </button>
+      <PermanentCountBadge kind="fan" value={countValue} action={expandAction} highlight={combatMode === "blockers" ? "blockers" : undefined} />
     </div>
   );
 });
@@ -459,8 +460,6 @@ interface CollapsedGroupPickerProps {
   setGroupSelectedCards: (groupIds: ObjectId[], selectedIds: ObjectId[]) => void;
   waitingFor: WaitingFor | null | undefined;
   combatAttackers: AttackerInfo[] | undefined;
-  blockerAssignments: BlockerAssignments;
-  setGroupBlockerAssignments: (blockerId: ObjectId, groupIds: ObjectId[], attackerIds: ObjectId[]) => void;
   combatClickHandler: ((id: ObjectId) => void) | null;
   onClose: () => void;
 }
@@ -475,8 +474,6 @@ function CollapsedGroupPicker({
   setGroupSelectedCards,
   waitingFor,
   combatAttackers,
-  blockerAssignments,
-  setGroupBlockerAssignments,
   combatClickHandler,
   onClose,
 }: CollapsedGroupPickerProps) {
@@ -602,8 +599,6 @@ function CollapsedGroupPicker({
           blockerId={context.blockerId}
           waitingFor={waitingFor}
           combatAttackers={combatAttackers}
-          blockerAssignments={blockerAssignments}
-          setGroupBlockerAssignments={setGroupBlockerAssignments}
           objects={objects}
         />
       )}
@@ -762,8 +757,6 @@ interface BlockTargetGroupControlsProps {
   blockerId: ObjectId;
   waitingFor: Extract<WaitingFor, { type: "DeclareBlockers" }>;
   combatAttackers: AttackerInfo[] | undefined;
-  blockerAssignments: BlockerAssignments;
-  setGroupBlockerAssignments: (blockerId: ObjectId, groupIds: ObjectId[], attackerIds: ObjectId[]) => void;
   objects: Record<ObjectId, GameObject> | undefined;
 }
 
@@ -780,11 +773,10 @@ function BlockTargetGroupControls({
   blockerId,
   waitingFor,
   combatAttackers,
-  blockerAssignments,
-  setGroupBlockerAssignments,
   objects,
 }: BlockTargetGroupControlsProps) {
   const { t } = useTranslation("game");
+  const { offer, assignments: blockerAssignments } = useBlockDraft();
 
   const stacks = useMemo(
     () =>
@@ -794,9 +786,9 @@ function BlockTargetGroupControls({
         blockRequirements: waitingFor.data.block_requirements,
         blockerConstraints: waitingFor.data.blocker_constraints,
         mustBeBlockedTargets: waitingFor.data.must_be_blocked_targets,
-        blockCapacities: waitingFor.data.block_capacities,
+        blockRooms: offer?.rooms,
       }),
-    [eligibleIds, blockerId, combatAttackers, blockerAssignments, waitingFor],
+    [eligibleIds, blockerId, combatAttackers, blockerAssignments, waitingFor, offer],
   );
 
   // CR 702.22c: label bands by a stable 1-based ordinal over the distinct
@@ -874,7 +866,7 @@ function BlockTargetGroupControls({
               count={stack.assignedIds.length}
               max={stack.maxAssignable}
               onChange={(n) =>
-                setGroupBlockerAssignments(blockerId, stack.ids, blockTargetSelection(stack, n))
+                replaceBlockGroup(offer, blockerId, stack.ids, blockTargetSelection(stack, n))
               }
             />
           </div>

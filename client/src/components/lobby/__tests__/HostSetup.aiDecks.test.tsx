@@ -39,6 +39,7 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
 vi.mock("../../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: art.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 vi.mock("../../../services/engineRuntime", async () => ({
@@ -53,6 +54,7 @@ vi.mock("../../../services/aiDeckCatalog", async () => ({
   useAiDeckCatalog: () => ({ candidates: catalogState.candidates, allCandidates: catalogState.candidates, loading: false, error: null }),
 }));
 
+import { DECK_METADATA_KEY } from "../../../constants/storage";
 import { HostSetup } from "../HostSetup";
 import * as serverDirectory from "../../../services/serverDirectory";
 import type { AiDeckCandidate } from "../../../services/aiDeckCatalog";
@@ -122,7 +124,7 @@ describe("HostSetup — per-seat AI decks", () => {
     vi.spyOn(serverDirectory, "refreshServerDirectory").mockResolvedValue(undefined);
     vi.spyOn(useMultiplayerStore.getState(), "ensureSubscriptionSocket").mockResolvedValue(null);
     localStorageItems.clear();
-    usePreferencesStore.setState({ artChain: [], artOverrides: {}, cedhMode: false });
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, cedhMode: false, defaultSleeve: null });
     art.face.mockReset().mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
     art.printings.mockReset().mockResolvedValue([
       { id: "b", set: "bbb", collector_number: "002", released_at: "2001-01-01", frame_effects: [], faces: [] },
@@ -202,7 +204,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await user.click(screen.getByRole("option", { name: /^Bravo/ }));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
-    expect(onHost).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats).toEqual([
       expect.objectContaining({
@@ -220,6 +222,36 @@ describe("HostSetup — per-seat AI decks", () => {
     ]);
   });
 
+  it("captures a pinned saved deck's custom sleeve for its seat and omits it from the random draw", async () => {
+    const user = userEvent.setup();
+    rememberTwoAiSeats();
+    catalogState.candidates = [candidate("saved:Forest", {
+      name: "Forest",
+      source: { type: "saved" },
+      deck: detectAndParseDeck("60 Forest"),
+    })];
+    const custom = "a".repeat(64);
+    localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+      Forest: { addedAt: 1, sleeve: { choice: { pattern: "Lattice", color: "#123456", custom }, updatedAt: 1 } },
+    }));
+    usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
+    const onHost = renderHostSetup();
+
+    await waitFor(() => expect(deckPickers()).toHaveLength(2));
+    await user.click(deckPickers()[0]);
+    await user.click(screen.getByRole("option", { name: /^Forest/ }));
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledOnce();
+    const { aiSeats, localSleeves } = onHost.mock.calls[0][0];
+    const [pinned, random] = aiSeats;
+    expect(localSleeves).toEqual({ [pinned.seatIndex]: [custom] });
+    expect(JSON.stringify(aiSeats)).not.toContain(custom);
+    expect(pinned.deck.data.sleeve).toEqual({ type: "Pattern", pattern: "Lattice", color: "#123456" });
+    expect(random.deck.data.main_deck).toEqual(pinned.deck.data.main_deck);
+    expect(random.deck.data).not.toHaveProperty("sleeve");
+  });
+
   it("resolves Random seats to distinct concrete decklists", async () => {
     const user = userEvent.setup();
     rememberTwoAiSeats();
@@ -229,6 +261,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await waitFor(() => expect(deckPickers()).toHaveLength(2));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     // The selection stays Random; only `deck` carries the concrete decklist.
     expect(aiSeats.map((seat: { deckId: string }) => seat.deckId)).toEqual(["Random", "Random"]);
@@ -253,6 +286,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await waitFor(() => expect(deckPickers()[0]).toHaveTextContent("Random (2)"));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     const poolDecks = [BRAVO, CHARLIE].map((c) => ({ ...expandParsedDeck(c.deck), bracket_tier: null, combo_declaration: { kind: "undeclared" } }));
     expect(aiSeats).toHaveLength(2);
@@ -286,6 +320,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await user.click(screen.getByRole("option", { name: /^Alpha/ }));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats[0].deckId).toBe("Bravo");
     expect(aiSeats[0].deck.data).toEqual({
@@ -314,6 +349,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await user.click(screen.getByRole("option", { name: /^Bravo/ }));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats[0].deck.data.bracket_tier).toBe("cedh");
     expect(aiSeats[1].deck.data.bracket_tier).toBeNull();
@@ -336,6 +372,7 @@ describe("HostSetup — per-seat AI decks", () => {
     await user.click(screen.getByRole("option", { name: /^Bravo/ }));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
+    await waitFor(() => expect(onHost).toHaveBeenCalledOnce());
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats[0].deck.data.combo_declaration).toEqual(early);
     expect(aiSeats[1].deck.data.combo_declaration).toEqual({ kind: "undeclared" });
@@ -351,8 +388,10 @@ describe("HostSetup — per-seat AI decks", () => {
     await user.click(screen.getByRole("option", { name: /^Charlie/ }));
     await user.click(screen.getByRole("button", { name: "Host Game" }));
 
-    const remembered = useMultiplayerStore.getState().lastHostConfig?.aiSeats;
-    expect(remembered?.map((seat) => seat.deckId)).toEqual([undefined, "Charlie"]);
+    await waitFor(() => {
+      const remembered = useMultiplayerStore.getState().lastHostConfig?.aiSeats;
+      expect(remembered?.map((seat) => seat.deckId)).toEqual([undefined, "Charlie"]);
+    });
   });
 
   it("blocks hosting while the catalog has no decks for an AI seat", async () => {

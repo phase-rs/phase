@@ -65,6 +65,7 @@
 //! together. No `find_legal_targets`, no `feasible_mana_capacity`, no state
 //! clone.
 
+use engine::game::casting::activation_cost_before_target_selection;
 use engine::game::commander::commander_tax;
 use engine::game::game_object::GameObject;
 use engine::game::keywords::has_flash;
@@ -291,11 +292,9 @@ fn battlefield_sink(ctx: &PolicyContext<'_>, reach: u32) -> Option<&'static str>
         .filter_map(|id| ctx.state.objects.get(id))
         .filter(|obj| obj.controller == ctx.ai_player)
         .find_map(|obj| {
-            if obj
-                .abilities
-                .iter()
-                .any(|ability| activation_is_sink(ability, reach, main_phase))
-            {
+            if obj.abilities.iter().enumerate().any(|(index, ability)| {
+                activation_is_sink(ctx, obj.id, index, ability, reach, main_phase)
+            }) {
                 Some("ritual_sink_activation")
             } else if has_prowess_parts(&obj.keywords)
                 || is_cast_payoff_parts(
@@ -319,7 +318,14 @@ fn battlefield_sink(ctx: &PolicyContext<'_>, reach: u32) -> Option<&'static str>
 /// "activate only as a sorcery" ability (equip is the common one) is legal only
 /// in the AI's own main phase, the same window the hand scan applies to
 /// sorcery-speed cards.
-fn activation_is_sink(ability: &AbilityDefinition, reach: u32, main_phase: bool) -> bool {
+fn activation_is_sink(
+    ctx: &PolicyContext<'_>,
+    source: ObjectId,
+    index: usize,
+    ability: &AbilityDefinition,
+    reach: u32,
+    main_phase: bool,
+) -> bool {
     if ability.kind != AbilityKind::Activated || is_mana_ability(ability) {
         return false;
     }
@@ -330,23 +336,39 @@ fn activation_is_sink(ability: &AbilityDefinition, reach: u32, main_phase: bool)
     if sorcery_speed && !main_phase {
         return false;
     }
-    ability
-        .cost
-        .as_ref()
-        .and_then(activation_mana_value)
-        .is_some_and(|mana_value| mana_value >= 1 && mana_value <= reach)
+    let Some(cost) = &ability.cost else {
+        return false;
+    };
+    let mut has_defined_x = false;
+    cost.for_each_cost_node(&mut |leg| {
+        has_defined_x |= matches!(
+            leg,
+            AbilityCost::ManaDynamic {
+                printed: Some(_),
+                ..
+            }
+        );
+    });
+    let amount = if has_defined_x {
+        activation_cost_before_target_selection(ctx.state, ctx.ai_player, source, index)
+            .as_ref()
+            .and_then(activation_mana_value)
+    } else {
+        activation_mana_value(cost)
+    };
+    amount.is_some_and(|mana_value| mana_value >= 1 && mana_value <= reach)
 }
 
 /// Mana value of the mana component of an activation cost, or `None` when the
 /// cost has no mana component. A `Composite` cost sums its components (CR
 /// 601.2h: the total cost is paid as one), a `OneOf` cost takes its cheapest
-/// mana arm, and an X cost (`ManaDynamic`) absorbs any positive amount, so its
-/// cheapest useful activation is X=1. Every other cost shape (tap, sacrifice,
+/// mana arm. Legacy quantity-only mana uses the policy's one-mana estimate.
+/// The engine has already priced a text-defined X before this fold. Every other cost shape (tap, sacrifice,
 /// life, discard, …) spends no mana and is not what a ritual buys.
 fn activation_mana_value(cost: &AbilityCost) -> Option<u32> {
     match cost {
         AbilityCost::Mana { cost } => Some(cost.mana_value()),
-        AbilityCost::ManaDynamic { .. } => Some(1),
+        AbilityCost::ManaDynamic { printed: None, .. } => Some(1),
         AbilityCost::Composite { costs } => {
             let parts: Vec<u32> = costs.iter().filter_map(activation_mana_value).collect();
             (!parts.is_empty()).then(|| parts.iter().sum())
@@ -724,6 +746,96 @@ mod tests {
         obj.mana_cost = generic_cost(mana_value);
         obj.is_commander = true;
         id
+    }
+
+    #[test]
+    fn ritual_buys_only_a_positive_reachable_linked_activation() {
+        use engine::game::scenario::{GameRunner, GameScenario};
+        use engine::types::mana::{ManaType, ManaUnit};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            AI,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let portal = scenario.add_artifact_to_hand_from_oracle(AI, "Prototype Portal",
+            "Imprint — When this artifact enters, you may exile an artifact card from your hand.\n{X}, {T}: Create a token that's a copy of the exiled card. X is the mana value of that card.")
+            .with_mana_cost(generic_cost(4)).id();
+        let [zero, two, five] = [
+            (
+                "Tormod's Crypt",
+                0,
+                "{T}, Sacrifice this artifact: Exile target player's graveyard.",
+            ),
+            (
+                "Mind Stone",
+                2,
+                "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.",
+            ),
+            ("Gilded Lotus", 5, "{T}: Add three mana of any one color."),
+        ]
+        .map(|(name, value, text)| {
+            scenario
+                .add_artifact_to_hand_from_oracle(AI, name, text)
+                .with_mana_cost(generic_cost(value))
+                .id()
+        });
+        let mut base = scenario.build();
+        base.cast(portal).commit();
+        for _ in 0..8 {
+            if matches!(base.state().waiting_for, WaitingFor::OptionalEffectChoice { source_id, .. } if source_id == portal)
+            {
+                break;
+            }
+            let action = match &base.state().waiting_for {
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                _ => GameAction::PassPriority,
+            };
+            base.act(action).unwrap();
+        }
+        assert!(
+            matches!(base.state().waiting_for, WaitingFor::OptionalEffectChoice { source_id, .. } if source_id == portal)
+        );
+        for donor in [None, Some(zero), Some(two), Some(five)] {
+            let mut runner = GameRunner::from_state(base.state().clone());
+            runner
+                .act(GameAction::DecideOptionalEffect {
+                    accept: donor.is_some(),
+                })
+                .unwrap();
+            if let Some(card) = donor {
+                runner
+                    .act(GameAction::SelectCards { cards: vec![card] })
+                    .unwrap();
+                assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+            }
+            let state = runner.state_mut();
+            opponent_end_step(state);
+            untapped_land(state, CardId(90));
+            let ritual = dark_ritual(state);
+            let result = verdict(state, ritual, CardId(1));
+            if donor == Some(two) {
+                assert_neutral(result, "ritual_sink_activation");
+            } else {
+                assert_rejected(result, "ritual_no_sink");
+            }
+        }
+    }
+
+    #[test]
+    fn quantity_only_mana_keeps_the_legacy_ritual_sink_estimate() {
+        assert_eq!(
+            activation_mana_value(&AbilityCost::ManaDynamic {
+                quantity: QuantityExpr::Fixed { value: 6 },
+                printed: None,
+            }),
+            Some(1)
+        );
     }
 
     /// CR 602.2: the ritual's mana buys an activation. A {2} outlet on the

@@ -1,34 +1,273 @@
 import type { ParseKeys } from "i18next";
-import type {
-  DraftCardInstance,
-  DraftPoolGroup,
-  DraftPoolGroupKind,
-  DraftPoolGroups,
-  DraftWorkspaceCapabilities,
+import {
+  planWorkspaceSuggestion,
+  resolveDeckRegistration,
+  resolveWorkspacePolicy,
+  type DeckRegistrationRoute,
+  type DraftCardInstance,
+  type DraftRegistration,
+  type DraftRegistrationRequest,
+  type DraftPoolGroup,
+  type DraftPlayerView,
+  type DraftPoolGroupKind,
+  type DraftPoolGroups,
+  type DraftWorkspaceCapabilities,
+  type DraftWorkspaceDeckAnalysis,
+  type DraftWorkspacePolicy,
+  type DraftWorkspacePolicyRequest,
+  type DraftWorkspaceSuggestionMode,
+  type DraftWorkspaceZone,
+  type PoolGroupingKey,
+  type PoolListingProjection,
+  type PoolListingGroup,
 } from "../../../adapter/draft-adapter";
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
-import { removeVirtualBasic } from "./workspaceProjection";
+import { addVirtualBasic, removeVirtualBasic, type DraftWorkspacePartition } from "./workspaceProjection";
 import {
   DRAFT_WORKSPACE_SCHEMA_VERSION,
   SORT_GROUP_KINDS,
+  MAX_MATERIALIZED_VIRTUAL_BASICS,
   type DraftCardPlacement,
   type DraftWorkspaceState,
+  type DraftWorkspaceVirtualBasic,
   type DraftZone,
 } from "./types";
 import {
+  DEFAULT_BOARD_ORDERING,
   DRAFT_WORKSPACE_COLUMN_MAX,
   DRAFT_WORKSPACE_COLUMN_MIN,
   type DraftBoardPreferences,
   type DraftBoardSort,
 } from "./workspacePreferences";
 
-const DEFAULT_PLACEMENT = {
-  zone: "deck",
-  row: 0,
-  column: 0,
-} as const;
+export const DEFAULT_PHYSICAL_DRAFT_ZONE = "sideboard" satisfies DraftZone;
+
+/** The view fields the engine's workspace policy reads. */
+export type WorkspacePolicyView = Pick<
+  DraftPlayerView,
+  "pool" | "addable_cards" | "grantable_commander_fillers"
+>;
+
+/**
+ * The virtual additions that survive structural reconciliation: duplicate
+ * identities and identities colliding with a pool instance are dropped, as
+ * `reconcileWorkspaceState` drops them, so the engine is only ever asked about
+ * (and only ever names) identities the workspace can act on.
+ */
+function structuralVirtualCopies(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+): DraftWorkspaceVirtualBasic[] {
+  const poolInstanceIds = new Set(pool.map((card) => card.instance_id));
+  const seen = new Set<string>();
+  return state.virtualBasics.filter((basic) => {
+    if (poolInstanceIds.has(basic.instanceId) || seen.has(basic.instanceId)) return false;
+    seen.add(basic.instanceId);
+    return true;
+  });
+}
+
+function policyZone(placement: DraftCardPlacement | undefined): DraftWorkspaceZone {
+  if (placement === undefined) return "unplaced";
+  return placement.zone === "deck" ? "deck" : "pool";
+}
+
+/** Project the workspace's virtual additions and the view's authority for the engine. */
+export function workspacePolicyRequest(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): DraftWorkspacePolicyRequest {
+  return {
+    addable_cards: view.addable_cards,
+    grantable_commander_fillers: view.grantable_commander_fillers ?? [],
+    virtual_copies: structuralVirtualCopies(state, view.pool).map((basic) => ({
+      instance_id: basic.instanceId,
+      name: basic.name,
+      zone: policyZone(state.placements[basic.instanceId]),
+    })),
+  };
+}
+
+/**
+ * The engine's addition capabilities for `state`, or `null` while the draft
+ * engine is not prepared (every capability then reads as unavailable).
+ */
+export function resolveDraftWorkspacePolicy(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): DraftWorkspacePolicy | null {
+  return resolveWorkspacePolicy(workspacePolicyRequest(state, view));
+}
+
+/** How many more copies of `name` the engine's policy admits; 0 when it admits none. */
+export function workspaceAdditionCapacity(policy: DraftWorkspacePolicy | null, name: string): number {
+  return policy?.addable.find((entry) => entry.name === name)?.remaining ?? 0;
+}
+
+function removeVirtualInstance(state: DraftWorkspaceState, instanceId: string): DraftWorkspaceState {
+  let next = state;
+  for (let removed = removeVirtualBasic(next, instanceId); removed !== next; removed = removeVirtualBasic(next, instanceId)) {
+    next = removed;
+  }
+  return next;
+}
+
+export interface ReconciledDraftWorkspace {
+  workspace: DraftWorkspaceState;
+  /** The virtual identities the engine's policy removed. */
+  repairedIds: readonly string[];
+}
+
+/**
+ * The registration request for a workspace's Deck on `route`: the seat's
+ * drafted copies, and each Deck card as the drafted copy it is or the addition
+ * it is (an addition staged in the Pool is no card of the deck).
+ */
+export function workspaceRegistrationRequest(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftRegistrationRequest {
+  return {
+    route,
+    pool: pool.map(({ instance_id, name }) => ({ instance_id, name })),
+    main_deck: [
+      ...pool
+        .filter((card) => state.placements[card.instance_id]?.zone === "deck")
+        .map((card) => ({ kind: "drafted" as const, instance_id: card.instance_id })),
+      ...state.virtualBasics
+        .filter(({ instanceId }) => state.placements[instanceId]?.zone === "deck")
+        .map(({ instanceId, name }) => ({ kind: "added" as const, instance_id: instanceId, name })),
+    ],
+  };
+}
+
+/** The engine's registration of a workspace's Deck on `route`, or `null` while the engine is not prepared. */
+export function resolveWorkspaceRegistration(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftRegistration | null {
+  return resolveDeckRegistration(workspaceRegistrationRequest(state, pool, route));
+}
+
+/**
+ * The deck a submission on `route` registers -- main deck and sideboard -- as
+ * the engine resolves it (CR 100.4b), or `null` while it is not prepared.
+ */
+export function projectWorkspaceRegistration(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftWorkspacePartition | null {
+  const registration = resolveWorkspaceRegistration(state, pool, route);
+  return registration === null ? null : { mainDeck: registration.main_deck, sideboard: registration.sideboard };
+}
+
+/**
+ * The workspace a submission on `route` registered, arranged as the engine's
+ * registration reads it, or `null` while the engine is not prepared: without
+ * the additions staged in the Pool (never part of the deck), and with each
+ * drafted copy the engine counts for an added Deck copy (`stand_ins`) placed
+ * where that addition sat, the addition removed. A Bo3 match's sideboarding
+ * starts from it, so its zones match the registered deck.
+ */
+export function registeredWorkspace(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftWorkspaceState | null {
+  const registration = resolveWorkspaceRegistration(state, pool, route);
+  if (registration === null) return null;
+  let next = state.virtualBasics
+    .filter(({ instanceId }) => state.placements[instanceId]?.zone !== "deck")
+    .reduce((current, { instanceId }) => removeVirtualBasic(current, instanceId), state);
+  for (const { added_instance_id: added, drafted_instance_id: drafted } of registration.stand_ins) {
+    const seat = next.placements[added];
+    if (seat === undefined) continue;
+    next = removeVirtualBasic(next, added);
+    next = { ...next, placements: { ...next.placements, [drafted]: seat } };
+  }
+  return next;
+}
+
+/**
+ * Structural reconciliation plus the engine's repair. The engine names the
+ * saved virtual additions the event does not permit where they sit (CR 903.13e:
+ * an added commander filler cannot occupy the Pool); exactly those are removed
+ * with their placements, and physical instances are never touched. A
+ * workspace with no virtual additions has nothing the policy could name.
+ */
+export function reconcileDraftWorkspace(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): ReconciledDraftWorkspace {
+  const request = workspacePolicyRequest(state, view);
+  const repairedIds = request.virtual_copies.length === 0
+    ? []
+    : resolveWorkspacePolicy(request)?.remove_virtual_ids ?? [];
+  let repaired = state;
+  for (const instanceId of repairedIds) repaired = removeVirtualInstance(repaired, instanceId);
+  return { workspace: reconcileWorkspaceState(repaired, view.pool), repairedIds };
+}
+
+/**
+ * One interactive addition of `name`: the workspace is reconciled and repaired
+ * first, the engine's capacity is read on that repaired base, and the new copy
+ * is appended to the same base, so the repair and the addition install
+ * together. `null` when the engine admits no further copy.
+ */
+export function addWorkspaceAddition(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+  name: string,
+  stack?: Pick<DraftCardPlacement, "row" | "column">,
+): DraftWorkspaceState | null {
+  const { workspace } = reconcileDraftWorkspace(state, view);
+  if (workspaceAdditionCapacity(resolveDraftWorkspacePolicy(workspace, view), name) <= 0) return null;
+  const instanceId = makeInteractiveVirtualBasicInstanceId(workspace, view.pool);
+  const next = addVirtualBasic(workspace, view.pool, { instanceId, name }, stack);
+  return next === workspace ? null : next;
+}
+
+/**
+ * Apply a suggester's per-name quantities through the engine's suggestion
+ * plan: its removals, then exactly its additions, in the Deck. Quantities are
+ * sanitized at this numeric boundary (non-numbers, fractions of nothing and
+ * negatives are dropped; the ceiling bounds the rest). `null` while the engine
+ * is not prepared.
+ */
+export function applyWorkspaceSuggestion(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+  mode: DraftWorkspaceSuggestionMode,
+  suggested: Readonly<Record<string, unknown>>,
+): DraftWorkspaceState | null {
+  const requested: Record<string, number> = {};
+  for (const [name, value] of Object.entries(suggested)) {
+    const count = typeof value === "number" && Number.isFinite(value) && value > 0
+      ? Math.min(Math.floor(value), MAX_MATERIALIZED_VIRTUAL_BASICS)
+      : 0;
+    if (count > 0) requested[name] = count;
+  }
+  const plan = planWorkspaceSuggestion({
+    policy: workspacePolicyRequest(state, view),
+    mode,
+    requested,
+  });
+  if (plan === null) return null;
+  let next = state;
+  for (const instanceId of plan.remove_virtual_ids) next = removeVirtualInstance(next, instanceId);
+  for (const { name, count } of plan.additions) {
+    for (let index = 0; index < count; index += 1) {
+      const instanceId = makeInteractiveVirtualBasicInstanceId(next, view.pool);
+      next = addVirtualBasic(next, view.pool, { instanceId, name });
+    }
+  }
+  return next;
+}
 
 const UUID_ATTEMPTS = 4;
 
@@ -57,11 +296,11 @@ function isValidPlacement(placement: DraftCardPlacement): boolean {
     .every((value) => Number.isInteger(value) && value >= 0);
 }
 
-function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>): number {
+function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>, zone: DraftZone): number {
   let maximum = -1;
   for (const placement of Object.values(placements)) {
     if (
-      placement.zone === "deck"
+      placement.zone === zone
       && placement.row === 0
       && placement.column === 0
     ) {
@@ -89,19 +328,18 @@ export function createDraftWorkspaceState(): DraftWorkspaceState {
   };
 }
 
+/**
+ * Structural reconciliation only: identities, placements and defaults. Rule
+ * decisions about which additions may stay where are the engine's
+ * (`reconcileDraftWorkspace`).
+ */
 export function reconcileWorkspaceState(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
 ): DraftWorkspaceState {
   const poolInstanceIds = new Set(pool.map((card) => card.instance_id));
-  const virtualInstanceIds = new Set<string>();
-  const virtualBasics = state.virtualBasics.filter((basic) => {
-    if (poolInstanceIds.has(basic.instanceId) || virtualInstanceIds.has(basic.instanceId)) {
-      return false;
-    }
-    virtualInstanceIds.add(basic.instanceId);
-    return true;
-  });
+  const virtualBasics = structuralVirtualCopies(state, pool);
+  const virtualInstanceIds = new Set(virtualBasics.map((basic) => basic.instanceId));
 
   const placements: Record<string, DraftCardPlacement> = {};
   for (const [instanceId, placement] of Object.entries(state.placements)) {
@@ -110,15 +348,17 @@ export function reconcileWorkspaceState(
     }
   }
 
-  let order = nextDefaultOrder(placements);
-  const addDefaultPlacement = (instanceId: string) => {
+  const nextOrder = {
+    deck: nextDefaultOrder(placements, "deck"),
+    sideboard: nextDefaultOrder(placements, "sideboard"),
+  };
+  const addDefaultPlacement = (instanceId: string, zone: DraftZone) => {
     if (placements[instanceId] !== undefined) return;
-    placements[instanceId] = { ...DEFAULT_PLACEMENT, order };
-    order += 1;
+    placements[instanceId] = { zone, row: 0, column: 0, order: nextOrder[zone]++ };
   };
 
-  for (const card of pool) addDefaultPlacement(card.instance_id);
-  for (const basic of virtualBasics) addDefaultPlacement(basic.instanceId);
+  for (const card of pool) addDefaultPlacement(card.instance_id, DEFAULT_PHYSICAL_DRAFT_ZONE);
+  for (const basic of virtualBasics) addDefaultPlacement(basic.instanceId, "deck");
 
   if (
     virtualBasics.length === state.virtualBasics.length
@@ -223,6 +463,8 @@ export interface WorkspaceMoveTarget {
   column: number;
   row?: number;
   beforeInstanceId: string | null;
+  /** A bare drop on the source stack stays put. Keyboard reorder can explicitly append. */
+  append?: true;
 }
 
 export interface ResolvedWorkspaceDestination {
@@ -279,12 +521,13 @@ export type WorkspaceHeaderDescriptor =
 export interface WorkspaceHeaderModel {
   key: string;
   descriptors: readonly WorkspaceHeaderDescriptor[];
-  count: number;
+  count: number | undefined;
 }
 
 export interface WorkspaceCardImageModel {
   cardName: string;
   sourcePrinting: SourcePrinting | undefined;
+  printing?: DraftCardInstance["printing"];
   alt: string;
   draggable: false;
 }
@@ -381,7 +624,7 @@ export function resolveAvailableBoardSort(
   requested: DraftBoardSort,
   capabilities: DraftWorkspaceCapabilities,
 ): DraftBoardSort {
-  if (requested === "rarity" && capabilities.rarity_group_order === null) return "cmc";
+  if (requested === "rarity" && capabilities.rarity_group_order === null) return DEFAULT_BOARD_ORDERING.sort;
   return requested;
 }
 
@@ -419,7 +662,7 @@ function cardSortGroup(card: DraftCardInstance, sort: DraftBoardSort): DraftPool
   }
 }
 
-function manaValueColumn(cmc: number, columnCount: number): number {
+export function manaValueColumn(cmc: number, columnCount: number): number {
   if (!Number.isFinite(cmc)) return columnCount - 1;
   return Math.min(columnCount - 1, Math.max(0, Math.trunc(cmc)));
 }
@@ -483,8 +726,7 @@ function clampedPreferences(
 }
 
 interface AllocatableGroup {
-  group: DraftPoolGroup;
-  bundles: string[][];
+  kind: DraftPoolGroupKind;
   columns: number[];
 }
 
@@ -551,15 +793,40 @@ function allocatorCouldShareColumn(
   return false;
 }
 
+/**
+ * The engine's delivered pool groups for `sort` as a projection: the engine's
+ * order without a secondary key (`project_pool_listing` returns the same), and
+ * what a list shows while its requested projection is pending.
+ */
+export function deliveredGroupsProjection(sort: DraftBoardSort, poolGroups: DraftPoolGroups): Pick<PoolListingProjection, "groups"> {
+  const groups = axisGroups(sort, poolGroups).map((group) => ({
+    kind: group.kind,
+    instance_ids: group.cards.flatMap((entry) => entry.instance_ids),
+  }));
+  return { groups };
+}
+
+/** The board grouping a projection request asks the engine for. */
+export function projectionGrouping(sort: DraftBoardSort): PoolGroupingKey {
+  return sort === "cmc" ? "mana_value" : sort;
+}
+
+/**
+ * Lays out one zone from the engine's projection of its listed copies
+ * (`project_pool_listing` for the zone's grouping and secondary order). The
+ * engine decides every copy's group and final order; this only maps groups to
+ * columns (mana value straight onto its column, any other axis through the
+ * column allocator). Unlisted copies stay together in the last column.
+ */
 export function rebuildWorkspaceZone(
   state: DraftWorkspaceState,
   zone: DraftZone,
   pool: readonly DraftCardInstance[],
   poolGroups: DraftPoolGroups,
   preferences: DraftBoardPreferences,
+  projection: Pick<PoolListingProjection, "groups">,
 ): DraftWorkspaceState {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
-  const poolIds = new Set(pool.map((card) => card.instance_id));
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
   const affectedIds = new Set(
     Object.entries(state.placements)
@@ -574,23 +841,22 @@ export function rebuildWorkspaceZone(
     : Math.min(1, Math.max(0, state.placements[instanceId]?.row ?? 0));
   const { recordedSortLayouts, ...workspace } = state;
   const nextLayouts = { ...recordedSortLayouts };
-  const sortColumns = new Map<DraftPoolGroupKind, number[]>();
   const { sort, columnCount } = effective;
+  // The engine's groups, holding only the zone's live listed copies.
+  const groups = projection.groups.flatMap((group) => {
+    const ids = group.instance_ids.filter((instanceId) => poolById.has(instanceId) && affectedIds.has(instanceId));
+    return ids.length === 0 ? [] : [{ kind: group.kind, ids }];
+  });
+  const projectedIds = new Set(groups.flatMap((group) => group.ids));
+  const virtualIds = new Set(state.virtualBasics.map((basic) => basic.instanceId));
+  const groupColumns = new Map<DraftPoolGroupKind, number>();
   if (sort !== "cmc") {
-    const boardGroups = axisGroups(sort, poolGroups).flatMap((group) => {
-      const bundles = group.cards.flatMap((entry) => {
-        const ids = entry.instance_ids.filter((instanceId) => (
-          poolIds.has(instanceId) && affectedIds.has(instanceId)
-        ));
-        return ids.length === 0 ? [] : [ids];
-      });
-      return bundles.length === 0 ? [] : [{ group, bundles, columns: [] }];
-    });
-    allocateGroups(boardGroups, columnCount);
+    const allocatable: AllocatableGroup[] = groups.map((group) => ({ kind: group.kind, columns: [] }));
+    allocateGroups(allocatable, columnCount);
     const columns: Partial<Record<DraftPoolGroupKind, number>> = {};
-    for (const { group, columns: allocated } of boardGroups) {
-      sortColumns.set(group.kind, allocated);
-      if (SORT_GROUP_KINDS[sort].has(group.kind)) columns[group.kind] = allocated[0];
+    for (const { kind, columns: [column] } of allocatable) {
+      groupColumns.set(kind, column);
+      if (SORT_GROUP_KINDS[sort].has(kind)) columns[kind] = column;
     }
     nextLayouts[zone] = { sort, columnCount, columns };
   } else {
@@ -598,60 +864,25 @@ export function rebuildWorkspaceZone(
   }
 
   for (let row = 0; row < rowCount; row += 1) {
-    const rowIds = new Set([...affectedIds].filter((instanceId) => rowFor(instanceId) === row));
-    if (effective.sort === "cmc") {
-      const columnIds = Array.from({ length: effective.columnCount }, () => [] as string[]);
-      [...rowIds]
-        .sort((left, right) => compareInstanceIds(left, right, ranks))
-        .forEach((instanceId) => {
-          const card = poolById.get(instanceId);
-          const column = card === undefined
-            ? effective.columnCount - 1
-            : manaValueColumn(card.cmc, effective.columnCount);
-          columnIds[column].push(instanceId);
-        });
-      columnIds.forEach((instanceIds, column) => {
-        instanceIds.forEach((instanceId, order) => {
-          nextPlacements[instanceId] = { zone, row, column, order };
-        });
-      });
-      continue;
+    const columnIds = Array.from({ length: columnCount }, () => [] as string[]);
+    for (const group of groups) {
+      for (const instanceId of group.ids) {
+        if (rowFor(instanceId) !== row) continue;
+        const column = sort === "cmc"
+          ? manaValueColumn(poolById.get(instanceId)!.cmc, columnCount)
+          : groupColumns.get(group.kind)!;
+        columnIds[column].push(instanceId);
+      }
     }
-    const assignedIds = new Set<string>();
-    const allocatable: AllocatableGroup[] = axisGroups(effective.sort, poolGroups).flatMap((group) => {
-      const bundles = group.cards.flatMap((entry) => {
-        const ids = entry.instance_ids.filter((instanceId) => (
-          poolIds.has(instanceId) && rowIds.has(instanceId)
-        ));
-        ids.forEach((instanceId) => assignedIds.add(instanceId));
-        return ids.length === 0 ? [] : [ids];
-      });
-      return bundles.length === 0 ? [] : [{ group, bundles, columns: [] }];
-    });
-    allocatable.forEach(({ group, columns }) => {
-      columns.push(...(sortColumns.get(group.kind) ?? []));
-    });
-
-    const columnIds = Array.from({ length: effective.columnCount }, () => [] as string[]);
-    for (const { bundles, columns } of allocatable) {
-      const quotient = Math.floor(bundles.length / columns.length);
-      const remainder = bundles.length % columns.length;
-      columns.forEach((column, localColumn) => {
-        const count = quotient + (localColumn < remainder ? 1 : 0);
-        const offset = localColumn * quotient + Math.min(localColumn, remainder);
-        for (const bundle of bundles.slice(offset, offset + count)) columnIds[column].push(...bundle);
-      });
-    }
-
-    const missingAdapterIds = [...rowIds]
-      .filter((instanceId) => poolIds.has(instanceId) && !assignedIds.has(instanceId))
+    // Unlisted copies, including virtual lands, keep their relative order.
+    const residualIds = [...affectedIds]
+      .filter((instanceId) => (
+        rowFor(instanceId) === row
+        && !projectedIds.has(instanceId)
+        && (poolById.has(instanceId) || virtualIds.has(instanceId))
+      ))
       .sort((left, right) => compareInstanceIds(left, right, ranks));
-    const virtualIds = state.virtualBasics
-      .map((basic) => basic.instanceId)
-      .filter((instanceId) => rowIds.has(instanceId))
-      .sort((left, right) => compareInstanceIds(left, right, ranks));
-    columnIds[effective.columnCount - 1].push(...missingAdapterIds, ...virtualIds);
-
+    columnIds[columnCount - 1].push(...residualIds);
     columnIds.forEach((instanceIds, column) => {
       instanceIds.forEach((instanceId, order) => {
         nextPlacements[instanceId] = { zone, row, column, order };
@@ -869,7 +1100,10 @@ export function moveWorkspaceInstance(
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
   instanceId: string,
   target: WorkspaceMoveTarget,
+  /** The engine's `virtual_deck_only_ids`: copies that may sit only in the Deck. */
+  deckOnlyIds: ReadonlySet<string>,
 ): DraftWorkspaceState {
+  if (target.zone === "sideboard" && deckOnlyIds.has(instanceId)) return state;
   const isKnown = pool.some((card) => card.instance_id === instanceId)
     || state.virtualBasics.some((basic) => basic.instanceId === instanceId);
   if (!isKnown || state.placements[instanceId] === undefined) return state;
@@ -878,6 +1112,7 @@ export function moveWorkspaceInstance(
   const source = state.placements[instanceId];
   if (
     target.beforeInstanceId === null
+    && !target.append
     && source.zone === destination.zone
     && source.column === destination.column
     && source.row === destination.row
@@ -904,15 +1139,84 @@ export function activateWorkspaceInstance(
   const source = state.placements[instanceId];
   if (source === undefined || !pool.some((card) => card.instance_id === instanceId)) return state;
   const targetZone: DraftZone = source.zone === "deck" ? "sideboard" : "deck";
-  const targetPreferences = clampedPreferences(
-    preferences[targetZone],
-    poolGroups.workspace_capabilities,
-  );
+  // Only a physical instance reaches this move (a virtual one was removed
+  // above), and no physical instance is ever Deck-only.
   return moveWorkspaceInstance(state, pool, poolGroups, preferences, instanceId, {
-    zone: targetZone,
-    column: Math.min(source.column, targetPreferences.columnCount - 1),
+    ...resolveWorkspaceArrangedDestination(state, pool, poolGroups, preferences, instanceId, targetZone),
     beforeInstanceId: null,
+  }, NO_DECK_ONLY_IDS);
+}
+
+/**
+ * Where an automatic move (a click, Enter, or a keyboard move across zones)
+ * puts a pool copy in `zone`: the column the zone's grouping gives the
+ * engine's group for that copy, and the row of the engine's creature
+ * classification, exactly as an arriving pick is placed.
+ */
+export function resolveWorkspaceArrangedDestination(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  poolGroups: DraftPoolGroups,
+  preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
+  instanceId: string,
+  zone: DraftZone,
+): Pick<WorkspaceMoveTarget, "zone" | "column" | "row"> {
+  const card = pool.find((entry) => entry.instance_id === instanceId);
+  const zonePreferences = clampedPreferences(preferences[zone], poolGroups.workspace_capabilities);
+  if (card === undefined) {
+    // A virtual addition is not grouped by the engine: the zone's last column.
+    return { zone, column: zonePreferences.columnCount - 1 };
+  }
+  const { column, row } = resolveWorkspacePickPlacement(card, zone, pool, poolGroups, state, zonePreferences);
+  return { zone, column, row };
+}
+
+/** No Deck-only copies: the capability of a workspace whose phase offers no grants. */
+export const NO_DECK_ONLY_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * Clear the Deck by the engine's classification (CR 205.4c): every physical
+ * Deck card it resolved as anything but a basic land returns to the Pool in
+ * board order, every virtual addition in the Deck it resolved likewise is
+ * removed, and basic lands -- physical or virtual, authorized or not -- stay.
+ * A card the engine could not classify is in neither list and is left where
+ * it is, and nothing already in the Pool is touched.
+ */
+export function clearWorkspaceDeck(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  groups: DraftPoolGroups,
+  preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
+  analysis: Pick<DraftWorkspaceDeckAnalysis, "nonbasic_physical_deck_ids" | "removable_virtual_ids">,
+): { workspace: DraftWorkspaceState; returned: number; removed: number } {
+  const returningIds = new Set(analysis.nonbasic_physical_deck_ids);
+  const returning = pool.filter((card) => (
+    returningIds.has(card.instance_id) && state.placements[card.instance_id]?.zone === "deck"
+  )).sort((left, right) => {
+    const a = state.placements[left.instance_id];
+    const b = state.placements[right.instance_id];
+    return a.column - b.column || a.row - b.row || a.order - b.order;
   });
+  let workspace = state;
+  const lastColumn = clampedPreferences(preferences.sideboard, groups.workspace_capabilities).columnCount - 1;
+  for (const card of returning) {
+    workspace = moveWorkspaceInstance(workspace, pool, groups, preferences, card.instance_id, {
+      zone: "sideboard",
+      column: Math.min(state.placements[card.instance_id].column, lastColumn),
+      beforeInstanceId: null,
+    }, NO_DECK_ONLY_IDS);
+  }
+
+  // Clear empties the Deck: an addition already in the Pool is the player's
+  // to keep, whatever the analysis it is handed names.
+  let removed = 0;
+  for (const instanceId of new Set(analysis.removable_virtual_ids)) {
+    if (state.placements[instanceId]?.zone !== "deck") continue;
+    const next = removeVirtualInstance(workspace, instanceId);
+    if (next !== workspace) removed += 1;
+    workspace = next;
+  }
+  return { workspace, returned: returning.length, removed };
 }
 
 function dropPresentation(active: boolean, descriptionKey: ParseKeys<"draft">): WorkspaceDropPresentation {
@@ -926,22 +1230,18 @@ export function buildCardPoolBoardModel(
   workspace: DraftWorkspaceState,
   preferences: DraftBoardPreferences,
   dropState: WorkspaceDropState = { zoneActive: false, column: null, row: null },
+  virtualSpells: readonly DraftCardInstance[] = [],
+  stacks?: { landIds: ReadonlySet<string>; counts?: ReadonlyMap<number, number> },
+  virtualGroups: readonly PoolListingGroup[] = [],
 ): WorkspaceBoardModel {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const rowCount = effective.rows === "two" ? 2 : 1;
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
+  const spellById = new Map(virtualSpells.map((card) => [card.instance_id, card]));
   const basicsById = new Map(workspace.virtualBasics.map((basic) => [basic.instanceId, basic]));
   const ranks = fallbackRanks(workspace, pool);
-  const activeGroups = axisGroups(effective.sort, poolGroups);
-  const memberships = new Map<string, DraftPoolGroupKind[]>();
-  for (const group of activeGroups) {
-    for (const entry of group.cards) {
-      for (const instanceId of entry.instance_ids) {
-        const kinds = memberships.get(instanceId) ?? [];
-        if (!kinds.includes(group.kind)) memberships.set(instanceId, [...kinds, group.kind]);
-      }
-    }
-  }
+  const activeGroups = [...deliveredGroupsProjection(effective.sort, poolGroups).groups, ...virtualGroups];
+  const memberships = new Set(activeGroups.flatMap((group) => group.instance_ids));
   const cmcMemberships = new Map<string, DraftPoolGroupKind[]>();
   for (const group of poolGroups.cmc_groups) {
     for (const entry of group.cards) {
@@ -957,8 +1257,9 @@ export function buildCardPoolBoardModel(
     const rows: WorkspaceBoardRowModel[] = [];
     for (let row = 0; row < rowCount; row += 1) {
       const instanceIds = Object.entries(workspace.placements)
-        .filter(([, placement]) => (
+        .filter(([id, placement]) => (
           placement.zone === zone && placement.column === column && placement.row === row
+          && !stacks?.landIds.has(id)
         ))
         .sort(([leftId, left], [rightId, right]) => (
           left.order - right.order || compareInstanceIds(leftId, rightId, ranks)
@@ -979,7 +1280,13 @@ export function buildCardPoolBoardModel(
           instanceId,
           name,
           sourcePrinting,
-          image: { cardName: name, sourcePrinting, alt: name, draggable: false },
+          image: {
+            cardName: name,
+            sourcePrinting,
+            ...(zone === "sideboard" && card?.printing ? { printing: card.printing } : {}),
+            alt: name,
+            draggable: false,
+          },
           preview: { name, sourcePrinting },
           isVirtualBasic: card === undefined,
           placement,
@@ -999,11 +1306,13 @@ export function buildCardPoolBoardModel(
     }
 
     const renderedCards = rows.flatMap((row) => row.cards);
+    const count = stacks ? stacks.counts?.get(column) ?? 0 : renderedCards.length;
     const descriptors: WorkspaceHeaderDescriptor[] = [];
     if (effective.sort === "cmc") {
-      const manaValues = renderedCards.flatMap((card) => (
-        card.isVirtualBasic ? [] : [poolById.get(card.instanceId)?.cmc ?? Number.NaN]
-      ));
+      const manaValues = renderedCards.flatMap(({ instanceId }) => {
+        const card = poolById.get(instanceId) ?? spellById.get(instanceId);
+        return card ? [card.cmc] : [];
+      });
       // An occupied column adopts its cards' shared mana value; an empty one reverts to its own.
       const headerManaValue = manaValues.length === 0
         ? column
@@ -1037,9 +1346,7 @@ export function buildCardPoolBoardModel(
       const renderedIds = new Set(renderedCards.map((card) => card.instanceId));
       for (const group of activeGroups) {
         if (HEADER_PRESENTATIONS[group.kind].kind === "numeric-badge") continue;
-        const contributes = [...renderedIds].some((instanceId) => (
-          memberships.get(instanceId)?.includes(group.kind) === true
-        ));
+        const contributes = group.instance_ids.some((instanceId) => renderedIds.has(instanceId));
         if (contributes && !descriptors.some((descriptor) => (
           descriptor.kind === "engine-group" && descriptor.groupKind === group.kind
         ))) {
@@ -1051,9 +1358,9 @@ export function buildCardPoolBoardModel(
           });
         }
       }
-      const nonVirtualCards = renderedCards.filter((card) => !card.isVirtualBasic);
-      const cmcKinds = nonVirtualCards.map((card) => cmcMemberships.get(card.instanceId) ?? []);
-      const homogeneousCmc = nonVirtualCards.length > 0
+      const spellsAndPhysical = renderedCards.filter((card) => !card.isVirtualBasic || spellById.has(card.instanceId));
+      const cmcKinds = spellsAndPhysical.map((card) => cmcMemberships.get(card.instanceId) ?? []);
+      const homogeneousCmc = spellsAndPhysical.length > 0
         && cmcKinds.every((kinds) => kinds.length === 1 && kinds[0] === cmcKinds[0]?.[0])
         ? cmcKinds[0][0]
         : null;
@@ -1071,7 +1378,7 @@ export function buildCardPoolBoardModel(
         });
       }
     }
-    if (renderedCards.some((card) => card.isVirtualBasic)) {
+    if (renderedCards.some((card) => card.isVirtualBasic && !spellById.has(card.instanceId))) {
       descriptors.push({ kind: "added-basics", labelKey: "workspace.headers.addedBasics" });
     }
     if (renderedCards.some((card) => (
@@ -1083,11 +1390,11 @@ export function buildCardPoolBoardModel(
     columns.push({
       key: `${zone}:column:${column}`,
       column,
-      count: renderedCards.length,
+      count,
       header: {
         key: `${zone}:column:${column}:header`,
         descriptors,
-        count: renderedCards.length,
+        count: stacks && !stacks.counts ? undefined : count,
       },
       rows,
       drop: dropPresentation(columnActive, "workspace.drop.column"),
@@ -1121,16 +1428,18 @@ export function resolveWorkspaceSortColumn(
   if (model.effectiveSort === "cmc") {
     return manaValueColumn(card.cmc, model.columnCount);
   }
-  const groupKind = cardSortGroup(card, model.effectiveSort);
   const axis = axisGroups(model.effectiveSort, poolGroups);
   const axisKinds = axis.map((group) => group.kind);
-  // Which columns the zone's cards of each group occupy, the card being placed
-  // aside. A group the player has spread over several columns was not laid
-  // out as a unit, so no shared column built from it is trusted.
   const kindOf = new Map<string, DraftPoolGroupKind>();
   axis.forEach((group) => group.cards.forEach((entry) => (
     entry.instance_ids.forEach((instanceId) => kindOf.set(instanceId, group.kind))
   )));
+  // The engine's group for a pool copy; only a pack card the pool does not hold
+  // yet is read from its printed fields.
+  const groupKind = kindOf.get(card.instance_id) ?? cardSortGroup(card, model.effectiveSort);
+  // Which columns the zone's cards of each group occupy, the card being placed
+  // aside. A group the player has spread over several columns was not laid
+  // out as a unit, so no shared column built from it is trusted.
   const groupColumns = new Map<DraftPoolGroupKind, Set<number>>();
   for (const [instanceId, placement] of Object.entries(workspace.placements)) {
     const kind = kindOf.get(instanceId);
@@ -1275,12 +1584,7 @@ export function placeArrivingPoolCards(
     const card = pool.find((entry) => entry.instance_id === instanceId);
     if (card === undefined) continue;
     const placement = next.placements[instanceId];
-    // Deck zone only. The caller passes ids the workspace had NO placement for
-    // before this reconcile, so a card the player has already moved is not in
-    // the list at all and this can never overrule a person; the zone test is
-    // the belt to that braces, and the one thing it catches on its own is a
-    // caller that widened the list to cards already in the sideboard.
-    if (placement === undefined || placement.zone !== "deck") continue;
+    if (placement?.zone !== DEFAULT_PHYSICAL_DRAFT_ZONE) continue;
     // Arrivals still waiting for their turn hold only reconcile's default
     // column; leaving them in would read as cards spread over the board.
     const settled: DraftWorkspaceState = {
@@ -1291,14 +1595,14 @@ export function placeArrivingPoolCards(
     };
     const hint = resolveWorkspacePickPlacement(
       card,
-      "deck",
+      DEFAULT_PHYSICAL_DRAFT_ZONE,
       pool,
       poolGroups,
       settled,
       preferences,
     );
     next = appendWorkspaceInstanceToResolvedDestination(next, pool, instanceId, {
-      zone: "deck",
+      zone: DEFAULT_PHYSICAL_DRAFT_ZONE,
       column: hint.column,
       row: hint.row ?? placement.row,
     });

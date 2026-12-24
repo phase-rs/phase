@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -35,7 +36,7 @@ fn blight_cost(
         return 0.0;
     };
     let base = sacrifice_cost(state, obj_id, penalties);
-    let toughness = obj.toughness.unwrap_or(0);
+    let toughness = obj.toughness(Reader::Outside).unwrap_or(0);
     if toughness.max(0) as u32 <= counters {
         // CR 704.5f: the counters kill the creature, so this
         // really is a surrender and `sacrifice_cost` is right; above that the
@@ -146,8 +147,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&small).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(1);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(1));
 
         let big_card = CardId(state.next_object_id);
         let big = create_object(
@@ -159,8 +160,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&big).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(5);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(5));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {
@@ -220,7 +221,7 @@ mod tests {
                 cost: engine::types::ability::AbilityCost::Blight {
                     count: engine::types::ability::BlightCount::Fixed(5),
                 },
-                pending_effect: dummy_pending().ability,
+                pending_effect: dummy_pending().ability.into(),
                 trigger_event: None,
                 effect_description: None,
                 remaining: Vec::new(),
@@ -262,7 +263,7 @@ mod tests {
         for id in [commander, bear] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
             obj.mana_cost = ManaCost::generic(4);
             obj.base_mana_cost = ManaCost::generic(4);
         }
@@ -271,8 +272,16 @@ mod tests {
         let penalties = PolicyPenalties::default();
 
         for (toughness, expected_delta) in [(1, 6.0), (4, 1.5)] {
-            state.objects.get_mut(&commander).unwrap().toughness = Some(toughness);
-            state.objects.get_mut(&bear).unwrap().toughness = Some(toughness);
+            state
+                .objects
+                .get_mut(&commander)
+                .unwrap()
+                .set_toughness(Some(toughness));
+            state
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(toughness));
             assert_eq!(
                 blight_cost(&state, commander, 1, &penalties)
                     - blight_cost(&state, bear, 1, &penalties),
@@ -306,8 +315,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&glass_cannon).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(12);
-        obj.toughness = Some(1);
+        obj.set_power(Some(12));
+        obj.set_toughness(Some(1));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {

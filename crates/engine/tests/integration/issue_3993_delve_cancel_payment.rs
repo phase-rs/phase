@@ -249,6 +249,8 @@ fn cruise_in_exile(constraint_value: QuantityExpr) -> (GameRunner, ObjectId, Vec
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         });
     (runner, cruise, ids)
 }
@@ -349,12 +351,15 @@ fn cancel_after_signet_activation_leaves_selected_fuel_in_graveyard() {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("engine offers a Forest tap");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap Forest");
     delve(&mut runner, ids[0]);
     delve(&mut runner, ids[1]);

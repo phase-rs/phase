@@ -9,6 +9,7 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -151,10 +152,29 @@ fn remand_redirects_countered_spell_to_hand_and_draws() {
 
     let p0_hand_before = runner.state().players[P0.0 as usize].hand.len();
 
-    runner
+    let outcome = runner
         .cast(counter)
         .target_objects(&[opponent_spell])
         .resolve();
+    let mut exited = false;
+    let mut receipt = Vec::new();
+    for event in outcome.events() {
+        match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Hand,
+                ..
+            } if *object_id == opponent_spell => exited = true,
+            GameEvent::StackResolved { object_id, outcome } if *object_id == opponent_spell => {
+                assert!(exited, "report arrived before destination move");
+                receipt.push(*outcome);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(receipt, [StackResolutionOutcome::Countered]);
+    assert!(outcome.events().iter().any(|event| matches!(event, GameEvent::StackResolved {object_id, outcome: StackResolutionOutcome::Resolved} if *object_id == counter)));
 
     assert!(
         runner.state().stack.is_empty(),

@@ -39,6 +39,7 @@ fn add_haunt_link(state: &mut GameState, card: ObjectId, creature: ObjectId) {
         exiled_id: card,
         source_id: creature,
         kind: ExileLinkKind::Haunt,
+        supplier: None,
     });
 }
 
@@ -105,7 +106,9 @@ pub fn resolve(
     // choice is made; the haunt link is recorded only when the card lands in
     // exile (the zone check below is the single redirect-safe guard).
     if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-        state.waiting_for = crate::game::replacement::replacement_choice_waiting_for(player, state);
+        state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+            player, state,
+        ));
         return Ok(());
     }
     // CR 702.55b: record the haunt relationship only once the card has actually

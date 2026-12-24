@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts";
 import { useGameStore } from "../../stores/gameStore";
 import { LogEntry } from "../log/LogEntry";
 
@@ -15,12 +16,12 @@ export function ResolutionProgressOverlay() {
   const dismiss = useGameStore((s) => s.dismissRestoredStackAutomation);
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center">
+    <div className="pointer-events-none game-board-x fixed inset-y-0 z-50 flex items-start justify-center">
       <AnimatePresence>
         {presentation && (
           <motion.section
             key="restored-stack-automation"
-            className="pointer-events-auto mt-24 w-[min(28rem,calc(100vw-2rem))] rounded-lg border border-cyan-300/20 bg-black/80 px-4 py-3 text-cyan-100 shadow-2xl backdrop-blur-sm"
+            className="pointer-events-auto mt-24 w-[min(28rem,calc(100%-2rem))] rounded-lg border border-cyan-300/20 bg-black/80 px-4 py-3 text-cyan-100 shadow-2xl backdrop-blur-sm"
             initial={{ opacity: 0, y: -10, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.95 }}
@@ -50,6 +51,9 @@ export function ResolutionProgressOverlay() {
                 type="button"
                 className="min-h-11 min-w-11 rounded-md px-2 py-1 text-xs font-medium text-cyan-200 transition hover:bg-white/10"
                 onClick={dismiss}
+                // A status notice, not a dialog: keep Enter/Space on Dismiss
+                // instead of reaching the game's shortcuts.
+                onKeyDown={keepActivationKeysLocal}
               >
                 {t("restoredAutomation.dismiss")}
               </button>

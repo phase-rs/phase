@@ -8,7 +8,7 @@ use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0, space1};
 use nom::combinator::{map, not, opt, value};
-use nom::sequence::{preceded, terminated};
+use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::error::OracleResult;
@@ -29,6 +29,76 @@ use crate::types::zones::Zone;
 pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
+
+/// CR 105.1 + CR 105.2c: "all colors" means five. The shared color grammar
+/// handles named colors and count adjectives, including zero for "colorless".
+pub(crate) fn parse_color_predicate_atom(input: &str) -> OracleResult<'_, FilterProp> {
+    alt((
+        value(
+            FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            },
+            tag("all colors"),
+        ),
+        parse_color_property,
+    ))
+    .parse(input)
+}
+
+/// CR 608.2c: "not chosen this way" names the objects left out of the
+/// preceding instruction's choice. Callers handle the leading space and what follows.
+pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
+    tag("not chosen this way").parse(input)
+}
+
+/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
+/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
+/// the colon). A spell qualifier accepts only `Mana` and an activation
+/// qualifier only `Activation`, so the two slots never cross.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CostSlot {
+    Mana,
+    Activation,
+}
+
+pub(crate) fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
+    alt((
+        value(CostSlot::Mana, tag("mana")),
+        value(CostSlot::Activation, tag("activation")),
+    ))
+    .parse(input)
+}
+
+/// CR 107.3a + CR 202.1 / CR 602.1a: The shared filter grammar for an `{X}` in a
+/// spell's mana cost or in an ability's activation cost, after "with", in both
+/// printed forms: "(an) {x} in its/their <slot> cost(s)" (Brass Infiniscope,
+/// Magus Lucea Kane, Rosheen) and "a(n) <slot> cost that contains {x}"
+/// (Unbound Flourishing). Returns the named slot; callers decide which slot
+/// they accept.
+pub(crate) fn parse_x_in_cost_predicate(input: &str) -> OracleResult<'_, CostSlot> {
+    let cost = || terminated(tag(" cost"), opt(tag("s")));
+    terminated(
+        alt((
+            delimited(
+                (
+                    opt(tag("an ")),
+                    tag("{x} in "),
+                    alt((tag("its "), tag("their "))),
+                ),
+                parse_cost_slot,
+                cost(),
+            ),
+            delimited(
+                alt((tag("an "), tag("a "))),
+                parse_cost_slot,
+                (cost(), tag(" that contains {x}")),
+            ),
+        )),
+        not(alphanumeric1),
+    )
+    .parse(input)
+}
 
 /// CR 201.2 + CR 201.2a: "not named <name>" — a NAME predicate, lowered to
 /// `Not(Named)`. It's never a self-exclusion (`Another`): a different object
@@ -85,8 +155,9 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// Parse a *bare* zone name with NO preposition lead-in: "exile",
-/// "a graveyard", "their graveyard", "a library", "their library", "the stack".
+/// Parse a bare zone name with NO preposition lead-in: "exile", "graveyard",
+/// "hand", "library", "the stack", and the corresponding battlefield,
+/// command-zone, and plural forms.
 ///
 /// Companion to [`parse_zone_filter`] (which requires an "in/on/of/from <zone>"
 /// preposition) and [`parse_enters_origin_zone`] (which requires the "from
@@ -96,15 +167,39 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
 /// `tag("from exile")` does not fit because the grammatical lead-in is "being
 /// cast from ". For the plain "would enter from <zone>" suffix, prefer
 /// [`parse_enters_origin_zone`] directly. Composed in the same
-/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`].
+/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`]. Possessives are
+/// intentionally not part of this parser; callers that own the grammatical
+/// qualifier must parse it before calling this zone-name combinator.
 pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
     alt((
-        value(Zone::Exile, tag("exile")),
-        value(Zone::Graveyard, tag("a graveyard")),
-        value(Zone::Graveyard, tag("their graveyard")),
-        value(Zone::Library, tag("a library")),
-        value(Zone::Library, tag("their library")),
-        value(Zone::Stack, tag("the stack")),
+        value(
+            Zone::Battlefield,
+            alt((
+                tag("the battlefield"),
+                tag("battlefields"),
+                tag("battlefield"),
+            )),
+        ),
+        // CR 408: the command zone is a shared zone and its printed name is
+        // commonly preceded by "the".
+        value(
+            Zone::Command,
+            alt((tag("the command zone"), tag("command zone"))),
+        ),
+        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
+        value(
+            Zone::Exile,
+            alt((
+                tag("your exile"),
+                tag("their exile"),
+                tag("the exile"),
+                tag("exiles"),
+                tag("exile"),
+            )),
+        ),
+        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
+        value(Zone::Library, alt((tag("libraries"), tag("library")))),
+        value(Zone::Stack, alt((tag("the stack"), tag("stack")))),
     ))
     .parse(input)
 }
@@ -183,6 +278,22 @@ fn parse_base_pt_designation(input: &str) -> OracleResult<'_, [FilterProp; 2]> {
 /// surrounding "with " grammar, so this matches the bare predicate only.
 pub fn parse_no_abilities(input: &str) -> OracleResult<'_, FilterProp> {
     value(FilterProp::HasNoAbilities, tag("no abilities")).parse(input)
+}
+
+/// CR 113.1 + CR 113.3: an object with at least one ability — the complement of
+/// [`parse_no_abilities`], so "with abilities" lowers to `Not(HasNoAbilities)`.
+/// Narrow primitive shared by the target-suffix scanner (oracle_target.rs); the
+/// call site supplies its own surrounding "with " grammar, so this matches the
+/// bare predicate only. The trailing word boundary rejects a longer word
+/// ("abilitiesX") while leaving any real tail (" of ...") for the caller.
+pub fn parse_has_abilities(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::Not {
+            prop: Box::new(FilterProp::HasNoAbilities),
+        },
+        terminated(tag("abilities"), not(alphanumeric1)),
+    )
+    .parse(input)
 }
 
 /// CR 605.1: an object with a mana ability — an activated or triggered ability
@@ -592,11 +703,7 @@ fn parse_with_counter_property(input: &str) -> OracleResult<'_, FilterProp> {
 /// count-phrase recognizer `parse_pre_controller_chosen_filter_suffix`
 /// (`oracle_nom/quantity.rs`), unchanged, until that gap is fixed.
 pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
-    value(
-        FilterProp::IsChosenColor,
-        tag("of the color of your choice"),
-    )
-    .parse(input)
+    value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
 }
 
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
@@ -944,6 +1051,27 @@ mod tests {
         assert!(parse_zone_filter("under the rug").is_err());
     }
 
+    /// The zone-token vocabulary is shared by target type suffixes and
+    /// cast-origin suffixes; grammatical possessives belong to the caller's
+    /// qualifier parser rather than to this zone-name combinator.
+    #[test]
+    fn test_parse_zone_word_shared_vocabulary() {
+        for (text, expected) in [
+            ("battlefield", Zone::Battlefield),
+            ("the battlefield", Zone::Battlefield),
+            ("hands", Zone::Hand),
+            ("graveyard", Zone::Graveyard),
+            ("exiles", Zone::Exile),
+            ("libraries", Zone::Library),
+            ("the command zone", Zone::Command),
+            ("the stack", Zone::Stack),
+        ] {
+            let (rest, actual) = parse_zone_word(text).unwrap_or_else(|_| panic!("{text}"));
+            assert!(rest.is_empty(), "{text} left remainder: {rest:?}");
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+
     #[test]
     fn test_parse_property_filter_tapped() {
         let (rest, p) = parse_property_filter("tapped creatures").unwrap();
@@ -1035,6 +1163,42 @@ mod tests {
     #[test]
     fn test_parse_no_abilities_failure() {
         assert!(parse_no_abilities("flying").is_err());
+    }
+
+    #[test]
+    fn test_parse_has_abilities() {
+        // CR 113.1 + CR 113.3: bare "abilities" predicate is the complement of
+        // "no abilities" → Not(HasNoAbilities), fully consumed.
+        let (rest, prop) = parse_has_abilities("abilities").unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::Not {
+                prop: Box::new(FilterProp::HasNoAbilities),
+            }
+        );
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn test_parse_has_abilities_residual() {
+        // Only the bare predicate is consumed; trailing grammar is left for the
+        // call site's scanner.
+        let (rest, prop) = parse_has_abilities("abilities of that type").unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::Not {
+                prop: Box::new(FilterProp::HasNoAbilities),
+            }
+        );
+        assert_eq!(rest, " of that type");
+    }
+
+    #[test]
+    fn test_parse_has_abilities_failure() {
+        // Word boundary: a longer word that merely starts with "abilities" is
+        // not the bare predicate.
+        assert!(parse_has_abilities("abilitiesx").is_err());
+        assert!(parse_has_abilities("flying").is_err());
     }
 
     #[test]
@@ -1514,6 +1678,23 @@ mod tests {
         }
     }
 
+    /// SHAPE — CR 105.1 + CR 105.2c: all five colors or none. The caller owns punctuation.
+    #[test]
+    fn color_predicate_atom_leaves_the_period() {
+        for (text, count) in [("all colors.", 5), ("colorless.", 0)] {
+            assert_eq!(
+                parse_color_predicate_atom(text),
+                Ok((
+                    ".",
+                    FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count
+                    }
+                ))
+            );
+        }
+    }
+
     #[test]
     fn test_parse_color_property() {
         let (rest, p) = parse_color_property("white creature").unwrap();
@@ -1597,14 +1778,14 @@ mod tests {
         // cannot pass vacuously on a combinator that matches nothing at all.
         let (rest, prop) =
             parse_printed_color_choice_qualifier("of the color of your choice").unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, "", "the bare form must be fully consumed, not peeked");
 
         let (rest, prop) = parse_printed_color_choice_qualifier(
             "of the color of your choice to their owners' hands",
         )
         .unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, " to their owners' hands");
 
         for adjacent in [

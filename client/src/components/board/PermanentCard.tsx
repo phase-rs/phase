@@ -1,36 +1,55 @@
-import { motion, useReducedMotion } from "framer-motion";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
+import { animate as animateMotion, motion, useReducedMotion, visualElementStore, type Transition } from "framer-motion";
 import type React from "react";
-import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
+import type { GameObject, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
+import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
   retainTouchTracking,
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
 } from "../../game/unTouch.ts";
-import { ArtCropCard } from "../card/ArtCropCard.tsx";
+import { ArtCropCard, artCropNameFontSize } from "../card/ArtCropCard.tsx";
 import { CardImage } from "../card/CardImage.tsx";
-import { PTBox } from "./PTBox.tsx";
+import { FULL_CARD_PT_INSET, PTBox } from "./PTBox.tsx";
+import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
+import { attackLungeBand } from "../../animation/attackLunge.ts";
+import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
+import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
+import { takeCardLanding } from "../../animation/cardLanding.ts";
+import {
+  forgetEndedAttacks,
+  lungeRecord,
+  recordLunge,
+  remainingLunge,
+  type CardLunge,
+} from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
-import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
-import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
+import { buildPTSources } from "../../viewmodel/attribution.ts";
+import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType } from "../../viewmodel/cardProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { getCardDisplayColors } from "../card/cardFrame.ts";
 import { ManaFontIcon } from "../icons/ManaFontIcon.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
@@ -38,6 +57,7 @@ import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
+import { PermanentStatuses } from "./PermanentStatuses.tsx";
 import {
   boardChoiceMaxSelection,
   buildBoardChoiceAction,
@@ -49,11 +69,18 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
+import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
+import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
   objectId: number;
   attachmentsLiftedByAncestor?: boolean;
   attachmentRenderPath?: readonly number[];
+  /** Members counted by a fan, pile or folded row; null suppresses the marker, omitted shows this card alone. */
+  statusMemberIds?: readonly ObjectId[] | null;
+  keywordMemberIds?: readonly ObjectId[];
   onPrimaryClickOverride?: () => void;
   /** When this card is the visible representative of a collapsed identical-permanent
    *  group (see GroupedPermanent collapsed mode), the full list of object ids it
@@ -61,9 +88,19 @@ interface PermanentCardProps {
    *  (card slam, position lookup) can resolve a non-rendered swarm member to this
    *  visible card instead of silently no-op'ing. */
   coveredIds?: number[];
+  /** The collapsed pile around this card steps and lunges; the card itself only turns. */
+  movesWithPile?: boolean;
+  /** A counted pile's outline, for every card in it. Drawn on this card in place of its own, so that it turns with it. */
+  pileRingClass?: string;
+  /** A face-local count, or the first face under its staggered fan's count. */
+  countBadge?: PermanentCount | "fan";
+  /** Stationary mixed fronts keep their marks but never carry the pile in a lunge. */
+  pileAttack?: "advancing" | "stationary";
 }
 
-const EXILE_GHOST_OFFSET_PX = 20;
+/** What a counted pile's own outline already says; a target, choice or other mark still shows beside it. */
+const COMBAT_MARKS: ReadonlySet<string> = new Set([ATTACK_RING, ATTACK_MARK, BLOCK_RING, BLOCK_MARK]);
+
 // Attachments stagger to the RIGHT of the host instead of above so the host
 // row's vertical layout is unchanged — adding marginTop to reserve peek
 // space made hosts uneven against their neighbors. The right side of a
@@ -71,21 +108,109 @@ const EXILE_GHOST_OFFSET_PX = 20;
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
-// `BASE_PEEK_PX` is how much of the closest attachment sticks out past the
-// host's right edge. Each subsequent attachment in the stack reveals a
-// further `STACK_STEP_PX` so a creature with two Auras shows both visible
-// portions cleanly without occluding either.
+/** The furthest a permanent's mounted attachment tree peeks past its right edge, before the decoration scale it is painted at. */
+function attachmentReachPx(card: Element): number {
+  return Math.max(0, ...Array.from(card.querySelectorAll<HTMLElement>(":scope > [data-attach-peek]"), (wrapper) =>
+    Number(wrapper.dataset.attachPeek) + (wrapper.firstElementChild ? attachmentReachPx(wrapper.firstElementChild) : 0)));
+}
+
+// `attachmentPeekPx` is shared with the scrollport's swept paint bounds. Each
+// subsequent attachment reveals another step, so multiple visible portions
+// remain distinguishable.
 // 22px = badge size (20) + right-0.5 padding (2). Just enough for the
 // AttachmentTypeBadge to be visible past the host's right edge with no
 // extra card art revealed — the badge alone carries the "is this
 // attached?" + "what type?" signal; the actual card is hover-accessible
 // via the recursive PermanentCard's existing handlers.
-const ATTACHMENT_PEEK_PX = 22;
-const ATTACHMENT_STACK_STEP_PX = 22;
 const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
-const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
+
+interface SeenTap {
+  incarnation: number | undefined;
+  sessionGeneration: number;
+  rewindCount: number;
+  tapped: boolean;
+  visible: boolean;
+}
+
+interface PublishedTap {
+  sequence: number;
+  incarnation: number | undefined;
+  tapped: boolean;
+  publishedAt: number;
+}
+
+// Painted state survives regrouping, including members represented by a pile.
+// Edges are captured before React runs: two surfaces must not consume each
+// other's transition, and a hidden pile member need not have mounted yet.
+const seenTaps = new Map<ObjectId, SeenTap>();
+const publishedTaps = new Map<ObjectId, PublishedTap>();
+let tapEdgeSequence = 0;
+const TAP_EDGE_MOUNT_WINDOW_MS = 100;
+const TAP_EDGE_FRESH_MS = 1000;
+
+// eslint-disable-next-line react-refresh/only-export-components -- Read-only test inspector.
+export function inspectTapEdgeRecordsForTests(objectId: ObjectId) {
+  return { seen: seenTaps.has(objectId), published: publishedTaps.has(objectId) };
+}
+const unsubscribeTapEdges = useGameStore.subscribe((state, previous) => {
+  if (state.gameSessionGeneration !== previous.gameSessionGeneration) {
+    seenTaps.clear();
+    publishedTaps.clear();
+    return;
+  }
+  if (state.gameState !== previous.gameState) {
+    const objects = state.gameState?.objects;
+    for (const id of seenTaps.keys()) {
+      if (!objects?.[id]) seenTaps.delete(id);
+    }
+    // A restored snapshot can precede its rewind notice and retain old events.
+    // Keep unpainted edges only while the published state still agrees.
+    for (const [id, edge] of publishedTaps) {
+      const object = objects?.[id];
+      if (!object || object.incarnation !== edge.incarnation || object.tapped !== edge.tapped) {
+        publishedTaps.delete(id);
+      }
+    }
+  }
+  if (state.rewindCount !== previous.rewindCount) {
+    publishedTaps.clear();
+    return;
+  }
+  if (state.events === previous.events || !state.eventsPresented) return;
+  const publishedAt = performance.now();
+  for (const event of state.events) {
+    if (event.type !== "PermanentTapped" && event.type !== "PermanentUntapped") continue;
+    const id = event.data.object_id;
+    const before = previous.gameState?.objects[id];
+    const after = state.gameState?.objects[id];
+    const tapped = event.type === "PermanentTapped";
+    if (!before || !after || before.incarnation !== after.incarnation
+      || before.tapped === after.tapped || after.tapped !== tapped) continue;
+    publishedTaps.set(id, { sequence: ++tapEdgeSequence, incarnation: after.incarnation, tapped, publishedAt });
+  }
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribeTapEdges);
+
+/** Whether the committed update declares `id` attacking. */
+function declaredNow(id: ObjectId): boolean {
+  return useGameStore
+    .getState()
+    .events.some((event) => event.type === "AttackersDeclared" && event.data.attacker_ids.includes(id));
+}
+
+/** The y translation currently painted on a card (its own transform, if any). */
+function currentTranslateY(element: HTMLElement | null): number {
+  if (!element || typeof window === "undefined") return 0;
+  const transform = window.getComputedStyle(element).transform;
+  if (!transform || transform === "none") return 0;
+  const match = /^matrix(3d)?\((.+)\)$/.exec(transform);
+  if (!match) return 0;
+  const values = match[2].split(",").map((value) => Number.parseFloat(value));
+  const offset = match[1] ? values[13] : values[5];
+  return Number.isFinite(offset) ? offset : 0;
+}
 
 // CR 602.5: display-only badge summarizing which of this permanent's activated
 // abilities are currently blocked, and why. Reads the engine-provided
@@ -101,6 +226,7 @@ function BlockedAbilitiesBadge({ obj }: { obj: GameObject }) {
   return (
     <span className="group absolute left-1/2 top-1 z-30 inline-flex -translate-x-1/2">
       <span
+        style={{ zoom: "var(--screen-scale)" }}
         className="flex items-center gap-0.5 rounded bg-amber-600/90 px-1 py-0.5 text-[10px] font-bold text-amber-50 shadow ring-1 ring-amber-200/60"
         aria-label={t("abilityBlock.badge")}
       >
@@ -131,27 +257,6 @@ function BlockedAbilitiesBadge({ obj }: { obj: GameObject }) {
             </span>
           );
         })}
-      </GameplayTooltip>
-    </span>
-  );
-}
-
-// CR 509.1b: compact display of the engine-authored temporary evasion marker.
-// The component only renders the derived map and resolves a supplied public
-// source object for its tooltip; it never determines whether blocking is legal.
-function CantBeBlockedBadge({ sourceName }: { sourceName?: string }) {
-  const { t } = useTranslation("game");
-  return (
-    <span className="group absolute bottom-1 left-1/2 z-30 inline-flex -translate-x-1/2">
-      <span
-        className="flex items-center rounded bg-cyan-600/90 px-1 py-0.5 text-[10px] font-bold text-cyan-50 shadow ring-1 ring-cyan-200/60"
-        aria-label={t("permanent.cantBeBlocked")}
-      >
-        <span aria-hidden>↯</span>
-      </span>
-      <GameplayTooltip>
-        {t("permanent.cantBeBlocked")}
-        {sourceName ? ` ${t("preview.fromSource", { source: sourceName })}` : ""}
       </GameplayTooltip>
     </span>
   );
@@ -276,26 +381,28 @@ export const PermanentCard = memo(function PermanentCard({
   objectId,
   attachmentsLiftedByAncestor = false,
   attachmentRenderPath = [],
+  statusMemberIds,
+  keywordMemberIds,
   onPrimaryClickOverride,
   coveredIds,
+  movesWithPile = false,
+  pileRingClass = "",
+  countBadge,
+  pileAttack = "advancing",
 }: PermanentCardProps) {
   const { t } = useTranslation("game");
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
+  // The seat whose area the board renders at the bottom — the layout's own
+  // authority (GameBoard). It differs from the local seat while this client
+  // controls another player's turn, and a card's lunge direction must follow
+  // the area that renders it, not who owns it.
+  const perspectivePlayerId = usePerspectivePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
-  const battlefieldKeywordBadges = useGameStore(
-    (s) =>
-      s.gameState?.derived?.battlefield_keyword_badges?.[String(objectId)]
-      ?? EMPTY_KEYWORD_BADGES,
-  );
-  const temporaryCantBeBlockedSourceId = useGameStore(
-    (s) => s.gameState?.derived?.temporary_cant_be_blocked?.[String(objectId)],
-  );
-  const cantBeBlocked = useGameStore((s) =>
-    (s.gameState?.derived?.cant_be_blocked ?? []).includes(objectId),
-  );
+  const sleeve = useObjectBack(objectId);
+  const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
   // copiable values. Engine-classified because a copy of a permanent lives in a
   // Layer 1a continuous effect, not on the object — and the copy overrides
@@ -307,40 +414,34 @@ export const PermanentCard = memo(function PermanentCard({
   // An active animation (the meld forge) or a card flight is presenting this
   // card itself.
   const isVeiledByAnimation = useAnimationStore((s) => s.veiledObjectIds.has(objectId));
-  const flightHidden = useFlightVeil(objectId);
+  const rawFlightHidden = useFlightVeil(objectId, "Battlefield");
+  // A collapsed group shows one shared tile for all its members. A flight
+  // veiling the representative must not hide the members that never moved.
+  const sharedTileStays = useAnimationStore((s) =>
+    coveredIds !== undefined && coveredIds.length > 1
+    && coveredIds.some((id) => !flightVeilCovers(s, id, "Battlefield")));
+  const flightHidden = rawFlightHidden && !sharedTileStays;
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );
-  const isRingBearer = useGameStore((s) => {
-    const object = s.gameState?.objects[objectId];
-    return object ? s.gameState?.ring_bearer?.[String(object.controller)] === objectId : false;
-  });
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
-  // Narrow subscriptions so a non-attribution state change (mana pool, phase,
-  // animation tick) doesn't re-render every PermanentCard on the board.
+  // Only cards with P/T refs need to watch lasting effects.
   const objectAttribution = useGameStore(
-    (s) => s.gameState?.attribution?.[String(objectId)],
+    (s) => {
+      const attribution = s.gameState?.attribution?.[objectId];
+      return attribution?.by_layer?.ModifyPT?.length ? attribution : undefined;
+    },
   );
   const transientContinuousEffects = useGameStore(
-    (s) => s.gameState?.transient_continuous_effects,
+    (s) => objectAttribution ? s.gameState?.transient_continuous_effects : undefined,
   );
   const objId = obj?.id;
-  const keywordSourceMap = useMemo(
-    () =>
-      objId !== undefined
-        ? buildGrantedKeywordSources(objectAttribution, objId, {
-            objects: gameObjects,
-            transientContinuousEffects,
-          })
-        : undefined,
-    [objectAttribution, transientContinuousEffects, gameObjects, objId],
-  );
   const ptSources = useMemo(
     () =>
-      objId !== undefined
+      objId !== undefined && objectAttribution
         ? buildPTSources(objectAttribution, objId, {
             objects: gameObjects,
             transientContinuousEffects,
@@ -352,9 +453,11 @@ export const PermanentCard = memo(function PermanentCard({
     activatableObjectIds,
     boardChoiceObjectIds,
     committedAttackerIds,
+    committedBlockerIds,
     incomingAttackerCounts,
     manaTappableObjectIds,
     selectableManaCostCreatureIds,
+    showActivationRings,
     undoableTapObjectIds,
     validAttackerIds,
     validTargetObjectIds,
@@ -368,7 +471,9 @@ export const PermanentCard = memo(function PermanentCard({
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const toggleAttacker = useUiStore((s) => s.toggleAttacker);
+  const { offer: blockOffer, assignments: draftBlockerAssignments } = useBlockDraft();
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
+  const pendingBlocker = useUiStore((s) => s.pendingBlocker);
   const combatClickHandler = useUiStore((s) => s.combatClickHandler);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
   const toggleSelectedCard = useUiStore((s) => s.toggleSelectedCard);
@@ -377,6 +482,10 @@ export const PermanentCard = memo(function PermanentCard({
   // flips — not every PermanentCard on the board. O(1) per hover, not O(N).
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
+  const isRemovalRowHighlighted = useUiStore((s) =>
+    (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
+  );
+  const isRemovalCandidate = useUiStore((s) => s.removalCandidateIds?.has(objectId) ?? false);
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -395,23 +504,20 @@ export const PermanentCard = memo(function PermanentCard({
   const hasActivatableAbility = activatableObjectIds.has(objectId);
   const canTapForMana = manaTappableObjectIds.has(objectId);
   const isActivatable = hasActivatableAbility || canTapForMana;
-  const tapCreatureCostChoice = useGameStore((s) =>
-    s.waitingFor?.type === "PayCost"
-    && s.waitingFor.data.kind.type === "TapCreatures"
-    && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
   const waitingFor = useGameStore((s) => s.waitingFor);
   const boardChoice = useMemo(() => {
     const choice = getBoardChoiceView(waitingFor, gameObjects);
     return canActForWaitingState ? choice : null;
   }, [canActForWaitingState, gameObjects, waitingFor]);
-  const equipTargetChoice = useGameStore((s) =>
-    s.waitingFor?.type === "EquipTarget" && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
+  // The prompt authority may authorize a different viewer from its named seat.
+  const tapCreatureCostChoice = canActForWaitingState
+    && waitingFor?.type === "PayCost"
+    && waitingFor.data.kind.type === "TapCreatures"
+    ? waitingFor.data
+    : null;
+  const equipTargetChoice = canActForWaitingState && waitingFor?.type === "EquipTarget"
+    ? waitingFor.data
+    : null;
   const isSelectableForManaCost = selectableManaCostCreatureIds.has(objectId);
   const isSelectedForManaCost = isSelectableForManaCost && selectedCardIds.includes(objectId);
   const isSelectableForBoardChoice = boardChoiceObjectIds.has(objectId) && boardChoice != null;
@@ -421,15 +527,30 @@ export const PermanentCard = memo(function PermanentCard({
     : [];
 
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
+  // The open chooser's ring replaces the "you can act on this" glow, which is
+  // the same cyan and would hide the ring's own colour behind it.
+  const choosing = useAbilityChoiceRing(objectId, coveredIds);
   const setAttachmentFanHost = useUiStore((s) => s.setAttachmentFanHost);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // How far a fanned-out attachment tree reaches past this permanent's right edge. Read from what is mounted after every render, so
+  // a fan nested under an attachment counts too; only the outermost permanent takes the room. The peeks paint at the decoration
+  // scale, which changes without a render here, so this stays unscaled and the room it takes is scaled in CSS, as the peeks are.
+  const [fanReserve, setFanReserve] = useState(0);
+  const isAttachment = attachmentRenderPath.length > 0;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card || isAttachment) return;
+    const next = card.matches("[data-fan]") || card.querySelector("[data-fan]") ? attachmentReachPx(card) : 0;
+    setFanReserve((previous) => (previous === next ? previous : next));
+  });
 
-  // On compact-height (landscape phones), use a subtler 12° rotation:
-  // 17° (MTGA) widens the card's bounding box by ~26px on a 70px-wide
-  // creature, which crowds tightly-packed attacker rows. 12° widens by
-  // ~18px while still clearly reading as rotated.
-  const tapAngle = isCompactHeight ? 12 : tapRotation === "mtga" ? 17 : 90;
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
+  // Keeps the tilt's room until the untap spring has settled.
+  const reservesTilt = useTiltHold(obj?.tapped ? 1 : 0) > 0;
+  // A roomy row holds the same room for an untapped card.
+  const holdsTapRoom = useContext(TapRoomContext) || reservesTilt;
+  const useArtCropFace = battlefieldCardDisplay === "art_crop";
 
   const exileLinks = useGameStore(
     (s) => s.gameState?.derived?.linked_exile_ids?.[String(objectId)] ?? EMPTY_LINKED_EXILE_IDS,
@@ -437,12 +558,14 @@ export const PermanentCard = memo(function PermanentCard({
 
   const isUndoableTap = undoableTapObjectIds.has(objectId);
 
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
-    useCallback(() => {
-      inspectObject(objectId);
-      setPreviewSticky(true);
-    }, [inspectObject, setPreviewSticky, objectId]),
+    useCallback((pointerType: string) => {
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
+    }, [inspectObjectSticky, objectId]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -473,8 +596,10 @@ export const PermanentCard = memo(function PermanentCard({
   useEffect(() => (reportsTouch ? retainTouchTracking() : undefined), [reportsTouch]);
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
-    hoverObject(objectId); inspectObject(objectId);
-  }, [hoverObject, inspectObject, isMobile, objectId]);
+    hoverObject(objectId);
+    if (retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId);
+  }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
 
   // Composes with useLongPress's own `onPointerLeave` instead of replacing it —
   // this handler wins the key collision in the spread below, so dropping the
@@ -486,8 +611,13 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
-    inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile]);
+    // The touch overlay can cover this card under a stationary mouse.
+    if (retainTouchPreview(hoverOwner(objectId), elementInCardPreview(event.relatedTarget))) return;
+    // Moving straight onto a neighbour still ends this card's own request: during a
+    // refusal the neighbour's hover is dropped, so nothing else would close it.
+    leaveInspect(objectId);
+    if (nextObjectId != null) inspectObject(nextObjectId);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -500,6 +630,11 @@ export const PermanentCard = memo(function PermanentCard({
     () => viewerInteraction?.attachmentViews[objectId] ?? null,
     [objectId, viewerInteraction],
   );
+  // The fan closes before it opens a chooser, so the attachment the chooser
+  // names must be on the board for its ring to show.
+  const choosingAttachment = useUiStore(
+    (s) => attachmentView?.cards.some((card) => card.objectId === s.pendingAbilityChoice?.objectId) ?? false,
+  );
 
   const showAttachmentFan = useCallback(() => {
     dismissPreview();
@@ -511,6 +646,323 @@ export const PermanentCard = memo(function PermanentCard({
     showAttachmentFan();
   }, [showAttachmentFan]);
 
+  // An attacker lunges once per attack: when its controller picks it, or, for an
+  // attack nobody picked here, on the update that declares it. The ledger lets a
+  // redrawn card carry on where it was. A restored session is never a new attack.
+  const reduceMotion = useReducedMotion() === true;
+  const attackPace = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const attackingMember = (coveredIds ?? [objectId]).find((id) =>
+    committedAttackerIds.has(id)
+    || (combatMode === "attackers" && selectedAttackers.includes(id)));
+  const attackingNow = attackingMember !== undefined;
+  const [lunge, setLunge] = useState<CardLunge | null>(null);
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const rewindCount = useGameStore((s) => s.rewindCount);
+  const effectPace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
+  // A landing is owed at any speed above zero; the effects pacing slider does not decide it.
+  const landingSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const tapped = obj?.tapped === true;
+  const restingRotate = tapped ? tapAngle : 0;
+  const incarnation = obj?.incarnation;
+  const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
+  const tapEvents = useGameStore((s) => s.events);
+  // Capture pre-commit paint before either surface's layout effect updates it.
+  // Each surface consumes sequences independently; later batches do not erase
+  // another object's unpainted edge.
+  const tapSeenOnInstance = useRef({
+    objectId, painted: seenTaps.get(objectId), mounted: false, consumedSequence: 0,
+  });
+  const tapSeen = tapSeenOnInstance.current;
+  const tapRemounted = !tapSeen.mounted || tapSeen.objectId !== objectId;
+  let pendingTap: { edge: PublishedTap; member: boolean } | undefined;
+  const tapEdgeNow = performance.now();
+  for (const id of coveredIds ?? [objectId]) {
+    const member = gameObjects?.[id];
+    const previous = id === objectId ? tapSeen.painted : seenTaps.get(id);
+    const edge = publishedTaps.get(id);
+    if (!member || !previous || !edge || edge.sequence <= tapSeen.consumedSequence
+      || previous.tapped === tapped || !previous.visible
+      || previous.incarnation !== member.incarnation || edge.incarnation !== member.incarnation
+      || previous.sessionGeneration !== sessionGeneration || previous.rewindCount !== rewindCount
+      || member.tapped !== tapped || edge.tapped !== tapped
+      || tapEdgeNow - edge.publishedAt > (tapRemounted ? TAP_EDGE_MOUNT_WINDOW_MS : TAP_EDGE_FRESH_MS)) continue;
+    if (!pendingTap || edge.sequence > pendingTap.edge.sequence) {
+      pendingTap = { edge, member: id !== objectId };
+    }
+  }
+  const [tapEdge, setTapEdge] = useState<{
+    sequence: number; tapped: boolean; from: boolean | null; angle: number; pace: number;
+  } | null>(null);
+  const [completedTapTurn, setCompletedTapTurn] = useState<number | null>(null);
+  const [expiredTapFlash, setExpiredTapFlash] = useState<number | null>(null);
+  const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
+  const tapEdgeEligible = !reduceMotion && effectPace > 0 && tapVisible && previousTap?.visible === true
+    && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
+    && previousTap.rewindCount === rewindCount;
+
+  // Only a fresh engine-published tap/untap turns and flashes. Takeback state
+  // arrives before its approval notice on P2P, with no transition events; the
+  // notice-driven rewindCount alone cannot fence that render. Eventless views
+  // (including reconnects) settle normally, never inventing a gameplay edge.
+  useLayoutEffect(() => {
+    const seen = tapSeenOnInstance.current;
+    const painted = {
+      incarnation, sessionGeneration, rewindCount, tapped, visible: tapVisible,
+    };
+    tapSeenOnInstance.current = {
+      objectId, painted, mounted: true,
+      consumedSequence: pendingTap?.edge.sequence ?? seen.consumedSequence,
+    };
+    if (gameObjects?.[objectId]) seenTaps.set(objectId, painted);
+    for (const id of coveredIds ?? []) {
+      const member = gameObjects?.[id];
+      if (id === objectId || !member) continue;
+      seenTaps.set(id, { ...painted, incarnation: member.incarnation, tapped: member.tapped });
+    }
+    if (!tapEdgeEligible) {
+      setTapEdge(null);
+      return;
+    }
+    if (pendingTap) {
+      setTapEdge(document.visibilityState !== "hidden" ? {
+        sequence: pendingTap.edge.sequence,
+        tapped,
+        from: tapRemounted || pendingTap.member ? !tapped : null,
+        angle: tapAngle,
+        pace: effectPace,
+      } : null);
+    } else if (previousTap?.tapped !== tapped) {
+      setTapEdge(null);
+    }
+  }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, tapEdgeEligible, previousTap?.tapped, coveredIds, gameObjects, pendingTap, tapRemounted, tapAngle, effectPace]);
+
+  useEffect(() => {
+    if (!tapEdge) return;
+    // The flash keeps the pace its edge started with, as the turn does: a pace
+    // change mid-flash must not cut it short or stretch it.
+    const { sequence } = tapEdge;
+    const timer = window.setTimeout(() => setExpiredTapFlash(sequence), 300 * tapEdge.pace);
+    // A hidden page spends the flash, whether or not its turn is still running
+    // (a layout change settles the turn and removes the turn's own listener).
+    const expireIfHidden = () => {
+      if (document.visibilityState === "hidden") setExpiredTapFlash(sequence);
+    };
+    expireIfHidden();
+    document.addEventListener("visibilitychange", expireIfHidden);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expireIfHidden);
+    };
+  }, [tapEdge]);
+  const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
+
+  useLayoutEffect(() => {
+    const isAttacker = (id: ObjectId) =>
+      committedAttackerIds.has(id)
+      || (combatMode === "attackers" && selectedAttackers.includes(id));
+    forgetEndedAttacks(isAttacker);
+    const seen = seenAttack.current;
+    seenAttack.current = { generation: sessionGeneration, attacking: attackingNow };
+
+    const advance = () => {
+      if ((movesWithPile && pileAttack === "stationary") || !attackingNow || (seen && seen.generation !== sessionGeneration)) {
+        setLunge(null);
+        return;
+      }
+      const multiplier = attackPace;
+      const still = reduceMotion || !(multiplier > 0);
+      if (seen?.attacking) {
+        if (still) setLunge(null);
+        return;
+      }
+      const played = lungeRecord(attackingMember ?? objectId, sessionGeneration);
+      if (played) {
+        setLunge(still ? null : remainingLunge(played, performance.now()));
+        return;
+      }
+      // A card that appears already attacking is new only if this update says so.
+      const picked = !committedAttackerIds.has(attackingMember ?? objectId);
+      if (!seen && !picked && !declaredNow(attackingMember ?? objectId)) return;
+      if (still) {
+        // Spent unplayed: turning motion on later must not start it late.
+        recordLunge(attackingMember ?? objectId, { generation: sessionGeneration, startedAt: 0, lunge: null });
+        setLunge(null);
+        return;
+      }
+      if (!obj) return;
+      const band = attackLungeBand(obj.power);
+      // Compact height uses its own smaller magnitude; an opponent's card mirrors
+      // the direction because its slide already points the other way. Direction
+      // follows the area that renders the card: the perspective seat's own area
+      // is at the bottom, every other seat's is mirrored above it.
+      const direction = obj.controller === perspectivePlayerId ? -1 : 1;
+      // A counted pile moves as one: its wrapper is what steps.
+      const moving = movesWithPile ? cardRef.current?.closest<HTMLElement>("[data-group-visual]") ?? null : cardRef.current;
+      // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
+      // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
+      const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
+      const room = attackRoomPx(cardRef.current, direction, turn, seatNow(cardRef.current));
+      const half = turnedHalfHeight(cardRef.current, turn);
+      const intent = { band, direction, from: currentTranslateY(moving), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
+      const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));
+      recordLunge(attackingMember ?? objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next, intent });
+      setLunge(next);
+    };
+    advance();
+
+    // A collapsed card plays for the members it stands in for: spend theirs too,
+    // so expanding the group later does not play them late.
+    const own = lungeRecord(attackingMember ?? objectId, sessionGeneration);
+    for (const id of coveredIds ?? []) {
+      if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
+      recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
+    }
+  }, [attackingNow, attackingMember, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration, movesWithPile, pileAttack, attackPace, tapAngle]);
+
+  // The lunge is a finite keyframe run; after it, y is the resting slide again.
+  useEffect(() => {
+    if (!lunge) return;
+    const timer = window.setTimeout(() => setLunge(null), lunge.durationMs - lunge.elapsedMs);
+    return () => window.clearTimeout(timer);
+  }, [lunge]);
+
+  // Paint the representative's schedule on the complete pile; the card turns inside it.
+  useLayoutEffect(() => {
+    if (!movesWithPile || pileAttack === "stationary" || !lunge || reduceMotion) return;
+    const visual = cardRef.current?.closest<HTMLElement>("[data-group-visual]");
+    if (!visual?.animate) return;
+    const frames = lunge.yKeyframes.map((y, index) => {
+      const ease = Array.isArray(lunge.ease) ? lunge.ease[index] : lunge.ease;
+      return {
+        transform: `translateY(${y}px) scale(${lunge.scaleKeyframes[index]})`,
+        offset: lunge.times[index],
+        easing: ease === "easeOut" ? "ease-out" : ease === "easeIn" ? "ease-in" : "linear",
+      };
+    });
+    const animation = visual.animate(frames, { duration: lunge.durationMs, delay: -lunge.elapsedMs, fill: "none" });
+    return ownCombatMotion(() => animation.cancel());
+  }, [movesWithPile, pileAttack, lunge, reduceMotion]);
+
+  const lungeY = lunge?.yKeyframes ?? null;
+  const lungeScale = lunge?.scaleKeyframes ?? null;
+  const tapFlashActive = tapEdge?.tapped === tapped && tapVisible && !reduceMotion && effectPace > 0;
+  const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
+  const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
+  // Keep the last declarative target while the imperative edge owns rotation.
+  // Removing the key makes Motion start a competing fallback animation.
+  const tapTurnPending = pendingTap !== undefined && tapEdgeEligible && document.visibilityState !== "hidden";
+  const previousRotate = useRef<number | (number | null)[]>(restingRotate);
+  const previousTurnOwned = useRef(false);
+  const tapTurnOwned = activeTapTurn !== null || tapTurnPending;
+  const declarativeRotate = useMemo(() => {
+    if (tapTurnOwned) return previousRotate.current;
+    // Only force a keyframe target when Motion cached this same scalar. If it
+    // cached a previous cancellation's keyframes, the scalar already differs.
+    return previousTurnOwned.current && !tapTurnCompleted && previousRotate.current === restingRotate
+      ? [null, restingRotate] : restingRotate;
+  }, [tapTurnOwned, tapTurnCompleted, restingRotate]);
+  useLayoutEffect(() => {
+    previousRotate.current = declarativeRotate;
+    previousTurnOwned.current = tapTurnOwned;
+  }, [declarativeRotate, tapTurnOwned]);
+  const settleTapTurn = useCallback((sequence: number, angle: number) => {
+    const card = cardRef.current;
+    // Use the value already shared by animate(element) and animate={rotate}.
+    if (card) visualElementStore.get(card)?.getValue("rotate", angle)?.jump(angle);
+    setCompletedTapTurn(sequence);
+  }, []);
+  useLayoutEffect(() => {
+    if (!activeTapTurn || tapTurnPending || activeTapTurn.angle === tapAngle) return;
+    // The old sweep may not fit the new layout. Settle at its resting angle
+    // without replaying the edge or restarting its independent flash.
+    settleTapTurn(activeTapTurn.sequence, restingRotate);
+  }, [activeTapTurn, tapTurnPending, tapAngle, restingRotate, settleTapTurn]);
+  const instantMoves = useContext(InstantMovesContext);
+  const cardTransition = useMemo<Transition>(() => {
+    const spring = PERMANENT_SPRING;
+    // Reduced motion and game speed zero move a card to its new place at once,
+    // as instant moves do: its layout animation would otherwise run inside a
+    // stepping pile and feed back into the pile's measured attack room.
+    const moves = instantMoves || reduceMotion || !(attackPace > 0) ? { layout: { duration: 0 } } : {};
+    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring, ...moves };
+    // Declarative rotation/opacity keep the spring; only y and scale run
+    // lunge keyframes. Tap edges own rotation through the imperative tween.
+    const keyframes = {
+      duration: lunge.durationMs / 1000,
+      times: lunge.times,
+      ease: lunge.ease,
+      // A negative delay starts the run partway through.
+      delay: -lunge.elapsedMs / 1000,
+    };
+    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes, ...moves };
+  }, [lunge, instantMoves, reduceMotion, attackPace]);
+  useEffect(() => {
+    if (!activeTapTurn || !cardRef.current) return;
+    const { sequence, from, tapped: turningTapped, angle, pace } = activeTapTurn;
+    const rest = turningTapped ? angle : 0;
+    const settleIfHidden = () => {
+      if (document.visibilityState !== "hidden") return false;
+      // RAF may be suspended even before Motion resolves its first keyframe.
+      // Stop the turn before it can replay on resume; the flash effect spends
+      // the flash.
+      settleTapTurn(sequence, rest);
+      return true;
+    };
+    if (settleIfHidden()) return;
+
+    const overshoot = permanentTapOvershoot(angle);
+    let cancelled = false;
+    const turn = animateMotion(cardRef.current, {
+      rotate: [from === null ? null : from ? angle : 0, turningTapped ? angle + overshoot : -overshoot, rest],
+    }, {
+      // Geometry and pace belong to the edge, not later renders.
+      type: "tween", duration: 0.22 * pace, times: [0, 0.7, 1], ease: "easeOut",
+      onComplete: () => {
+        if (!cancelled) setCompletedTapTurn(sequence);
+      },
+    });
+    document.addEventListener("visibilitychange", settleIfHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", settleIfHidden);
+      cancelled = true;
+      turn.stop();
+    };
+  }, [activeTapTurn, settleTapTurn]);
+
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it and
+  // stops at the edge of that area, the line between the seats.
+  const attackDirection = obj?.controller === perspectivePlayerId ? -1 : 1;
+  const attackTurn = obj?.tapped || tapAngle <= 45 ? tapAngle : 0;
+  const { room: attackRoom, half: attackHalf } = useAttackRoom(
+    cardRef,
+    attackingNow && !(movesWithPile && pileAttack === "stationary"),
+    attackDirection,
+    attackTurn,
+  );
+  const attackStep = attackStepPx(attackRoom, attackSlidePx(isCompactHeight));
+  // A lunge is recorded as what it means to do and when it began. What plays is shaped from that in the geometry there is now, so room
+  // that shrinks or comes back and a card that changes size while it runs (a row wraps, the screen turns), or before a redrawn card
+  // picks it up, shape the rest of the run: same timing, nothing replayed.
+  useLayoutEffect(() => {
+    if (!lunge || !Number.isFinite(attackRoom)) return;
+    const record = lungeRecord(attackingMember ?? objectId, sessionGeneration);
+    const left = record && remainingLunge(record, performance.now());
+    if (!record?.intent || !left) return;
+    const shaped = shapeLunge(record.intent, attackRoom, attackHalf, attackSlidePx(isCompactHeight));
+    // Compared by value: an equal shape set again would never settle. Any difference is played, however small: each frame is held
+    // to the room on its own, and a near-equal older one could reach past it.
+    const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
+    if (same(shaped.yKeyframes, lunge.yKeyframes) && same(shaped.scaleKeyframes, lunge.scaleKeyframes)) return;
+    setLunge({ ...shaped, elapsedMs: left.elapsedMs });
+  }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, attackingMember, sessionGeneration]);
+
+  const landingSeq = useGameStore((s) => s.lastCommittedSeq);
+  useLayoutEffect(() => {
+    if (cardRef.current && landingSpeed > 0) {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    }
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -559,7 +1011,11 @@ export const PermanentCard = memo(function PermanentCard({
         || validTargetObjectIds.has(card.objectId),
     ) ?? false;
   const attachmentsExpanded =
-    obj.attachments.length <= 1 || isSelected || attachmentsActionable || attachmentsChoosable;
+    obj.attachments.length <= 1
+    || isSelected
+    || attachmentsActionable
+    || attachmentsChoosable
+    || choosingAttachment;
   const visibleAttachmentIds = attachmentsExpanded ? obj.attachments : obj.attachments.slice(0, 1);
   const attachmentPathIds = new Set([...attachmentRenderPath, objectId]);
   const renderableAttachmentIds = visibleAttachmentIds.filter((id) => !attachmentPathIds.has(id));
@@ -573,14 +1029,29 @@ export const PermanentCard = memo(function PermanentCard({
   const exileLinksExpanded = exileLinks.length <= 1 || isHovered || isSelected || isInspected;
   const visibleExileLinks = exileLinksExpanded ? exileLinks : exileLinks.slice(0, 1);
   const hiddenExileCount = exileLinks.length - visibleExileLinks.length;
+  // Room below for the exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by. Both paint
+  // down from the same edge, so the host keeps the larger of the two.
+  const roomBelowPx = Math.max(
+    visibleExileLinks.length * EXILE_GHOST_OFFSET_PX,
+    reservesTilt && tapAngle > 45 ? Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180)) : 0,
+  );
 
   // Combat state — check both UI selection and committed combat state
   const isSelectingAttacker =
     combatMode === "attackers" && selectedAttackers.includes(objectId);
   const isCommittedAttacker = committedAttackerIds.has(objectId);
   const isAttacking = isSelectingAttacker || isCommittedAttacker;
+  const canAttackNow = canActForWaitingState
+    && combatMode === "attackers" && isValidAttacker;
+  // The outline follows the same live offer as the click: none while an Undo is pending.
+  const canBlockNow = canActForWaitingState
+    && combatMode === "blockers"
+    && waitingFor?.type === "DeclareBlockers"
+    && canPickBlocker(blockOffer, draftBlockerAssignments, objectId);
   const isBlocking =
-    combatMode === "blockers" && blockerAssignments.has(objectId);
+    (combatMode === "blockers"
+      && (pendingBlocker === objectId || blockerAssignments.has(objectId)))
+    || committedBlockerIds.has(objectId);
   // Passive imposed state: how many creatures are attacking this permanent?
   // Nonzero means a Planeswalker / Battle target declaration points here.
   const incomingAttackerCount = incomingAttackerCounts.get(objectId) ?? 0;
@@ -595,14 +1066,15 @@ export const PermanentCard = memo(function PermanentCard({
   // (4) idle selection.
   let glowClass = "";
   if (isValidTarget) {
-    glowClass =
-      "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
+    glowClass = TARGET_MARK;
   } else if (isAttacking) {
-    glowClass =
-      "ring-2 ring-teal-300 shadow-[0_0_12px_3px_rgba(94,234,212,0.6)]";
+    glowClass = ATTACK_RING;
+  } else if (canAttackNow) {
+    glowClass = ATTACK_MARK;
   } else if (isBlocking) {
-    glowClass =
-      "ring-2 ring-orange-500 shadow-[0_0_12px_3px_rgba(249,115,22,0.7)]";
+    glowClass = BLOCK_RING;
+  } else if (canBlockNow) {
+    glowClass = BLOCK_MARK;
   } else if (isUnderAttack) {
     glowClass =
       "ring-2 ring-red-500 shadow-[0_0_14px_4px_rgba(220,38,38,0.55)]";
@@ -616,7 +1088,7 @@ export const PermanentCard = memo(function PermanentCard({
   } else if (isSelectableForManaCost) {
     glowClass =
       "ring-2 ring-emerald-300/70 shadow-[0_0_10px_3px_rgba(74,222,128,0.35)]";
-  } else if (isActivatable) {
+  } else if (isActivatable && showActivationRings) {
     glowClass =
       "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]";
   } else if (isUndoableTap) {
@@ -649,16 +1121,12 @@ export const PermanentCard = memo(function PermanentCard({
     !obj.face_down && obj.is_token === true && obj.display_source !== "Token";
   const isNontokenCopy =
     !obj.face_down && obj.is_token !== true && isCopiedPermanent;
-  const temporaryCantBeBlockedSourceName =
-    temporaryCantBeBlockedSourceId == null
-      ? undefined
-      : gameObjects?.[String(temporaryCantBeBlockedSourceId)]?.name;
 
   // CR 306.5c: the engine already split the loyalty TOTAL out of the pill strip, so this site
   // classifies nothing — it renders the rows it is given, in the order it is given them.
   const counters = pillsOf(counterDisplay);
 
-  // Tap rotation: 17deg in MTGA mode (or compact-height), 90deg in classic mode
+  // Tap opacity follows the selected style; tapGeometry owns all rotation angles.
   const tapBaseOpacity = (isCompactHeight || tapRotation === "mtga") && obj.tapped ? 0.85 : 1;
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
@@ -666,13 +1134,10 @@ export const PermanentCard = memo(function PermanentCard({
   const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
-  // Attacker slide-forward: player creatures slide up, opponent creatures slide down.
-  // Reduced on compact-height where 30px would overflow the small creature row.
-  const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === playerId;
-  const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
+  const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
+    const pointerType = takePointerType(e);
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
@@ -799,7 +1264,7 @@ export const PermanentCard = memo(function PermanentCard({
     ) {
       // The host offers nothing, but an attached Aura/Equipment/Fortification does
       // (CR 301.5 / CR 303.4 — it is its own object). Its only in-place affordance is
-      // a ~22px peek deliberately rendered BELOW the host (ATTACHMENT_PEEK_PX, zIndex
+      // a ~22px peek deliberately rendered BELOW the host (attachmentPeekPx, zIndex
       // 5 - i), under the 44px touch-target floor. Fall through to the full-card
       // chooser. Same affordance sets the host's own ring uses, so this can never
       // offer what the board would not; placed LAST so it can never pre-empt the
@@ -813,59 +1278,99 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObject(objectId);
-      setPreviewSticky(true);
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     } else {
       selectObject(isSelected ? null : objectId);
     }
   };
 
   const useArtCrop = battlefieldCardDisplay === "art_crop";
+  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, keywordMarkers?.length ?? 0);
+  const countedCorner = countBadge !== undefined && !(isRotatedFull && tapAngle === 90);
+  // The keyword button cancels seat/row zoom; the label uses screen zoom.
+  // Convert the strip's painted inner edge (plus its ring and a pixel) to label units.
+  const copyLabelInset = countedCorner && keywordStrip
+    ? `max(0.25rem, calc((${keywordStrip.badgeSize} * ${1 - KEYWORD_STRIP_GEOMETRY.leftOverlap} + 2px) / (var(--seat-zoom, 1) * var(--row-zoom, 1) * var(--screen-scale))))`
+    : undefined;
+  const tiltInset = holdsTapRoom && !isAttachment ? tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline : undefined;
   const highlightRadiusClass = useArtCrop ? "rounded-[6px]" : "rounded-lg";
 
   // ⧉ badge scales with the active card width var (same idiom as the keyword
   // strip / tap glyph) so it stays a corner affordance instead of covering
   // half of a small battlefield card.
+  const attachmentBadgeInset = "calc(-0.625rem * var(--deco-scale, var(--screen-scale)))";
   const attachmentBadgeSize = useArtCrop
-    ? "clamp(20px, calc(var(--art-crop-w) * 0.24), 26px)"
-    : "clamp(20px, calc(var(--card-w) * 0.22), 28px)";
+    ? "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.24), calc(26px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.22), calc(28px * var(--deco-scale, var(--screen-scale))))";
   const attachmentBadgeFontSize = useArtCrop
-    ? "clamp(12px, calc(var(--art-crop-w) * 0.13), 14px)"
-    : "clamp(12px, calc(var(--card-w) * 0.12), 15px)";
+    ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
-  return (
+  const face = (
     <motion.div
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
+      data-fan-reserve={fanReserve || undefined}
+      data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
+      data-permanent-count-anchor={countBadge === "fan" ? countBadge : countBadge?.kind}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
       data-grouped-ids={coveredIds && coveredIds.length > 1 ? coveredIds.join(" ") : undefined}
+      data-grouped-occurrences={coveredIds?.map((id) => {
+        const member = gameObjects?.[id];
+        return member ? `${id}:${member.incarnation ?? 0}` : null;
+      }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
-      layoutId={`permanent-${objectId}`}
-      className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
+      // Reduced motion has no layout projection, so a newly arrived permanent paints at full size.
+      layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
+      // The class keeps the veil: a shared-layout projection resets an inline
+      // visibility, and a landing veils the card just after it mounts.
+      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
       style={{
-        zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : undefined,
+        // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
+        zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
         visibility: isVeiledByAnimation || flightHidden ? "hidden" : undefined,
         transformOrigin: "center center",
-        // Reserve space below for exile ghost cards
-        marginBottom:
-          visibleExileLinks.length > 0
-            ? `${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px`
-            : undefined,
+        // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
+        // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
+        // Attachments are positioned by their host.
+        marginInline: tiltInset,
+        // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
+        // peeks into past its right edge, so it cannot cover the next permanent.
+        ...(fanReserve > 0
+          ? {
+            marginRight: `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tiltInset ?? "0px"})`,
+          }
+          : {}),
+        marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
       animate={{
-        rotate: isRotatedFull ? tapAngle : 0,
+        rotate: declarativeRotate,
         opacity: tapOpacity,
-        y: attackSlide,
+        y: movesWithPile ? 0 : lungeY ?? attackSlide,
+        scale: movesWithPile ? 1 : lungeScale ?? 1,
       }}
-      transition={{ type: "spring", stiffness: 300, damping: 20 }}
+      transition={cardTransition}
+      {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
-      {isAttacking && <AttackArrow upward={attacksUpward} />}
+      {isAttacking && <AttackArrow upward={attackDirection < 0} reachPx={attackRoom - attackStep} />}
+      {tapFlashActive && expiredTapFlash !== tapEdge?.sequence && (
+        <motion.div
+          key={`tap-flash-${tapEdge?.sequence}`}
+          data-tap-flash
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[70] rounded-lg bg-white"
+          initial={{ opacity: 0.75 }}
+          animate={{ opacity: 0 }}
+          transition={{ duration: 0.3 * (tapEdge?.pace ?? effectPace), ease: "easeOut" }}
+        />
+      )}
       {isManaPaymentPreviewSource && (
         <div
           aria-hidden
@@ -886,14 +1391,15 @@ export const PermanentCard = memo(function PermanentCard({
           hovered, lift only the outer permanent tree above sibling
           permanents; internal host/attachment ordering stays unchanged. */}
       {renderableAttachmentIds.map((attachId, i) => {
-        const peekPx = ATTACHMENT_PEEK_PX + i * ATTACHMENT_STACK_STEP_PX;
+        const peekPx = attachmentPeekPx(i);
         return (
           <div
             key={attachId}
+            data-attach-peek={peekPx}
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px))`,
+              transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
           >
@@ -901,6 +1407,7 @@ export const PermanentCard = memo(function PermanentCard({
               objectId={attachId}
               attachmentsLiftedByAncestor={attachmentsLifted}
               attachmentRenderPath={[...attachmentRenderPath, objectId]}
+              statusMemberIds={null}
             />
             <AttachmentTypeBadge attachId={attachId} />
           </div>
@@ -910,9 +1417,10 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="game-deco-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           aria-label={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
+          style={KEEP_DECO_TAP_SIZE}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={openAttachmentFan}
         >
@@ -930,7 +1438,8 @@ export const PermanentCard = memo(function PermanentCard({
       ))}
       {hiddenExileCount > 0 && (
         <div
-          className="pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
+          className="game-deco-chrome pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
+          // The badge's own zoom (game-deco-chrome) scales this offset with it.
           style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
           title={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
           aria-label={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
@@ -942,7 +1451,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (
@@ -951,20 +1460,12 @@ export const PermanentCard = memo(function PermanentCard({
               className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
             />
           )}
-          {isRingBearer && (
-            <div
-              className="absolute bottom-1 left-1 z-20 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-amber-950 shadow ring-1 ring-amber-100/70"
-              title={t("permanent.ringBearerTooltip")}
-            >
-              {t("permanent.ringBearer")}
-            </div>
-          )}
           <BlockedAbilitiesBadge obj={obj} />
         </div>
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -988,7 +1489,7 @@ export const PermanentCard = memo(function PermanentCard({
 
           {/* Damage overlay for non-creatures only (creatures use P/T box) */}
           {!ptDisplay && obj.damage_marked > 0 && (
-            <div className="absolute inset-x-0 bottom-0 z-20 flex h-6 items-center justify-center rounded-b-lg bg-red-600/60 text-xs font-bold text-white">
+            <div className="game-scaled-chrome absolute inset-x-0 bottom-0 z-20 flex h-6 items-center justify-center rounded-b-lg bg-red-600/60 text-xs font-bold text-white">
               -{obj.damage_marked}
             </div>
           )}
@@ -999,20 +1500,9 @@ export const PermanentCard = memo(function PermanentCard({
               kind="total"
               isUnbounded={isUnbounded(counterDisplay.loyalty)}
               size="battlefield"
-              className="absolute bottom-0 right-0 z-30"
+              className="game-scaled-chrome absolute bottom-0 right-0 z-30"
               style={{ position: "absolute" }}
             />
-          )}
-
-          {/* Class level badge (CR 716) — gold-leaf bookmark */}
-          {obj.class_level != null && (
-            <div className="absolute -bottom-[3px] -left-[3px] z-20">
-              <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-md clip-bookmark">
-                <span className="font-serif text-[10px] font-bold text-amber-300 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-                  {toRoman(obj.class_level)}
-                </span>
-              </div>
-            </div>
           )}
 
           {/* Under-attack badge — ⚔×N in top-left. A single attacker shows
@@ -1021,7 +1511,11 @@ export const PermanentCard = memo(function PermanentCard({
               at a glance. */}
           {isUnderAttack && (
             <div
-              className="absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow"
+              className={`absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow${countedCorner ? " tabular-nums" : ""}`}
+              style={{
+                zoom: "var(--screen-scale)",
+                left: countedCorner ? "var(--permanent-count-sword-left)" : undefined,
+              }}
               title={t("permanent.underAttack", { count: incomingAttackerCount })}
             >
               <span aria-hidden>⚔</span>
@@ -1029,20 +1523,11 @@ export const PermanentCard = memo(function PermanentCard({
             </div>
           )}
 
-          {isRingBearer && (
-            <div
-              className="absolute bottom-1 left-1 z-20 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-amber-950 shadow ring-1 ring-amber-100/70"
-              title={t("permanent.ringBearerTooltip")}
-            >
-              {t("permanent.ringBearer")}
-            </div>
-          )}
-
           <BlockedAbilitiesBadge obj={obj} />
 
           {/* Top-right overlay stack: counter badges kept clear of the
               bottom-right P/T box. */}
-          <div className="absolute right-0.5 top-0.5 z-[60] flex flex-col items-end gap-0.5">
+          <div className="game-scaled-chrome absolute right-0.5 top-0.5 z-[60] flex flex-col items-end gap-0.5">
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
@@ -1076,39 +1561,26 @@ export const PermanentCard = memo(function PermanentCard({
         </>
       )}
 
-      {/* Keyword badges: a vertical column of square glyph badges straddling
-          the card's top-left edge. Rendered at the SHARED motion.div level
-          (after the art-crop/full-card ternary) so it appears in BOTH display
-          modes, and — being at the overflow-visible level, outside the rounded
-          overflow-hidden art wrapper — the half-off-card portion isn't clipped.
-          Badge size scales off the active card width var.
-
-          Face-down permanents render the strip too. CR 708.2 + CR 708.2a: a
-          face-down permanent has "no characteristics other than those listed by
-          the ability or rules that allowed" it to be face down, and the plain
-          default carries "no text" — so none of the hidden card's own abilities.
-          The engine strips them into `back_face` and reseeds the face-down
-          profile every layer pass, so what is left in this list is public
-          either way: the face-down rules' OWN grant (cloak enters with ward {2},
-          CR 701.58a; disguise likewise, CR 702.168a) or an external effect (an Aura's menace, a
-          lord's flying). A cloaked or disguised permanent therefore shows a
-          ward badge — that is the mechanic, not the hidden card. Suppressing
-          the strip here hid a keyword the blocker prompt already announced
-          ("needs 2") and that the rules make public. The engine owns and
-          documents the contract on `battlefield_keyword_badges` itself and pins
-          both halves (`face_down_keyword_badges_carry_only_granted_keywords`,
-          `a_face_down_profile_ward_is_badged_like_any_public_keyword`). */}
-      {showKeywordStrip && battlefieldKeywordBadges.length > 0 && (
+      {/* The engine's rows include public keywords on face-down permanents. */}
+      {keywordStrip && keywordMarkers && (
         <KeywordStrip
-          keywords={battlefieldKeywordBadges}
-          baseKeywords={obj.base_keywords}
-          sourceByKeyword={keywordSourceMap}
-          badgeSize={
-            useArtCrop
-              ? "clamp(11px, calc(var(--art-crop-w) * 0.22), 22px)"
-              : "clamp(13px, calc(var(--card-w) * 0.2), 26px)"
-          }
-          maxVisible={useArtCrop ? 4 : 5}
+          cardName={obj.face_down ? t("card.faceDownName") : obj.name}
+          keywords={keywordMarkers}
+          objectId={objectId}
+          memberIds={keywordMemberIds}
+          badgeSize={keywordStrip.badgeSize}
+          availableHeight={keywordStrip.availableHeight}
+          counted={countBadge !== undefined}
+        />
+      )}
+      {statusMemberIds !== null && (
+        <PermanentStatuses
+          object={obj}
+          memberIds={statusMemberIds}
+          display={battlefieldCardDisplay}
+          nameFontSize={useArtCrop ? artCropNameFontSize(isCompactHeight) : undefined}
+          ptInset={ptDisplay ? (useArtCrop ? ART_CROP_PT_INSET : FULL_CARD_PT_INSET) : undefined}
+          keywordSize={keywordStrip?.badgeSize}
         />
       )}
 
@@ -1130,15 +1602,25 @@ export const PermanentCard = memo(function PermanentCard({
             className="text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
             style={{
               fontSize: useArtCrop
-                ? "clamp(16px, calc(var(--art-crop-w) * 0.42), 40px)"
-                : "clamp(20px, calc(var(--card-w) * 0.4), 56px)",
+                ? "clamp(16px, calc(var(--art-crop-w) * 0.42), calc(40px * var(--screen-scale)))"
+                : "clamp(20px, calc(var(--card-w) * 0.4), calc(56px * var(--screen-scale)))",
               transform: `rotate(${-tapAngle}deg)`,
             }}
           />
         </div>
       )}
 
-      {glowClass && (
+      <AbilityChoiceRing objectId={objectId} coveredIds={coveredIds} radiusClass={highlightRadiusClass} />
+
+      {pileRingClass && (
+        <div
+          aria-hidden
+          data-pile-ring=""
+          className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${pileRingClass}`}
+        />
+      )}
+
+      {glowClass && !(pileRingClass && COMBAT_MARKS.has(glowClass)) && !choosing && (
         <div
           aria-hidden
           data-card-affordance-highlight="true"
@@ -1146,11 +1628,25 @@ export const PermanentCard = memo(function PermanentCard({
         />
       )}
 
+      {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
+        <div
+          data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
+          className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
+        >
+          {renderCardBack && isRemovalCandidate && (
+            <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
+              {t("priorZoneChoices.object", { id: objectId })}
+            </span>
+          )}
+        </div>
+      )}
+
       {isSelectableForBoardChoice && boardChoice && (
         // Selected cards get a checkmark + solid, white-ringed badge; eligible-
         // but-unselected cards get the same opaque label, so the current
         // selection is unambiguous and the badge reads as a toggle.
         <div
+          style={{ zoom: "var(--screen-scale)" }}
           className={`pointer-events-none absolute ${isUnderAttack ? "right-1 top-7" : "right-1 top-1"} z-40 rounded ${boardChoiceBadgeClass(boardChoice.intent)} px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal shadow-[0_1px_4px_rgba(0,0,0,0.75)] ${isSelectedForBoardChoice ? "ring-1 ring-white/90" : "ring-1 ring-black/70"}`}
         >
           {isSelectedForBoardChoice ? `✓ ${t(`permanent.boardChoiceBadges.${boardChoice.intent}`)}` : t(`permanent.boardChoiceBadges.${boardChoice.intent}`)}
@@ -1163,15 +1659,15 @@ export const PermanentCard = memo(function PermanentCard({
           attack to clear the ⚔ badge. */}
       {(isTokenCopy || isNontokenCopy) && (
         <div
-          className={`pointer-events-none absolute left-1 ${isUnderAttack ? "top-7" : "top-1"} z-20 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-black/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
+          style={{
+            zoom: "var(--screen-scale)",
+            ...(countedCorner && { left: copyLabelInset }),
+          }}
+          className={`pointer-events-none absolute left-1 ${isUnderAttack || countedCorner ? "top-7" : "top-1"}${countedCorner ? " permanent-counted-copy-label" : ""} z-20 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-black/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
           title={t(isTokenCopy ? "permanent.tokenTooltip" : "permanent.copyTooltip")}
         >
           {t(isTokenCopy ? "permanent.token" : "permanent.copy")}
         </div>
-      )}
-
-      {cantBeBlocked && (
-        <CantBeBlockedBadge sourceName={temporaryCantBeBlockedSourceName} />
       )}
 
       {/* Debug-panel preview highlight — fuchsia neon ring + animated pulse.
@@ -1211,14 +1707,12 @@ export const PermanentCard = memo(function PermanentCard({
           at `clamp(20px, …, 28px)` it is under the 44px floor the branch above
           cites — but 44px is not reachable here. Battlefield cards sit in an
           8px gap (`BattlefieldRow.tsx:176`, `const gap = 8`) and `--card-base`
-          floors at 3.5rem, so at `-left-2.5` the badge already overhangs the
+          floors at 3.5rem, so the corner badge already overhangs the
           gap; growing outward to 44px would put ~26px over the NEIGHBOUR's face
           at `z-40` and steal its clicks, and growing inward would swallow most
           of a 56px card — either way re-creating, in miniature, the click theft
           this branch exists to undo. A sub-44px target that takes only its own
-          corner is the better trade; the floor needs a layout-level answer
-          (badge sizes are shared with `+N` and the group-expand control at
-          `GroupedPermanent.tsx:279`, which caps its own overhang at 12px). */}
+          corner is the better trade; the floor needs a layout-level answer. */}
       {/* Gated on the projected count, not on `obj.attachments`: the control
           opens a fan built from the projection, so if the engine published no
           membership there is nothing behind the badge to show. */}
@@ -1226,11 +1720,14 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute -left-2.5 -top-2.5 z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{
+            top: attachmentBadgeInset,
+            left: attachmentBadgeInset,
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,
             fontSize: attachmentBadgeFontSize,
+            ...KEEP_TAP_SIZE,
           }}
           title={t("permanent.viewAttachmentsFor", { count: attachmentFanCardCount, name: obj.name })}
           aria-label={t("permanent.viewAttachmentsFor", { count: attachmentFanCardCount, name: obj.name })}
@@ -1242,6 +1739,14 @@ export const PermanentCard = memo(function PermanentCard({
       )}
 
     </motion.div>
+  );
+  if (!countBadge || countBadge === "fan") return face;
+  return (
+    <div className="permanent-count-slot relative flex self-end"
+      style={permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value)}>
+      {face}
+      <PermanentCountBadge {...countBadge} />
+    </div>
   );
 });
 
@@ -1277,6 +1782,8 @@ const AttachmentTypeBadge = memo(function AttachmentTypeBadge({ attachId }: { at
   return (
     <span
       aria-hidden
+      style={{ zoom: "var(--deco-scale, var(--screen-scale))" }}
+      data-attachment-type-badge
       // pointer-events-none so the badge doesn't intercept clicks/hovers on
       // the underlying PermanentCard — events must continue to reach the
       // card's own handlers for targeting/selection/preview.
@@ -1294,9 +1801,10 @@ interface ExileGhostCardProps {
 
 const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileGhostCardProps) {
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const sleeve = useObjectBack(objectId);
   const { handlers: hoverHandlers } = useCardHover(objectId);
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, "Exile");
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
   );
@@ -1318,42 +1826,48 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
     <div
       data-exile-ghost={objectId}
       className="absolute z-0 cursor-default opacity-70"
-      style={{ bottom: `-${offset}px`, left: `${offset}px`, visibility: flightHidden ? "hidden" : undefined }}
+      style={{ bottom: `calc(-${offset}px * var(--deco-scale, var(--screen-scale)))`, left: `calc(${offset}px * var(--deco-scale, var(--screen-scale)))`, visibility: flightHidden ? "hidden" : undefined }}
       {...hoverHandlers}
     >
       {/* Purple exile tint */}
       <div className="absolute inset-0 z-10 rounded-lg bg-purple-600/30 pointer-events-none" />
       {useArtCrop ? (
-        <ArtCropCard objectId={objectId} />
+        <ArtCropCard objectId={objectId} foilHidden={flightHidden} />
       ) : (
-        <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
+        <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={flightHidden} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
       )}
     </div>
   );
 });
 
-/** Two sharp chevrons pointing out of the attacking card's leading edge. */
-function AttackArrow({ upward }: { upward: boolean }) {
+/** Two sharp chevrons pointing out of the attacking card's leading edge, under the card's face. They reach up to a third of the card
+ * past it, but no further than the room left in front of the stepped card (`reachPx`: to the line between the seats, or to a card in
+ * the next line of a wrapped row), so they cross into another seat or over another card only by the short floor that keeps them
+ * readable when there is no room at all. */
+function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
   const quality = usePreferencesStore((s) => s.vfxQuality);
   const animateEnergy = !reduceMotion && quality !== "minimal";
+  // Unmeasured, or nothing in the way: the full reach.
+  const reach = Number.isFinite(reachPx) ? `clamp(12%, ${Math.max(0, reachPx)}px, 34%)` : "34%";
   return (
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "-top-[34%] bottom-[94%]" : "-bottom-[34%] top-[94%] rotate-180"}`}
+      data-row-overlay=""
+      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "bottom-[94%]" : "top-[94%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
-      style={{ transformOrigin: upward ? "bottom" : "top" }}
+      style={{ transformOrigin: upward ? "bottom" : "top", [upward ? "top" : "bottom"]: `calc(-1 * ${reach})` }}
       transition={{ duration: 0.2, ease: "easeOut" }}
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="block h-full w-full overflow-visible">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full overflow-visible ${upward ? "" : "rotate-180"}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />
-            <stop offset="0.35" stopColor="#67dcf2" stopOpacity="0.55" />
-            <stop offset="1" stopColor="#1495c0" stopOpacity="0" />
+            <stop offset="0" stopColor="#ffe7d1" stopOpacity="0.9" />
+            <stop offset="0.35" stopColor="#fb923c" stopOpacity="0.55" />
+            <stop offset="1" stopColor="#c2410c" stopOpacity="0" />
           </linearGradient>
         </defs>
         <path d="M4 62 L50 4 L96 62 L96 81 L50 28 L4 81 Z" fill={`url(#${gradientId})`} />
@@ -1361,7 +1875,7 @@ function AttackArrow({ upward }: { upward: boolean }) {
         <path
           d="M4 62 L50 4 L96 62"
           fill="none"
-          stroke="#8cdeee"
+          stroke="#fdba74"
           strokeWidth="1.5"
           strokeLinejoin="miter"
           vectorEffect="non-scaling-stroke"
@@ -1370,7 +1884,7 @@ function AttackArrow({ upward }: { upward: boolean }) {
           <motion.path
             d="M4 62 L50 4 L96 62"
             fill="none"
-            stroke="#effeff"
+            stroke="#fff7ed"
             strokeWidth="2"
             vectorEffect="non-scaling-stroke"
             pathLength={1}

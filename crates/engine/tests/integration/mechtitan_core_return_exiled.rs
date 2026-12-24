@@ -41,7 +41,9 @@ use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::check_delayed_triggers;
 use engine::game::zones::{create_object, move_to_zone};
-use engine::types::ability::{DelayedTriggerCondition, Effect, ResolvedAbility, TargetFilter};
+use engine::types::ability::{
+    DelayedTriggerCondition, DelayedTriggerLifetime, Effect, ResolvedAbility, TargetFilter,
+};
 use engine::types::game_state::{DelayedTrigger, ExileLink, ExileLinkKind, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
@@ -61,10 +63,12 @@ fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token
             enter_tapped: EtbTapState::Tapped,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         core,
@@ -73,6 +77,7 @@ fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token
     state.delayed_triggers.push(DelayedTrigger::new(
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SpecificObject { id: token },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         Box::new(ability),
         P0,
@@ -132,6 +137,7 @@ fn mechtitan_core_returns_exiled_pile_tapped_after_token_leaves() {
             exiled_id: exiled,
             source_id: core,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
     }
     // A control card exiled by a DIFFERENT source must never come back.
@@ -147,6 +153,7 @@ fn mechtitan_core_returns_exiled_pile_tapped_after_token_leaves() {
         exiled_id: unrelated,
         source_id: other_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 
     install_mechtitan_return_trigger(state, core, token);

@@ -18,6 +18,7 @@
 //!      which resolves to 0 with no preceding chain set).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -66,10 +67,10 @@ fn craft_state_with_materials(
         let src = state.objects.get_mut(&source_id).unwrap();
         src.card_types.core_types = vec![CoreType::Artifact, CoreType::Creature];
         src.base_card_types = src.card_types.clone();
-        src.power = Some(0);
-        src.toughness = Some(0);
-        src.base_power = Some(0);
-        src.base_toughness = Some(0);
+        src.set_power(Some(0));
+        src.set_toughness(Some(0));
+        src.set_copiable_base_power(Some(0));
+        src.set_copiable_base_toughness(Some(0));
     }
 
     let mut ids = Vec::new();
@@ -84,10 +85,10 @@ fn craft_state_with_materials(
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(*power);
-        obj.toughness = Some(*toughness);
-        obj.base_power = Some(*power);
-        obj.base_toughness = Some(*toughness);
+        obj.set_power(Some(*power));
+        obj.set_toughness(Some(*toughness));
+        obj.set_copiable_base_power(Some(*power));
+        obj.set_copiable_base_toughness(Some(*toughness));
         obj.color = colors.to_vec();
         obj.mana_cost = ManaCost::Cost {
             shards: colors.iter().map(|c| color_shard(*c)).collect(),
@@ -97,6 +98,7 @@ fn craft_state_with_materials(
             exiled_id: id,
             source_id,
             kind: ExileLinkKind::CraftMaterial,
+            supplier: None,
         });
         ids.push(id);
     }
@@ -349,7 +351,11 @@ fn craft_cda_power_applies_through_layer_evaluator() {
         base.push(static_def);
     }
     evaluate_layers(&mut state);
-    let live_power = state.objects.get(&source_id).unwrap().power;
+    let live_power = state
+        .objects
+        .get(&source_id)
+        .unwrap()
+        .power(Reader::Outside);
     assert_eq!(
         live_power,
         Some(5),

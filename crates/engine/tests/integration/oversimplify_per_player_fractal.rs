@@ -44,6 +44,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::{create_object, move_to_zone};
 use engine::parser::parse_oracle_text;
@@ -84,10 +85,10 @@ fn add_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
     // Ensure the battlefield list reflects the live creature.
     if !state.battlefield.contains(&id) {
         state.battlefield.push_back(id);
@@ -254,12 +255,12 @@ fn oversimplify_per_player_fractal_counters_match_exiled_power() {
     // P0:7 / P1:3 and the asserts fail. Each token must also survive SBAs
     // (a 0/0 with N counters is N/N).
     let p0_counters = p0_token
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
     let p1_counters = p1_token
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -297,7 +298,7 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<TokenView> {
                 object.controller,
                 object.owner,
                 object
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -669,7 +670,12 @@ fn oversimplify_player_without_a_fractal_places_nothing() {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.counters.values().any(|&count| count > 0))
+        .filter(|object| {
+            object
+                .counters(Reader::Outside)
+                .values()
+                .any(|&count| count > 0)
+        })
         .map(|object| object.name.as_str())
         .collect();
     assert_eq!(countered, ["Fractal"], "no other permanent has counters");
@@ -771,7 +777,12 @@ fn oversimplify_remaining_player_without_a_fractal_places_nothing_after_a_pause(
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.counters.values().any(|&count| count > 0))
+        .filter(|object| {
+            object
+                .counters(Reader::Outside)
+                .values()
+                .any(|&count| count > 0)
+        })
         .map(|object| object.name.as_str())
         .collect();
     assert_eq!(countered, ["Fractal"], "no other permanent has counters");
@@ -799,6 +810,7 @@ fn oversimplify_remaining_player_without_a_fractal_places_nothing_after_a_pause(
 ///   (CR 608.2c), whatever link it was parsed with.
 mod constructed {
     use engine::game::effects::resolve_ability_chain;
+    use engine::game::object_reads::Reader;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zones::create_object;
     use engine::types::ability::{
@@ -1047,7 +1059,7 @@ mod constructed {
                 (
                     object.owner,
                     object
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -1186,10 +1198,21 @@ mod constructed {
         )
     }
 
+    /// The trailing instruction's link after an ungated rider: either link
+    /// leaves it the once-after-all-seats tail.
     const LINKS: [SubAbilityLink; 2] = [
         SubAbilityLink::ContinuationStep,
         SubAbilityLink::SequentialSibling,
     ];
+
+    /// The trailing instruction's link after a gated rider ("if they do" /
+    /// "each player who doesn't"). A separate sentence is ordinarily a
+    /// `SequentialSibling` (the parser stamps sentence boundaries so), though
+    /// `relink_gated_token_referent_consumers` may retag a separate sentence
+    /// as a `ContinuationStep`; a retagged consumer correctly runs per seat.
+    /// A `ContinuationStep` is a step of the gated instruction itself, which
+    /// runs per seat behind its gate (Shakedown Heavy's decline witness).
+    const GATED_TAIL_LINKS: [SubAbilityLink; 1] = [SubAbilityLink::SequentialSibling];
 
     // --- N5: the partition needs the matching co-scoped producer ------------
 
@@ -1355,7 +1378,7 @@ mod constructed {
     /// seat reads its own "not performed", not P0's accept latch.
     #[test]
     fn matched_empty_seat_failed_condition_reads_its_own_outcome_after_a_pause() {
-        for link in LINKS {
+        for link in GATED_TAIL_LINKS {
             for (players, expected) in [(2, vec![3, 1]), (3, vec![3, 1, 1])] {
                 let row = Row::new(players, Board::HalvingP0)
                     .gate(Gate::YourTurn)
@@ -1401,7 +1424,7 @@ mod constructed {
     /// nothing, P0 (accepted) gains 1, and the trailing instruction runs.
     #[test]
     fn matched_empty_seat_failed_condition_false_if_you_do_keeps_the_trailing_instruction() {
-        for link in LINKS {
+        for link in GATED_TAIL_LINKS {
             for (players, expected) in [(2, vec![4, 0]), (3, vec![4, 0, 0])] {
                 let row = Row::new(players, Board::HalvingP0)
                     .gate(Gate::YourTurn)
@@ -1420,7 +1443,7 @@ mod constructed {
     /// false, and the trailing instruction runs.
     #[test]
     fn matched_empty_seat_false_if_you_do_keeps_the_trailing_instruction() {
-        for link in LINKS {
+        for link in GATED_TAIL_LINKS {
             for (players, board, prompted, expected) in [
                 (2, Board::HalvingP0, P0, vec![4, 0]),
                 (3, Board::HalvingP0, P0, vec![4, 0, 0]),
@@ -1440,7 +1463,7 @@ mod constructed {
     /// fails, or it declines its "may"). The trailing instruction runs once.
     #[test]
     fn bound_last_seat_that_does_not_place_keeps_the_trailing_instruction() {
-        for link in LINKS {
+        for link in GATED_TAIL_LINKS {
             // (i) P0 Parallel Lives (P0 2 Fractals, P1 1); P1 controls no
             // enchantment, so its condition fails. P1's own life is not asserted.
             let row = Row::new(2, Board::ParallelP0)
@@ -1521,7 +1544,7 @@ mod constructed {
     /// placing seat: P2's leg is reached with its own ability.
     #[test]
     fn matched_empty_seat_before_a_placing_seat_after_a_pause() {
-        for link in LINKS {
+        for link in GATED_TAIL_LINKS {
             let row = Row::new(3, Board::HalvingP2ParallelP0)
                 .gate(Gate::ControlsEnchantment)
                 .rider(Rider::IfYouDo)

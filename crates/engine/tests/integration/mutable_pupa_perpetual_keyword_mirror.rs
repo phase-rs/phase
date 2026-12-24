@@ -18,6 +18,7 @@
 //! verbatim from data/card-data.json.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -256,7 +257,13 @@ fn kathril_reaches_matching_counter_and_tail_past_false_earlier_gates_body() {
     outcome.assert_zone(&[kathril], Zone::Battlefield);
 
     let kathril_obj = &outcome.state().objects[&kathril];
-    let count = |ct: CounterType| kathril_obj.counters.get(&ct).copied().unwrap_or(0);
+    let count = |ct: CounterType| {
+        kathril_obj
+            .counters(Reader::Outside)
+            .get(&ct)
+            .copied()
+            .unwrap_or(0)
+    };
 
     // The trample gate is true → a trample counter is placed (chain reached it).
     assert_eq!(
@@ -347,8 +354,13 @@ fn kathril_offers_each_matching_counter_its_own_independent_recipient() {
     );
 
     let state = runner.state();
-    let count_on =
-        |id: ObjectId, ct: CounterType| state.objects[&id].counters.get(&ct).copied().unwrap_or(0);
+    let count_on = |id: ObjectId, ct: CounterType| {
+        state.objects[&id]
+            .counters(Reader::Outside)
+            .get(&ct)
+            .copied()
+            .unwrap_or(0)
+    };
     let flying_ct = CounterType::Keyword(Keyword::Flying.kind());
     let trample_ct = CounterType::Keyword(Keyword::Trample.kind());
 

@@ -1,21 +1,22 @@
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, Effect};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, ManaResolutionShare};
 use engine::types::game_state::{
-    ActionResult, CastPaymentMode, ExileLink, ExileLinkKind, LoopDetectionMode, ManaChoice,
-    StackEntryKind, WaitingFor,
+    ActionResult, CastPaymentMode, ExileLink, ExileLinkKind, LoopDetectionMode, LoopRecordingKey,
+    ManaChoice, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionSessionId,
 };
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use engine::types::{CoreType, CounterType};
@@ -80,7 +81,7 @@ fn activate(runner: &mut GameRunner, source_id: ObjectId) -> ActionResult {
 
 fn counters(runner: &GameRunner, source: ObjectId) -> u32 {
     runner.state().objects[&source]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -224,15 +225,14 @@ fn tyvar_triggers_for_a_discard_cost_mana_ability() {
         .id();
     let mut runner = scenario.build();
 
-    let prompt = activate(&mut runner, skirge);
+    // CR 701.9b + CR 400.2: the Bears are the whole hand, so the discard is
+    // paid without a prompt.
+    let activated = activate(&mut runner, skirge);
     assert!(
-        matches!(prompt.waiting_for, WaitingFor::PayCost { ref choices, .. } if choices.as_slice() == [discard])
+        !matches!(activated.waiting_for, WaitingFor::PayCost { .. }),
+        "the only card is discarded without a prompt, got {:?}",
+        activated.waiting_for
     );
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard],
-        })
-        .expect("discard the only choice");
     assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&skirge].tapped);
     resolve_only_trigger(&mut runner, skirge, 1);
@@ -576,7 +576,7 @@ fn tap_ashaya_creature_for_its_intrinsic_forest_mana(runner: &mut GameRunner, cr
     assert!(
         matches!(
             &tap,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == creature && selection.ability_index.is_some()
         ),
         "the creature land taps through its installed Forest ability, got {tap:?}"
@@ -859,6 +859,7 @@ fn tyvar_animated_lens_echo_choice_leaves_no_undo_for_the_land() {
         source_id: lens,
         exiled_id: imprinted,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     state.layers_dirty.mark_full();
     let ability_index =
@@ -1010,6 +1011,64 @@ fn off_announces_vorinclex_to_tyvar_without_a_second_caged_sun_firing() {
             "{mode:?}"
         );
         assert_eq!(pool.total(), 2 + sun_firings, "{mode:?}");
+        resolve_only_trigger(&mut runner, vorinclex, 1);
+    }
+}
+
+/// CR 605.4a: Tournament announces triggered mana as Interactive does whoever holds a key, so
+/// the Sun sees Vorinclex's production with no key held, with the tapping player's, and with only
+/// the opponent's.
+#[test]
+fn tournament_announces_vorinclex_to_a_second_caged_sun_firing_whatever_key_is_held() {
+    for holder in [None, Some(P0), Some(P1)] {
+        let (mut scenario, _) = tyvar_board(Phase::PreCombatMain);
+        let vorinclex = vorinclex(&mut scenario);
+        add_ashaya(&mut scenario);
+        let sun = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Caged Sun",
+                "As this artifact enters, choose a color.\nCreatures you control of the chosen color get +1/+1.\nWhenever a land's ability causes you to add one or more mana of the chosen color, add an additional one mana of that color.",
+            )
+            .id();
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.loop_detection = LoopDetectionMode::Tournament;
+        state
+            .objects
+            .get_mut(&sun)
+            .expect("Caged Sun")
+            .chosen_attributes
+            .push(ChosenAttribute::Color(ManaColor::Green));
+        state.layers_dirty.mark_full();
+        if let Some(seat) = holder {
+            engine::game::engine::apply(
+                runner.state_mut(),
+                seat,
+                GameAction::SetLoopRecordingKey {
+                    key: LoopRecordingKey::Held {
+                        scope: PhaseStopScope::AllTurns,
+                    },
+                },
+            )
+            .expect("a seat may report its key");
+        }
+
+        let result = tap_land(&mut runner, forest);
+        assert_eq!(
+            production_shares(&result.events, vorinclex).len(),
+            1,
+            "{holder:?}: reach: Vorinclex produced"
+        );
+        assert_eq!(
+            production_shares(&result.events, sun).len(),
+            2,
+            "{holder:?}"
+        );
+        let pool = &runner.state().players[0].mana_pool;
+        assert_eq!(pool.count_color(ManaType::Green), 4, "{holder:?}");
+        assert_eq!(pool.total(), 4, "{holder:?}");
         resolve_only_trigger(&mut runner, vorinclex, 1);
     }
 }

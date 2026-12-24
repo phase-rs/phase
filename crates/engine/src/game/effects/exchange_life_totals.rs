@@ -74,7 +74,9 @@ pub fn resolve(
         return Ok(());
     }
 
-    // CR 701.12a: capture BOTH previous values before any mutation.
+    // CR 701.12a: capture BOTH previous values before any mutation. Computes
+    // from each member's own stored field (CR 810.9a calls for the team's
+    // total).
     let life_a = state
         .players
         .iter()
@@ -117,9 +119,6 @@ pub fn resolve(
         // CR 616.1: a competing replacement required a player choice; the helper
         // installed the WaitingFor and the resume path completes resolution.
         LifeAssignmentOutcome::Deferred => Ok(()),
-        // Nothing was exchanged. The window record makes the enclosing action
-        // boundary reject and restore.
-        LifeAssignmentOutcome::Unrepresentable => Ok(()),
         LifeAssignmentOutcome::Applied => {
             events.push(GameEvent::EffectResolved {
                 kind: resolved_kind,

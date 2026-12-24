@@ -53,4 +53,15 @@ describe("SubmissionSlot", () => {
     expect(slot.owns(second)).toBe(true);
     expect(slot.release(second)).toBe(true);
   });
+
+  it("leaves a successor owned after duplicate and wrongly typed echoes", () => {
+    const slot = new SubmissionSlot();
+    const first = claim(slot, true);
+    expect(slot.take(first.commandId)).toBe(first);
+    const next = claim(slot, true);
+    expect(slot.take(first.commandId)).toBeNull();
+    expect(slot.take(String(next.commandId))).toBeNull();
+    expect(slot.owns(next)).toBe(true);
+    expect(slot.take(next.commandId)).toBe(next);
+  });
 });

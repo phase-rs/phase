@@ -1,7 +1,8 @@
 use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    DamageBatchSchedule, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -22,15 +23,18 @@ fn resolve_fight_subject(
         _ => return Ok(ability.source_id),
     };
     if refers_to_attached(subject) {
+        // CR 303.4b + CR 301.5f + CR 701.14a: "enchanted/equipped creature fights"
+        // names the creature the source is attached to. CR 608.2h: a source that
+        // left the battlefield is answered by its last known information, so the
+        // creature it was last attached to fights; CR 400.7 + CR 701.14b: a host
+        // that has itself left the battlefield since is gone and nothing fights.
+        // Single authority: `targeting::source_attachment_host` (live hosts only).
         // CR 303.4 + CR 701.14a: "Enchanted creature fights" requires an Object
         // host (a creature). If the source is attached to a player (CR 303.4 +
         // CR 702.5d, Curse cycle), there's no creature subject — surface the
         // same MissingParam error as the unattached case.
-        state
-            .objects
-            .get(&ability.source_id)
-            .and_then(|obj| obj.attached_to)
-            .and_then(|t| t.as_object())
+        crate::game::targeting::source_attachment_host(state, ability)
+            .map(|host| host.object_id)
             .ok_or_else(|| {
                 EffectError::MissingParam("Fight subject: source not attached to anything".into())
             })
@@ -209,13 +213,12 @@ fn resolve_fight(
         }
     };
 
-    // CR 701.14b: If either fighter left the battlefield or is no longer a creature, no damage.
+    // CR 701.14b + CR 702.26b: if either fighter left the battlefield, is no
+    // longer a creature, or phased out (treated as though it does not exist),
+    // neither of them fights or deals damage. No fight happened, so no fight
+    // event is published and "whenever a creature fights" observers do not
+    // trigger.
     if !fight_eligible(state, source_id) || !fight_eligible(state, target_id) {
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
         return Ok(DamageTail::Caller);
     }
 
@@ -224,7 +227,15 @@ fn resolve_fight(
     for id in [source_id, target_id] {
         if let Some(obj) = state.objects.get(&id) {
             let fighter = ObjectIncarnationRef::from_object(obj);
-            state.creatures_fought_this_turn.insert(fighter);
+            // A fighter already recorded (a second fight, or CR 701.14c's
+            // self-fight) changes nothing, so it records no edit.
+            if !state.creatures_fought_this_turn.contains(&fighter) {
+                crate::game::ledger::resolve_and_apply_ledger_edit(
+                    state,
+                    crate::types::resolved_commands::ResolvedLedgerEdit::CreatureFought { fighter },
+                )
+                .expect("the fighter is absent from the live ledger");
+            }
         }
     }
 
@@ -234,14 +245,14 @@ fn resolve_fight(
             .objects
             .get(&source_id)
             .ok_or(EffectError::ObjectNotFound(source_id))?;
-        (obj.power.unwrap_or(0), obj.controller)
+        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
     };
     let (target_power, target_controller) = {
         let obj = state
             .objects
             .get(&target_id)
             .ok_or(EffectError::ObjectNotFound(target_id))?;
-        (obj.power.unwrap_or(0), obj.controller)
+        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
     };
 
     // CR 701.14a + CR 608.2f + CR 700.1: "Each of those creatures deals damage equal to its
@@ -287,7 +298,14 @@ fn resolve_fight(
             ));
         }
     }
-    run_object_damage_batch(state, ability, EffectKind::Fight, portions, events)
+    run_object_damage_batch(
+        state,
+        ability,
+        EffectKind::Fight,
+        DamageBatchSchedule::default(),
+        portions,
+        events,
+    )
 }
 
 #[cfg(test)]
@@ -319,12 +337,28 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.card_types.core_types.push(CoreType::Creature);
         id
+    }
+
+    /// Count of published `EffectKind::Fight` completion events.
+    fn fight_events(events: &[GameEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Fight,
+                        ..
+                    }
+                )
+            })
+            .count()
     }
 
     fn make_fight_ability(source: ObjectId, target: ObjectId) -> ResolvedAbility {
@@ -351,9 +385,9 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // Bear (3/3) deals 3 damage to Wolf -> Wolf has 3 damage
-        assert_eq!(state.objects[&wolf].damage_marked, 3);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 3);
         // Wolf (2/2) deals 2 damage to Bear -> Bear has 2 damage
-        assert_eq!(state.objects[&bear].damage_marked, 2);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 2);
     }
 
     #[test]
@@ -378,9 +412,9 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&wolf].damage_marked, 3);
-        assert_eq!(state.objects[&bear].damage_marked, 2);
-        assert_eq!(state.objects[&tracker].damage_marked, 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 3);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&tracker].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -400,6 +434,7 @@ mod tests {
             .filter(|e| matches!(e, GameEvent::DamageDealt { .. }))
             .collect();
         assert_eq!(damage_events.len(), 2);
+        assert_eq!(fight_events(&events), 1, "a real fight publishes one event");
     }
 
     #[test]
@@ -536,8 +571,8 @@ mod tests {
         assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 4);
         // The subject took no excess (victim has 0 power) — the old lookup would
         // have read 0 here and added no mana.
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
-        assert_eq!(state.objects[&victim].damage_marked, 5);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&victim].damage_marked(Reader::Outside), 5);
     }
 
     #[test]
@@ -552,9 +587,9 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // Wall has 0 power, deals no damage to Bear
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
         // Bear has 2 power, deals 2 damage to Wall
-        assert_eq!(state.objects[&wall].damage_marked, 2);
+        assert_eq!(state.objects[&wall].damage_marked(Reader::Outside), 2);
     }
 
     #[test]
@@ -575,8 +610,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // CR 702.15b: Lifelink — controller gains life equal to damage dealt.
-        assert_eq!(state.objects[&wolf].damage_marked, 3);
-        assert_eq!(state.objects[&lifelinker].damage_marked, 2);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 3);
+        assert_eq!(state.objects[&lifelinker].damage_marked(Reader::Outside), 2);
         assert_eq!(state.players[0].life, 23); // 20 + 3 from lifelink
         assert_eq!(state.players[1].life, 20); // unchanged (no lifelink)
     }
@@ -620,8 +655,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // Bear (3/3) should fight Wolf (2/2), not the Aura
-        assert_eq!(state.objects[&wolf].damage_marked, 3);
-        assert_eq!(state.objects[&bear].damage_marked, 2);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 3);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 120.3 + CR 616.1e: When the first direction of fight damage pauses on a
@@ -707,8 +742,8 @@ mod tests {
             other => panic!("expected the parked fight, got {other:?}"),
         }
         // Nothing is dealt before every replacement is chosen (CR 120.4b).
-        assert_eq!(state.objects[&bear].damage_marked, 0);
-        assert_eq!(state.objects[&wolf].damage_marked, 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 120.3 + CR 616.1e: End-to-end fight+replacement accept delivery.
@@ -767,6 +802,7 @@ mod tests {
                 source_id: bear,
                 source_name: String::new(),
                 description: "Shield".to_string(),
+                damage: None,
             }],
             kind: Default::default(),
             last_applied_decides: false,
@@ -779,7 +815,7 @@ mod tests {
         let mut all_events = result.events;
 
         // CR 120.4b: nothing is dealt until both directions' replacements are chosen.
-        assert_eq!(state.objects[&wolf].damage_marked, 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 0);
 
         // The other direction (wolf → bear) also meets the Optional Shield replacement.
         // Accept it, and both directions land.
@@ -817,7 +853,8 @@ mod tests {
         assert_eq!(state.objects[&wolf].zone, Zone::Graveyard);
         assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
         assert_eq!(
-            state.objects[&bear].damage_marked, 2,
+            state.objects[&bear].damage_marked(Reader::Outside),
+            2,
             "second direction (wolf → bear, 2 damage) must apply"
         );
         assert!(
@@ -863,8 +900,9 @@ mod tests {
         let ability = make_fight_ability(bear, wolf);
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&wolf].damage_marked, 0);
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     #[test]
@@ -892,8 +930,9 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&wolf].damage_marked, 0);
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     #[test]
@@ -910,8 +949,9 @@ mod tests {
         let ability = make_fight_ability(bear, wolf);
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&wolf].damage_marked, 0);
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&wolf].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     /// CR 701.14b + CR 702.26b: a fighter that phased out in response to the
@@ -938,13 +978,16 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&wolf].damage_marked, 0,
+            state.objects[&wolf].damage_marked(Reader::Outside),
+            0,
             "wolf takes no damage"
         );
         assert_eq!(
-            state.objects[&bear].damage_marked, 0,
+            state.objects[&bear].damage_marked(Reader::Outside),
+            0,
             "phased-out bear deals no damage"
         );
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     /// CR 701.14a + CR 608.2c: the b2 dual-fight divert must fire ONLY when the
@@ -1016,7 +1059,7 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&bear].damage_marked, 6);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 6);
 
         let damage_events: Vec<_> = events
             .iter()

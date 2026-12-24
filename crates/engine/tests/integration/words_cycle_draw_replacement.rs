@@ -13,6 +13,7 @@
 //! then carried into the replacement effect it creates.
 
 use engine::game::casting::activated_ability_definitions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -217,7 +218,10 @@ fn words_of_war_still_replaces_draw_when_target_left() {
         p1_life,
         "the damage is not redirected anywhere else"
     );
-    assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 400.7 + CR 614.6: the stored substitute keeps the announced target's
@@ -265,7 +269,7 @@ fn words_of_war_does_not_damage_a_target_that_left_and_returned() {
     assert!(!in_hand(&runner, library_top), "the draw remains replaced");
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "the new incarnation must not receive the old target's damage"
     );
@@ -1559,6 +1563,20 @@ fn words_of_wind_in_the_two_headed_giant_draw_step_still_draws_the_teammate() {
             .pass_holding_team()
             .expect("priority passes toward the draw step");
     }
+    // CR 121.2d + CR 805.6a: Active team chooses its draw order; pick P0 first
+    // so P0's Words of Wind replaces P0's draw before P1 draws.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P0 && candidates == &[P0, P1]
+        ),
+        "reach-guard: active team must choose its draw order; got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P0 })
+        .expect("active team chooses P0 to draw first");
     let (chooser, _) = pending_return_choice(&runner);
     assert_eq!(
         chooser, P0,

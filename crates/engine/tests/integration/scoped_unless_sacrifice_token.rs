@@ -6,6 +6,7 @@
 //! creatures are sacrificed at the same time (CR 101.4).
 
 use engine::game::elimination::eliminate_player;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -488,7 +489,7 @@ fn scoped_unless_sacrifice_settles_the_sacrifices_simultaneously() {
     );
     assert_eq!(
         runner.state().objects[&p2_creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "void".to_string()
             ))
@@ -540,7 +541,7 @@ fn scoped_unless_sacrifice_replacement_answer_waits_for_the_whole_batch() {
     assert_eq!(runner.state().objects[&p2_walker].zone, Zone::Exile);
     assert_eq!(
         runner.state().objects[&p2_walker]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "void".to_string()
             ))

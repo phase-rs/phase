@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Library shuffle receipts gain excluded; pending scoped searches gain a shuffle-then-place completion and placement payload"
+}

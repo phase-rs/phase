@@ -86,6 +86,10 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../constants/storage", () => ({
   ACTIVE_DECK_KEY: "active-deck",
   loadActiveDeck: () => ({ main: ["Island"], sideboard: [] }),
+  loadSavedDeck: () => ({ main: [{ name: "Island", count: 1 }], sideboard: [] }),
+  loadSavedDeckBracket: () => null,
+  loadSavedDeckComboDeclaration: () => ({ kind: "undeclared" }),
+  getDeckMeta: () => undefined,
   touchDeckPlayed: vi.fn(),
 }));
 

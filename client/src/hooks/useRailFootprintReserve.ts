@@ -1,0 +1,244 @@
+import { type RefObject, useLayoutEffect } from "react";
+import { onlyFadingPictures } from "../components/board/cornerFading.ts";
+import { choosePlateSpot } from "./railPlateSpot.ts";
+
+/** What the action rail draws over the board. */
+const RAIL_PARTS =
+  "[data-testid='turn-status-line'], button:not(.corner-action-offers button, .corner-action-fading button), .corner-action-offers, " +
+  ".corner-action-panel, [data-combat-phase-indicator], [data-commander-home] [data-command-dock]";
+/** Clear board kept between a card and the rail. */
+const RAIL_GAP_PX = 8;
+/** Long enough for a card that is sliding into place to arrive. */
+const SETTLE_MS = 450;
+
+interface Footprint { left: number; right: number; top: number; bottom: number }
+
+/** A card as painted, with the badges that hang outside its own box. */
+function painted(card: Element): { left: number; right: number; top: number; bottom: number } {
+  const rects = [card, ...card.querySelectorAll("*")].map((part) => part.getBoundingClientRect())
+    .filter((rect) => rect.width && rect.height);
+  return {
+    left: Math.min(...rects.map((rect) => rect.left)), right: Math.max(...rects.map((rect) => rect.right)),
+    top: Math.min(...rects.map((rect) => rect.top)), bottom: Math.max(...rects.map((rect) => rect.bottom)),
+  };
+}
+
+/**
+ * The rail's parts that can lie on the board, each where the player has put the rail. Docked, only
+ * the parts on the right-hand side count (the portrait phone rail runs across the bottom); dragged
+ * away, any part over the board does. Docked on the narrow rail they count at their unscaled size.
+ */
+function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
+  const box = rail.getBoundingClientRect();
+  if (!rail.offsetWidth || !box.width) return [];
+  const scale = box.width / rail.offsetWidth;
+  // On the narrow rail the saved enlargement is limited by the cards' positions (GamePage), so
+  // reserving the enlarged box would push them away and let it grow again.
+  const column = rail.querySelector("[data-corner-controls]");
+  // A rail the player has dragged away counts as painted: its limit is measured from the dock
+  // (GamePage), which says nothing about where it now is.
+  const { transform } = getComputedStyle(rail);
+  const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+  const docked = e === 0 && f === 0;
+  const limited = docked &&
+    column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
+  const unscale = limited ? 1 / scale : 1;
+  const x = (at: number) => box.right - (box.right - at) * unscale;
+  const y = (at: number) => box.bottom - (box.bottom - at) * unscale;
+  return Array.from(rail.querySelectorAll(RAIL_PARTS)).flatMap((part) => {
+    const rect = part.getBoundingClientRect();
+    // A first-run hint is transient: the board does not make room for it.
+    if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];
+    const footprint = { left: x(rect.left), right: x(rect.right), top: y(rect.top), bottom: y(rect.bottom) };
+    const centre = (footprint.left + footprint.right) / 2;
+    const onBoard = docked
+      ? centre > area.left + area.width / 2 && footprint.left > area.left
+      : footprint.right > area.left && footprint.left < area.right;
+    return onBoard ? [footprint] : [];
+  });
+}
+
+/**
+ * The player's cards in a row: faces, piles, collapsed-zone tiles and the commander dock.
+ */
+const CARD_SURFACES = "[data-permanent-card], [data-board-surface], [data-zone-summary], " +
+  "[data-command-dock] [data-object-id], [data-command-dock] button";
+/** What those paint, with the exiled cards a face shows beside it. */
+const CARD_PAINT = `${CARD_SURFACES}, [data-exile-ghost]`;
+/** Whether a subtree that came or went holds any of that. */
+const holdsCard = (node: Node) =>
+  node instanceof Element && (node.matches(CARD_PAINT) || node.querySelector(CARD_PAINT) !== null);
+
+/**
+ * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
+ * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
+ */
+export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number): void {
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    if (!enabled || !area) return;
+    const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
+    let rail: HTMLElement | null = null;
+    let frame = 0;
+    const schedule = () => {
+      frame ||= window.requestAnimationFrame(() => {
+        frame = 0;
+        reserve();
+      });
+    };
+    const resized = new ResizeObserver(schedule);
+    // Enlarging or moving the rail writes the rail's own style, and its parts mount and leave.
+    // Nothing inside is watched for restyling: an animating control would re-measure every frame.
+    // The corner buttons' fading pictures come and go inside it too (useCornerMotion): they are not controls, and
+    // measuring the board again when one ends would land in the middle of a card's movement.
+    const changed = new MutationObserver((records) => {
+      if (!onlyFadingPictures(records)) schedule();
+    });
+    const reserve = () => {
+      const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
+      if (current !== rail) {
+        changed.disconnect();
+        rail = current;
+        if (rail) {
+          resized.observe(rail);
+          changed.observe(rail, { attributes: true, attributeFilter: ["style", "class"] });
+          const column = rail.querySelector("[data-mobile-action-right]");
+          if (column) changed.observe(column, { childList: true, subtree: true });
+        }
+      }
+      // A part can change width inside a column that keeps its own (the status line's words).
+      for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
+      const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
+      for (const row of rows()) {
+        resized.observe(row);
+        const cards = row.querySelectorAll(CARD_SURFACES);
+        for (const card of cards) resized.observe(card);
+        const box = row.getBoundingClientRect();
+        // Making room shrinks and moves the cards, which would then look clear of the rail. So a
+        // padded row is decided again only when the rail, the row, its columns or its cards have changed.
+        const question = [
+          ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
+          ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
+            (column) => `${column.className} ${column.style.flexGrow}`),
+          row.querySelectorAll("[data-exile-ghost]").length,
+        ].join();
+        if (row.dataset.railPadded === question) continue;
+        row.style.paddingRight = "";
+        row.style.paddingLeft = "";
+        // A zoomed seat (split view) paints its pixels smaller than it lays them out.
+        const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
+        const boxes = Array.from(cards, painted);
+        const under = footprints.some((part) => boxes.some((card) =>
+          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
+        // Then make room for every part level with the row, wherever its cards move to: on whichever
+        // side of the row that takes less of it (the right, unless the player dragged the rail left).
+        const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
+        const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
+        const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
+        const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
+        const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
+        const reach = Math.min(fromLeft, fromRight);
+        const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
+        row.style[side] = padding;
+        if (padding) row.dataset.railPadded = question;
+        else delete row.dataset.railPadded;
+        // Whatever changed may have left room for the support cards' own width again.
+        delete row.dataset.railCrowded;
+      }
+      // Where the support cards' own width would push the row's end back under the rail, let them wrap.
+      for (const row of rows()) {
+        const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
+        if (middle && row.dataset.railPadded !== undefined && middle.scrollWidth > middle.clientWidth + 1) {
+          row.dataset.railCrowded = "";
+        }
+      }
+      shiftPlate();
+    };
+    // The viewer's plate and its phase chips float over the rows, centred. Where a padded row has
+    // moved its cards under them, they move with the row (half its padding) and drop below any
+    // card the narrowed row leaves no gap for. A plate the player has dragged stays put: the rail
+    // wraps around it, so moving it too would feed back into the footprint.
+    const shiftPlate = () => {
+      const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
+      if (!plate) return;
+      resized.observe(plate);
+      // Decided from where the plate sits unmoved, or a move would undo its own cause.
+      plate.style.removeProperty("--rail-shift");
+      plate.style.removeProperty("--rail-drop");
+      plate.style.removeProperty("scale");
+      const widget = plate.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
+      if (widget && getComputedStyle(widget).transform !== "none") return;
+      // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
+      const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
+        .filter((rect) => rect.width && rect.height);
+      const cards = Array.from(area.querySelectorAll("[data-rail-yield] [data-permanent-card]"), (card) => card.getBoundingClientRect());
+      const under = () => drawn().flatMap((part) => cards
+        .filter((card) => card.left < part.right && card.right > part.left && card.top < part.bottom && card.bottom > part.top)
+        .map((card) => card.bottom - part.top));
+      if (under().length === 0) return;
+      const box = plate.getBoundingClientRect();
+      // Only a row that made room can have moved a card under the plate.
+      // Negative where the room was made on the left.
+      const shift = Array.from(rows(), (row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        if (box.bottom <= top || box.top >= bottom || row.dataset.railPadded === undefined) return 0;
+        return ((Number.parseFloat(row.style.paddingRight) || 0) - (Number.parseFloat(row.style.paddingLeft) || 0)) / 2;
+      }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
+      if (shift === 0) return;
+      plate.style.setProperty("--rail-shift", `${shift}px`);
+      // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
+      const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;
+      // The move must not carry it onto a hand card: those are obstacles to the gap search too.
+      const hand = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
+      const spot = choosePlateSpot(drawn(), cards, hand, area.getBoundingClientRect().left);
+      if (spot) {
+        if (spot.left !== 0) plate.style.setProperty("--rail-shift", `${shift + spot.left / zoom}px`);
+        if (spot.up !== 0) plate.style.setProperty("--rail-drop", `${-spot.up / zoom}px`);
+        if (spot.scale < 1) plate.style.scale = String(spot.scale);
+        return;
+      }
+      // Never off the screen, nor down over the hand.
+      const floor = Math.min(window.innerHeight, ...hand.map((card) => card.top));
+      const drop = Math.min(Math.max(0, ...under()), floor - Math.max(0, ...drawn().map((rect) => rect.bottom)));
+      if (drop > 0) plate.style.setProperty("--rail-drop", `${drop / zoom}px`);
+    };
+
+    // A card arriving or leaving need not resize its row, nor a column the layout editor realigns
+    // or resizes (its alignment is a class, its share of the row an inline style).
+    let settle = 0;
+    const arrived = new MutationObserver((records) => {
+      // Flashes and effects mount and leave all game long: only cards and columns matter here.
+      if (!records.some((record) => record.type === "attributes"
+        ? (record.target as Element).matches("[data-flex-zone]")
+        // The columns themselves changing places moves cards without adding or removing one.
+        : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
+          [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
+      schedule();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(schedule, SETTLE_MS);
+    });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+
+    resized.observe(area);
+    reserve();
+    // The rail mounts after the board on a fresh load.
+    schedule();
+    return () => {
+      resized.disconnect();
+      changed.disconnect();
+      arrived.disconnect();
+      window.clearTimeout(settle);
+      window.cancelAnimationFrame(frame);
+      for (const row of rows()) {
+        row.style.paddingRight = "";
+        row.style.paddingLeft = "";
+        delete row.dataset.railPadded;
+        delete row.dataset.railCrowded;
+      }
+      const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
+      plate?.style.removeProperty("--rail-shift");
+      plate?.style.removeProperty("--rail-drop");
+      plate?.style.removeProperty("scale");
+    };
+  }, [areaRef, enabled, seat]);
+}

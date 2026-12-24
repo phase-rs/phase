@@ -2,9 +2,9 @@ use std::borrow::Cow;
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_until};
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{alpha1, alphanumeric1, space0, space1};
-use nom::combinator::{all_consuming, eof, not, opt, peek, recognize, value};
+use nom::combinator::{all_consuming, eof, map, not, opt, peek, recognize, value};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
@@ -17,19 +17,23 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_at_word_boundaries, scan_contains, split_once_on};
 use super::oracle_quantity::parse_cda_quantity;
 use super::oracle_target::parse_type_phrase_folding;
-use super::oracle_util::{strip_reminder_text, strip_where_x_is_clause};
+use super::oracle_util::{canonicalize_subtype_name, strip_reminder_text, strip_where_x_is_clause};
 use crate::types::ability::{
     AbilityCost, ActivationRestriction, AdditionalCost, BlightCount, CostObjectCount,
     CostReduction, DiscardSelfScope, Effect, EffectScope, QuantityExpr, SacrificeRequirement,
     TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{
-    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost,
-    EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, FlashbackCost, Keyword,
-    ReplicateCost, ReplicateEnergy, WardCost,
+    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
+    CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
+    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, SuspendCount,
+    WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
-use crate::types::text_grammar::craft_materials_from_typed_filter;
+use crate::types::text_grammar::{
+    craft_materials_from_typed_filter, parse_companion_creature_restriction,
+    parse_typecycling_card_type_phrase,
+};
 
 /// CR 702.16 + CR 702.11f: Expand compound "X from A and from B" keyword lines.
 /// Handles both "protection from X and from Y" and "hexproof from X and from Y"
@@ -61,7 +65,7 @@ fn protection_prefix(i: &str) -> nom::IResult<&str, &'static str, OracleError<'_
     .parse(i)
 }
 
-pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
+pub fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
     // Fast path: skip allocation when no expansion is needed
     if !parts.iter().any(|p| {
         let l = p.to_ascii_lowercase();
@@ -109,6 +113,21 @@ pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>
                 // CR 702.16g: ", and from Zombies" or ", from Werewolves" —
                 // an explicit "from"-prefixed continuation of the prior prefix.
                 push_quality_entry(&mut expanded, pfx, rest);
+            } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("and ").parse(lower.as_str())
+            {
+                if is_bare_protection_quality(rest) {
+                    // Final Oxford-comma list member: Nevinyrral, Urborg
+                    // Tyrant's printed "Hexproof from artifacts, creatures, and
+                    // enchantments" lists one quality per entry. The entry
+                    // continues the prior prefix as a separate ability and
+                    // closes the list. CR 702.11d: each resulting "hexproof
+                    // from [quality]" is a hexproof ability.
+                    push_quality_entry(&mut expanded, pfx, rest);
+                    active_prefix = None;
+                } else {
+                    active_prefix = None;
+                    expanded.push(Cow::Borrowed(part));
+                }
             } else if is_bare_protection_quality(&lower) {
                 // CR 702.16i: bare comma-list member — a simple subtype/color/
                 // quality noun phrase that continues the shorthand list
@@ -412,6 +431,27 @@ fn parse_keyword_list_with_policy(
         return parse_router_keyword_line(line).map(|routed| routed.keyword.into_iter().collect());
     }
 
+    // CR 702.139a: Commas inside a creature subtype condition belong to the
+    // Companion declaration. Other condition grammars use the existing route.
+    if let Ok((condition, _)) = (
+        tag_no_case::<_, _, OracleError<'_>>("companion"),
+        space0,
+        alt((tag("—"), tag("–"), tag("-"))),
+        space0,
+    )
+        .parse(line)
+    {
+        match parse_companion_creature_restriction(condition) {
+            Ok((_, subtypes)) => {
+                return Some(vec![Keyword::Companion(
+                    CompanionCondition::CreatureTypeRestriction(subtypes),
+                )]);
+            }
+            Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+            Err(nom::Err::Error(_)) => {}
+        }
+    }
+
     if mtgjson_keyword_names.is_empty() {
         return parse_mtgjson_missing_standalone_keyword_line(line, policy);
     }
@@ -590,6 +630,11 @@ fn parse_mtgjson_missing_standalone_keyword_line(
         // CR 702.22: "Bands with other [quality]" carries the quality in Oracle
         // text; MTGJSON's keyword list has no typed payload to preserve it.
         Keyword::BandsWithOther(_) => Some(vec![keyword]),
+        // CR 702.14a: the landwalk qualifier is carried inside the printed word
+        // ("islandwalk", "desertwalk"), and MTGJSON may report only the generic
+        // "Landwalk" parent. The typed qualifier therefore survives solely on
+        // the Oracle line, so a standalone landwalk line is recovered here.
+        Keyword::Landwalk(_) => Some(vec![keyword]),
         _ => None,
     }
 }
@@ -1650,6 +1695,7 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
             let AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::Count { count: 1 },
                 filter,
+                ..
             } = parse_single_cost(cost_text)
             else {
                 return None;
@@ -1662,11 +1708,47 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
     Some((Keyword::Replicate(cost), remainder))
 }
 
+pub(crate) fn affinity_payload(text: &str) -> Option<&str> {
+    terminated(
+        tag_no_case::<_, _, OracleError<'_>>("affinity for"),
+        alt((space1, eof)),
+    )
+    .parse(text)
+    .ok()
+    .map(|(payload, _)| payload)
+}
+
+/// Apply the strict Affinity grammar at Oracle sites that otherwise use FromStr.
+pub(crate) fn parse_oracle_keyword_from_str(text: &str) -> Option<Keyword> {
+    if affinity_payload(text).is_some() {
+        return parse_router_keyword_fragment(&text.to_lowercase());
+    }
+    text.parse().ok()
+}
+
+/// CR 702.29e: Split a "[type]cycling …" keyword phrase whose [type] is a
+/// combination of card types and/or a supertype — "basic landcycling {1}" (Ash
+/// Barrens), "artifact landcycling {2}" (Sojourner's Companion) — into the type
+/// words and the text after "cycling". The printed keyword fuses the last type
+/// word to "cycling", so the type words are everything before it. `None` when
+/// those words are not such a combination; a single-word type ("plainscycling")
+/// keeps its own arm.
+fn split_typecycling_card_type_phrase(text: &str) -> Option<(&str, &str)> {
+    let (_, (type_words, after_cycling)) = split_once_on(text, "cycling").ok()?;
+    parse_typecycling_card_type_phrase(type_words).map(|_| (type_words, after_cycling))
+}
+
 pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     use crate::types::keywords::PartnerType;
 
     if matches_keyword_prefix_at_word_boundary(text, "replicate") {
         return parse_replicate_keyword_line(text);
+    }
+
+    if let Some(payload) = affinity_payload(text) {
+        let (remainder, filter) =
+            crate::types::text_grammar::parse_affinity_payload(payload).ok()?;
+        return Some((Keyword::Affinity(filter), remainder));
     }
 
     if let Some(kw) = parse_disguise_keyword_line(text) {
@@ -1817,12 +1899,15 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         return Some((direct, unconsumed));
     }
 
-    // CR 702.29e: "basic landcycling {cost}" — multi-word typecycling variant.
+    // CR 702.29e: "[type]cycling {cost}" whose [type] is a combination of card
+    // types and/or a supertype ("basic landcycling", "artifact landcycling").
     // Must be checked before the single-word typecycling guard below.
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("basic landcycling").parse(text) {
-        let cost_str = rest.trim();
+    if let Some((type_words, after_cycling)) = split_typecycling_card_type_phrase(text) {
+        let cost_str = after_cycling.trim();
         if !cost_str.is_empty() {
-            let colon_form = format!("typecycling:Basic Land:{cost_str}");
+            // The stored type is title-cased word by word ("Basic Land").
+            let type_name = canonicalize_subtype_name(type_words);
+            let colon_form = format!("typecycling:{type_name}:{cost_str}");
             let parsed: Keyword = colon_form.parse().unwrap();
             if !matches!(parsed, Keyword::Unknown(_)) {
                 // `FromStr` accepted "{1} if you control an artifact" and quietly
@@ -1853,7 +1938,7 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
                 let colon_form = format!("typecycling:{subtype}:{cost_str}");
                 let parsed: Keyword = colon_form.parse().unwrap();
                 if !matches!(parsed, Keyword::Unknown(_)) {
-                    // Same lenient-FromStr trap as Basic landcycling above.
+                    // Same lenient-FromStr trap as the type-combination arm above.
                     return Some((parsed, mana_cost_remainder(cost_str)));
                 }
             }
@@ -2123,8 +2208,12 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     // unknown "gift an [something]" must keep falling THROUGH to the outer scan
     // exactly as it does today. CR 702.174i's Octopus is the live case
     // (Octomancer, #5975) and has no `GiftKind` yet; folding it into the block
-    // below would turn its silent-`Card` parse into no keyword at all, which is
-    // a different wrong answer, in a card this change has no business touching.
+    // below would change its parse in a card this change has no business
+    // touching. Left untyped here, the line is picked up by
+    // `parse_untyped_gift_declaration` (called from the oracle line loop before
+    // the spell/permanent catch-alls) as a `Keyword::Unknown` gap marker, and the
+    // keyword merge drops MTGJSON's bare Gift rather than default it to `Card`
+    // (`merge_extracted_keywords`).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift an ").parse(text) {
         use crate::types::keywords::GiftKind;
         if let Ok((remainder, _)) = terminated(
@@ -2165,10 +2254,10 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     }
 
     // CR 702.62a: Suspend N—{cost} — "suspend N—{cost}" with em-dash or ascii dash.
-    // Format: "suspend 4—{u}" or "suspend 1—{r}".
+    // Format: "suspend 4—{u}", "suspend 1—{r}" or "suspend x—{x}{3}{r}".
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("suspend ").parse(text) {
-        // Parse the count (digits before the em-dash)
-        if let Ok((after_count, count)) = nom_primitives::parse_number.parse(rest.trim()) {
+        // Parse the count (digits or X before the em-dash)
+        if let Ok((after_count, count)) = parse_suspend_count(rest.trim()) {
             // Strip em-dash (U+2014) or ASCII dash separators
             let cost_str = after_count
                 .strip_prefix('\u{2014}')
@@ -2177,11 +2266,18 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
                 .unwrap_or(after_count)
                 .trim();
             if !cost_str.is_empty() {
-                let cost = crate::types::mana::parse_mtgjson_mana_cost(cost_str);
-                return Some((
-                    Keyword::Suspend { count, cost },
-                    mana_cost_remainder(cost_str),
-                ));
+                // `parse_mtgjson_mana_cost` drops a symbol with text right after it
+                // ("{r}."), so it reads only the cost.
+                let remainder = mana_cost_remainder(cost_str);
+                let cost = crate::types::mana::parse_mtgjson_mana_cost(
+                    &cost_str[..cost_str.len() - remainder.len()],
+                );
+                // CR 107.3d: X is chosen for the {X} in the suspend cost, so a count
+                // of X without one has no value to take; leave the line unread.
+                if matches!(count, SuspendCount::X { .. }) && !cost.has_x() {
+                    return None;
+                }
+                return Some((Keyword::Suspend { count, cost }, remainder));
             }
         }
     }
@@ -2383,6 +2479,15 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     if matches!(parsed, Keyword::Unknown(_)) {
         return None;
     }
+    // CR 702.16a: `Keyword::from_str` keeps a protection quality it cannot type
+    // as `CardType(raw)`; lower the typed noun phrases among them here, the one
+    // site the printed keyword line, the keyword map and every granted keyword
+    // fragment pass through.
+    if let Keyword::Protection(ProtectionTarget::CardType(raw)) = &parsed {
+        if let Some(lowered) = super::oracle_target::lower_protection_card_type(raw) {
+            return Some((Keyword::Protection(lowered), unconsumed));
+        }
+    }
     Some((parsed, unconsumed))
 }
 
@@ -2420,7 +2525,9 @@ fn parse_emerge_from_quality_keyword_line(text: &str) -> Option<(Keyword, &str)>
 /// swallow. Routers must use `parse_router_keyword_line`, which is mechanically
 /// enforced by `scripts/check-parser-combinators.sh`.
 pub fn parse_granted_keyword_fragment(text: &str) -> Option<Keyword> {
-    if matches_keyword_prefix_at_word_boundary(text, "replicate") {
+    if matches_keyword_prefix_at_word_boundary(text, "replicate")
+        || affinity_payload(text).is_some()
+    {
         return parse_router_keyword_fragment(text);
     }
     parse_keyword_line_core(text).map(|(keyword, _discarded_remainder)| keyword)
@@ -2493,6 +2600,33 @@ fn count_dash_cost_remainder_len(upper: &str) -> Option<usize> {
     .ok()?;
     let (rest, _) = nom_primitives::parse_mana_cost(rest).ok()?;
     Some(rest.len())
+}
+
+/// CR 702.62a: the N of "suspend N—[cost]", a number or X. The floor a card puts on
+/// X ("X can't be 0.") is a sentence of its own, which [`raise_suspend_x_floor`]
+/// adds once the whole line is routed.
+fn parse_suspend_count(input: &str) -> OracleResult<'_, SuspendCount> {
+    alt((
+        map(nom_primitives::parse_number, SuspendCount::Fixed),
+        value(SuspendCount::X { min: 0 }, tag("x")),
+    ))
+    .parse(input)
+}
+
+/// CR 107.3d: "Suspend X—{X}{3}{R}. X can't be 0." (Detritivore). The sentence bounds
+/// the X chosen for the suspend special action, so the floor rides the keyword that
+/// grants the action. Every other keyword is returned unchanged.
+pub(crate) fn raise_suspend_x_floor(keyword: Keyword, min_x_value: u32) -> Keyword {
+    let Keyword::Suspend { count, cost } = keyword else {
+        return keyword;
+    };
+    let count = match count {
+        SuspendCount::Fixed(count) => SuspendCount::Fixed(count),
+        SuspendCount::X { min } => SuspendCount::X {
+            min: min.max(min_x_value),
+        },
+    };
+    Keyword::Suspend { count, cost }
 }
 
 /// CR 602.5b: the only modeled modifier sentence a routed keyword line may carry
@@ -2708,6 +2842,25 @@ pub(crate) fn parse_router_keyword_fragment(lower: &str) -> Option<Keyword> {
     apply_keyword_line_modifiers(keyword, &modifiers)
 }
 
+/// CR 702.174a: a printed "Gift a/an [something]" line whose [something] the router
+/// cannot type (`GiftKind` has no "Octopus", CR 702.174i, or "Rhystic Study").
+/// Returns `Keyword::Unknown` carrying the printed line, so the declaration stays a
+/// coverage gap without becoming a spell instruction.
+pub(crate) fn parse_untyped_gift_declaration(line: &str) -> Option<Keyword> {
+    let printed = strip_reminder_text(line.trim()).trim().to_string();
+    let lower = printed.to_lowercase();
+    preceded(
+        tag::<_, _, OracleError<'_>>("gift "),
+        alt((tag("an "), tag("a "))),
+    )
+    .parse(lower.as_str())
+    .ok()?;
+    if parse_router_keyword_line(line).is_some() {
+        return None;
+    }
+    Some(Keyword::Unknown(printed))
+}
+
 /// A candidate prefix matches only at a WORD BOUNDARY: the prefix must be followed
 /// by end-of-line, whitespace, or an em-dash.
 ///
@@ -2818,6 +2971,7 @@ fn normalize_escalate_cost(cost: AbilityCost) -> AbilityCost {
             } => AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(1),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             effect => AbilityCost::EffectCost {
                 effect: Box::new(effect),
@@ -3078,13 +3232,19 @@ fn format_cumulative_upkeep_cost(cost: &AbilityCost) -> String {
         AbilityCost::Sacrifice(cost) => {
             let subject = format_sacrifice_subject(&cost.target);
             match &cost.requirement {
-                SacrificeRequirement::Count { count } => {
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count },
+                } => {
                     if *count == 1 {
                         format!("Sacrifice a {subject}")
                     } else {
                         format!("Sacrifice {count} {subject}s")
                     }
                 }
+                SacrificeRequirement::ObjectCount {
+                    bounds: bounds @ crate::types::ability::CostObjectCount::AtLeast { .. },
+                } => format!("Sacrifice at least {} {subject}s", bounds.min_count()),
+                SacrificeRequirement::Variable => format!("Sacrifice any number of {subject}s"),
                 SacrificeRequirement::Aggregate { value, .. } => {
                     format!("Sacrifice {subject} with total power {value} or greater")
                 }
@@ -3226,10 +3386,10 @@ fn type_filter_subject_name(tf: &TypeFilter) -> String {
 /// promise that the router can strictly parse the line, and an unbacked promise is
 /// exactly how a candidate recognizer starts silently swallowing card text.
 ///
-/// CR 702.29e adds the one NON-fixed rule (typecycling), handled separately below.
-pub(crate) const KEYWORD_COST_PREFIXES: [&str; 99] = [
+/// CR 702.29e adds the one NON-fixed rule (typecycling, single-word and
+/// multi-word), handled separately below.
+pub(crate) const KEYWORD_COST_PREFIXES: [&str; 98] = [
     "cycling",
-    "basic landcycling",
     "flashback",
     "crew",
     "ward",
@@ -3344,6 +3504,9 @@ pub(crate) fn is_keyword_cost_line(lower: &str) -> bool {
             .split_whitespace()
             .next()
             .is_some_and(|w| w.ends_with("cycling") && w != "cycling")
+        // CR 702.29e: … or its [type] is a multi-word combination ("basic
+        // landcycling", "artifact landcycling"), where the fused word is not first.
+        || split_typecycling_card_type_phrase(lower).is_some()
 }
 
 /// CR 207.2d: the `(label, rest)` split when `line` is a keyword-cost candidate
@@ -3385,6 +3548,63 @@ mod tests {
     use crate::types::mana::ManaCost;
     use crate::types::player::PlayerCounterKind;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn companion_creature_restriction_routes_printed_declaration() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+            "Kaheera, the Orphanguard",
+            &["Companion".to_owned()],
+            &["Creature".to_owned()],
+            &["Cat".to_owned(), "Beast".to_owned()],
+        );
+        assert_eq!(
+            parsed.extracted_keywords,
+            vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(
+                    ["Cat", "Elemental", "Nightmare", "Dinosaur", "Beast"]
+                        .map(str::to_owned)
+                        .to_vec()
+                )
+            )]
+        );
+        assert!(parsed
+            .abilities
+            .iter()
+            .all(|ability| { !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. }) }));
+    }
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_router_accepts_an() {
+        let line = "Companion — Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            parse_router_keyword_list(line, &["companion".to_owned()]),
+            Some(vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(vec!["Elf".to_owned()])
+            )])
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_router_rejects_malformed_declarations() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let line = format!("Companion — Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                parse_router_keyword_list(&line, &["companion".to_owned()]),
+                None,
+                "{line}"
+            );
+        }
+    }
 
     // SHAPE: CR 702.5a: public full-card ingestion preserves each printed
     // Enchant restriction; unrelated sibling abilities are not claimed fixed.
@@ -3475,6 +3695,211 @@ mod tests {
                 "must decline: {phrase}"
             );
         }
+    }
+
+    // SHAPE: CR 702.41a. Exercise both the Oracle-only and MTGJSON routes.
+    #[test]
+    fn affinity_for_qualities_build_exact_filters() {
+        use crate::types::ability::TypedFilter;
+        use crate::types::card_type::Supertype;
+
+        let outlaws = ["Assassin", "Mercenary", "Pirate", "Rogue", "Warlock"]
+            .map(|name| TypeFilter::Subtype(name.into()))
+            .to_vec();
+        for (line, filter) in [
+            (
+                "Affinity for tokens",
+                TypedFilter::permanent().properties(vec![FilterProp::Token]),
+            ),
+            (
+                "Affinity for historic permanents",
+                TypedFilter::permanent().properties(vec![FilterProp::Historic]),
+            ),
+            (
+                "Affinity for snow lands",
+                TypedFilter::land().properties(vec![FilterProp::HasSupertype {
+                    value: Supertype::Snow,
+                }]),
+            ),
+            (
+                "Affinity for outlaws",
+                TypedFilter::new(TypeFilter::AnyOf(outlaws)),
+            ),
+            (
+                "Affinity for Equipment",
+                TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".into()),
+            ),
+        ] {
+            let expected = Keyword::Affinity(filter);
+            for metadata in [&[][..], &["Affinity".to_string()][..]] {
+                let parsed = super::super::oracle::parse_oracle_text(
+                    line,
+                    "Fixture",
+                    metadata,
+                    &["Creature".into()],
+                    &[],
+                );
+                assert_eq!(parsed.extracted_keywords, vec![expected.clone()], "{line}");
+            }
+            assert_eq!(line.parse::<Keyword>().unwrap(), expected, "{line}");
+            let colon = line.replacen("Affinity for ", "affinity:", 1);
+            assert_eq!(colon.parse::<Keyword>().unwrap(), expected, "{colon}");
+        }
+    }
+
+    #[test]
+    fn affinity_with_an_unsupported_quality_preserves_sibling_abilities() {
+        let grant = "Spells you cast have affinity for artifact creatures that weren't originally artifact creatures.";
+        let activated =
+            "{1}{U}{U}: Target permanent becomes an artifact in addition to its other types.";
+        let memnarchitect = super::super::oracle::parse_oracle_text(
+            &format!("{grant}\n{activated}"),
+            "Memnarchitect",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        assert!(memnarchitect.statics.is_empty());
+        assert!(
+            memnarchitect.abilities.iter().any(|ability| {
+                ability.description.as_deref() == Some(grant)
+                    && ability.effect.unimplemented_description().is_some()
+            }),
+            "{:#?}",
+            memnarchitect.abilities
+        );
+        let standalone = super::super::oracle::parse_oracle_text(
+            activated,
+            "Memnarchitect",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        assert_eq!(standalone.abilities.len(), 1);
+        assert!(!matches!(
+            standalone.abilities[0].effect.as_ref(),
+            Effect::Unimplemented { .. }
+        ));
+        assert!(memnarchitect.abilities.iter().any(|ability| {
+            ability.kind == standalone.abilities[0].kind
+                && ability.cost == standalone.abilities[0].cost
+                && ability.effect == standalone.abilities[0].effect
+        }));
+
+        let quality = "Affinity for Affinity";
+        let cycling = "Affinitycycling {2}";
+        assert!(parse_router_keyword_line(quality).is_none());
+        let enforcermite = super::super::oracle::parse_oracle_text(
+            &format!("{quality}\n{cycling}"),
+            "Sojourner's Enforcermite",
+            &[
+                "Affinity".into(),
+                "Affinitycycling".into(),
+                "Cycling".into(),
+            ],
+            &["Artifact".into(), "Creature".into()],
+            &[],
+        );
+        assert!(
+            enforcermite.abilities.iter().any(|ability| {
+                ability.description.as_deref() == Some(quality)
+                    && ability.effect.unimplemented_description().is_some()
+            }),
+            "{:#?}",
+            enforcermite.abilities
+        );
+        assert_eq!(
+            enforcermite.extracted_keywords,
+            vec![Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Affinity".into(),
+            }]
+        );
+    }
+
+    /// CR 702.29e: a typecycling line whose [type] is a combination of card types
+    /// and/or a supertype routes strictly, the type stored title-cased word by word.
+    #[test]
+    fn typecycling_type_combination_lines_route_strictly() {
+        // Sojourner's Companion and Ash Barrens, verbatim with reminder text.
+        const SOJOURNER_LINE: &str = "Artifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+        const ASH_BARRENS_LINE: &str = "Basic landcycling {1} ({1}, Discard this card: Search your library for a basic land card, reveal it, put it into your hand, then shuffle.)";
+
+        assert_eq!(
+            parse_router_keyword_line(SOJOURNER_LINE).and_then(|routed| routed.keyword),
+            Some(Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Artifact Land".into(),
+            })
+        );
+        // SHAPE (preservation): the stored spelling of the existing combination.
+        assert_eq!(
+            parse_router_keyword_line(ASH_BARRENS_LINE).and_then(|routed| routed.keyword),
+            Some(Keyword::Typecycling {
+                cost: ManaCost::generic(1),
+                subtype: "Basic Land".into(),
+            })
+        );
+
+        // Homing Sliver's grant sentence is not a keyword line.
+        assert!(parse_router_keyword_line(
+            "Each Sliver card in each player's hand has slivercycling {3}."
+        )
+        .is_none());
+        // Synthetic: no printed card puts a condition after a typecycling cost (the
+        // nearest printed line is Sojourner's Companion's, above). CR 702.29e gives
+        // typecycling no condition, so unexplained trailing text must not be
+        // consumed as the keyword.
+        assert!(
+            parse_router_keyword_line("Artifact landcycling {2} if you control an artifact")
+                .is_none()
+        );
+    }
+
+    /// CR 702.29e + CR 702.41a: Sojourner's Companion's two printed lines are both
+    /// keyword declarations; neither leaves an unimplemented ability behind.
+    #[test]
+    fn sojourners_companion_parses_without_unimplemented() {
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        // MTGJSON's keyword array for the card, lowercased as the production
+        // parser input is.
+        let parsed = super::super::oracle::parse_oracle_text(
+            ORACLE,
+            "Sojourner's Companion",
+            &[
+                "affinity".into(),
+                "cycling".into(),
+                "landcycling".into(),
+                "typecycling".into(),
+            ],
+            &["Artifact".into(), "Creature".into()],
+            &["Salamander".into()],
+        );
+
+        assert!(
+            parsed
+                .extracted_keywords
+                .contains(&Keyword::Affinity(TypedFilter::new(TypeFilter::Artifact))),
+            "{:?}",
+            parsed.extracted_keywords
+        );
+        assert!(
+            parsed.extracted_keywords.contains(&Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Artifact Land".into(),
+            }),
+            "{:?}",
+            parsed.extracted_keywords
+        );
+        assert!(
+            parsed.abilities.iter().all(|ability| {
+                ability.effect.unimplemented_description().is_none()
+                    && !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. })
+            }),
+            "{:#?}",
+            parsed.abilities
+        );
     }
 
     #[test]
@@ -3651,7 +4076,13 @@ mod tests {
         let routed = parse_router_keyword_line("Suspend 17 — {0}")
             .expect("the dedicated Suspend arm must claim the line before the label decline");
         assert!(
-            matches!(routed.keyword, Some(Keyword::Suspend { count: 17, .. })),
+            matches!(
+                routed.keyword,
+                Some(Keyword::Suspend {
+                    count: SuspendCount::Fixed(17),
+                    ..
+                })
+            ),
             "expected Suspend {{ count: 17, .. }}, got {:?}",
             routed.keyword
         );
@@ -4665,6 +5096,42 @@ mod tests {
         assert_eq!(parse_granted_keyword_fragment("gift an octopus"), None);
     }
 
+    /// CR 702.174a: a printed "Gift a/an [something]" line the router cannot type
+    /// becomes a `Keyword::Unknown` carrying the printed line (reminder text
+    /// stripped): Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
+    /// Octopus (...)". A line the router types keeps its typed route, and a
+    /// non-gift line is never captured.
+    #[test]
+    fn parse_untyped_gift_declaration_captures_only_untyped_gift_lines() {
+        assert_eq!(
+            parse_untyped_gift_declaration("Gift a Rhystic Study"),
+            Some(Keyword::Unknown("Gift a Rhystic Study".to_string()))
+        );
+        assert_eq!(
+            parse_untyped_gift_declaration(
+                "Gift an Octopus (You may promise an opponent a gift as you cast this \
+                 spell. If you do, when it enters, they create an 8/8 blue Octopus \
+                 creature token.)"
+            ),
+            Some(Keyword::Unknown("Gift an Octopus".to_string()))
+        );
+        for typed in [
+            "Gift a card (You may promise an opponent a gift as you cast this spell. If you do, they draw a card before its other effects.)",
+            "Gift a Treasure",
+            "Gift a tapped Fish",
+            "Gift an extra turn",
+        ] {
+            assert_eq!(
+                parse_untyped_gift_declaration(typed),
+                None,
+                "{typed}: the router types it, so it keeps its typed route"
+            );
+        }
+        for other in ["Gifted Aetherborn", "Draw a card."] {
+            assert_eq!(parse_untyped_gift_declaration(other), None, "{other}");
+        }
+    }
+
     #[test]
     fn gift_is_keyword_cost_line() {
         assert!(is_keyword_cost_line("gift a card"));
@@ -4695,6 +5162,14 @@ mod tests {
         assert!(is_keyword_cost_line("plainscycling {2}"));
         assert!(is_keyword_cost_line("forestcycling {1}{G}"));
         assert!(is_keyword_cost_line("islandcycling {2}"));
+        // CR 702.29e: a multi-word type combination fuses only its last word.
+        assert!(is_keyword_cost_line("basic landcycling {1}"));
+        assert!(is_keyword_cost_line("artifact landcycling {2}"));
+        // Homing Sliver's grant sentence is not a keyword line: the words before
+        // "cycling" are not a type combination and the fused word is not first.
+        assert!(!is_keyword_cost_line(
+            "each sliver card in each player's hand has slivercycling {3}."
+        ));
         // Regular cycling still matches (existing behavior)
         assert!(is_keyword_cost_line("cycling {2}"));
     }
@@ -4877,6 +5352,36 @@ mod tests {
         assert!(
             !swallowed,
             "restriction must not be swallowed as a hexproof quality, got {entries:?}"
+        );
+    }
+
+    /// CR 702.11d: Nevinyrral, Urborg Tyrant — Oxford-comma `Hexproof from A, B, and C`
+    /// expands the final `"and <quality>"` member into its own `hexproof from` entry
+    /// while closing the list; a non-quality trailing `"and <keyword>"` (Riftmarked
+    /// Knight's `"flanking, protection from white, and haste"`) resets instead.
+    #[test]
+    fn expand_protection_oxford_comma_hexproof_list() {
+        let expanded =
+            expand_protection_parts(&["Hexproof from artifacts", "creatures", "and enchantments"]);
+        let entries: Vec<&str> = expanded.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                "hexproof from artifacts",
+                "hexproof from creatures",
+                "hexproof from enchantments",
+            ],
+            "Oxford-comma hexproof list must expand all three card types"
+        );
+
+        // Riftmarked Knight: "create a 2/2 black Knight creature token with
+        // flanking, protection from white, and haste."
+        let reset = expand_protection_parts(&["flanking", "protection from white", "and haste"]);
+        let reset_entries: Vec<&str> = reset.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            reset_entries,
+            vec!["flanking", "protection from white", "and haste"],
+            "trailing haste after `and ` must stay separate from protection from white"
         );
     }
 
@@ -5434,7 +5939,8 @@ mod tests {
             &result[0],
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    ..
                 }
             })
         ));
@@ -5728,7 +6234,7 @@ mod tests {
         let kw = parse_granted_keyword_fragment("suspend 4\u{2014}{u}").unwrap();
         match kw {
             Keyword::Suspend { count, cost } => {
-                assert_eq!(count, 4);
+                assert_eq!(count, SuspendCount::Fixed(4));
                 assert!(matches!(cost, ManaCost::Cost { generic: 0, shards } if shards.len() == 1));
             }
             other => panic!("Expected Suspend, got {other:?}"),
@@ -5737,8 +6243,31 @@ mod tests {
         // Suspend 1—{R} (Rift Bolt)
         let kw = parse_granted_keyword_fragment("suspend 1\u{2014}{r}").unwrap();
         match kw {
-            Keyword::Suspend { count, .. } => assert_eq!(count, 1),
+            Keyword::Suspend { count, .. } => assert_eq!(count, SuspendCount::Fixed(1)),
             other => panic!("Expected Suspend, got {other:?}"),
+        }
+    }
+
+    /// CR 107.3d: suspend X keeps the {X} of its cost; an X no cost gives a value to is
+    /// left unread, as is a clause after the cost.
+    ///
+    /// The first line is Detritivore's as the router passes it: the document parser has
+    /// taken off "X can't be 0.", and `raise_suspend_x_floor` adds that floor afterwards.
+    /// The unread lines are made up, to check what is refused; Detritivore is the nearest card.
+    #[test]
+    fn parse_router_keyword_fragment_suspend_x() {
+        assert_eq!(
+            parse_router_keyword_fragment("suspend x—{x}{3}{r}."),
+            Some(Keyword::Suspend {
+                count: SuspendCount::X { min: 0 },
+                cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}"),
+            })
+        );
+        for unread in [
+            "suspend x—{3}{r}",
+            "suspend x—{x}{3}{r} if you control an artifact",
+        ] {
+            assert_eq!(parse_router_keyword_fragment(unread), None, "{unread}");
         }
     }
 
@@ -6713,7 +7242,8 @@ mod tests {
     /// costs, and `AbilityCost::Mana` for the AbilityCost keywords. Plus the
     /// "its mana cost reduced by {N}" placeholder, which the parser emits on
     /// granted keywords (Dream Devourer's foretell) and which is resolved only
-    /// at lookup time, so it is a serialized keyword payload.
+    /// at lookup time, so it is a serialized keyword payload. Suspend X is here for
+    /// its count: the `payload_bearing_samples` entry takes the fixed one.
     fn mana_arm_samples() -> Vec<Keyword> {
         vec![
             Keyword::Foretell(ManaCost::SelfManaCostReduced { reduction: 2 }),
@@ -6738,6 +7268,11 @@ mod tests {
             ])),
             Keyword::CumulativeUpkeep(AbilityCost::Mana { cost: mc("{1}") }),
             Keyword::Escalate(AbilityCost::Mana { cost: mc("{1}{R}") }),
+            // CR 107.3d: Detritivore's variable count and its printed floor.
+            Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: mc("{X}{3}{R}"),
+            },
         ]
     }
 
@@ -6897,11 +7432,6 @@ mod router_registry_tests {
         RouterKeywordCase {
             prefix: "replicate",
             valid_line: "Replicate {1}{R}",
-            reach: ProductionReach::KeywordCostLine,
-        },
-        RouterKeywordCase {
-            prefix: "basic landcycling",
-            valid_line: "Basic landcycling {1}",
             reach: ProductionReach::KeywordCostLine,
         },
         RouterKeywordCase {
@@ -7487,14 +8017,8 @@ mod router_registry_tests {
         // Pinned as an EXACT set so the gate still bites: a NEW leaking family, or a
         // fixed one silently regressing, fails this test immediately. Removing an
         // entry here is the definition of done for the follow-up.
-        const KNOWN_NOUN_PARAM_LEAKS: [&str; 6] = [
-            "affinity",
-            "bloodthirst",
-            "champion",
-            "craft",
-            "partner",
-            "splice",
-        ];
+        const KNOWN_NOUN_PARAM_LEAKS: [&str; 5] =
+            ["bloodthirst", "champion", "craft", "partner", "splice"];
         let mut sorted = leaks.clone();
         sorted.sort_unstable();
         assert_eq!(
@@ -7558,10 +8082,10 @@ mod router_registry_tests {
     ///
     /// The obvious gate — require the segment before "cycling" to name a subtype —
     /// would REGRESS Sojourner's Enforcermite, whose printed line is
-    /// "Affinitycycling {2}" (search for a card *with affinity*). Typecycling's
-    /// parameter is any searchable card characteristic, not a type: the live corpus
-    /// carries forest/island/mountain/plains/swamp (land types), sliver/wizard
-    /// (creature types) AND affinity (a KEYWORD). No lexical rule separates "re"
+    /// "Affinitycycling {2}" (search for a card *with affinity*). The candidate
+    /// recognizer keeps this exceptional printed spelling. CR 702.29e defines the
+    /// normal parameter as a card type, subtype, supertype, or combination thereof,
+    /// which includes "basic land" and "artifact land". No lexical rule separates "re"
     /// from "affinity" without a vocabulary that admits keywords, and "recycling"
     /// has ZERO corpus lines (grep over 41,270 unique Oracle lines).
     ///
@@ -7578,6 +8102,9 @@ mod router_registry_tests {
             "Slivercycling {3}",
             // The card that falsifies the "subtype-only" premise.
             "Affinitycycling {2}",
+            // The multi-word type combinations (Ash Barrens, Sojourner's Companion).
+            "Basic landcycling {1}",
+            "Artifact landcycling {2}",
         ] {
             assert!(
                 is_keyword_cost_line(&line.to_lowercase()),
@@ -7587,7 +8114,14 @@ mod router_registry_tests {
                 parse_router_keyword_line(line).is_some(),
                 "real typecycling line must strictly route: {line:?}"
             );
+            // Synthetic: no printed card puts a condition after a typecycling cost.
+            // CR 702.29e gives typecycling no condition, so a line with unexplained
+            // trailing text must not be consumed as the keyword.
             let hostile = format!("{line}{SEMANTIC_SUFFIX}");
+            assert!(
+                is_keyword_cost_line(&hostile.to_lowercase()),
+                "the hostile line must still be a candidate, else its rejection is vacuous: {hostile:?}"
+            );
             assert!(
                 parse_router_keyword_line(&hostile).is_none(),
                 "typecycling with unmodelled semantic text must be rejected: {hostile:?}"

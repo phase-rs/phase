@@ -12,10 +12,12 @@
 use std::str::FromStr;
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_while_m_n};
-use nom::character::complete::{digit1, space1};
-use nom::combinator::{map, map_opt, map_res, not, opt, peek, recognize, value};
-use nom::multi::many0;
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
+use nom::character::complete::{digit1, space0, space1};
+use nom::combinator::{
+    all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
+};
+use nom::multi::{many0, separated_list1};
 use nom::sequence::{preceded, terminated};
 use nom::{IResult, Parser};
 
@@ -266,17 +268,88 @@ const SUBTYPE_PLURALS: &[(&str, &str)] = &[
 /// recognizes the "outlaw[s]" head noun.
 pub const OUTLAW_SUBTYPES: [&str; 5] = ["Assassin", "Mercenary", "Pirate", "Rogue", "Warlock"];
 
-/// MTGJSON CardTypes-derived **creature** subtype vocabulary (`oracle-subtypes.json`),
-/// merged at load with canonical noncreature tables from `card_type.rs`.
+/// Try to match a *creature* subtype (CR 205.3m) at the start of `text`.
+/// Returns `(canonical_name, bytes_consumed)` or `None`. Unlike `parse_subtype`,
+/// which also matches noncreature subtypes (Aura, Saga, Equipment, …), this is
+/// restricted to creature types — the correct vocabulary for "secretly choose
+/// <T1>, <T2>, or <T3>" candidate enumeration.
+pub fn parse_creature_subtype(text: &str) -> Option<(String, usize)> {
+    oracle_subtypes().iter().find_map(|subtype| {
+        let (name, consumed) = parse_subtype_entry_borrowed(text, subtype)?;
+        noncreature_subtype_set(name)
+            .is_none()
+            .then(|| (name.to_owned(), consumed))
+    })
+}
+
+/// CR 205.3m: Parse a list of creature subtypes, leaving the following clause.
+pub fn parse_creature_subtype_list(input: &str) -> OracleResult<'_, Vec<String>> {
+    separated_list1(alt((tag(", or "), tag(", "), tag(" or "))), |input| {
+        let (canonical, len) = parse_creature_subtype(input)
+            .ok_or_else(|| nom::Err::Error(OracleError::new(input, nom::error::ErrorKind::Tag)))?;
+        Ok((&input[len..], canonical))
+    })
+    .parse(input)
+}
+
+/// CR 702.139a + CR 702.139b: Read a starting-deck creature subtype restriction.
+/// Once the lead matches, failure in the article, list, or tail commits the error.
+pub fn parse_companion_creature_restriction(input: &str) -> OracleResult<'_, Vec<String>> {
+    preceded(
+        tag_no_case("each creature card in your starting deck is "),
+        cut(all_consuming(preceded(
+            (alt((tag_no_case("an"), tag_no_case("a"))), space1),
+            terminated(
+                parse_creature_subtype_list,
+                (tag_no_case(" card"), opt(tag(".")), space0),
+            ),
+        ))),
+    )
+    .parse(input)
+}
+
+/// MTGJSON CardTypes-derived subtype vocabulary, merged at load with canonical
+/// noncreature tables from `card_type.rs`.
 static ORACLE_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-    let creature: Vec<String> =
+    let subtypes: Vec<String> =
         serde_json::from_str(include_str!("../../data/oracle-subtypes.json"))
             .expect("oracle-subtypes.json well-formed");
-    crate::types::card_type::build_parser_subtype_vocabulary(&creature)
+    crate::types::card_type::build_parser_subtype_vocabulary(&subtypes)
 });
 
 pub fn oracle_subtypes() -> &'static [String] {
     &ORACLE_SUBTYPES
+}
+
+/// CR 205.3m: the committed vocabulary's creature types: every official one,
+/// including those printed on no card face (Army, Servo), and the unofficial ones
+/// MTGJSON lists.
+pub fn creature_subtypes() -> impl Iterator<Item = &'static str> {
+    oracle_subtypes()
+        .iter()
+        .map(String::as_str)
+        .filter(|subtype| noncreature_subtype_set(subtype).is_none())
+}
+
+/// CR 205.3: whether `name` is exactly one subtype in its singular vocabulary
+/// spelling. `parse_subtype` also accepts plural spellings ("squirrels"), which
+/// a consumer that compares against a stored subtype name (the protection
+/// matcher) must not mistake for the subtype itself.
+pub fn is_canonical_subtype(name: &str) -> bool {
+    parse_subtype_borrowed(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len() && canonical.eq_ignore_ascii_case(name)
+    })
+}
+
+/// CR 205.3m + CR 702.73a: whether `name` is a creature subtype, the set a
+/// Changeling has every member of. Land, artifact, enchantment, spell, battle
+/// and planeswalker subtypes are not.
+pub fn is_creature_subtype(name: &str) -> bool {
+    parse_subtype_borrowed(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len()
+            && canonical.eq_ignore_ascii_case(name)
+            && super::card_type::noncreature_subtype_set(canonical).is_none()
+    })
 }
 
 /// Check if `text` starts with `prefix` using ASCII case-insensitive comparison,
@@ -301,22 +374,27 @@ fn starts_with_word_ci(text: &str, prefix: &str) -> bool {
 /// Returns `(canonical_name, bytes_consumed)` or `None`.
 /// Handles plural forms (regular and irregular).
 pub fn parse_subtype(text: &str) -> Option<(String, usize)> {
+    parse_subtype_borrowed(text).map(|(name, consumed)| (name.to_owned(), consumed))
+}
+
+/// [`parse_subtype`] without copying the canonical name from the vocabulary.
+pub fn parse_subtype_borrowed(text: &str) -> Option<(&'static str, usize)> {
     // Check irregular plurals first (they take priority over regular matching)
     for &(plural, singular) in SUBTYPE_PLURALS {
         if starts_with_word_ci(text, plural) {
-            return Some((singular.to_string(), plural.len()));
+            return Some((singular, plural.len()));
         }
     }
 
     for subtype in fixed_noncreature_subtypes() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype) {
+        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
             return Some(parsed);
         }
     }
 
     // Check each subtype (singular and regular plural)
     for subtype in oracle_subtypes() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype.as_str()) {
+        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
             return Some(parsed);
         }
     }
@@ -325,8 +403,12 @@ pub fn parse_subtype(text: &str) -> Option<(String, usize)> {
 }
 
 pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)> {
+    parse_subtype_entry_borrowed(text, subtype).map(|(name, consumed)| (name.to_owned(), consumed))
+}
+
+fn parse_subtype_entry_borrowed<'a>(text: &str, subtype: &'a str) -> Option<(&'a str, usize)> {
     if starts_with_word_ci(text, subtype) {
-        return Some((subtype.to_string(), subtype.len()));
+        return Some((subtype, subtype.len()));
     }
 
     // Try regular plural: subtype + "s" — check subtype prefix + 's' at boundary
@@ -334,11 +416,11 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
     if text.len() >= plural_len
         && text.is_char_boundary(subtype.len())
         && text[..subtype.len()].eq_ignore_ascii_case(subtype)
-        && text.as_bytes()[subtype.len()] == b's'
+        && text.as_bytes()[subtype.len()].eq_ignore_ascii_case(&b's')
     {
         let after = &text[plural_len..];
         if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-            return Some((subtype.to_string(), plural_len));
+            return Some((subtype, plural_len));
         }
     }
 
@@ -357,7 +439,7 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
         {
             let after = &text[es_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-                return Some((subtype.to_string(), es_plural_len));
+                return Some((subtype, es_plural_len));
             }
         }
     }
@@ -378,7 +460,7 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
         {
             let after = &text[ies_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-                return Some((subtype.to_string(), ies_plural_len));
+                return Some((subtype, ies_plural_len));
             }
         }
     }
@@ -409,24 +491,18 @@ fn takes_ies_plural(word: &str) -> bool {
 /// (e.g. "Hero" → "Heroes"). Words ending in vowel + "o" take a plain "-s"
 /// ("Radio" → "Radios") and are excluded.
 fn takes_es_plural(word: &str) -> bool {
-    let lower = word.to_ascii_lowercase();
-    if lower.ends_with('s') || lower.ends_with('x') || lower.ends_with('z') {
+    let bytes = word.as_bytes();
+    if matches!(bytes.last(), Some(b's' | b'S' | b'x' | b'X' | b'z' | b'Z')) {
         return true;
     }
-    let bytes = lower.as_bytes();
-    if matches!(
-        bytes.get(bytes.len().saturating_sub(2)..),
-        Some(b"ch" | b"sh")
-    ) {
-        return true;
+    let [.., previous, last] = bytes else {
+        return false;
+    };
+    match (previous.to_ascii_lowercase(), last.to_ascii_lowercase()) {
+        (b'c' | b's', b'h') => true,
+        (previous, b'o') => !matches!(previous, b'a' | b'e' | b'i' | b'o' | b'u'),
+        _ => false,
     }
-    if matches!(bytes.last(), Some(b'o')) {
-        return !matches!(
-            bytes.get(bytes.len().saturating_sub(2)),
-            Some(b'a' | b'e' | b'i' | b'o' | b'u')
-        );
-    }
-    false
 }
 
 // --- from parser/oracle_nom/target.rs ---
@@ -536,6 +612,121 @@ pub fn parse_type_filter_word(input: &str) -> OracleResult<'_, TypeFilter> {
         input,
         nom::error::ErrorKind::Fail,
     )))
+}
+
+/// CR 702.41a: Parse the lowercase quality counted by an Affinity cost
+/// reduction, leaving any unmodeled qualifier for the caller to reject.
+pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        // CR 111.1: Tokens may represent any permanent type.
+        value(
+            TypedFilter::permanent().properties(vec![FilterProp::Token]),
+            token_noun,
+        ),
+        // CR 700.6: Historic is a property, not a subtype.
+        map(
+            preceded(tag("historic "), parse_affinity_type_phrase),
+            |filter| filter.properties(vec![FilterProp::Historic]),
+        ),
+        // CR 205.4a: Supertypes qualify the type phrase.
+        map(
+            (parse_supertype_prefix, parse_affinity_type_phrase),
+            |(value, filter)| filter.properties(vec![FilterProp::HasSupertype { value }]),
+        ),
+        parse_affinity_type_phrase,
+    ))
+    .parse(input)
+}
+
+/// CR 702.29e: The typed reading of a typecycling ability's "[type]" when it is
+/// spelled with card-type words, optionally led by a supertype, rather than the
+/// usual single subtype. "basic land" (Ash Barrens, "Basic landcycling {1}") is
+/// the basic supertype on the land card type (CR 205.4a); "artifact land"
+/// (Sojourner's Companion, "Artifact landcycling {2}") is a card that is both an
+/// artifact and a land (CR 205.2b). `type_words` is lowercase and must be the
+/// whole type.
+///
+/// `None` for any other type: a single subtype ("plains", "sliver", "wizard")
+/// keeps the caller's subtype reading.
+pub fn parse_typecycling_card_type_phrase(type_words: &str) -> Option<TypedFilter> {
+    all_consuming(alt((
+        map(
+            (parse_supertype_prefix, parse_card_type_run),
+            |(value, filter)| filter.properties(vec![FilterProp::HasSupertype { value }]),
+        ),
+        parse_card_type_run,
+    )))
+    .parse(type_words)
+    .ok()
+    .map(|(_, filter)| filter)
+}
+
+/// The "token"/"tokens" noun, recognized by the shared `parse_token_suffix`.
+fn token_noun(input: &str) -> OracleResult<'_, ()> {
+    match parse_token_suffix(input) {
+        Some(consumed) => Ok((&input[consumed..], ())),
+        None => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Tag,
+        ))),
+    }
+}
+
+fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        parse_card_type_run,
+        // Keep the established Artifact + Equipment encoding for this subtype.
+        value(
+            TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()),
+            terminated(
+                tag("equipment"),
+                not(nom::character::complete::alphanumeric1),
+            ),
+        ),
+        map(parse_type_filter_word, TypedFilter::new),
+    ))
+    .parse(input)
+}
+
+// CR 205.2a + CR 205.2b: A run of card-type words names one object that has every
+// listed card type ("artifact creature", "artifact land").
+fn parse_card_type_run(input: &str) -> OracleResult<'_, TypedFilter> {
+    map(
+        (
+            parse_card_type_word,
+            many0(preceded(space1, parse_card_type_word)),
+        ),
+        |(head, tail)| {
+            tail.into_iter()
+                .fold(TypedFilter::new(head), TypedFilter::with_type)
+        },
+    )
+    .parse(input)
+}
+
+// CR 205.2: Only card types form a run such as "artifact creatures".
+fn parse_card_type_word(input: &str) -> OracleResult<'_, TypeFilter> {
+    map_opt(parse_type_filter_word, |ty| match ty {
+        TypeFilter::Artifact
+        | TypeFilter::Battle
+        | TypeFilter::Creature
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Land
+        | TypeFilter::Planeswalker
+        | TypeFilter::Sorcery => Some(ty),
+        // Kindred and Scheme don't appear in Affinity or typecycling type runs; the
+        // rest are not card types (CR 205.2a).
+        TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => None,
+    })
+    .parse(input)
 }
 
 /// CR 700.12: Parse the "outlaw"/"outlaws" head noun into a disjunction of the
@@ -1136,6 +1327,24 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
         }
     }
 
+    // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
+    // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
+    // Beast Tracker) or allowing a creature with hexproof to be targeted as
+    // though it didn't have hexproof (Glaring Spotlight) must match both bare
+    // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
+    // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
+    // Kathril's bare hexproof counter) concrete.
+    if let Ok((rest, kind)) = value(
+        KeywordKind::Hexproof,
+        tag::<_, _, OracleError<'_>>("hexproof"),
+    )
+    .parse(text)
+    {
+        if rest.is_empty() {
+            return Some(KeywordMatch::Kind(kind));
+        }
+    }
+
     // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
     // keywords) is a keyword-presence meta-reference that must match by
     // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
@@ -1251,12 +1460,17 @@ fn parse_artifact_subtype_enchant_leg(input: &str) -> OracleResult<'_, TypeFilte
 /// shared property and supertype recognizers so Aura legality gets the same
 /// properties as ordinary target phrases.
 pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFilter> {
-    let (input, status) = opt(map_opt(
-        terminated(parse_property_filter, space1),
-        |prop| match prop {
-            FilterProp::Tapped | FilterProp::Untapped => Some(prop),
-            _ => None,
-        },
+    // CR 700.9 + CR 702.5a: "modified" restricts both the Aura spell's
+    // target and the permanent the Aura can remain attached to.
+    let (input, adjective) = opt(terminated(
+        alt((
+            value(FilterProp::Modified, tag("modified")),
+            map_opt(parse_property_filter, |prop| match prop {
+                FilterProp::Tapped | FilterProp::Untapped => Some(prop),
+                _ => None,
+            }),
+        )),
+        space1,
     ))
     .parse(input)?;
     let (input, supertype) = opt(parse_supertype_prefix).parse(input)?;
@@ -1266,7 +1480,7 @@ pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFi
     if let Some(excluded) = excluded_subtype {
         typed = typed.with_type(excluded);
     }
-    let properties = status
+    let properties = adjective
         .into_iter()
         .chain(supertype.map(|value| FilterProp::HasSupertype { value }))
         .collect();
@@ -1413,6 +1627,16 @@ pub fn craft_materials_default() -> TargetFilter {
 mod tests {
     use super::*;
 
+    #[test]
+    fn enchant_modified_creature_type_leg() {
+        let (rest, filter) = parse_enchant_qualified_type_leg("modified creature").unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            filter,
+            TypedFilter::creature().properties(vec![FilterProp::Modified])
+        );
+    }
+
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by
     /// discriminant), not an exact-payload `WithKeyword` that never matches a
@@ -1423,5 +1647,44 @@ mod tests {
             parse_keyword_match("awaken"),
             Some(KeywordMatch::Kind(KeywordKind::Awaken))
         ));
+    }
+
+    /// CR 702.29e: A typecycling "[type]" spelled with card-type words, optionally
+    /// led by a supertype, reads as one typed filter; a single subtype (or any
+    /// other word) is left to the caller's subtype reading.
+    #[test]
+    fn typecycling_card_type_phrase_reads_printed_type_combinations() {
+        // Sojourner's Companion: "Artifact landcycling {2}" (CR 205.2b).
+        assert_eq!(
+            parse_typecycling_card_type_phrase("artifact land"),
+            Some(TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land))
+        );
+        // Ash Barrens: "Basic landcycling {1}" (CR 205.4a).
+        assert_eq!(
+            parse_typecycling_card_type_phrase("basic land"),
+            Some(
+                TypedFilter::new(TypeFilter::Land).properties(vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                }])
+            )
+        );
+
+        // Eternal Dragon, Homing Sliver, Step Through, Hobbit Hole, Sojourner's
+        // Enforcermite, the empty type, and Homing Sliver's grant sentence.
+        for type_words in [
+            "plains",
+            "sliver",
+            "wizard",
+            "halfling",
+            "affinity",
+            "",
+            "each sliver card in each player's hand has sliver",
+        ] {
+            assert_eq!(
+                parse_typecycling_card_type_phrase(type_words),
+                None,
+                "{type_words:?} is not a card-type combination"
+            );
+        }
     }
 }

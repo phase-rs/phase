@@ -15,6 +15,7 @@
 
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
@@ -77,7 +78,7 @@ fn counter(state: &mut engine::types::game_state::GameState, id: ObjectId) {
         .objects
         .get_mut(&id)
         .expect("carrier on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 }
 
@@ -117,6 +118,7 @@ fn native_and_granted_ranger_copies_activate_independently() {
         source_id: cauldron,
         exiled_id: exiled,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
@@ -250,6 +252,7 @@ fn marvin_holds_one_instance_per_carrier() {
         source_id: cauldron,
         exiled_id: exiled,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
@@ -301,7 +304,7 @@ fn marvin_holds_one_instance_per_carrier() {
         .objects
         .get_mut(&carrier_a)
         .expect("carrier A")
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Plus1Plus1);
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
@@ -343,6 +346,7 @@ fn marvin_with_a_single_carrier_holds_one_instance() {
         source_id: cauldron,
         exiled_id: exiled,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
@@ -575,6 +579,7 @@ fn marvin_redonated_twins_hold_independent_budgets() {
         source_id: cauldron,
         exiled_id: exiled,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());

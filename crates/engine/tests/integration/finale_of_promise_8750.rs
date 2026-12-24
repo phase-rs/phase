@@ -53,15 +53,7 @@ fn board_with_sorcery(
     sorcery_text: &str,
     extra: impl FnOnce(&mut GameScenario),
 ) -> Board {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let finale = scenario
-        .add_spell_to_hand_from_oracle(P0, "Finale of Promise", false, FINALE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
-            generic: 0,
-        })
-        .id();
+    let (mut scenario, finale) = finale_scenario(x);
     let instant = scenario
         .add_spell_to_graveyard(P0, "Graveyard Instant", true)
         .with_mana_cost(ManaCost::generic(2))
@@ -72,13 +64,6 @@ fn board_with_sorcery(
         .with_mana_cost(ManaCost::generic(3))
         .from_oracle_text(sorcery_text)
         .id();
-    let source = ObjectId(0);
-    let mut pool = vec![
-        ManaUnit::new(ManaType::Red, source, false, vec![]),
-        ManaUnit::new(ManaType::Red, source, false, vec![]),
-    ];
-    pool.extend((0..x).map(|_| ManaUnit::new(ManaType::Colorless, source, false, vec![])));
-    scenario.with_mana_pool(P0, pool);
     extra(&mut scenario);
     Board {
         runner: scenario.build(),
@@ -86,6 +71,26 @@ fn board_with_sorcery(
         instant,
         sorcery,
     }
+}
+
+fn finale_scenario(x: u32) -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let finale = scenario
+        .add_spell_to_hand_from_oracle(P0, "Finale of Promise", false, FINALE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let source = ObjectId(0);
+    let mut pool = vec![
+        ManaUnit::new(ManaType::Red, source, false, vec![]),
+        ManaUnit::new(ManaType::Red, source, false, vec![]),
+    ];
+    pool.extend((0..x).map(|_| ManaUnit::new(ManaType::Colorless, source, false, vec![])));
+    scenario.with_mana_pool(P0, pool);
+    (scenario, finale)
 }
 
 /// Cast Finale with X, choosing `picks[i]` for target slot `i` (instant slot,
@@ -469,4 +474,108 @@ fn the_controller_interleaves_the_copies_across_retarget_choices() {
     // sorcery, instant. Top first: 20 +2 x2 +2 x2 x2 +2 = 186. The fixed
     // grouping (instant, instant, sorcery, sorcery) would give 170.
     assert_eq!(b.runner.state().players[0].life, 186);
+}
+
+#[test]
+fn counterspell_copies_cannot_target_sibling_copies() {
+    let (mut scenario, finale) = finale_scenario(10);
+    let divination = scenario
+        .add_spell_to_graveyard(P0, "Divination", false)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .from_oracle_text("Draw two cards.")
+        .id();
+    let counterspell = scenario
+        .add_spell_to_graveyard(P0, "Counterspell", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue; 2],
+            generic: 0,
+        })
+        .from_oracle_text("Counter target spell.")
+        .id();
+    let mut b = Board {
+        runner: scenario.build(),
+        finale,
+        instant: counterspell,
+        sorcery: divination,
+    };
+    cast_finale(&mut b, 10, [Some(counterspell), Some(divination)]);
+    cast_from_window(&mut b.runner, Some(divination));
+    cast_from_window(&mut b.runner, Some(counterspell));
+    assert!(matches!(
+        b.runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    b.runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(divination)),
+        })
+        .expect("Counterspell targets the original Divination");
+
+    let first_copy = ObjectId(b.runner.state().next_object_id);
+    let second_copy = ObjectId(b.runner.state().next_object_id + 1);
+    assert_eq!(order_copies(&mut b.runner, &[divination, divination]), 2);
+    let original_stack = [divination, counterspell];
+    let mut counter_copies = Vec::new();
+    for _ in 0..2 {
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id,
+            ref target_slots,
+            can_keep_rest,
+            ..
+        } = b.runner.state().waiting_for
+        else {
+            panic!("expected a Counterspell copy retarget");
+        };
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(target_slots[0].current, Some(TargetRef::Object(divination)));
+        assert!(can_keep_rest);
+        assert!(target_slots[0]
+            .legal_alternatives
+            .contains(&TargetRef::Object(counterspell)));
+        // CR 608.2f + CR 707.10c: even copies whose choices are complete
+        // cannot be targeted until the instruction puts the whole batch on the stack.
+        assert_eq!(
+            b.runner
+                .state()
+                .stack
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            original_stack,
+        );
+        for sibling in [first_copy, second_copy]
+            .into_iter()
+            .chain(counter_copies.iter().copied())
+        {
+            assert!(!target_slots[0]
+                .legal_alternatives
+                .contains(&TargetRef::Object(sibling)));
+        }
+        assert!(b
+            .runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(first_copy)),
+            })
+            .is_err());
+        counter_copies.push(copy_id);
+        b.runner
+            .act(GameAction::KeepAllCopyTargets)
+            .expect("keep original Divination target");
+    }
+
+    assert!(matches!(
+        b.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let stack = &b.runner.state().stack;
+    assert_eq!(stack.len(), 6);
+    assert_eq!(stack[2].id, first_copy);
+    assert_eq!(stack[3].id, second_copy);
+    assert_eq!(b.runner.state().objects[&stack[2].id].name, "Divination");
+    assert_eq!(b.runner.state().objects[&stack[3].id].name, "Divination");
+    assert_eq!(counter_copies, [stack[4].id, stack[5].id]);
 }

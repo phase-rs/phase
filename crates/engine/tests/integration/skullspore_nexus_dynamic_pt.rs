@@ -19,6 +19,7 @@
 //!   dead batch (they left the battlefield) and/or include the living survivor —
 //!   the non-contamination assertions fail.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -44,7 +45,7 @@ fn dinosaur_tokens(
                 && o.controller == player
                 && o.card_types.subtypes.iter().any(|s| s == "Dinosaur")
         })
-        .map(|o| (o.power, o.toughness))
+        .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
         .collect()
 }
 
@@ -180,7 +181,12 @@ fn skullspore_token_pt_is_creation_time_snapshot() {
 
     // Mutate an unrelated living creature's power far upward; a live aggregate
     // would move, a snapshot will not.
-    runner.state_mut().objects.get_mut(&survivor).unwrap().power = Some(100);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&survivor)
+        .unwrap()
+        .set_power(Some(100));
 
     let after = dinosaur_tokens(runner.state(), P0);
     assert_eq!(

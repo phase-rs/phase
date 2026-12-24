@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Parked damage batches preserve capped redirection portions, their source snapshots and applied replacements, committed recipients, pending lifelink decisions, and the dealer of prevented damage. Hero Events retain the owner of their paused damage step. An older reader drops this work and can change damage, event attribution, or the next choice."
+}

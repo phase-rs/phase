@@ -84,6 +84,7 @@ fn the_gate_predicate_still_rejects_an_unrelated_condition() {
     let zctw = || AbilityCondition::ZoneChangedThisWay {
         filter: TargetFilter::Any,
         destination: None,
+        arrival_controller: None,
     };
     // Reach guards: the two shapes the harness must accept really are accepted.
     assert!(gates_on_zone_changed_this_way(&zctw()));

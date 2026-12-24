@@ -16,7 +16,12 @@ use crate::parser::oracle_effect::{
 };
 
 pub(crate) fn is_cant_win_lose_compound(lower: &str) -> bool {
-    scan_contains(lower, "can't win the game") && scan_contains(lower, "can't lose the game")
+    // Leading `If` gates belong to the typed static parser. The legacy B20
+    // caller splits this class at every ` and `, which would also split an
+    // Oxford-comma control condition before the static parser can attach it.
+    !tag::<_, _, OracleError<'_>>("if ").parse(lower).is_ok()
+        && scan_contains(lower, "can't win the game")
+        && scan_contains(lower, "can't lose the game")
 }
 
 pub(crate) fn has_roll_die_pattern(lower: &str) -> bool {
@@ -551,6 +556,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",
@@ -650,7 +660,13 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return false;
     }
 
-    if super::oracle_static::is_control_players_during_own_library_search(lower) {
+    if super::oracle_static::is_control_players_during_own_library_search(lower)
+        || super::oracle_static::is_activation_spend_static(lower)
+    {
+        return true;
+    }
+
+    if super::oracle_static::parse_damage_prevention_disabled_static(lower.trim()).is_ok() {
         return true;
     }
 
@@ -673,6 +689,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).
     if super::oracle_static::is_lethal_damage_determined_by_power_static(lower) {
+        return true;
+    }
+
+    if super::oracle_static::is_global_damage_result_static(lower) {
         return true;
     }
 
@@ -1074,6 +1094,34 @@ pub(crate) fn is_replacement_pattern(lower: &str) -> bool {
         None => false,
         Some(head) => is_replacement_pattern_head_scoped(&head),
     }
+}
+
+/// CR 608.2c + CR 611.2a: a text unit whose HEAD sentence is an instruction and
+/// whose replacement wording appears only in a LATER sentence — the spell
+/// instruction with a replacement rider (Flames of the Blood Hand: "~ deals 4
+/// damage to target player or planeswalker. The damage can't be prevented. If
+/// that player … would gain life this turn, that player gains no life instead.").
+///
+/// The rider is created by the instruction's resolution and is read with it
+/// (CR 608.2c), so the unit belongs to the spell's effect chain. The card-hosted
+/// replacement routes scan the whole unit for their markers and would claim it as
+/// one replacement, dropping the leading instruction.
+///
+/// A unit whose head sentence is itself replacement-shaped keeps its replacement
+/// routing: a standalone replacement line ("If ~ would be put into a graveyard
+/// from anywhere, … instead." — Nexus of Fate), a windowed installer ("If a card
+/// would be put into your graveyard from anywhere this turn, exile that card
+/// instead." — Yawgmoth's Will), or a durational lead ("Until end of turn, if
+/// target player would draw a card, instead …" — Plagiarize).
+///
+/// Segmentation uses `split_sentence_units`, the same sentence model that feeds
+/// `is_replacement_pattern` through `parse_replacement_sentence_sequence_ir`.
+pub(crate) fn is_instruction_led_replacement_rider(lower: &str) -> bool {
+    let units = nom_primitives::split_sentence_units(lower);
+    let Some((head, riders)) = units.split_first() else {
+        return false;
+    };
+    !is_replacement_pattern(head) && riders.iter().any(|unit| is_replacement_pattern(unit))
 }
 
 fn is_replacement_pattern_head_scoped(lower: &str) -> bool {

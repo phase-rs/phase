@@ -97,7 +97,7 @@ fn permission_mana(
     use engine::types::ability::AbilityCost;
     match cost {
         AbilityCost::Mana { cost } => cost.mana_value(),
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic { quantity, .. } => {
             engine::game::quantity::resolve_quantity(state, quantity, player, object_id).max(0)
                 as u32
         }

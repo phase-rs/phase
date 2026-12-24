@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -8,7 +9,7 @@ import { RevealOverlay } from "../RevealOverlay.tsx";
 
 // Return a non-null src so each RevealCard renders an <img alt={name}> we can query.
 vi.mock("../../../hooks/useCardImage", () => ({
-  useCardImage: (cardName: string) => ({ src: `img:${cardName}`, isLoading: false }),
+  useCardImage: vi.fn((cardName: string) => ({ src: `img:${cardName}`, isLoading: false })),
 }));
 
 function setStore(opts: {
@@ -92,4 +93,43 @@ describe("RevealOverlay", () => {
     expect(screen.getByAltText("Real Beast B")).toBeInTheDocument();
     expect(screen.queryByAltText("Hidden Card")).not.toBeInTheDocument();
   });
+});
+
+it("clears a painted foil when the multi-card reveal closes", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  setStore({ library: [10, 11], objects: { 10: name, 11: "Plains" }, revealed: [10, 11] });
+  const state = useGameStore.getState().gameState!;
+  state.objects[10] = { ...state.objects[10], printed_ref, printing };
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? { ...image, ownerFace } : previous(cardName, options));
+  try {
+    const { container } = render(<RevealOverlay />);
+    const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+    act(() => useGameStore.setState({ gameState: { ...state, revealed_cards: [] } }));
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    fireEvent.load(node);
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+  }
 });

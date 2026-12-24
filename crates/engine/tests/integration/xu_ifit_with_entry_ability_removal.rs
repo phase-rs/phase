@@ -129,7 +129,7 @@
 //!   stamped like the group's retained occurrence.
 //! - Deleting the ledger half of `mirror_logical_zone_change_entry_stamps` makes R-P1 and R-P2 fail
 //!   to restore with 'current-turn ZoneChanged record has no ledger occurrence'.
-//! - Deleting its parked-trigger half makes R-P3 fail to restore with the same error.
+//! - R-P3 checks the completed return's trigger records across a Devour pause and restore.
 //! - Removing the entrant-abilities guard on the granted as-enters keyword block in
 //!   `replacement::find_applicable_replacements` gives the Dreadnought 2 counters in R-N2a.
 //! - Removing the keyword-grant gate in `replacement::object_replacement_candidate_applies`
@@ -177,6 +177,7 @@
 use engine::game::coverage::unimplemented_mechanics;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ChosenAttribute, ContinuousModification, EffectKind, ExileConcealment,
@@ -727,7 +728,7 @@ fn call_a_surprise_witness_counter_comes_after_watcher_checks_the_entry() {
     assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&bears]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::Flying))
             .copied(),
         Some(1),
@@ -744,7 +745,7 @@ fn call_a_surprise_witness_counter_comes_after_watcher_checks_the_entry() {
     );
     assert!(runner.state().stack.is_empty(), "stack must be empty");
     assert_eq!(
-        runner.state().objects[&watcher].power,
+        runner.state().objects[&watcher].power(Reader::Outside),
         Some(2),
         "Watcher of the Spheres must not trigger"
     );
@@ -779,7 +780,7 @@ fn call_a_surprise_witness_printed_flier_triggers_watcher() {
     );
     assert!(runner.state().stack.is_empty(), "stack must be empty");
     assert_eq!(
-        runner.state().objects[&watcher].power,
+        runner.state().objects[&watcher].power(Reader::Outside),
         Some(3),
         "Watcher of the Spheres saw the flier enter"
     );
@@ -861,7 +862,7 @@ fn assert_priority_with_empty_stack(runner: &GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1124,7 +1125,10 @@ fn zombify_returned_grist_enters_with_loyalty() {
     let grist_obj = &runner.state().objects[&grist];
     assert_eq!(grist_obj.zone, Zone::Battlefield);
     assert_eq!(
-        grist_obj.counters.get(&CounterType::Loyalty).copied(),
+        grist_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(3)
     );
 }
@@ -1158,7 +1162,7 @@ fn mystic_fenrir_board(returner: Returner) -> (GameRunner, ObjectId, ObjectId, O
 
 fn lore_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -1307,7 +1311,10 @@ fn assert_one_batched_trigger(runner: &GameRunner, grist: ObjectId, bears: Objec
         grist_obj.card_types
     );
     assert_eq!(
-        grist_obj.counters.get(&CounterType::Loyalty).copied(),
+        grist_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(3)
     );
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
@@ -1457,7 +1464,11 @@ fn xu_ifit_returned_boot_nipper_offers_no_counter_choice() {
     let nipper_obj = &runner.state().objects[&nipper];
     assert_eq!(nipper_obj.zone, Zone::Battlefield);
     assert!(subtypes(&runner, nipper).iter().any(|t| t == "Skeleton"));
-    assert!(nipper_obj.counters.is_empty(), "{:?}", nipper_obj.counters);
+    assert!(
+        nipper_obj.counters(Reader::Outside).is_empty(),
+        "{:?}",
+        nipper_obj.counters(Reader::Outside)
+    );
 }
 
 /// R15c — control: with Zombify, P0 is offered Boot Nipper's counter choice.
@@ -1574,6 +1585,7 @@ fn change_zone_choice(
     WaitingFor::EffectZoneChoice {
         player: P0,
         cards: vec![card],
+        prior_choices: Default::default(),
         count: 1,
         min_count: 0,
         up_to: false,
@@ -1912,6 +1924,7 @@ fn link_exiled_with(runner: &mut GameRunner, exiled: ObjectId, source: ObjectId)
         exiled_id: exiled,
         source_id: source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 }
 
@@ -2098,7 +2111,7 @@ fn storm_of_souls_returned_creatures_each_get_mimics_counter() {
         assert!(subtypes(&runner, id).iter().any(|t| t == "Spirit"));
         assert_eq!(plus_one_counters(&runner, id), 1, "{}", obj.name);
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(2), Some(2)),
             "{}",
             obj.name
@@ -2336,7 +2349,7 @@ fn ashiok_returns_the_bears(runner: &mut GameRunner, ashiok: ObjectId, bears: Ob
     assert!(subtypes(runner, bears).iter().any(|t| t == "Nightmare"));
     assert_eq!(
         runner.state().objects[&ashiok]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(1)
@@ -3116,11 +3129,7 @@ fn living_death_save_with_soul_wardens_trigger_on_the_stack_restores() {
 /// choice, with what it recorded at the devour pause.
 struct DevourPauseRun {
     runner: GameRunner,
-    /// Hill Giant's zone at the devour pause.
-    giant_zone_at_pause: Zone,
-    /// Each parked context whose event is Hill Giant's battlefield entry, as its source and the
-    /// record of that entry, at the devour pause.
-    giant_entry_parked_at_pause: Vec<(ObjectId, ZoneChangeRecord)>,
+    paused: GameState,
 }
 
 impl ObservedEntryOrder for DevourPauseRun {
@@ -3139,63 +3148,26 @@ fn devour_pause_run(creation: [GraveyardCard; 2]) -> (DevourPauseRun, [ObjectId;
         scenario.add_basic_land(P0, ManaColor::Green),
         scenario.add_basic_land(P0, ManaColor::Green),
     ];
-    let giant = ids[creation
-        .iter()
-        .position(|&staged| staged == GraveyardCard::HillGiant)
-        .expect("Hill Giant is staged")];
     let mut runner = scenario.build();
     runner.cast(living_death).commit();
     pass_until_devour_choice(&mut runner);
 
-    let state = runner.state();
-    let giant_zone_at_pause = state.objects[&giant].zone;
-    let giant_entry_parked_at_pause = state
-        .deferred_triggers
-        .iter()
-        .filter_map(|context| match &context.pending.trigger_event {
-            Some(GameEvent::ZoneChanged {
-                object_id,
-                to: Zone::Battlefield,
-                record,
-                ..
-            }) if *object_id == giant => Some((context.pending.source_id, record.as_ref().clone())),
-            _ => None,
-        })
-        .collect();
-
+    let paused = runner.state().clone();
     runner
         .act(GameAction::SelectCards { cards: forests })
         .expect("P0 devours both Forests");
-    (
-        DevourPauseRun {
-            runner,
-            giant_zone_at_pause,
-            giant_entry_parked_at_pause,
-        },
-        ids,
-    )
+    (DevourPauseRun { runner, paused }, ids)
 }
 
-/// R-P3 — CR 400.7 + CR 603.2c + CR 603.6a: Living Death returns Hill Giant, then pauses on
-/// Famished Worldsire's devour choice (CR 614.12a), which it makes before the Worldsire enters.
-/// Impact Tremors' trigger for the Giant is parked in the first action with an unstamped copy of
-/// the Giant's entry; the answer completes the group, and the parked copy gets the same stamp as
-/// the Giant's ledger row. A raw and a trusted save after the answer restore, and the game then
-/// finishes resolving: the Worldsire has 6 counters.
-///
-/// Pre-existing defect outside this row's claim: the devour route delivers the Worldsire before
-/// its devour choice and collects its entry twice (Impact Tremors triggers three times and the
-/// Worldsire's own enters trigger twice, at base too), so this row asserts neither the
-/// Worldsire's zone at the pause nor P1's life total.
+/// R-P3 — CR 603.2c + CR 603.6a: Impact Tremors observes both simultaneous entries once
+/// the Devour choice completes. The two Tremors triggers and the Worldsire's own trigger
+/// keep the same stamped entry records as the ledger through a raw or trusted save.
 #[test]
-fn living_death_save_after_the_devour_pause_restores_the_parked_tremors_trigger() {
+fn living_death_save_after_the_devour_pause_restores_the_completed_entry_triggers() {
     let (run, [giant, worldsire]) = with_entry_order(
         [GraveyardCard::HillGiant, GraveyardCard::FamishedWorldsire],
         devour_pause_run,
     );
-
-    // Reach, at the pause: the Giant has entered, and Impact Tremors' trigger for the Giant is
-    // parked on an unstamped copy.
     let state = run.runner.state();
     let tremors = state
         .objects
@@ -3203,27 +3175,66 @@ fn living_death_save_after_the_devour_pause_restores_the_parked_tremors_trigger(
         .find(|obj| obj.name == "Impact Tremors")
         .expect("Impact Tremors is staged")
         .id;
-    assert_eq!(run.giant_zone_at_pause, Zone::Battlefield);
-    assert_eq!(
-        run.giant_entry_parked_at_pause.len(),
-        1,
-        "{:?}",
-        run.giant_entry_parked_at_pause
-    );
-    let (parked_source, parked_record) = &run.giant_entry_parked_at_pause[0];
-    assert_eq!(*parked_source, tremors);
-    assert!(parked_record.co_entered.is_empty(), "{parked_record:?}");
-    // Reach, after the answer: completion stamped the Giant's ledger row.
-    assert_eq!(
-        ledger_battlefield_entry(state, giant).co_entered,
-        vec![worldsire]
-    );
+
+    assert_eq!(run.paused.objects[&giant].zone, Zone::Battlefield);
+    assert!(ledger_battlefield_entry(&run.paused, giant)
+        .co_entered
+        .is_empty());
+    assert!(run
+        .paused
+        .deferred_triggers
+        .iter()
+        .all(|context| context.pending.source_id != tremors));
+    let life_before_triggers = run.runner.life(P1);
     for trusted in [false, true] {
         let restored = restore_round_trip(state, trusted)
             .unwrap_or_else(|error| panic!("trusted {trusted}: {error}"));
+        assert!(
+            matches!(&restored.waiting_for, WaitingFor::OrderTriggers { player: P0, triggers } if triggers.len() == 3)
+        );
+        let groups = &restored.pending_trigger_order.as_ref().unwrap().groups;
+        let mut actual = Vec::new();
+        for context in groups.iter().flat_map(|group| &group.triggers) {
+            let Some(GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                record,
+                ..
+            }) = &context.pending.trigger_event
+            else {
+                panic!(
+                    "expected a battlefield entry for {:?}",
+                    context.pending.source_id
+                );
+            };
+            let sibling = if *object_id == giant {
+                worldsire
+            } else {
+                giant
+            };
+            assert_eq!(record.co_entered, vec![sibling]);
+            assert_eq!(
+                record.as_ref(),
+                ledger_battlefield_entry(&restored, *object_id)
+            );
+            actual.push((context.pending.source_id, *object_id));
+        }
+        actual.sort();
+        let mut expected = [
+            (tremors, giant),
+            (tremors, worldsire),
+            (worldsire, worldsire),
+        ];
+        expected.sort();
+        assert_eq!(actual, expected, "trusted {trusted}");
         let mut restored = GameRunner::from_state(restored);
         restored.advance_until_stack_empty();
 
+        assert_eq!(
+            restored.life(P1),
+            life_before_triggers - 2,
+            "trusted {trusted}"
+        );
         assert_eq!(plus_one_counters(&restored, worldsire), 6);
         let forest_zones: Vec<Zone> = restored
             .state()
@@ -3401,7 +3412,10 @@ fn answer_until_priority(
                     .act(GameAction::ChooseReplacement { index: 0 })
                     .expect("order the replacements");
             }
-            WaitingFor::EffectZoneChoice { .. } => {
+            WaitingFor::ChooseFromZoneChoice {
+                player: P0, cards, ..
+            } => {
+                assert!(selection.iter().all(|id| cards.contains(id)));
                 prompts.push(Prompt::EffectZone);
                 runner
                     .act(GameAction::SelectCards {
@@ -3823,37 +3837,35 @@ fn assert_on_battlefield_under_owners(runner: &GameRunner, ids: [ObjectId; 2]) {
 }
 
 /// R-CE7d — CR 614.4 + CR 614.12, members owned by different players in one event: Living Death
-/// returns Containment Priest from one player's graveyard and Hill Giant from the other's, the
-/// Priest delivered first. The Priest did not exist before the event, so both are on the
-/// battlefield under their owners, whichever player owns which card.
+/// returns Containment Priest from the active player's graveyard and Hill Giant from the other's.
+/// CR 608.2f: APNAP order delivers the active player's Priest first. CR 614.4: the Priest did not
+/// exist before the event, so both are on the battlefield under their owners.
 #[test]
 fn living_death_returned_priest_does_not_exile_another_players_giant() {
-    for (priest_owner, giant_owner) in [(P0, P1), (P1, P0)] {
-        let (runner, [priest, giant]) = cross_player_living_death([
-            (GraveyardCard::ContainmentPriest, priest_owner),
-            (GraveyardCard::HillGiant, giant_owner),
-        ]);
+    let (runner, [priest, giant]) = cross_player_living_death([
+        (GraveyardCard::ContainmentPriest, P0),
+        (GraveyardCard::HillGiant, P1),
+    ]);
 
-        assert_on_battlefield_under_owners(&runner, [priest, giant]);
-        assert_entered_in_order(&runner, priest, giant);
-        assert_priority_with_empty_stack(&runner);
-    }
+    assert_on_battlefield_under_owners(&runner, [priest, giant]);
+    assert_entered_in_order(&runner, priest, giant);
+    assert_priority_with_empty_stack(&runner);
 }
 
-/// R-CE7e — order guard for R-CE7d: Hill Giant delivered before Containment Priest; both are on
-/// the battlefield under their owners.
+/// R-CE7e — order guard for R-CE7d: Living Death returns Hill Giant from the active player's
+/// graveyard and Containment Priest from the other's. CR 608.2f: APNAP order delivers the active
+/// player's Giant first. CR 614.4: the Priest did not exist before the event, so both are on the
+/// battlefield under their owners.
 #[test]
 fn living_death_giant_returned_before_another_players_priest_stays() {
-    for (priest_owner, giant_owner) in [(P0, P1), (P1, P0)] {
-        let (runner, [giant, priest]) = cross_player_living_death([
-            (GraveyardCard::HillGiant, giant_owner),
-            (GraveyardCard::ContainmentPriest, priest_owner),
-        ]);
+    let (runner, [giant, priest]) = cross_player_living_death([
+        (GraveyardCard::HillGiant, P0),
+        (GraveyardCard::ContainmentPriest, P1),
+    ]);
 
-        assert_on_battlefield_under_owners(&runner, [giant, priest]);
-        assert_entered_in_order(&runner, giant, priest);
-        assert_priority_with_empty_stack(&runner);
-    }
+    assert_on_battlefield_under_owners(&runner, [giant, priest]);
+    assert_entered_in_order(&runner, giant, priest);
+    assert_priority_with_empty_stack(&runner);
 }
 
 /// R-CE8 — CR 614.4 + CR 614.12, batch route: Collected Company puts Metallic Mimic (naming Elf)
@@ -3919,7 +3931,10 @@ fn assert_giant_zombie_juggernaut(runner: &GameRunner, giant: ObjectId, pt: (i32
     }
     let giant_obj = &runner.state().objects[&giant];
     assert_eq!(
-        (giant_obj.power, giant_obj.toughness),
+        (
+            giant_obj.power(Reader::Outside),
+            giant_obj.toughness(Reader::Outside)
+        ),
         (Some(pt.0), Some(pt.1))
     );
 }

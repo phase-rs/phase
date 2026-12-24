@@ -1,10 +1,11 @@
+import { commanderDeckEntry } from "../deckParser.ts";
 import { VisualPackBackendError } from "./backend.ts";
 import { planCuratedMembership } from "./curatedMembership.ts";
 import type { CuratedDeckPrinting, CuratedMembership } from "./curatedMembership.ts";
 import type { ScryfallAssetDescriptor } from "./browser/descriptors.ts";
 import { packId } from "./types.ts";
 import type { CatalogRoot } from "./types.ts";
-import { loadPrintingsData, loadScryfallData, resolveOracleIdSync } from "../scryfall.ts";
+import { loadPrintingsData, loadScryfallData, resolveOracleIdSync, warmPrintingsShards } from "../scryfall.ts";
 import { listSavedDeckNames, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage.ts";
 import {
   usePreferencesStore,
@@ -89,14 +90,7 @@ function savedDeckText(): string {
 /**
  * Every printing the user's saved decks pin, as the planner's `deckPrintings`.
  *
- * ONLY `main` and `sideboard` are `DeckEntry[]` and therefore the only slots
- * carrying `sourcePrinting`. `commander`, `sticker_sheets`, `planar_deck`,
- * `scheme_deck` and `signature_spell` are `string[]` — names with no printing
- * identity — and `companion` is a bare `string` that
- * `projectSavedDeckSpecialSlots` folds into `sideboard` as `{count: 1, name}`
- * for a non-commander format, again with no `sourcePrinting`. So a commander's
- * or a companion's art cannot be pinned by the deck it belongs to, and nothing
- * here should be read as claiming otherwise.
+ * Collect source printing pins from the repaired main, sideboard, and commander rows.
  *
  * `sourcePrinting` is itself optional: a plain "4 Lightning Bolt" list pins
  * nothing, and only a list carrying `(SET) NUM` annotations contributes at all.
@@ -116,7 +110,7 @@ function deckPrintings(): CuratedDeckPrinting[] {
   for (const name of listSavedDeckNames()) {
     const deck = loadSavedDeck(name);
     if (!deck) continue;
-    for (const entry of [...deck.main, ...deck.sideboard]) {
+    for (const entry of [...deck.main, ...deck.sideboard, ...(deck.commander ?? []).map(commanderDeckEntry)]) {
       if (!entry.sourcePrinting) continue;
       const oracleId = resolveOracleIdSync(entry.name);
       if (oracleId) pinned.push({ oracleId, source: entry.sourcePrinting });
@@ -207,11 +201,19 @@ async function planMembership(
   key: CuratedPlanKey,
 ): Promise<CuratedMembership> {
   try {
-    const [cards, printings] = await Promise.all([loadScryfallData(), loadPrintingsData()]);
+    // Planning is where an installed pack's printings reach the service-worker
+    // cache for offline play; `getCardPrintings` reads per-oracle shards, so
+    // warm the whole family beside the full catalog. Only a transient failure
+    // fails the plan: a family the server does not serve reads `[]` online too.
+    const [cards, printings, shardsWarm] = await Promise.all([
+      loadScryfallData(),
+      loadPrintingsData(),
+      warmPrintingsShards(),
+    ]);
     // No detail: `network` is already a complete sentence in all seven
     // locales, and any prose composed here would render verbatim, in English,
     // underneath the translated one.
-    if (!cards || !printings) throw new VisualPackBackendError("network");
+    if (!cards || !printings || shardsWarm === "failed") throw new VisualPackBackendError("network");
     // The decks are read HERE, after the await, because `resolveOracleIdSync`
     // needs the loader to have resolved — and the await is a real one: a cold
     // start fetches ~76 MB, so seconds can pass, not a microtask.

@@ -47,14 +47,14 @@ pub fn resolve(
     }
 
     let min_count = minimum_topdeck_count(state, player, count, life_payment);
-    state.waiting_for = WaitingFor::DrawnThisTurnTopdeckChoice {
+    state.set_waiting_for(WaitingFor::DrawnThisTurnTopdeckChoice {
         player,
         cards: eligible,
         count,
         min_count,
         life_payment,
         source_id: ability.source_id,
-    };
+    });
     Ok(())
 }
 
@@ -138,9 +138,9 @@ pub(crate) fn handle_topdeck_choice(
 /// only after every selected Library placement has settled. The pre-batch
 /// affordability check makes an unaffordable payment here an internal
 /// inconsistency; preserve the legacy event-free failure shape in release
-/// builds while asserting it in debug builds. A payment whose deduction is
-/// affordable but not representable (life total or lost-this-turn counter
-/// overflow) takes the same event-free return.
+/// builds while asserting it in debug builds. A payment that is affordable but
+/// whose nested player-counter or energy settlement is not representable takes
+/// the same event-free return.
 pub(crate) fn complete_topdeck_choice(
     state: &mut GameState,
     player: PlayerId,

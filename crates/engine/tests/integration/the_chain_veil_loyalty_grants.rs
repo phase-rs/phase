@@ -23,6 +23,7 @@
 
 use engine::game::effects;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::planeswalker;
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -98,8 +99,9 @@ fn create_planeswalker(
     let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Planeswalker);
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(vec![make_loyalty_ability(1)]);
     obj.entered_battlefield_turn = Some(state.turn_number);
     id
@@ -173,7 +175,9 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         targets: vec![],
         declares_chosen_group: None,
         reads_chosen_group: None,
+        linked_exile_role: None,
         declares_return_result: None,
+        instruction_card_type: None,
         reads_return_result: None,
         kind: AbilityKind::Activated,
         sub_ability: None,
@@ -184,6 +188,8 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         replacement_applied: Default::default(),
         optional_targeting: false,
         optional: false,
+        printed_clause: Default::default(),
+        accepted_counter_placement: None,
         optional_player: None,
         optional_for: None,
         multi_target: None,
@@ -220,7 +226,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         target_reads: Default::default(),
         entry_onset: Default::default(),
         sibling_condition: SiblingCondition::Dependent,
-        instruction_join: engine::types::ability::InstructionJoin::Own,
+        instruction_join: Some(engine::types::ability::InstructionJoin::Own),
         modal: None,
         mode_abilities: vec![],
         parent_target_missing_reason: None,
@@ -376,7 +382,10 @@ fn targeted_loyalty_activation_cancel_does_not_spend_loyalty_window() {
             .copied(),
         None
     );
-    assert_eq!(state.objects[&pw].counters[&CounterType::Loyalty], 3);
+    assert_eq!(
+        state.objects[&pw].counters(Reader::Outside)[&CounterType::Loyalty],
+        3
+    );
     assert!(
         planeswalker::can_activate_loyalty_ability(&state, pw, PlayerId(0), 0),
         "cancelled targeted loyalty activation must leave the planeswalker activatable"

@@ -4,6 +4,8 @@
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
+use nom::character::complete::multispace0;
+use nom::sequence::delimited;
 
 /// CR 611.3a + CR 613.1d/f + CR 613.4b: an inverted conditional type change
 /// whose base P/T follows the type name and is followed by granted abilities.
@@ -831,7 +833,6 @@ pub(crate) fn parse_enchanted_becomes_type_with_ability(
     tp: &TextPair<'_>,
     description: &str,
 ) -> Option<StaticDefinition> {
-    use crate::types::card_type::CoreType;
     // Isolate the ` with ` seam so the quoted ability (original-case {T}/{C}
     // symbols) and the trailing ability-strip clause are parsed separately.
     let (before, after) = tp.split_around(" with ")?;
@@ -842,35 +843,7 @@ pub(crate) fn parse_enchanted_becomes_type_with_ability(
     let (r, _) = alt((tag::<_, _, OracleError<'_>>(" is a "), tag(" is an ")))
         .parse(r)
         .ok()?;
-    // CR 105.2: "colorless" is optional. Minimus Containment ("is a Treasure
-    // artifact with ...") sets a card type without recoloring; Imprisoned in the
-    // Moon / Sugar Coat ("colorless land" / "colorless Food artifact") also make
-    // the permanent colorless. Only emit `SetColor([])` when it is stated.
-    let (r, colorless) = opt(tag::<_, _, OracleError<'_>>("colorless "))
-        .parse(r)
-        .ok()?;
-    // CR 205.3: optional subtype(s) preceding the core card type — Sugar Coat
-    // ("colorless Food artifact ...") vs Imprisoned ("colorless land ...").
-    // `parse_subtype` is case-insensitive (runs on the lowered slice) and a core
-    // type word is never a subtype, so the loop stops before the head noun.
-    let mut r = r;
-    let mut subtypes: Vec<String> = Vec::new();
-    while let Some((canonical, consumed)) = parse_subtype(r) {
-        subtypes.push(canonical);
-        r = r[consumed..].trim_start();
-    }
-    let (r, type_tf) = nom_target::parse_type_filter_word(r).ok()?;
-    if !r.trim().is_empty() {
-        return None;
-    }
-    let core_type = match type_tf {
-        TypeFilter::Creature => CoreType::Creature,
-        TypeFilter::Artifact => CoreType::Artifact,
-        TypeFilter::Enchantment => CoreType::Enchantment,
-        TypeFilter::Land => CoreType::Land,
-        TypeFilter::Planeswalker => CoreType::Planeswalker,
-        _ => return None,
-    };
+    let mut modifications = parse_replacement_type_line(r)?;
 
     // AFTER: `"<quoted ability>" and loses all other card types and abilities[.]`.
     // The quoted ability → GrantAbility via the shared authority (original case).
@@ -918,6 +891,63 @@ pub(crate) fn parse_enchanted_becomes_type_with_ability(
         return None;
     }
 
+    modifications.push(ContinuousModification::RemoveAllAbilities);
+    // GrantAbility AFTER RemoveAllAbilities so the granted ability survives.
+    modifications.extend(grant_modifications);
+
+    Some(
+        StaticDefinition::continuous()
+            .affected(TargetFilter::Typed(
+                TypedFilter::new(perm_tf).properties(vec![FilterProp::EnchantedBy]),
+            ))
+            .modifications(modifications)
+            .description(description.to_string()),
+    )
+}
+
+/// CR 205.1a + CR 613.1d: setting a type line replaces the core types and
+/// the subtype set named by the descriptor.
+fn parse_replacement_type_line(r: &str) -> Option<Vec<ContinuousModification>> {
+    // CR 105.2: "colorless" is optional. Minimus Containment ("is a Treasure
+    // artifact with ...") sets a card type without recoloring; Imprisoned in the
+    // Moon / Sugar Coat ("colorless land" / "colorless Food artifact") also make
+    // the permanent colorless. Only emit `SetColor([])` when it is stated.
+    let (r, colorless) = opt(tag::<_, _, OracleError<'_>>("colorless "))
+        .parse(r)
+        .ok()?;
+    // CR 205.3: optional subtype(s) preceding the core card type — Sugar Coat
+    // ("colorless Food artifact ...") vs Imprisoned ("colorless land ...").
+    // `parse_subtype` is case-insensitive (runs on the lowered slice) and a core
+    // type word is never a subtype, so the loop stops before the head noun.
+    let mut r = r;
+    let mut subtypes: Vec<String> = Vec::new();
+    while let Some((canonical, consumed)) = parse_subtype(r) {
+        subtypes.push(canonical);
+        r = r[consumed..].trim_start();
+    }
+    let (r, type_tf) = nom_target::parse_type_filter_word(r).ok()?;
+    if !r.trim().is_empty() {
+        return None;
+    }
+    let core_type = match type_tf {
+        TypeFilter::Creature => CoreType::Creature,
+        TypeFilter::Artifact => CoreType::Artifact,
+        TypeFilter::Enchantment => CoreType::Enchantment,
+        TypeFilter::Land => CoreType::Land,
+        TypeFilter::Planeswalker => CoreType::Planeswalker,
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => return None,
+    };
+
     let mut modifications = vec![ContinuousModification::SetCardTypes {
         core_types: vec![core_type],
     }];
@@ -941,18 +971,41 @@ pub(crate) fn parse_enchanted_becomes_type_with_ability(
     for subtype in subtypes {
         modifications.push(ContinuousModification::AddSubtype { subtype });
     }
-    modifications.push(ContinuousModification::RemoveAllAbilities);
-    // GrantAbility AFTER RemoveAllAbilities so the granted ability survives.
-    modifications.extend(grant_modifications);
+    Some(modifications)
+}
 
-    Some(
-        StaticDefinition::continuous()
-            .affected(TargetFilter::Typed(
-                TypedFilter::new(perm_tf).properties(vec![FilterProp::EnchantedBy]),
-            ))
-            .modifications(modifications)
-            .description(description.to_string()),
-    )
+/// CR 613.1d + CR 613.1f: a replacement type line may grant a quoted ability.
+pub(crate) fn parse_replacement_type_with_quoted_ability(
+    text: &str,
+) -> Option<Vec<ContinuousModification>> {
+    let lower = text.to_lowercase();
+    let (quoted_lower, type_line) =
+        terminated(take_until(" with "), tag::<_, _, OracleError<'_>>(" with "))
+            .parse(lower.as_str())
+            .ok()?;
+    let pair = TextPair {
+        original: text,
+        lower: &lower,
+    };
+    let quoted = pair.original_remainder(quoted_lower)?;
+    all_consuming((
+        delimited(
+            tag::<_, _, OracleError<'_>>("\""),
+            take_until("\""),
+            tag("\""),
+        ),
+        opt(tag(".")),
+        multispace0,
+    ))
+    .parse(quoted.trim_start())
+    .ok()?;
+    let mut modifications = parse_replacement_type_line(type_line)?;
+    let grants = parse_quoted_ability_modifications(quoted);
+    if grants.is_empty() {
+        return None;
+    }
+    modifications.extend(grants);
+    Some(modifications)
 }
 
 /// CR 205.1a + CR 702.6: "Each `<subject>` is an Equipment with equip
@@ -1764,14 +1817,10 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
 /// `None` when neither claims the tail, so the caller declines the line instead
 /// of emitting the animation with its ability clause silently dropped.
 fn parse_animation_conjunct_modifications(tail: &str) -> Option<Vec<ContinuousModification>> {
-    if let Some(keywords) = super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
+    if let Some(modifications) =
+        super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
     {
-        return Some(
-            keywords
-                .into_iter()
-                .map(|keyword| ContinuousModification::AddKeyword { keyword })
-                .collect(),
-        );
+        return Some(modifications);
     }
     let granted = super::keyword_grant::parse_quoted_ability_modifications(tail);
     (!granted.is_empty()).then_some(granted)
@@ -1965,13 +2014,8 @@ pub(super) fn maybe_replace_card_types(
     {
         return modifications;
     }
-    let core_types: Vec<_> = modifications
-        .iter()
-        .filter_map(|modification| match modification {
-            ContinuousModification::AddType { core_type } => Some(*core_type),
-            _ => None,
-        })
-        .collect();
+    let core_types: Vec<_> =
+        super::oracle_effect::animation::added_card_types(&modifications).collect();
     if core_types.is_empty()
         || (core_types.contains(&CoreType::Artifact) && core_types.contains(&CoreType::Creature))
     {
@@ -1994,13 +2038,7 @@ pub(super) fn maybe_replace_card_types(
     {
         return modifications;
     }
-    std::iter::once(ContinuousModification::SetCardTypes { core_types })
-        .chain(
-            modifications.into_iter().filter(|modification| {
-                !matches!(modification, ContinuousModification::AddType { .. })
-            }),
-        )
-        .collect()
+    super::oracle_effect::animation::replace_added_card_types(modifications, 0)
 }
 
 /// CR 205.2 + CR 613.1d + CR 613.4b + CR 611.3a: "Each noncreature <T> [you control]
@@ -2378,9 +2416,10 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
+/// leg). The owned-card phrase has its own encoding,
+/// `shared::owned_off_battlefield_card_properties`, which includes the stack: a
+/// spell you own is a card that isn't on the battlefield (CR 112.1), whoever
+/// controls it.
 fn off_battlefield_card_zones() -> Vec<Zone> {
     vec![
         Zone::Library,

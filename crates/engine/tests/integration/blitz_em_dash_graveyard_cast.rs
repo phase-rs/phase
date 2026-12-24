@@ -15,6 +15,7 @@
 //! These tests drive the real parser output into a scenario, so they exercise
 //! parser -> keyword extraction -> casting-variant selection -> cost payment.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::TargetRef;
@@ -96,6 +97,9 @@ fn sabin_graveyard_blitz_charges_blitz_cost_and_discards() {
         .with_keyword(kw)
         .id();
     scenario.add_card_to_hand(P0, "Filler Card");
+    // Two cards keep the discard a choice the payer makes at a prompt; a
+    // one-card hand would be discarded without one (CR 701.9b).
+    scenario.add_card_to_hand(P0, "Second Filler Card");
     let mut runner = scenario.build();
     fill_mana(&mut runner, ManaType::Red);
 
@@ -147,7 +151,11 @@ fn sabin_graveyard_blitz_charges_blitz_cost_and_discards() {
     );
     assert_eq!(
         runner.state().players[0].hand.len(),
-        0,
+        1,
+        "the discarded card must leave hand"
+    );
+    assert!(
+        !runner.state().players[0].hand.contains(&filler),
         "the discarded card must leave hand"
     );
     assert_eq!(
@@ -560,11 +568,14 @@ fn blitz_from_graveyard_keeps_the_permissions_enters_with_counter_rider() {
     let entered = &runner.state().objects[&blitzer];
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
-        entered.counters.get(&CounterType::Finality).copied(),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1),
         "Leonardo's finality-counter rider must apply to a blitz cast it admits, \
          counters: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
 }
 
@@ -1591,7 +1602,7 @@ fn counters_after_casting_under_a_transient_permission(
             runner.resolve_top();
             let entered = &runner.state().objects[&bears];
             assert_eq!(entered.zone, Zone::Battlefield, "the creature must resolve");
-            entered.counters.clone()
+            entered.counters(Reader::Outside).clone()
         })
         .expect("spawn 256MB test thread")
         .join()
@@ -1697,17 +1708,20 @@ fn sabin_in_graveyard_with(red: usize) -> (GameRunner, ObjectId) {
 #[test]
 fn graveyard_blitz_affordable_only_for_its_blitz_cost_is_a_legal_action() {
     let (mut runner, sabin) = sabin_in_graveyard_with(4);
+    let filler = runner.state().players[0].hand[0];
     let action = offered_cast(&runner, sabin)
         .expect("the graveyard blitz cast must be offered with exactly its blitz mana");
-    runner
+    // CR 701.9b + CR 400.2: the filler is the whole hand, so blitz's discard
+    // is paid without a prompt.
+    let accepted = runner
         .act(action)
         .expect("the offered graveyard blitz cast must be accepted");
-    let filler = runner.state().players[0].hand[0];
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![filler],
-        })
-        .expect("paying the blitz discard must succeed");
+    assert!(
+        !matches!(accepted.waiting_for, WaitingFor::PayCost { .. }),
+        "a one-card hand is discarded without a prompt, got {:?}",
+        accepted.waiting_for
+    );
+    assert_eq!(runner.state().objects[&filler].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&sabin].zone, Zone::Stack);
     assert_eq!(
         runner.state().players[0].mana_pool.total(),
@@ -2336,6 +2350,10 @@ fn a_printed_option_through_a_blitz_only_permission_is_refused() {
         },
         additional_cost: None,
         authority: None,
+        library_permission: None,
+        casting_permission_index: None,
+        casting_permission_source: None,
+        casting_permission_source_name: None,
     });
     let stale = options.len() - 1;
     runner.state_mut().waiting_for = WaitingFor::CastingVariantChoice {

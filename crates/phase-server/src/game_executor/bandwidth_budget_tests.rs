@@ -525,6 +525,10 @@ fn build_game() -> ScriptedGame {
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
+        state.players[0].set_setup_sleeve(Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Lattice,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x362637),
+        }));
         state.log_player_names = (0..SEATS).map(|index| format!("Seat {index}")).collect();
         // Without a bound authority `derive_viewer_interaction` short-circuits
         // to `AuthorityUnbound` and the frames are unrealistically small
@@ -619,6 +623,7 @@ impl ScriptedGame {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -648,6 +653,7 @@ impl ScriptedGame {
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -673,6 +679,7 @@ impl ScriptedGame {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -1421,7 +1428,7 @@ fn resource_pass(
                 crate::build_spectator_state_update_message(
                     &key,
                     source.state,
-                    source.events,
+                    &source.events,
                     source.log_entries,
                     revision,
                 )
@@ -1743,6 +1750,101 @@ fn production_resource_runs(repetitions: usize) {
         }
     }
     println!("P5 RESOURCE repetitions_complete={repetitions} all_run_payload_totals={all_runs:?}; report all repetitions/spread, not fastest only");
+}
+
+/// What the number on a counter event costs on the wire. It is bounded at the largest `u64`: a
+/// comma, the 26 bytes of `"battlefield_incarnation":` and 20 digits.
+#[test]
+fn counter_recipient_incarnation_wire_cost_is_bounded() {
+    const EVENTS: usize = 5;
+    const MOST_PER_EVENT: usize = 1 + 26 + 20;
+
+    let mut scenario = GameScenario::new_n_player(SEATS as u8, BUDGET_SEED);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears: Vec<ObjectId> = (0..EVENTS)
+        .map(|_| scenario.add_creature(seat(0), "Grizzly Bears", 2, 2).id())
+        .collect();
+    let state = scenario.build().state().clone();
+    let full_key = FullSessionKey {
+        game_code: "COUNTERS".into(),
+        generation: 1,
+    };
+    let stamps = |json: &str| -> Vec<Option<u64>> {
+        let update: serde_json::Value = serde_json::from_str(json).expect("the update is JSON");
+        let events = update["data"]["events"].as_array().expect("an event list");
+        assert_eq!(events.len(), EVENTS);
+        events
+            .iter()
+            .zip(&bears)
+            .map(|(event, id)| {
+                assert_eq!(event["type"], "CounterAdded");
+                assert_eq!(event["data"]["object_id"], id.0);
+                event["data"]
+                    .get("battlefield_incarnation")
+                    .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
+            })
+            .collect()
+    };
+    let update = |stamp: Option<u64>| {
+        let events: Vec<_> = bears
+            .iter()
+            .map(|id| {
+                let mut event = serde_json::json!({
+                    "type": "CounterAdded",
+                    "data": { "object_id": id, "counter_type": "P1P1", "count": 1, "actor": 0 },
+                });
+                if let Some(stamp) = stamp {
+                    event["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+                }
+                serde_json::from_value(event).expect("a counter event")
+            })
+            .collect();
+        let source = StateUpdateSource {
+            revision: 1,
+            state: &state,
+            events: events.into(),
+            log_entries: &[],
+            decision: None,
+            saying: false,
+        }
+        .guarded("COUNTERS")
+        .expect("the snapshot guard admits the board");
+        let message =
+            crate::build_state_update_message(&source, &full_key, seat(1), Vec::new(), &[]);
+        serde_json::to_string(&Envelope {
+            message,
+            command_id: None,
+            quota_refusal: None,
+            state_encoding: crate::socket_mailbox::StateEncoding::Automatic,
+        })
+        .expect("StateUpdate serializes")
+    };
+
+    let (bare, stamped) = (update(None), update(Some(u64::MAX)));
+    let mut baselines = Baselines::default();
+    let mut full = Vec::new();
+    for (json, revision, kind, expected) in [
+        (&bare, 1, FrameKind::Full, None),
+        (&stamped, 2, FrameKind::Delta, Some(u64::MAX)),
+    ] {
+        let frames = baselines.deliver(json, revision);
+        assert_eq!(frames.kind, kind);
+        let decoded = baselines.receiver.as_ref().expect("a decoded update");
+        assert_eq!(stamps(decoded.as_json()), vec![expected; EVENTS]);
+        full.push(frames.full.len());
+    }
+
+    assert!(stamped.len() > bare.len());
+    assert!(
+        stamped.len() - bare.len() <= EVENTS * MOST_PER_EVENT,
+        "raw update: {} then {} bytes",
+        bare.len(),
+        stamped.len()
+    );
+    assert!(
+        full[1] - full[0] <= EVENTS * MOST_PER_EVENT,
+        "FULL frame: {full:?} bytes"
+    );
 }
 
 #[test]

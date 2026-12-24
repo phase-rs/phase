@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add the ability pair (supplier) to ExileLink and LinkedExileSnapshot, a single_use_group on ExileWithAltCost, and a `budget` parameter on `CastFromZoneDriver::LingeringPermission` (assimilate a creature card exiled with the source, #10664)"
+}

@@ -28,6 +28,7 @@
 //! use; asserting a spontaneous second pick would be testing someone else's
 //! scoring.
 
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -644,7 +645,7 @@ fn non_deathtouch_division_destroys_no_wolf() {
 
     let marked: u32 = wolves
         .iter()
-        .map(|wolf| runner.state().objects[wolf].damage_marked)
+        .map(|wolf| runner.state().objects[wolf].damage_marked(Reader::Outside))
         .sum();
     assert_eq!(marked, 2, "reach guard: the whole 2 was dealt");
     for wolf in wolves {

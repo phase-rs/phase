@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     attach_attachment_claims_announcement_slot, attach_host_filter_needs_target_slot,
     become_copy_recipient_slot_filter, damage_replacement_source_slot_filter,
@@ -7,19 +8,20 @@ use crate::types::ability::{
     effect_references_target_player, effect_stack_target_declaration_matching,
     effect_target_filter_references_chosen_player, effect_target_slot_filter,
     extract_target_filter_from_effect, fight_declared_slot_filters,
-    fight_subject_needs_target_slot, filter_references_target_opponent, is_any_target_filter,
+    fight_subject_needs_target_slot, filter_references_target_opponent,
+    give_control_recipient_slot_filter, is_any_target_filter, is_declared_opponent_recipient_shape,
     mass_all_target_filter, move_counter_stack_target_filters,
     one_sided_fight_source_supplies_quantity_creature, paired_subject_filters,
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
-    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, ControllerRef,
-    DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
-    PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
-    SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypeFilter, TypedFilter,
+    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
+    ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
+    ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
+    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -34,18 +36,22 @@ use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    ChainStep, DistributionScope, DistributionUnit, GameState, PtDirection, RetargetSlotAddress,
-    StackEntryKind, TargetEffectDetail, TargetSelectionConstraint, TargetSelectionProgress,
-    TargetSelectionSlot,
+    ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
+    RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
+    TargetSelectionProgress, TargetSelectionSlot,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
+use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 
 use super::engine::EngineError;
 use super::players;
-use super::quantity::resolve_quantity_with_targets;
+use super::quantity::{resolve_quantity_with_targets, CharacteristicView};
 use super::stack::stack_object_controller;
 use super::targeting;
 
@@ -238,8 +244,10 @@ pub fn build_resolved_from_def_with_targets(
     resolved.declares_chosen_group = def.declares_chosen_group;
     resolved.reads_chosen_group = def.reads_chosen_group;
     resolved.target_reads = def.target_reads;
+    resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
+    resolved.instruction_card_type = def.reads_instruction_card_type.map(|_| Default::default());
     resolved.context.face_down_in_exile = def.face_down_in_exile;
     resolved.context.ability_tag = def.ability_tag;
     resolved.context.granting_object = def.granting_object;
@@ -260,6 +268,7 @@ pub fn build_resolved_from_def_with_targets(
     }
     resolved.optional_targeting = def.optional_targeting;
     resolved.optional = def.optional;
+    resolved.printed_clause = def.printed_clause.clone();
     resolved.optional_player = def.optional_player.clone();
     resolved.optional_for = def.optional_for;
     resolved.multi_target = def.multi_target.clone();
@@ -321,7 +330,7 @@ pub fn build_resolved_from_def_with_targets(
     // CR 608.2c: Carry the parser-stamped list-slot identity through so a
     // further target slot of one instruction ("destroy target artifact, target
     // creature, ...") continues the instruction its preceding slot began.
-    resolved.instruction_join = def.instruction_join;
+    resolved.instruction_join = Some(def.instruction_join);
     // CR 700.2b + CR 603.3c: Carry the reflexive modal choice + per-mode abilities
     // through so try_materialize_reflexive_trigger can route a gated modal
     // trigger (Caesar) to AbilityModeChoice instead of resolving the modes
@@ -359,6 +368,23 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
     };
 }
 
+/// CR 608.2c + CR 115.10a: Whether a swapped-in "instead" override acts on
+/// the parent instruction's announced targets rather than owning a target
+/// choice of its own. A bare context ref ("that card") and a qualified
+/// reference to the parent's referent ("that card from your graveyard",
+/// "that player sacrifices …") declare no target, so the override's own
+/// list is empty by construction; the parent's announced list is the
+/// referent. An override that declares its own target (CR 601.2c) keeps
+/// its own resolution-validated list (CR 608.2b).
+fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
+    sub.effect
+        .target_filter()
+        .is_none_or(TargetFilter::is_context_ref)
+        || (crate::types::ability::effect_refs_parent_target(&sub.effect)
+            && !node_has_stack_target_declaration(sub)
+            && crate::game::effects::can_inherit_parent_targets(sub))
+}
+
 /// CR 608.2c: Apply an "instead" swap from a sub-ability override
 /// onto a parent `ResolvedAbility`. Produces a new `ResolvedAbility` whose
 /// **identity / runtime context** comes from the parent (controller, source,
@@ -383,8 +409,10 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
 /// ability_index, may_trigger_origin, illegal_targets_disposition.
 ///
 /// `targets`: an override with its own declared target filter takes its
-/// independently resolution-validated target list from `sub`; a context-ref
-/// override preserves the parent's announced targets. CR 608.2b re-validates
+/// independently resolution-validated target list from `sub`; an override
+/// that names the parent's referent — bare or inside a qualified filter —
+/// preserves the parent's announced targets (see
+/// `instead_override_reads_parent_targets`). CR 608.2b re-validates
 /// every chain node against its own filter, so retaining a nonempty but
 /// narrower parent list would silently discard targets legal only for the
 /// override.
@@ -440,19 +468,17 @@ pub(crate) fn apply_instead_swap(
     overridden.target_chooser = sub.target_chooser.clone();
     // CR 611.2e: the onset is a property of the swapped-in instruction's wording.
     overridden.entry_onset = sub.entry_onset;
-    // CR 608.2b + CR 601.2c: a swapped-in effect with its own declared target
-    // resolves against its OWN resolution-validated targets. The parent may
-    // retain a subset that still meets its narrower filter while dropping other
-    // targets that are legal only for the broad override, so emptiness is not a
-    // sound proxy for whether to adopt the override list. Context refs have no
-    // independently declared target and must retain the parent's target list.
-    if sub
-        .effect
-        .target_filter()
-        .is_some_and(|filter| !filter.is_context_ref())
-    {
+    // CR 608.2b + CR 601.2c + CR 608.2c: an override with its own declared
+    // target adopts its OWN resolution-validated list. The parent may retain a
+    // subset that still meets its narrower filter while dropping other targets
+    // that are legal only for the broad override, so emptiness is not a sound
+    // proxy for whether to adopt the override list. A context-ref or
+    // parent-referent override has no independently declared target and
+    // retains the parent's announced targets.
+    if !instead_override_reads_parent_targets(sub) {
         overridden.mirror_targets_from(sub);
     }
+    overridden.clear_printed_clauses();
     overridden
 }
 
@@ -588,6 +614,19 @@ fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&Target
     }
 }
 
+enum DeclaredTargetRequirement {
+    OptionalOnly,
+    Required,
+}
+
+impl DeclaredTargetRequirement {
+    fn record_slot(&mut self, slot: &TargetSelectionSlot) {
+        if !slot.optional {
+            *self = Self::Required;
+        }
+    }
+}
+
 /// CR 700.2 / CR 601.2b: Accumulates target slots alongside their per-slot mode
 /// display labels while walking an ability chain. The single `push` entry point
 /// enforces the `labels[i]` ↔ `slots[i]` invariant: every slot pushed during a
@@ -596,6 +635,7 @@ fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&Target
 /// (callers that don't need labels read `slots` and discard `labels`).
 struct SlotAccumulator {
     slots: Vec<TargetSelectionSlot>,
+    declared_target_requirement: DeclaredTargetRequirement,
     labels: Vec<Option<String>>,
     /// Mode label applied to every slot pushed until reset. Set by
     /// `build_target_slots_labelled` before collecting each mode; `None` for
@@ -622,13 +662,15 @@ struct SlotAccumulator {
     /// recursed, scoped exactly like `current_effect_kind`.
     current_group: Option<crate::types::ability::ChosenGroupId>,
     /// `groups[i]` is the group `slots[i]` was announced under; index-parallel with
-    /// `slots` by construction (`push` is the only writer).
+    /// `slots` by construction (`push_slot` is the only writer).
     groups: Vec<Option<crate::types::ability::ChosenGroupId>>,
     /// CR 608.2c: only coin paths use lexical object antecedents; other paths
     /// retain the established full-prefix lookup.
     coin_depth: usize,
     path: Vec<ChainStep>,
     declarations: Option<Vec<CoinDeclaration>>,
+    /// Departure-only trace of the filter and path that actually emitted each slot.
+    departure_origins: Option<Vec<(Vec<ChainStep>, TargetFilter)>>,
     multi_target_pools: Vec<(*const ResolvedAbility, CoinDeclarationRole, usize)>,
     /// CR 601.2c: the absolute slot offset at which each multi-target node's own
     /// group ends in this walk (its sub-chain, later sibling coin outcomes and
@@ -647,6 +689,7 @@ impl Default for SlotAccumulator {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
+            declared_target_requirement: DeclaredTargetRequirement::OptionalOnly,
             labels: Vec::new(),
             current_label: None,
             current_chooser: None,
@@ -657,6 +700,7 @@ impl Default for SlotAccumulator {
             coin_depth: 0,
             path: Vec::new(),
             declarations: None,
+            departure_origins: None,
             multi_target_pools: Vec::new(),
             multi_target_group_ends: Vec::new(),
         }
@@ -675,16 +719,38 @@ impl SlotAccumulator {
     /// push time, keeping `labels` and `slots` index-parallel by construction.
     /// The slot's `chooser` is stamped from `current_chooser` unless the slot
     /// already carries one (no producer sets it today, so the default path wins).
-    fn push(&mut self, filter: &TargetFilter, mut slot: TargetSelectionSlot) {
+    fn push(&mut self, filter: &TargetFilter, slot: TargetSelectionSlot) {
+        self.declared_target_requirement.record_slot(&slot);
+        self.push_slot(filter, slot);
+    }
+
+    /// CR 115.10a: the pinned player is a binding for its object slot.
+    fn push_fanout_header(&mut self, player: PlayerId) {
+        self.push_slot(
+            &TargetFilter::SpecificPlayer { id: player },
+            TargetSelectionSlot {
+                legal_targets: vec![TargetRef::Player(player)],
+                optional: false,
+                chooser: None,
+                effect_kind: self.current_effect_kind,
+                effect_detail: self.current_effect_detail,
+            },
+        );
+    }
+
+    fn push_slot(&mut self, filter: &TargetFilter, mut slot: TargetSelectionSlot) {
         if slot.chooser.is_none() {
             slot.chooser = self.current_chooser;
         }
         if let Some(declarations) = &mut self.declarations {
             declarations.push(CoinDeclaration {
                 path: self.path.clone(),
-                instance: TargetInstanceId(self.slots.len()),
+                instance: TargetInstanceId::Ordinary(self.slots.len()),
                 binds_prior: target_filter_binds_prior_target(filter),
             });
+        }
+        if let Some(origins) = &mut self.departure_origins {
+            origins.push((self.path.clone(), filter.clone()));
         }
         self.slots.push(slot);
         self.labels.push(self.current_label.clone());
@@ -725,7 +791,7 @@ impl SlotAccumulator {
             declared_slots: (self.coin_depth > 0).then(|| {
                 let scope = CoinAntecedentScope::new(
                     &self.path,
-                    TargetInstanceId(self.slots.len()),
+                    TargetInstanceId::Ordinary(self.slots.len()),
                     self.declarations.as_deref().unwrap_or_default(),
                 );
                 &self.slots[scope.slot_base..]
@@ -765,7 +831,7 @@ impl CoinBuiltSlots<'_> {
     fn object_slots(&self) -> impl Iterator<Item = &TargetSelectionSlot> {
         let scope = CoinAntecedentScope::new(
             self.path,
-            TargetInstanceId(self.slots.len()),
+            TargetInstanceId::Ordinary(self.slots.len()),
             self.declarations,
         );
         scope
@@ -800,8 +866,11 @@ pub(crate) enum TargetSlotBuildOutcome {
 }
 
 enum TargetSlotBuildError {
+    // Slot construction proved a required declaration cannot be filled.
     Engine(EngineError),
     RequiresChosenX,
+    UnresolvedTargetCount,
+    NoLegalTargets { message: &'static str },
 }
 
 impl From<EngineError> for TargetSlotBuildError {
@@ -820,9 +889,23 @@ impl From<TargetSlotBuildError> for EngineError {
     fn from(error: TargetSlotBuildError) -> Self {
         match error {
             TargetSlotBuildError::Engine(error) => error,
-            TargetSlotBuildError::RequiresChosenX => unresolved_x_target_construction_error(),
+            TargetSlotBuildError::RequiresChosenX | TargetSlotBuildError::UnresolvedTargetCount => {
+                unresolved_x_target_construction_error()
+            }
+            TargetSlotBuildError::NoLegalTargets { message } => {
+                EngineError::ActionNotAllowed(message.to_string())
+            }
         }
     }
+}
+
+fn collect_announcement_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Vec<TargetSelectionSlot>, TargetSlotBuildError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    collect_target_slots(state, ability, &mut acc)?;
+    Ok(acc.slots)
 }
 
 /// CR 601.2b/c + CR 602.2b: Collect target slots while preserving the
@@ -831,12 +914,37 @@ pub(crate) fn build_target_slots_for_announcement(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Result<TargetSlotBuildOutcome, EngineError> {
+    match collect_announcement_target_slots(state, ability) {
+        Ok(slots) => Ok(TargetSlotBuildOutcome::Slots(slots)),
+        Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// CR 603.3d: distinguish proven required-target absence from other placement failures for the NoLegalTarget report.
+pub(crate) fn build_trigger_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<Vec<TargetSelectionSlot>>, EngineError> {
     let mut acc = SlotAccumulator::for_ability(ability);
     match collect_target_slots(state, ability, &mut acc) {
-        Ok(()) => Ok(TargetSlotBuildOutcome::Slots(acc.slots)),
-        Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
-        Err(TargetSlotBuildError::Engine(error)) => Err(error),
+        Ok(()) => Ok(Some(acc.slots)),
+        Err(TargetSlotBuildError::NoLegalTargets { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
     }
+}
+
+/// CR 115.6 + CR 601.2c: Report whether any actual target must be chosen.
+pub(crate) fn has_required_target_slot(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<bool, EngineError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    collect_target_slots(state, ability, &mut acc)?;
+    Ok(matches!(
+        acc.declared_target_requirement,
+        DeclaredTargetRequirement::Required
+    ))
 }
 
 /// CR 601.2c / CR 602.2b: Collect all target slots for an ability chain. Each targeting
@@ -1219,8 +1327,8 @@ pub fn target_constraints_from_modal(modal: &ModalChoice) -> Vec<TargetSelection
             ModalSelectionConstraint::DifferentTargetPlayers => {
                 Some(TargetSelectionConstraint::DifferentTargetPlayers)
             }
-            // ConditionalMaxChoices/NoRepeatThisTurn/NoRepeatThisGame are mode-selection
-            // constraints, not target constraints.
+            // ConditionalMaxChoices/ConditionalSelection/NoRepeatThisTurn/NoRepeatThisGame
+            // are mode-selection constraints, not target constraints.
             _ => None,
         })
         .collect()
@@ -1235,20 +1343,33 @@ pub fn modal_choice_for_player(
 ) -> ModalChoice {
     let mut effective = modal.clone();
     for constraint in &modal.constraints {
-        if let ModalSelectionConstraint::ConditionalMaxChoices {
-            condition,
-            max_choices,
-            otherwise_max_choices,
-        } = constraint
-        {
-            let cap = if modal_selection_condition_matches(
-                state, player, source_id, condition, context,
-            ) {
-                *max_choices
-            } else {
-                *otherwise_max_choices
-            };
-            effective.max_choices = cap;
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices {
+                condition,
+                max_choices,
+                otherwise_max_choices,
+            } => {
+                let cap = if modal_selection_condition_matches(
+                    state, player, source_id, condition, context,
+                ) {
+                    *max_choices
+                } else {
+                    *otherwise_max_choices
+                };
+                effective.max_choices = cap;
+            }
+            // CR 700.2b + CR 603.3c: the selection override is read when the modes are chosen (as a modal trigger is put on the stack); the outcome is latched in the chosen mode.
+            ModalSelectionConstraint::ConditionalSelection {
+                condition,
+                selection,
+            } => {
+                if super::layers::evaluate_condition(state, condition, player, source_id) {
+                    effective.selection = *selection;
+                }
+            }
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => {}
         }
     }
     // CR 107.3m + CR 700.2d: dynamic modal max ("choose up to X") resolves the
@@ -1352,7 +1473,8 @@ pub fn compute_unavailable_modes(
                     }
                 }
             }
-            ModalSelectionConstraint::ConditionalMaxChoices { .. } => {}
+            ModalSelectionConstraint::ConditionalMaxChoices { .. }
+            | ModalSelectionConstraint::ConditionalSelection { .. } => {}
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
@@ -1464,7 +1586,24 @@ pub fn modal_has_legal_mode_selection(
     let available: Vec<usize> = (0..modal.mode_count)
         .filter(|idx| !unavailable_modes.contains(idx))
         .collect();
-    let enough_modes = if modal.mode_pawprints.is_empty() {
+    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
+    // weighs only the selections the modal allows (`min_choices` or more modes
+    // within the count cap or the pawprint budget), so `Some` means such a
+    // selection has a legal combined target assignment, and `None` that none does.
+    modal_allows_minimum_from(modal, &available)
+        && modal_choice_with_target_assignment_limit(
+            state,
+            source_id,
+            controller,
+            modal,
+            mode_abilities,
+            unavailable_modes,
+        )
+        .is_some()
+}
+
+fn modal_allows_minimum_from(modal: &ModalChoice, available: &[usize]) -> bool {
+    if modal.mode_pawprints.is_empty() {
         // CR 700.2 + CR 601.2b: the instruction fixes how many modes are
         // announced, and `max_choices` is that count here; a maximum below the
         // minimum admits no selection (`validate_modal_indices` rejects every
@@ -1491,21 +1630,7 @@ pub fn modal_has_legal_mode_selection(
                 .map(|cheapest| cheapest.iter().sum::<u32>())
         };
         cheapest.is_some_and(|spent| spent <= modal.max_choices as u32)
-    };
-    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
-    // weighs only the selections the modal allows (`min_choices` or more modes
-    // within the count cap or the pawprint budget), so `Some` means such a
-    // selection has a legal combined target assignment, and `None` that none does.
-    enough_modes
-        && modal_choice_with_target_assignment_limit(
-            state,
-            source_id,
-            controller,
-            modal,
-            mode_abilities,
-            unavailable_modes,
-        )
-        .is_some()
+    }
 }
 
 /// Spell-kind abilities on a modal spell object — one entry per printed mode.
@@ -1546,39 +1671,197 @@ pub fn filter_modes_by_target_legality(
     modal: &ModalChoice,
     unavailable_modes: &mut Vec<usize>,
 ) {
-    let target_constraints = target_constraints_from_modal(modal);
-    for mode_idx in 0..modal.mode_count {
-        if unavailable_modes.contains(&mode_idx) {
+    filter_modal_targets(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        modal,
+        unavailable_modes,
+        |_, _| {},
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalTargetAssignment {
+    Available,
+    MissingRequiredTarget,
+    Indeterminate,
+}
+
+fn modal_target_assignment(
+    state: &GameState,
+    resolved: &ResolvedAbility,
+    constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    let slots = match build_trigger_target_slots(state, resolved) {
+        Ok(Some(slots)) if slots.is_empty() => return ModalTargetAssignment::Available,
+        Ok(Some(slots)) => slots,
+        Ok(None) => return ModalTargetAssignment::MissingRequiredTarget,
+        Err(_) => return ModalTargetAssignment::Indeterminate,
+    };
+    let specs = target_slot_specs(state, resolved);
+    match target_completion_outcome_with_specs(state, resolved, &specs, &slots, constraints, 0, &[])
+    {
+        WalkOutcome::Accepted => ModalTargetAssignment::Available,
+        WalkOutcome::Rejected if specs.len() == slots.len() => {
+            ModalTargetAssignment::MissingRequiredTarget
+        }
+        WalkOutcome::Rejected | WalkOutcome::BudgetExhausted => {
+            ModalTargetAssignment::Indeterminate
+        }
+    }
+}
+
+fn filter_modal_targets(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    modal: &ModalChoice,
+    unavailable: &mut Vec<usize>,
+    mut classify: impl FnMut(usize, ModalTargetAssignment),
+) {
+    let constraints = target_constraints_from_modal(modal);
+    for index in 0..modal.mode_count {
+        if unavailable.contains(&index) {
             continue;
         }
-        let Some(def) = mode_abilities.get(mode_idx) else {
+        let Some(def) = mode_abilities.get(index) else {
+            // Preserve the offer's unavailable-index projection for missing definitions.
+            classify(index, ModalTargetAssignment::Indeterminate);
             continue;
         };
         let resolved = build_resolved_from_def(def, source_id, controller);
-        let target_slots = match build_target_slots(state, &resolved) {
-            Ok(slots) => slots,
-            Err(_) => {
-                // build_target_slots returns Err when no legal targets exist
-                // for a required targeting slot — mark mode unavailable.
-                unavailable_modes.push(mode_idx);
-                continue;
-            }
-        };
-        // A mode with no target slots does not require targeting — always legal.
-        if target_slots.is_empty() {
-            continue;
-        }
-        if !has_legal_target_assignment_for_ability(
-            state,
-            &resolved,
-            &target_slots,
-            &target_constraints,
-        ) {
-            unavailable_modes.push(mode_idx);
+        let assignment = modal_target_assignment(state, &resolved, &constraints);
+        classify(index, assignment);
+        if assignment != ModalTargetAssignment::Available {
+            unavailable.push(index);
         }
     }
-    unavailable_modes.sort_unstable();
-    unavailable_modes.dedup();
+    unavailable.sort_unstable();
+    unavailable.dedup();
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ModalPlacementFailure {
+    NoLegalMode,
+    NoLegalTarget,
+}
+
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed, so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
+}
+
+/// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
+/// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
+pub(super) fn prepare_trigger_modal(
+    state: &mut GameState,
+    trigger: &super::triggers::PendingTrigger,
+    trigger_events: &[crate::types::events::GameEvent],
+    modal: &ModalChoice,
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
+    let install_context = |state: &mut GameState| {
+        super::triggers::push_trigger_event_context(
+            state,
+            trigger.trigger_event.as_ref(),
+            trigger_events,
+            trigger.subject_match_count,
+            trigger.damage_total,
+        )
+    };
+    let snapshot = install_context(state);
+    let source = trigger.source_id;
+    let controller = trigger.controller;
+    let modal = modal_choice_for_player(
+        state,
+        controller,
+        source,
+        modal,
+        &crate::types::ability::SpellContext::default(),
+    );
+    let mut unavailable =
+        compute_unavailable_modes(state, trigger.modal_history_source(state), &modal);
+    // None means the mode was already excluded by choice history before target checks.
+    let mut assignments = vec![None; modal.mode_count];
+    filter_modal_targets(
+        state,
+        source,
+        controller,
+        &trigger.mode_abilities,
+        &modal,
+        &mut unavailable,
+        |index, result| assignments[index] = Some(result),
+    );
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
+    if let Some(offer) = modal_choice_with_target_assignment_limit(
+        state,
+        source,
+        controller,
+        &modal,
+        &trigger.mode_abilities,
+        &unavailable,
+    ) {
+        if unavailable.len() < offer.mode_count {
+            return Ok((offer, unavailable));
+        }
+    }
+    if modal.min_choices == 0 {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    let eligible: Vec<_> = (0..modal.mode_count)
+        .filter(|&i| assignments[i].is_some())
+        .collect();
+    if !modal_allows_minimum_from(&modal, &eligible) {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    let viable: Vec<_> = eligible
+        .into_iter()
+        .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
+        .collect();
+    if !modal_allows_minimum_from(&modal, &viable) {
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
+    }
+    let constraints = target_constraints_from_modal(&modal);
+    if constraints.is_empty() {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    // CR 700.2c: with a cross-mode target constraint even individually available
+    // modes can lack a combined assignment. Evaluate only on the drop path in
+    // the trigger's own occurrence context, without changing an offered cap.
+    let snapshot = install_context(state);
+    let mut reason = ModalPlacementFailure::NoLegalTarget;
+    for indices in generate_modal_index_sequences(&modal) {
+        if indices.iter().any(|i| !viable.contains(i)) {
+            continue;
+        }
+        if indices
+            .iter()
+            .any(|&i| assignments[i] == Some(ModalTargetAssignment::Indeterminate))
+            || modal_assignment_for_indices(
+                state,
+                source,
+                controller,
+                &trigger.mode_abilities,
+                &indices,
+                &constraints,
+            ) != ModalTargetAssignment::MissingRequiredTarget
+        {
+            reason = ModalPlacementFailure::NoLegalMode;
+            break;
+        }
+    }
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -1615,6 +1898,7 @@ pub fn modal_choice_with_target_assignment_limit(
         &target_constraints,
     );
     if modal.mode_pawprints.is_empty() {
+        #[expect(clippy::disallowed_methods, reason = "bounds a modal choice count")]
         let max_legal_choices = witnesses.map(|indices| indices.len()).max()?;
         let mut effective = modal.clone();
         effective.max_choices = effective.max_choices.min(max_legal_choices);
@@ -1660,17 +1944,91 @@ fn modal_indices_have_legal_target_assignment(
     indices: &[usize],
     target_constraints: &[TargetSelectionConstraint],
 ) -> bool {
-    let Ok(resolved) = build_chained_resolved(mode_abilities, indices, source_id, controller)
-    else {
-        return false;
-    };
-    match build_target_slots(state, &resolved) {
-        Ok(slots) if slots.is_empty() => true,
-        Ok(slots) => {
-            has_legal_target_assignment_for_ability(state, &resolved, &slots, target_constraints)
-        }
-        Err(_) => false,
+    modal_assignment_for_indices(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        indices,
+        target_constraints,
+    ) == ModalTargetAssignment::Available
+}
+
+fn modal_assignment_for_indices(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    indices: &[usize],
+    target_constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    match build_chained_resolved(mode_abilities, indices, source_id, controller) {
+        Ok(resolved) => modal_target_assignment(state, &resolved, target_constraints),
+        Err(_) => ModalTargetAssignment::Indeterminate,
     }
+}
+
+/// The face-a-dilemma rule (absent from the pinned rules edition) counts one
+/// dilemma for the mode chooser under CR 700.2a, CR 700.2b, or CR 700.2e, and
+/// none when zero modes are chosen (CR 603.3c removes a zero-mode trigger).
+///
+/// The selection procedure does not change the chooser: a "choose one at
+/// random" trigger (Cult of Skaro) is still the controller's mode choice.
+/// Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a
+/// mode at random", so a nonempty random draw faces a dilemma exactly like a
+/// prompted one.
+pub(crate) fn mode_choice_dilemma_chooser(
+    chooser: PlayerId,
+    indices: &[usize],
+) -> Option<PlayerId> {
+    (!indices.is_empty()).then_some(chooser)
+}
+
+/// CR 603.2: announce the face-a-dilemma event with the modes so abilities
+/// that trigger on it ("whenever you face a dilemma") trigger now.
+pub(crate) fn emit_face_dilemma_event(
+    chooser: PlayerId,
+    events: &mut Vec<crate::types::events::GameEvent>,
+) {
+    events.push(crate::types::events::GameEvent::PlayerPerformedAction {
+        player_id: chooser,
+        action: crate::types::events::PlayerActionKind::FaceDilemma,
+        look_count: None,
+        scry_bottom_count: None,
+        scry_top_count: None,
+    });
+}
+
+/// CR 601.2i + CR 602.2b + CR 733.1: record the dilemma in the per-turn history
+/// once the announcement reaches the stack, so an undone announcement records nothing.
+///
+/// The same placement publishes `GameEvent::FaceDilemmaPlaced`, the log-only
+/// narration: the choice-time `PlayerPerformedAction { FaceDilemma }` is excluded
+/// from the game log, so a cancelled announcement narrates nothing.
+pub(crate) fn record_face_dilemma_after_stack_placement(
+    state: &mut GameState,
+    chooser: Option<PlayerId>,
+    events: &mut Vec<crate::types::events::GameEvent>,
+) {
+    if let Some(player) = chooser {
+        record_face_dilemma_history(state, player);
+        events.push(crate::types::events::GameEvent::FaceDilemmaPlaced { player_id: player });
+    }
+}
+
+/// CR 104.3a + CR 800.4a: write the
+/// per-turn history entry of a dilemma `chooser` already faced. The entry is
+/// committed once the announcement that faced it ends: when it reaches the
+/// stack ([`record_face_dilemma_after_stack_placement`]) or when its
+/// controller departs mid-announcement, which is not an undone action (CR 733.1)
+/// so the choice the surviving chooser made still occurred. Narration
+/// (`FaceDilemmaPlaced`) stays placement-only.
+pub(crate) fn record_face_dilemma_history(state: &mut GameState, chooser: PlayerId) {
+    super::effects::record_player_action_this_turn(
+        state,
+        chooser,
+        crate::types::events::PlayerActionKind::FaceDilemma,
+    );
 }
 
 /// Records chosen mode indices for NoRepeat constraint enforcement.
@@ -1711,11 +2069,35 @@ pub enum TargetSelectionAdvance {
 /// distinct objects or players; slots with DIFFERENT ids are separate instances
 /// that may reuse the same object or player ("Destroy target artifact and
 /// target land").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TargetInstanceId(usize);
+/// Fanout instances share a lexical declaration ordinal, but each seat's
+/// binder and object choice have separate, stable selection identities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+enum TargetInstanceId {
+    Ordinary(usize),
+    Fanout {
+        declaration: usize,
+        seat: PlayerId,
+        role: FanoutSlotRole,
+    },
+}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TargetSlotSpec {
+impl TargetInstanceId {
+    fn declaration(self) -> usize {
+        match self {
+            Self::Ordinary(declaration) | Self::Fanout { declaration, .. } => declaration,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+enum FanoutSlotRole {
+    Binder,
+    Object,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct TargetSlotSpec {
     filter: TargetFilter,
     optional: bool,
     instance: TargetInstanceId,
@@ -1883,12 +2265,276 @@ impl TargetSlotSpec {
     }
 }
 
+#[derive(Default)]
+struct SignedPoolCache {
+    power: OnceCell<Vec<SignedPoolRun>>,
+    toughness: OnceCell<Vec<SignedPoolRun>>,
+}
+
+struct SignedPoolRun {
+    end: usize,
+    instance: TargetInstanceId,
+    entries: Vec<(i32, ObjectId)>,
+}
+
+#[derive(Clone, Copy)]
 struct AbilityTargetingView<'a> {
     state: &'a GameState,
     ability: &'a ResolvedAbility,
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
+}
+
+impl<'a> AbilityTargetingView<'a> {
+    fn validate(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
+        validate_selected_slots_with_specs(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            self.constraints,
+        )
+    }
+
+    fn validate_prefix(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
+        self.validate_prefix_known(selected, &[])
+    }
+
+    /// [`Self::validate_prefix`], reading slot `i`'s legal set from `known[i]`
+    /// as [`validate_selected_slots_with_specs_known`] does.
+    fn validate_prefix_known(
+        self,
+        selected: &[Option<TargetRef>],
+        known: &[Vec<TargetRef>],
+    ) -> Result<(), EngineError> {
+        let validation = validate_selected_slots_with_specs_known(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            self.constraints,
+            known,
+        );
+        if validation.is_ok()
+            || selected.len() == self.target_slots.len()
+            || self.constraints.iter().all(constraint_can_prune_prefix)
+        {
+            return validation;
+        }
+        self.validate_non_monotone_prefix(selected, known)
+    }
+
+    #[cold]
+    fn validate_non_monotone_prefix(
+        self,
+        selected: &[Option<TargetRef>],
+        known: &[Vec<TargetRef>],
+    ) -> Result<(), EngineError> {
+        let monotone_constraints = self
+            .constraints
+            .iter()
+            .filter(|constraint| constraint_can_prune_prefix(constraint))
+            .cloned()
+            .collect::<Vec<_>>();
+        validate_selected_slots_with_specs_known(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            &monotone_constraints,
+            known,
+        )?;
+        for constraint in self.constraints {
+            if let TargetSelectionConstraint::Total {
+                property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+                comparator: Comparator::LE | Comparator::LT,
+                ..
+            } = constraint
+            {
+                self.validate_signed_upper_bound(selected, constraint, *property)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 107.1b + CR 601.2c: even the most negative distinct addends
+    /// that could fit in the remaining slots must bring the total under the cap.
+    fn validate_signed_upper_bound(
+        self,
+        selected: &[Option<TargetRef>],
+        constraint: &TargetSelectionConstraint,
+        property: ObjectProperty,
+    ) -> Result<(), EngineError> {
+        if self
+            .specs
+            .get(selected.len()..self.target_slots.len())
+            .is_none()
+        {
+            return Ok(());
+        }
+        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
+        optimistic.extend(self.optimistic_negative_targets(selected, property));
+        validate_target_constraints(
+            Some(self.state),
+            &optimistic,
+            std::slice::from_ref(constraint),
+            Some(self.ability),
+        )
+    }
+
+    fn optimistic_negative_targets(
+        self,
+        selected: &[Option<TargetRef>],
+        property: ObjectProperty,
+    ) -> impl Iterator<Item = TargetRef> + 'a {
+        let counted: HashSet<_> = self
+            .specs
+            .iter()
+            .zip(selected)
+            .filter_map(|(spec, target)| match target {
+                Some(TargetRef::Object(id)) => Some((spec.instance, *id)),
+                Some(TargetRef::Player(_)) | None => None,
+            })
+            .collect();
+        let runs = self.signed_pool_runs(property);
+        let runs = &runs[runs.partition_point(|run| run.end <= selected.len())..];
+        let capacity = self.target_slots.len() - selected.len();
+        // Merge the disjoint, sorted run pools lazily up to the original
+        // capacity across all remaining slots.
+        let mut next = BinaryHeap::from(
+            runs.iter()
+                .enumerate()
+                .filter_map(|(run, pool)| {
+                    let &(value, id) = pool.entries.first()?;
+                    record_signed_pool_visits(0, 1);
+                    Some(Reverse((value, run, 0, id)))
+                })
+                .collect::<Vec<_>>(),
+        );
+        std::iter::from_fn(move || {
+            while let Some(Reverse((_, run, entry, id))) = next.pop() {
+                let pool = &runs[run];
+                if let Some(&(value, next_id)) = pool.entries.get(entry + 1) {
+                    record_signed_pool_visits(0, 1);
+                    next.push(Reverse((value, run, entry + 1, next_id)));
+                }
+                if !counted.contains(&(pool.instance, id)) {
+                    return Some(TargetRef::Object(id));
+                }
+            }
+            None
+        })
+        .take(capacity)
+    }
+
+    fn signed_pool_runs(self, property: ObjectProperty) -> &'a [SignedPoolRun] {
+        let cache = match property {
+            ObjectProperty::Power => &self.signed_pools.power,
+            ObjectProperty::Toughness => &self.signed_pools.toughness,
+            ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+                unreachable!("only signed properties have an optimistic negative pool")
+            }
+        };
+        cache.get_or_init(|| self.build_signed_pool_runs(property))
+    }
+
+    fn build_signed_pool_runs(self, property: ObjectProperty) -> Vec<SignedPoolRun> {
+        let mut runs: Vec<SignedPoolRun> = Vec::new();
+        for (index, (spec, slot)) in self.specs.iter().zip(self.target_slots).enumerate() {
+            if index > 0
+                && spec == &self.specs[index - 1]
+                && signed_pools_match(
+                    &slot.legal_targets,
+                    &self.target_slots[index - 1].legal_targets,
+                )
+            {
+                runs.last_mut().expect("previous slot belongs to a run").end = index + 1;
+                continue;
+            }
+            // These pools cover every prior binding. Their union may still
+            // overestimate which targets can be chosen together.
+            record_signed_pool_visits(slot.legal_targets.len(), 0);
+            let entries = slot
+                .legal_targets
+                .iter()
+                .filter_map(|target| {
+                    let TargetRef::Object(id) = target else {
+                        return None;
+                    };
+                    let object = self.state.objects.get(id)?;
+                    let value = CharacteristicView::Object(object).property_value(property)?;
+                    (value < 0).then_some((value, *id))
+                })
+                .collect();
+            runs.push(SignedPoolRun {
+                end: index + 1,
+                instance: spec.instance,
+                entries,
+            });
+        }
+        // A credit belongs to the last run in which it appears. Every suffix
+        // that contains an earlier copy also contains that last copy.
+        let mut seen = HashSet::new();
+        for run in runs.iter_mut().rev() {
+            record_signed_pool_visits(run.entries.len(), 0);
+            run.entries
+                .retain(|&(_, id)| seen.insert((run.instance, id)));
+            run.entries.sort_unstable_by_key(|&(value, _)| value);
+        }
+        runs
+    }
+
+    fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
+        if held.is_empty() {
+            return target_completion_outcome(self, selected.len(), selected)
+                == WalkOutcome::Accepted;
+        }
+        TargetCompletionWalk {
+            state: self.state,
+            ability: self.ability,
+            specs: self.specs,
+            target_slots: self.target_slots,
+            constraints: self.constraints,
+            signed_pools: self.signed_pools,
+            visitor: &mut ExistenceVisitor,
+            budget: &mut WorkBudget::unlimited(),
+            held,
+            path: path_sets(
+                self.state,
+                self.ability,
+                self.specs,
+                self.target_slots,
+                selected,
+            ),
+        }
+        .frame(selected.len(), selected, false)
+            == WalkOutcome::Accepted
+    }
+}
+
+// CR 107.1b: signed additions can repair an otherwise illegal subtotal.
+fn constraint_can_prune_prefix(constraint: &TargetSelectionConstraint) -> bool {
+    match constraint {
+        TargetSelectionConstraint::Total {
+            property,
+            comparator,
+            ..
+        } => {
+            matches!(
+                property,
+                ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_)
+            ) && matches!(comparator, Comparator::LE | Comparator::LT)
+        }
+        TargetSelectionConstraint::DifferentTargetPlayers
+        | TargetSelectionConstraint::ObjectControllers { .. }
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { .. } => true,
+    }
 }
 
 /// CR 601.2c: Begin target selection by computing legal targets for the first slot.
@@ -1923,6 +2569,10 @@ pub fn choose_target(
     progress: &TargetSelectionProgress,
     target: Option<TargetRef>,
 ) -> Result<TargetSelectionAdvance, EngineError> {
+    debug_assert!(
+        progress.repair.is_none(),
+        "repair requires a spec-aware walk"
+    );
     if progress.current_slot >= target_slots.len() {
         return Err(EngineError::InvalidAction(
             "No target slot is currently active".to_string(),
@@ -2014,24 +2664,18 @@ pub fn choose_target_for_ability(
     }
 
     let specs = target_slot_specs(state, ability);
-    let mut next_slot = progress.current_slot + 1;
+    let held = progress.repair.as_deref().unwrap_or_default();
     // CR 601.2c: A variable "up to N target ..." phrase announces one target
     // count for a single target instance. Once the controller declines the next
     // optional slot in that same instance, they have announced no more targets
     // for the phrase; do not force one Skip click per remaining possible slot.
     if skipped_current {
-        if let Some(skipped_instance) = specs.get(progress.current_slot).map(|spec| spec.instance) {
-            while next_slot < target_slots.len()
-                && target_slots[next_slot].optional
-                && specs
-                    .get(next_slot)
-                    .is_some_and(|spec| spec.instance == skipped_instance)
-            {
-                selected_slots.push(None);
-                next_slot += 1;
-            }
-        }
+        selected_slots.resize(
+            target_decline_end(&specs, target_slots, progress.current_slot),
+            None,
+        );
     }
+    let next_slot = selected_slots.len();
 
     if next_slot == target_slots.len() {
         validate_selected_slots_with_specs(
@@ -2057,13 +2701,18 @@ pub fn choose_target_for_ability(
         return Ok(TargetSelectionAdvance::InProgress(next_progress));
     }
 
-    let next_progress = build_target_selection_progress_for_ability(
-        state,
-        ability,
-        target_slots,
-        constraints,
+    let next_progress = build_target_selection_progress_with_specs(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
         next_slot,
         selected_slots,
+        held,
     )?;
     if next_progress.current_slot >= target_slots.len() {
         validate_selected_slots_with_specs(
@@ -2079,6 +2728,827 @@ pub fn choose_target_for_ability(
         ));
     }
     Ok(TargetSelectionAdvance::InProgress(next_progress))
+}
+
+/// CR 601.2c + CR 115.1: the announcer of the chooser slot at `current_slot` —
+/// that slot's `chooser` ("of an opponent's choice"), else `default_actor` (the
+/// ability's controller at both call sites).
+///
+/// Departure reconciliation replaces a departed chooser only for an owed answer.
+///
+/// Callers pass a live cursor: `current_slot < target_slots.len()`. A walk that
+/// reached its end must complete first (see `complete_cast_target_selection`).
+pub(crate) fn prompt_actor_for_selection(
+    target_slots: &[TargetSelectionSlot],
+    current_slot: usize,
+    default_actor: PlayerId,
+) -> PlayerId {
+    target_slots
+        .get(current_slot)
+        .and_then(|slot| slot.chooser)
+        .unwrap_or(default_actor)
+}
+
+/// One positional answer. `None` is an answered decline, not a hole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldTargetAnswer {
+    pub position: usize,
+    pub target: Option<TargetRef>,
+}
+
+/// CR 800.4g + CR 601.2c: keep answers bound to their own declarations
+/// while casting is waiting for a replacement chooser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyedAnnouncingTargetReceipt {
+    specs: Box<[TargetSlotSpec]>,
+    answers: Box<[HeldTargetAnswer]>,
+}
+
+impl KeyedAnnouncingTargetReceipt {
+    pub(super) fn empty_recovery() -> Box<Self> {
+        Box::new(Self {
+            specs: Box::default(),
+            answers: Box::default(),
+        })
+    }
+
+    pub fn answered_count(&self) -> usize {
+        self.answers.len()
+    }
+
+    pub(super) fn is_structurally_valid(&self) -> bool {
+        let prefix_len = self
+            .answers
+            .iter()
+            .enumerate()
+            .take_while(|(position, answer)| *position == answer.position)
+            .count();
+        if self.answers.is_empty() {
+            return self.specs.is_empty();
+        }
+        valid_declaration_runs(&self.specs)
+            && valid_held_runs(&self.specs, prefix_len, &self.answers[prefix_len..])
+            && self.answers.iter().enumerate().all(|(index, answer)| {
+                let Some(spec) = self.specs.get(answer.position) else {
+                    return false;
+                };
+                if answer.target.is_none() {
+                    return spec.optional;
+                }
+                self.answers[..index]
+                    .iter()
+                    .rev()
+                    .take_while(|prior| self.specs[prior.position].instance == spec.instance)
+                    .all(|prior| prior.target.is_some() && prior.target != answer.target)
+            })
+    }
+}
+
+pub(super) fn park_announcing_receipt(
+    specs: Vec<TargetSlotSpec>,
+    selected: Vec<Option<TargetRef>>,
+    held: Option<Box<[HeldTargetAnswer]>>,
+) -> Box<KeyedAnnouncingTargetReceipt> {
+    if selected.is_empty() && held.as_ref().is_none_or(|held| held.is_empty()) {
+        return KeyedAnnouncingTargetReceipt::empty_recovery();
+    }
+    Box::new(KeyedAnnouncingTargetReceipt {
+        specs: specs.into_boxed_slice(),
+        answers: selected
+            .into_iter()
+            .enumerate()
+            .map(|(position, target)| HeldTargetAnswer { position, target })
+            .chain(held.into_iter().flat_map(|held| held.into_vec()))
+            .collect(),
+    })
+}
+
+pub(super) fn target_selection_has_answers(selection: &TargetSelectionProgress) -> bool {
+    !selection.selected_slots.is_empty()
+        || selection
+            .repair
+            .as_ref()
+            .is_some_and(|held| !held.is_empty())
+}
+
+pub(super) fn has_departed_target_announcer(
+    state: &GameState,
+    slots: &[TargetSelectionSlot],
+    selection: &TargetSelectionProgress,
+) -> bool {
+    slots.iter().enumerate().any(|(position, slot)| {
+        slot.chooser
+            .is_some_and(|chooser| !players::is_alive(state, chooser))
+            && super::effects::copy_choice::target_answer_is_owed(selection, position)
+    })
+}
+
+/// CR 800.4g: probe only the nominated group and only replace it if its
+/// checked declaration still needs an answer. Fall back to construction
+/// slots only when there are no answers to overwrite.
+pub(super) fn reelect_departed_announcers(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    slots: &[TargetSelectionSlot],
+    checked_specs: Option<&[TargetSlotSpec]>,
+    selection: &TargetSelectionProgress,
+    replacement: Option<PlayerId>,
+) -> Result<bool, EngineError> {
+    use super::effects::copy_choice::target_answer_is_owed;
+
+    let mut paths = Vec::new();
+    walk_announced_nodes(ability, &mut |link, path| {
+        if matches!(link.target_chooser, Some(TargetFilter::Opponent))
+            && match link.context.announcing_opponent {
+                Some(player) => !players::is_alive(state, player),
+                None => replacement.is_some(),
+            }
+        {
+            paths.push(path.to_vec());
+        }
+    });
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    let baseline = if checked_specs.is_none() {
+        checked_departure_target_slots(state, ability, distribute)?
+    } else {
+        None
+    };
+    let checked_specs = checked_specs.or_else(|| {
+        baseline
+            .as_ref()
+            .filter(|checked| checked.slots == slots)
+            .map(|checked| checked.specs.as_slice())
+    });
+    if checked_specs.is_none() && target_selection_has_answers(selection) {
+        return Ok(false);
+    }
+
+    let mut owed = Vec::new();
+    for path in paths {
+        let mut probe = ability.clone();
+        // Removing only the chooser isolates its positions even when an
+        // unstamped declaration already falls back to the sole opponent.
+        node_at_mut(&mut probe, &path)
+            .expect("announced node path")
+            .target_chooser = None;
+        let probed = if let Some(specs) = checked_specs {
+            match checked_departure_target_slots(state, &probe, distribute)? {
+                Some(checked) if checked.specs == specs => checked.slots,
+                _ => continue,
+            }
+        } else {
+            build_target_slots_with_distribution_cap(state, &probe, distribute)?
+        };
+        if probed.len() != slots.len() {
+            continue;
+        }
+        if checked_specs.is_none()
+            && !probed.iter().zip(slots).all(|(probed, original)| {
+                probed.optional == original.optional
+                    && probed.effect_kind == original.effect_kind
+                    && probed.effect_detail == original.effect_detail
+                    && probed.legal_targets == original.legal_targets
+            })
+        {
+            continue;
+        }
+        if probed
+            .iter()
+            .zip(slots)
+            .enumerate()
+            .any(|(position, (probed, original))| {
+                probed.chooser != original.chooser && target_answer_is_owed(selection, position)
+            })
+        {
+            owed.push(path);
+        }
+    }
+    for path in &owed {
+        node_at_mut(ability, path)
+            .expect("announced node path")
+            .context
+            .announcing_opponent = replacement;
+    }
+    Ok(!owed.is_empty())
+}
+
+/// Batch-local proof for the answered portion of one live announcement.
+pub(super) struct DepartureTargetAnswers {
+    ability: ResolvedAbility,
+    distribute: Option<DistributionUnit>,
+    constraints: Vec<TargetSelectionConstraint>,
+    slots: Vec<TargetSelectionSlot>,
+    receipt: Box<KeyedAnnouncingTargetReceipt>,
+    cursor: usize,
+}
+
+impl DepartureTargetAnswers {
+    pub(super) fn matches_prompt(
+        &self,
+        ability: &ResolvedAbility,
+        distribute: Option<&DistributionUnit>,
+        constraints: &[TargetSelectionConstraint],
+        slots: &[TargetSelectionSlot],
+        selection: &TargetSelectionProgress,
+    ) -> bool {
+        self.ability == *ability
+            && self.distribute.as_ref() == distribute
+            && self.constraints == constraints
+            && self.slots == slots
+            && self.cursor == selection.current_slot
+            && self
+                .receipt
+                .answers
+                .iter()
+                .map(|answer| &answer.target)
+                .take(self.cursor)
+                .eq(&selection.selected_slots)
+            && self.receipt.answers[self.cursor..]
+                == *selection.repair.as_deref().unwrap_or_default()
+    }
+}
+
+pub(super) fn capture_departure_target_answers(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+    stored_slots: &[TargetSelectionSlot],
+    selection: &TargetSelectionProgress,
+) -> Option<DepartureTargetAnswers> {
+    if !target_selection_has_answers(selection)
+        || selection.selected_slots.len() != selection.current_slot
+        || selection.current_slot >= stored_slots.len()
+    {
+        return None;
+    }
+    let CheckedTargetSlots { slots, specs } =
+        checked_departure_target_slots(state, ability, distribute).ok()??;
+    if slots != stored_slots {
+        return None;
+    }
+    if !valid_active_repair(&specs, selection) {
+        return None;
+    }
+    let receipt = park_announcing_receipt(
+        specs,
+        selection.selected_slots.clone(),
+        selection.repair.clone(),
+    );
+    if !receipt.is_structurally_valid() {
+        return None;
+    }
+    Some(DepartureTargetAnswers {
+        ability: ability.clone(),
+        distribute: distribute.cloned(),
+        constraints: constraints.to_vec(),
+        slots,
+        receipt,
+        cursor: selection.current_slot,
+    })
+}
+
+struct CheckedTargetSlots {
+    slots: Vec<TargetSelectionSlot>,
+    specs: Vec<TargetSlotSpec>,
+}
+
+fn checked_departure_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> Result<Option<CheckedTargetSlots>, TargetSlotBuildError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    acc.departure_origins = Some(Vec::new());
+    collect_target_slots(state, ability, &mut acc)?;
+
+    let built = std::cell::OnceCell::from(Ok(acc));
+    let unproved = std::cell::Cell::new(false);
+    let mut specs = Vec::new();
+    let mut next_instance = 0;
+    collect_target_slot_specs(
+        state,
+        ability,
+        &mut specs,
+        &mut next_instance,
+        TargetSpecPools {
+            root: ability,
+            slots: &built,
+            coin_depth: 0,
+            unproved: Some(&unproved),
+        },
+    );
+    let acc = built
+        .into_inner()
+        .expect("slot build stored")
+        .map_err(TargetSlotBuildError::Engine)?;
+    let origins = acc.departure_origins.expect("departure slot trace enabled");
+    if unproved.get()
+        || specs.len() != acc.slots.len()
+        || !specs
+            .iter()
+            .zip(origins)
+            .zip(acc.groups)
+            .zip(&acc.slots)
+            .all(|(((spec, (path, filter)), group), slot)| {
+                spec.path == path
+                    && spec.filter == filter
+                    && spec.group == group
+                    && spec.optional == slot.optional
+            })
+        || !valid_declaration_runs(&specs)
+    {
+        return Ok(None);
+    }
+    let mut slots = acc.slots;
+    // Check the entire uncapped walk first; only the actual distribution cap
+    // can account for spec entries beyond the announced slot list.
+    cap_distribution_target_slots(state, ability, distribute, &mut slots);
+    if specs[slots.len()..].iter().any(|spec| !spec.optional) {
+        return Ok(None);
+    }
+    specs.truncate(slots.len());
+    Ok(Some(CheckedTargetSlots { slots, specs }))
+}
+
+fn valid_declaration_runs(specs: &[TargetSlotSpec]) -> bool {
+    let mut previous = None;
+    for run in
+        specs.chunk_by(|left, right| left.instance.declaration() == right.instance.declaration())
+    {
+        let declaration = run[0].instance.declaration();
+        if previous.is_some_and(|prior| prior >= declaration) {
+            return false;
+        }
+        previous = Some(declaration);
+        match run[0].instance {
+            TargetInstanceId::Ordinary(_) => {
+                if !run.windows(2).all(|pair| {
+                    let (left, right) = (&pair[0], &pair[1]);
+                    left.instance == right.instance
+                        && left.path == right.path
+                        && left.filter == right.filter
+                        && left.group == right.group
+                        && left.shared_qualities == right.shared_qualities
+                        && (!left.optional || right.optional)
+                }) {
+                    return false;
+                }
+            }
+            TargetInstanceId::Fanout { .. } => {
+                let mut seen = [false; 256];
+                let (pairs, remainder) = run.as_chunks::<2>();
+                if !pairs.iter().all(|[binder, object]| {
+                    let TargetInstanceId::Fanout {
+                        seat,
+                        role: FanoutSlotRole::Binder,
+                        ..
+                    } = binder.instance
+                    else {
+                        return false;
+                    };
+                    !std::mem::replace(&mut seen[usize::from(seat.0)], true)
+                        && binder.filter == (TargetFilter::SpecificPlayer { id: seat })
+                        && !binder.optional
+                        && binder.path == run[0].path
+                        && object.path == binder.path
+                        && object.group == binder.group
+                        && object.instance
+                            == (TargetInstanceId::Fanout {
+                                declaration,
+                                seat,
+                                role: FanoutSlotRole::Object,
+                            })
+                }) || !remainder.is_empty()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn valid_held_runs(specs: &[TargetSlotSpec], cursor: usize, mut held: &[HeldTargetAnswer]) -> bool {
+    let Some(mut previous) = specs.get(cursor) else {
+        return held.is_empty();
+    };
+    let mut position = cursor + 1;
+    while let Some(answer) = held.first() {
+        let Some(spec) = specs.get(answer.position) else {
+            return false;
+        };
+        if answer.position < position
+            || specs[answer.position - 1].instance == spec.instance
+            || previous.instance == spec.instance
+        {
+            return false;
+        }
+        position = answer.position;
+        let mut declined = false;
+        for slot in &specs[position..] {
+            if slot.instance != spec.instance {
+                break;
+            }
+            let Some((answer, rest)) = held.split_first() else {
+                return false;
+            };
+            if answer.position != position
+                || (answer.target.is_none() && !slot.optional)
+                || (declined && answer.target.is_some())
+            {
+                return false;
+            }
+            declined |= answer.target.is_none();
+            position += 1;
+            held = rest;
+        }
+        previous = spec;
+    }
+    true
+}
+
+fn valid_active_repair(specs: &[TargetSlotSpec], selection: &TargetSelectionProgress) -> bool {
+    selection
+        .repair
+        .as_deref()
+        .is_none_or(|held| !held.is_empty() && valid_held_runs(specs, selection.current_slot, held))
+}
+#[derive(PartialEq, Eq)]
+struct TargetDeclarationAddress<'a> {
+    path: &'a [ChainStep],
+    instance_position: (TargetInstanceId, usize),
+}
+
+fn target_declaration_addresses<'a>(
+    specs: impl IntoIterator<Item = &'a TargetSlotSpec>,
+) -> impl Iterator<Item = (TargetDeclarationAddress<'a>, &'a TargetSlotSpec)> {
+    specs
+        .into_iter()
+        .scan((None, 0), |(instance, position), spec| {
+            *position = if *instance == Some(spec.instance) {
+                *position + 1
+            } else {
+                0
+            };
+            *instance = Some(spec.instance);
+            Some((
+                TargetDeclarationAddress {
+                    path: &spec.path,
+                    instance_position: (spec.instance, *position),
+                },
+                spec,
+            ))
+        })
+}
+
+pub(super) enum RebuiltDepartureTargetSelection {
+    Empty,
+    Walk {
+        slots: Vec<TargetSelectionSlot>,
+        selection: TargetSelectionProgress,
+        checked_specs: Option<Vec<TargetSlotSpec>>,
+    },
+}
+
+/// CR 601.2c + CR 115.3 + CR 800.4a: replay answers only for their original
+/// target declaration, even if another declaration lost all of its slots.
+/// `Ok(None)` preserves the prompt when replay is unproved; `Empty` leaves
+/// zero-slot completion to the caller.
+pub(super) fn rebuild_target_selection_progress(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+    selection: &TargetSelectionProgress,
+    answers: Option<&DepartureTargetAnswers>,
+) -> Result<Option<RebuiltDepartureTargetSelection>, EngineError> {
+    let (slots, specs) = if !target_selection_has_answers(selection) {
+        (
+            build_target_slots_with_distribution_cap(state, ability, distribute)?,
+            None,
+        )
+    } else {
+        if answers.is_none() {
+            return Ok(None);
+        }
+        match checked_departure_target_slots(state, ability, distribute) {
+            Ok(Some(checked)) => (checked.slots, Some(checked.specs)),
+            Ok(None)
+            | Err(
+                TargetSlotBuildError::RequiresChosenX | TargetSlotBuildError::UnresolvedTargetCount,
+            ) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if slots.is_empty() {
+        return Ok(Some(RebuiltDepartureTargetSelection::Empty));
+    }
+    let unchecked_specs;
+    let walk_specs = if let Some(specs) = &specs {
+        specs
+    } else {
+        unchecked_specs = target_slot_specs(state, ability);
+        &unchecked_specs
+    };
+    rebuild_checked_progress(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs: walk_specs,
+            target_slots: &slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        answers.map(|capture| capture.receipt.as_ref()),
+    )
+    .map(|rebuilt| {
+        rebuilt.map(|selection| RebuiltDepartureTargetSelection::Walk {
+            slots,
+            selection,
+            checked_specs: specs,
+        })
+    })
+}
+
+/// CR 601.2c + CR 800.4a + CR 800.4g: rebind parked answers to the live walk.
+pub(super) fn replay_announcing_receipt(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+    receipt: &KeyedAnnouncingTargetReceipt,
+) -> Result<Option<RebuiltDepartureTargetSelection>, EngineError> {
+    if !receipt.is_structurally_valid() {
+        return Ok(None);
+    }
+    let Some(CheckedTargetSlots { slots, specs }) =
+        checked_departure_target_slots(state, ability, distribute)?
+    else {
+        return Ok(None);
+    };
+    if slots.is_empty() {
+        return Ok(Some(RebuiltDepartureTargetSelection::Empty));
+    }
+
+    rebuild_checked_progress(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        (!receipt.answers.is_empty()).then_some(receipt),
+    )
+    .map(|rebuilt| {
+        rebuilt.map(|selection| RebuiltDepartureTargetSelection::Walk {
+            slots,
+            selection,
+            checked_specs: Some(specs),
+        })
+    })
+}
+
+fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool {
+    match target {
+        Some(TargetRef::Player(player)) => players::player_exists_for_choice(state, *player),
+        Some(TargetRef::Object(_)) | None => true,
+    }
+}
+
+/// CR 115.1 + CR 601.2c: A flat list cannot replace an announced answer or
+/// an answer held for repair. CR 603.3d: Triggers follow the same procedure.
+/// A fresh prompt can already contain an auto-skipped optional slot (CR 115.6:
+/// zero targets allowed) or an auto-filled binder, as in the five Childhood
+/// Barn bulk-selection tests in `galadriels_dismissal_kicked_phasing.rs`.
+pub(super) fn require_pristine_target_selection(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    selection: &TargetSelectionProgress,
+) -> Result<(), EngineError> {
+    if selection.repair.is_none() {
+        let fresh = begin_target_selection_for_ability(state, ability, target_slots, constraints)?;
+        if selection.current_slot == fresh.current_slot
+            && selection.selected_slots == fresh.selected_slots
+        {
+            return Ok(());
+        }
+    }
+    Err(EngineError::InvalidAction(
+        "An in-progress target announcement must be answered one slot at a time".to_string(),
+    ))
+}
+
+/// CR 601.2c + CR 115.3: a hole reopens its own declaration, not a later,
+/// complete declaration. Prove each later run together with the ones already kept.
+///
+/// CR 800.4a: recheck saved answers after a player and their objects leave.
+/// CR 601.2c: the announced target count does not change. Newly available
+/// optional slots extend a completed declaration with declines, including a
+/// declaration previously represented by zero slots for lack of legal targets.
+fn rebuild_checked_progress(
+    view: AbilityTargetingView<'_>,
+    receipt: Option<&KeyedAnnouncingTargetReceipt>,
+) -> Result<Option<TargetSelectionProgress>, EngineError> {
+    let Some(receipt) = receipt else {
+        return build_target_selection_progress_with_specs(view, 0, Vec::new(), &[]).map(Some);
+    };
+    enum MappedAnswer<'a> {
+        Recorded(&'a HeldTargetAnswer),
+        Declined,
+    }
+
+    impl MappedAnswer<'_> {
+        fn target(&self) -> Option<&TargetRef> {
+            match self {
+                Self::Recorded(answer) => answer.target.as_ref(),
+                Self::Declined => None,
+            }
+        }
+    }
+
+    let mut old = target_declaration_addresses(&receipt.specs)
+        .enumerate()
+        .filter(|(_, (_, spec))| matches!(spec.instance, TargetInstanceId::Ordinary(_)))
+        .peekable();
+    // CR 800.4a: a fanout can gain, lose or reorder seats. Match the binder and
+    // its object by the declaring path and seat, never by the new APNAP index.
+    let old_fanout: rustc_hash::FxHashMap<_, _> = receipt
+        .specs
+        .iter()
+        .enumerate()
+        .filter_map(|(position, spec)| match spec.instance {
+            TargetInstanceId::Fanout { .. } => Some((spec.instance, (position, spec))),
+            TargetInstanceId::Ordinary(_) => None,
+        })
+        .collect();
+    let mut old_answers = receipt.answers.iter().peekable();
+    let mut mapped = Vec::with_capacity(view.specs.len());
+    for (address, spec) in target_declaration_addresses(view.specs) {
+        let answer = match spec.instance {
+            TargetInstanceId::Ordinary(declaration) => {
+                let instance_position = address.instance_position.1;
+                let ordinal = (declaration, instance_position);
+                while old
+                    .next_if(|(_, (key, _))| {
+                        (
+                            key.instance_position.0.declaration(),
+                            key.instance_position.1,
+                        ) < ordinal
+                    })
+                    .is_some()
+                {}
+                if old
+                    .peek()
+                    .is_none_or(|(_, (key, _))| key.instance_position.0.declaration() > declaration)
+                {
+                    // At position zero there is no old entry at or after
+                    // (declaration, 0) for this declaration, so it announced zero.
+                    let answer = (spec.optional
+                        && (instance_position == 0 || mapped.last().is_some_and(Option::is_some)))
+                    .then_some(MappedAnswer::Declined);
+                    mapped.push(answer);
+                    continue;
+                }
+                let Some((position, (old_address, old_spec))) = old.next() else {
+                    return Ok(None);
+                };
+                if old_address != address || old_spec != spec {
+                    return Ok(None);
+                }
+                while old_answers
+                    .next_if(|answer| answer.position < position)
+                    .is_some()
+                {}
+                old_answers.next_if(|answer| answer.position == position)
+            }
+            TargetInstanceId::Fanout { .. } => {
+                let Some(&(position, old_spec)) = old_fanout.get(&spec.instance) else {
+                    mapped.push(None);
+                    continue;
+                };
+                if old_spec != spec {
+                    return Ok(None);
+                }
+                receipt
+                    .answers
+                    .binary_search_by_key(&position, |answer| answer.position)
+                    .ok()
+                    .map(|index| &receipt.answers[index])
+            }
+        }
+        .filter(|answer| answer_player_is_live(view.state, answer.target.as_ref()))
+        .map(MappedAnswer::Recorded);
+        mapped.push(answer);
+    }
+
+    let mut prefix: Vec<_> = mapped
+        .iter()
+        .map_while(|answer| answer.as_ref().map(|answer| answer.target().cloned()))
+        .collect();
+    let unpinned = loop {
+        match build_target_selection_progress_with_specs(view, prefix.len(), prefix.clone(), &[]) {
+            Ok(progress) => break progress,
+            Err(error) if prefix.is_empty() => return Err(error),
+            Err(_) => {
+                prefix.pop();
+            }
+        }
+    };
+
+    let mut held = Vec::new();
+    let mut position = 0;
+    for run in view
+        .specs
+        .chunk_by(|left, right| left.instance == right.instance)
+    {
+        let start = position;
+        position += run.len();
+        if start <= prefix.len()
+            || start < unpinned.current_slot
+            || mapped[start..position].iter().any(Option::is_none)
+            || matches!(
+                &mapped[position - 1],
+                Some(MappedAnswer::Recorded(last)) if receipt
+                    .specs
+                    .get(last.position + 1)
+                    .is_some_and(|next| next.instance == run[0].instance)
+            )
+        {
+            continue;
+        }
+        let previous = held.len();
+        held.extend(
+            mapped[start..position]
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, answer)| {
+                    answer.as_ref().map(|answer| HeldTargetAnswer {
+                        position: start + offset,
+                        target: answer.target().cloned(),
+                    })
+                }),
+        );
+        if !view.completes(&prefix, &held) {
+            held.truncate(previous);
+        }
+    }
+    if held.is_empty() {
+        return Ok(Some(unpinned));
+    }
+    build_target_selection_progress_with_specs(view, prefix.len(), prefix, &held).map(Some)
+}
+
+pub(super) fn restore_active_target_repair(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+    selection: &TargetSelectionProgress,
+) -> Option<(Vec<TargetSelectionSlot>, TargetSelectionProgress)> {
+    let CheckedTargetSlots { slots, specs } =
+        checked_departure_target_slots(state, ability, distribute).ok()??;
+    if selection.current_slot >= slots.len()
+        || selection.selected_slots.len() != selection.current_slot
+        || !valid_active_repair(&specs, selection)
+        || selection
+            .selected_slots
+            .iter()
+            .any(|target| !answer_player_is_live(state, target.as_ref()))
+    {
+        return None;
+    }
+    let receipt = park_announcing_receipt(
+        specs,
+        selection.selected_slots.clone(),
+        selection.repair.clone(),
+    );
+    if !receipt.is_structurally_valid() {
+        return None;
+    }
+    let rebuilt = rebuild_checked_progress(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs: &receipt.specs,
+            target_slots: &slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        Some(&receipt),
+    )
+    .ok()??;
+    (rebuilt.current_slot == selection.current_slot
+        && rebuilt.selected_slots == selection.selected_slots
+        && rebuilt.repair == selection.repair)
+        .then_some((slots, rebuilt))
 }
 
 pub fn auto_select_targets(
@@ -2164,7 +3634,7 @@ pub fn simple_legal_target_assignment_exists_for_ability(
         || relative_controller_kind(&spec.filter).is_some()
         || caster_scoped_selection(&spec.filter)
         || target_filter_has_another_target_marker(&spec.filter)
-        || is_per_opponent_target_fanout(ability)
+        || per_player_target_fanout_population(ability).is_some()
         || matches!(ability.effect, Effect::PairWith { .. })
         || damage_any_target_legal_targets(
             state,
@@ -2208,7 +3678,7 @@ pub fn execute_targets_satisfiable(
     // `mode_abilities` (which the root slot walk does not descend). Mirror the
     // live trigger dispatch: filter each mode by its own target legality, then
     // require a legal modal choice — a required "choose one/two …" whose modes
-    // are all target-unavailable is dropped (`DroppedNoLegalMode`), so it is not
+    // are all target-unavailable is dropped during placement, so it is not
     // a live payoff.
     if let Some(modal) = &execute.modal {
         let mut unavailable_modes = Vec::new();
@@ -2363,12 +3833,13 @@ pub fn random_select_targets_for_ability(
     Ok(chosen)
 }
 
-/// CR 700.2b (override) + CR 701.9b (analogous): Resolve a modal ability whose
-/// `selection` is `Random` (Cult of Skaro "choose one at random") by uniformly
-/// drawing mode index/indices from the legal set using the engine's seeded RNG
-/// (`state.rng`). The game — not `modal.chooser` — makes the selection, so no
+/// Resolve a modal ability whose `selection` is `Random` (Cult of Skaro
+/// "choose one at random") by uniformly drawing mode index/indices from the
+/// legal set using the engine's seeded RNG (`state.rng`), so no
 /// `WaitingFor::AbilityModeChoice` is emitted. Mirrors
-/// `random_select_targets_for_ability` for the mode-selection axis.
+/// `random_select_targets_for_ability` for the mode-selection axis. Ruling
+/// 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
+/// random", so the controller is the mode chooser and the draw faces a dilemma.
 ///
 /// The legal set is `0..mode_count` minus `unavailable_modes` (modes ruled out
 /// by prior selection or unsatisfiable target legality, per CR 700.2b). A count
@@ -2574,7 +4045,7 @@ pub fn assign_targets_in_chain(
     ability: &mut ResolvedAbility,
     targets: &[TargetRef],
 ) -> Result<(), EngineError> {
-    if is_per_opponent_target_fanout(ability) || !chain_has_target_sink(ability) {
+    if per_player_target_fanout_population(ability).is_some() || !chain_has_target_sink(ability) {
         ability.set_unpinned_targets(targets.to_vec());
         record_root_target_slots(ability);
         ability.capture_target_incarnations_recursive(state);
@@ -2676,7 +4147,7 @@ fn chain_needs_announced_group_ends(ability: &ResolvedAbility) -> bool {
     chain_has_coin_branches(ability) && chain_has_multi_target_node(ability)
 }
 
-fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
     ability.multi_target.is_some()
         || ability
             .child_links()
@@ -2689,7 +4160,7 @@ pub fn assign_selected_slots_in_chain(
     selected_slots: &[Option<TargetRef>],
 ) -> Result<(), EngineError> {
     let chosen: Vec<TargetRef> = selected_slots.iter().flatten().cloned().collect();
-    if is_per_opponent_target_fanout(ability) || !chain_has_target_sink(ability) {
+    if per_player_target_fanout_population(ability).is_some() || !chain_has_target_sink(ability) {
         ability.set_unpinned_targets(chosen);
         record_root_target_slots(ability);
         ability.capture_target_incarnations_recursive(state);
@@ -2828,33 +4299,45 @@ fn stamp_other_batch_source_targets(ability: &mut ResolvedAbility) {
     visit(ability, &mut Vec::new());
 }
 
-/// The positions of one chain node's target occurrences, except a
-/// per-opponent fanout's player headers.
-pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
-    let fanout = is_per_opponent_target_fanout(ability);
+/// The slots one chain node contributes, excluding a per-opponent fanout's
+/// player headers.
+fn chain_node_target_slots(ability: &ResolvedAbility) -> impl Iterator<Item = (usize, &TargetRef)> {
+    let fanout = per_player_target_fanout_population(ability).is_some();
     ability
         .targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+        .filter(move |(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+}
+
+pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
+    chain_node_target_slots(ability)
         .map(|(position, _)| position)
         .collect()
 }
 
-/// The targets one chain node contributes to [`flatten_targets_in_chain`]'s
-/// numbering: a per-opponent fanout contributes only its object targets.
-fn chain_node_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    chain_node_positions(ability)
-        .into_iter()
-        .map(|position| ability.targets[position].clone())
-        .collect()
+pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
+    map_targets_in_chain(ability, |_, target| target.clone())
 }
 
-pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    let mut targets = chain_node_targets(ability);
-    for (_, child) in ability.child_links() {
-        targets.extend(flatten_targets_in_chain(child));
+/// Project each flattened target occurrence with the node that holds it.
+pub(super) fn map_targets_in_chain<T>(
+    ability: &ResolvedAbility,
+    mut map: impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+) -> Vec<T> {
+    fn append<T>(
+        node: &ResolvedAbility,
+        map: &mut impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+        targets: &mut Vec<T>,
+    ) {
+        targets.extend(chain_node_target_slots(node).map(|(_, target)| map(node, target)));
+        for (_, child) in node.child_links() {
+            append(child, map, targets);
+        }
     }
+
+    let mut targets = Vec::new();
+    append(ability, &mut map, &mut targets);
     targets
 }
 
@@ -2869,20 +4352,32 @@ pub(crate) fn declared_group_player_slot(
     root: &ResolvedAbility,
     group: crate::types::ability::ChosenGroupId,
 ) -> Option<Option<(usize, PlayerId)>> {
+    declared_group_player_slots(root, group).map(|slots| slots.into_iter().next())
+}
+
+/// All player slots announced by the first node tagged with `group`, in
+/// declared-slot order. A local declaration with no player slots returns an
+/// empty vector, while an absent declaration returns `None`.
+pub(crate) fn declared_group_player_slots(
+    root: &ResolvedAbility,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<Vec<(usize, PlayerId)>> {
     let mut found = None;
     walk_declared_slots(
         root,
         DeclaredNumbering::of(root),
         &mut |node, _, declared| {
             if found.is_none() && node.declares_chosen_group == Some(group) {
-                found = Some(declared.and_then(|declared| {
+                found = Some(
                     declared
-                        .slots()
-                        .find_map(|(position, slot)| match node.targets[position] {
+                        .into_iter()
+                        .flat_map(NodeDeclaredSlots::slots)
+                        .filter_map(|(position, slot)| match node.targets[position] {
                             TargetRef::Player(player) => Some((slot, player)),
                             TargetRef::Object(_) => None,
                         })
-                }));
+                        .collect(),
+                );
             }
         },
     );
@@ -3424,7 +4919,7 @@ pub(crate) fn clear_illegal_local_target_slots(ability: &mut ResolvedAbility) {
 pub(crate) fn flatten_specified_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
     fn visit(ability: &ResolvedAbility, targets_are_inherited: bool, out: &mut Vec<TargetRef>) {
         if !targets_are_inherited {
-            if is_per_opponent_target_fanout(ability) {
+            if per_player_target_fanout_population(ability).is_some() {
                 out.extend(object_targets_only(&ability.targets));
             } else {
                 out.extend(ability.targets.iter().cloned());
@@ -3488,7 +4983,7 @@ pub fn distribution_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
     let Some(node) = distributing_node(ability) else {
         return Vec::new();
     };
-    if is_per_opponent_target_fanout(node) {
+    if per_player_target_fanout_population(node).is_some() {
         object_targets_only(&node.targets)
     } else {
         node.targets.clone()
@@ -3528,53 +5023,87 @@ pub(crate) fn resolution_time_division(
 
 /// Which of the legal recipients a submitted division must name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DistributionCoverage {
+pub(crate) enum DistributionCoverage<'a> {
     /// CR 601.2d: "Each of these targets must receive at least one of whatever
     /// is being divided" — an announce-time division names every target.
     EveryRecipient,
     /// CR 608.2d: a resolution-time division among candidates the chooser may
     /// leave unchosen, so any subset of the legal recipients is a division.
     AnySubset,
+    /// CR 614.9 + CR 614.5: separate incoming portions can have the same
+    /// recipient but different replacement histories. Keep even zero shares.
+    Occurrences(&'a [DamageRow]),
 }
 
-impl DistributionCoverage {
-    pub(crate) fn of(scope: &crate::types::game_state::DistributionScope) -> Self {
+impl<'a> DistributionCoverage<'a> {
+    pub(crate) fn of(scope: &'a DistributionScope) -> Self {
         match scope {
             DistributionScope::AnnouncedTargets => Self::EveryRecipient,
             DistributionScope::ResolutionCandidates { .. } => Self::AnySubset,
+            DistributionScope::DamageReplacement { rows, .. } => Self::Occurrences(rows),
         }
     }
 }
 
+/// The total of a submitted division's portions, or `None` if it exceeds
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
+/// a crafted portion cannot wrap the total onto the required amount in a
+/// build without overflow checks.
+pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    amounts.into_iter().try_fold(0u32, u32::checked_add)
+}
+
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
-/// division, shared by both `DistributionScope`s. Each entry names a distinct
-/// legal recipient and receives at least one, the portions sum to the whole
-/// amount, and `coverage` says whether every legal recipient must be named.
+/// division. Target and subset divisions require distinct, positive entries.
+/// CR 614.9: a redirection instead assigns bounded shares in occurrence order.
 /// An empty submission for a positive total fails the sum check. The sum is
 /// checked so a submitted budget cannot wrap past the required total.
 pub(crate) fn validate_distribution(
     distribution: &[(TargetRef, u32)],
     total: u32,
     legal: &[TargetRef],
-    coverage: DistributionCoverage,
+    coverage: DistributionCoverage<'_>,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let actual_total = distribution
-        .iter()
-        .try_fold(0u32, |sum, (_, amount)| sum.checked_add(*amount))
+    let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
     if actual_total != total {
         return Err(EffectError::InvalidParam(format!(
             "Distribution total {actual_total} != required {total}"
         )));
     }
+    if let DistributionCoverage::Occurrences(rows) = coverage {
+        if distribution.len() != rows.len() || legal.len() != rows.len() {
+            return Err(EffectError::InvalidParam(
+                "Expected one share per damage occurrence".to_string(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(rows.len());
+        for ((row, target), (recipient, amount)) in rows.iter().zip(legal).zip(distribution) {
+            if !seen.insert(row.occurrence) || target != &row.recipient || recipient != target {
+                return Err(EffectError::InvalidParam(
+                    "Distribution does not match the damage occurrences".to_string(),
+                ));
+            }
+            if *amount > row.max || *amount > row.incoming {
+                return Err(EffectError::InvalidParam(
+                    "Share exceeds the damage occurrence limit".to_string(),
+                ));
+            }
+        }
+        return Ok(());
+    }
     let mut seen = std::collections::HashSet::with_capacity(distribution.len());
-    for (recipient, amount) in distribution {
+    for (index, (recipient, amount)) in distribution.iter().enumerate() {
         if *amount == 0 {
             return Err(EffectError::InvalidParam(
                 "Each target must receive at least 1".to_string(),
             ));
         }
-        if !legal.contains(recipient) {
+        // Generated announced answers preserve target order. Check the matching
+        // slot first so validating one wide answer takes a single pass. Other
+        // legal orders and subsets still use the general membership check.
+        if legal.get(index) != Some(recipient) && !legal.contains(recipient) {
             return Err(EffectError::InvalidParam(
                 "Distribution target not in legal set".to_string(),
             ));
@@ -3817,6 +5346,10 @@ fn occurrence_binds_prior(
             .get(position)
             .is_some_and(target_filter_binds_prior_target),
         NodeSlotFilters::UniformRun(filter) => target_filter_binds_prior_target(filter),
+        NodeSlotFilters::LeadPlusRun { lead, run } => {
+            let filter = lead.get(position).unwrap_or(run);
+            target_filter_binds_prior_target(filter)
+        }
         NodeSlotFilters::None => false,
         NodeSlotFilters::NotDerivable => match &node.effect {
             Effect::Fight { subject, target } => fight_declared_slot_filters(subject, target)
@@ -3987,7 +5520,7 @@ fn validate_targets_in_chain_inner(
     let scope = in_coin.then(|| {
         CoinAntecedentScope::new(
             path,
-            TargetInstanceId(usize::MAX),
+            TargetInstanceId::Ordinary(usize::MAX),
             coin.declarations.as_deref().unwrap_or_default(),
         )
     });
@@ -4056,10 +5589,8 @@ fn validate_targets_in_chain_inner(
         // reader as a Fight/Attach/etc. declaration would stamp inherited
         // occurrences illegal and suppress the reader's resolution effect.
         NodeValidation::Verdicts(vec![OccurrenceVerdict::PassThrough; occurrence_count])
-    } else if is_per_opponent_target_fanout(&validated) {
-        NodeValidation::Verdicts(validate_per_opponent_target_fanout_targets(
-            state, &validated,
-        ))
+    } else if per_player_target_fanout_population(&validated).is_some() {
+        NodeValidation::Verdicts(validate_per_player_target_fanout_targets(state, &validated))
     } else if let Effect::MoveCounters {
         source,
         target,
@@ -4242,6 +5773,32 @@ fn validate_targets_in_chain_inner(
         // If a card ever needs both, the fix is to stop having the resolver
         // consume positionally from a flat list — not to re-add this tail.
         // (The unclaimed tail is `Dropped`.)
+        NodeValidation::Verdicts(verdicts)
+    } else if give_control_recipient_slot_filter(&validated.effect).is_some() {
+        // CR 608.2b: the announced recipient (position 0) and each object
+        // occurrence (positions 1+) are judged against their OWN filter — the
+        // recipient filter at 0, the object filter for the rest. Covers
+        // Iroh-shape (recipient+object) AND Humble-shape (recipient-only, whose
+        // terminal `None` arm would otherwise `PassThrough` an illegal
+        // recipient — the departed-opponent hole) AND Jon-shape runs.
+        // Gate-`None` nodes (Blim, Assault Suit) fall through to the generic
+        // arm exactly as today. The unclaimed tail is `Dropped` per the paired
+        // precedent — structurally safe: both assigners consume exactly the
+        // claimed slots.
+        let recipient_filter =
+            give_control_recipient_slot_filter(&validated.effect).expect("gate fired");
+        let object_filter = extract_target_filter_from_effect(&validated.effect);
+        let mut verdicts = vec![OccurrenceVerdict::Dropped; occurrence_count];
+        for (position, verdict) in verdicts.iter_mut().enumerate() {
+            let filter = if position == 0 {
+                Some(recipient_filter)
+            } else {
+                object_filter
+            };
+            *verdict = legal_or_dropped(filter.is_some_and(|filter| {
+                occurrence_is_legal(view, state, position, filter, &validated)
+            }));
+        }
         NodeValidation::Verdicts(verdicts)
     } else if let Some(role) = mana_multi_role(&validated.effect) {
         // CR 608.2b: THREE properties, all required.
@@ -4749,6 +6306,7 @@ fn validate_targets_in_chain_inner(
     let verdicts = match node_validation {
         NodeValidation::Verdicts(mut verdicts) => {
             drop_targets_of_unsatisfied_shared_quality(state, &validated, &mut verdicts);
+            drop_targets_of_unsatisfied_target_constraints(state, &validated, &mut verdicts);
             let stored_by_declared = validated.retain_target_occurrences(&verdicts);
             // The storage projection crosses domains only through the mapping
             // `retain_target_occurrences` returns: each stored occurrence is its
@@ -4834,7 +6392,7 @@ fn validate_targets_in_chain_inner(
         for &position in &numbered {
             declarations.push(CoinDeclaration {
                 path: path.clone(),
-                instance: TargetInstanceId(declarations.len()),
+                instance: TargetInstanceId::Ordinary(declarations.len()),
                 binds_prior: occurrence_binds_prior(ability, &filters, position),
             });
             coin.occurrences.push((
@@ -5132,7 +6690,7 @@ pub(crate) fn node_has_stack_target_declaration_matching(
     effect_stack_target_declaration_matching(
         &ability.effect,
         || ability_needs_companion_target_player_slot(ability),
-        || is_per_opponent_target_fanout(ability),
+        || per_player_target_fanout_population(ability).is_some(),
         predicate,
     )
 }
@@ -5191,7 +6749,12 @@ fn companion_target_player_legal_targets(
             } else {
                 TargetFilter::Player
             };
-            targeting::find_legal_targets(state, &slot_filter, controller, ability.source_id)
+            targeting::find_legal_targets_for_ability_with_controller(
+                state,
+                &slot_filter,
+                ability,
+                controller,
+            )
         })
 }
 
@@ -5280,8 +6843,9 @@ fn target_effect_detail(effect: &Effect) -> TargetEffectDetail {
         }
         | Effect::PumpAll {
             power, toughness, ..
-        } => pt_direction(power, toughness)
-            .map_or(TargetEffectDetail::None, TargetEffectDetail::Modification),
+        } => pt_direction(power, toughness).map_or(TargetEffectDetail::None, |direction| {
+            TargetEffectDetail::Modification { direction }
+        }),
         _ => TargetEffectDetail::None,
     }
 }
@@ -5366,14 +6930,16 @@ fn collect_target_slots_inner(
                     },
                     acc.built(),
                 );
-                if legal_targets.is_empty() && !ability.optional_targeting {
+                // CR 115.6 + CR 601.2c: targeting_is_optional() is the zero-target
+                // authority — a min-0 multi_target ("up to one") is legal with none.
+                if legal_targets.is_empty() && !ability.targeting_is_optional() {
                     return Err(no_legal_target_slots());
                 }
                 acc.push(
                     role.filter(),
                     TargetSelectionSlot {
                         legal_targets,
-                        optional: ability.optional_targeting,
+                        optional: ability.targeting_is_optional(),
                         chooser: None,
                         effect_kind: acc.current_effect_kind,
                         effect_detail: acc.current_effect_detail,
@@ -5383,14 +6949,14 @@ fn collect_target_slots_inner(
         } else if let Some(src_leaf) = damage_replacement_source_slot_filter(&ability.effect) {
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, src_leaf, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 src_leaf,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5488,14 +7054,18 @@ fn collect_target_slots_inner(
             // cast (Malamet Battle Glyph).
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            // CR 115.6 + CR 601.2c: zero-target authority is targeting_is_optional() —
+            // a min-0 multi_target ("fights up to one target creature an opponent
+            // controls", Summon: Magus Sisters) is legal with no target.
+            let optional = ability.targeting_is_optional();
+            if legal_targets.is_empty() && !optional {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional,
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5512,20 +7082,23 @@ fn collect_target_slots_inner(
         ..
     } = &ability.effect
     {
+        // CR 115.6: zero-target authority is `targeting_is_optional()` — a
+        // min-zero `multi_target` ("up to one target …", Heroic Sacrifice)
+        // announces a declinable slot exactly like `optional_targeting`.
         for filter in move_counter_stack_target_filters(source, target, *selection) {
             if filter.is_context_ref() {
                 continue;
             }
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5547,14 +7120,14 @@ fn collect_target_slots_inner(
         for (_slot, filter) in role.surfaced_filters() {
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5619,7 +7192,8 @@ fn collect_target_slots_inner(
                 source_legal.len(),
             );
             if let Some(spec) = ability.multi_target.as_ref() {
-                let bounds = resolve_multi_target_bounds(state, ability, spec, source_legal.len())?;
+                let bounds =
+                    resolve_multi_target_bounds_typed(state, ability, spec, source_legal.len())?;
                 for slot_index in 0..bounds.max {
                     acc.push(
                         sources,
@@ -5689,8 +7263,8 @@ fn collect_target_slots_inner(
             );
         }
     } else {
-        if is_per_opponent_target_fanout(ability) {
-            collect_per_opponent_target_fanout_slots(state, ability, acc)?;
+        if per_player_target_fanout_population(ability).is_some() {
+            collect_per_player_target_fanout_slots(state, ability, acc)?;
             return collect_sub_chain_slots(state, ability, acc);
         }
         // CR 109.4 + CR 115.1: If the effect contains a filter referencing
@@ -5750,14 +7324,14 @@ fn collect_target_slots_inner(
                 .filter;
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, &filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 &filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5770,14 +7344,14 @@ fn collect_target_slots_inner(
             let filter = parent_target_combat_relation_slot_filter();
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, &filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 &filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5797,14 +7371,45 @@ fn collect_target_slots_inner(
             if let Some(filter) = become_copy_recipient_slot_filter(&ability.effect) {
                 let legal_targets =
                     legal_targets_for_ability_filter(state, ability, filter, acc.built());
-                if legal_targets.is_empty() && !ability.optional_targeting {
+                if legal_targets.is_empty() && !ability.targeting_is_optional() {
                     return Err(no_legal_target_slots());
                 }
                 acc.push(
                     filter,
                     TargetSelectionSlot {
                         legal_targets,
-                        optional: ability.optional_targeting,
+                        optional: ability.targeting_is_optional(),
+                        chooser: None,
+                        effect_kind: acc.current_effect_kind,
+                        effect_detail: acc.current_effect_detail,
+                    },
+                );
+            }
+        }
+        // CR 115.1 + CR 601.2c: a `GiveControl` whose RECIPIENT is itself a
+        // declared target ("Target opponent gains control of target permanent
+        // you control" — Harmless Offering; "Target player ..." — Donate)
+        // declares that recipient BEFORE the object, matching printed order.
+        // Surfaced here, ahead of the generic object slot below, so the two
+        // slots land in declaration order.
+        // The recipient is required UNCONDITIONALLY (`optional: false`): all
+        // gate-fired recipients are required (Jon min0/max1, Coveted
+        // min0/max-null, Domineering min0/max3 — the up-to lives in the object
+        // run, never the recipient), so the BecomeCopy
+        // `targeting_is_optional()` formula is NOT mirrored and an empty legal
+        // set is always an error.
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let legal_targets =
+                    legal_targets_for_ability_filter(state, ability, filter, acc.built());
+                if legal_targets.is_empty() {
+                    return Err(no_legal_target_slots());
+                }
+                acc.push(
+                    filter,
+                    TargetSelectionSlot {
+                        legal_targets,
+                        optional: false,
                         chooser: None,
                         effect_kind: acc.current_effect_kind,
                         effect_detail: acc.current_effect_detail,
@@ -5828,8 +7433,12 @@ fn collect_target_slots_inner(
                 // choose zero targets, so an empty legal-target set is acceptable.
                 // Only abilities that require at least one target error out here.
                 if let Some(spec) = ability.multi_target.as_ref() {
-                    let bounds =
-                        resolve_multi_target_bounds(state, ability, spec, legal_targets.len())?;
+                    let bounds = resolve_multi_target_bounds_typed(
+                        state,
+                        ability,
+                        spec,
+                        legal_targets.len(),
+                    )?;
                     for slot_index in 0..bounds.max {
                         acc.push(
                             filter,
@@ -5843,17 +7452,53 @@ fn collect_target_slots_inner(
                         );
                     }
                 } else {
-                    if legal_targets.is_empty() && !ability.optional_targeting {
+                    // CR 115.6 + CR 601.2c: min-0 multi_target permits zero
+                    // targets too, so an empty legal set is not an error.
+                    if legal_targets.is_empty() && !ability.targeting_is_optional() {
                         return Err(no_legal_target_slots());
                     }
                     acc.push(
                         filter,
                         TargetSelectionSlot {
                             legal_targets,
-                            optional: ability.optional_targeting,
+                            optional: ability.targeting_is_optional(),
                             chooser: None,
                             effect_kind: acc.current_effect_kind,
                             effect_detail: acc.current_effect_detail,
+                        },
+                    );
+                }
+            } else if ability.kind == AbilityKind::Spell
+                && matches!(
+                    &ability.effect,
+                    Effect::Unimplemented {
+                        name,
+                        description: None,
+                    } if name.is_empty()
+                )
+                && state
+                    .targeting_source_object(ability.source_id)
+                    .is_some_and(|obj| obj.zone == Zone::Stack)
+            {
+                if let Some(filter) = crate::game::effects::change_targets::aura_enchant_filter(
+                    state,
+                    ability.source_id,
+                ) {
+                    // CR 303.4a: A stack Aura spell carrying the empty placeholder
+                    // effect requires a legal Enchant target at announcement.
+                    let legal_targets =
+                        legal_choices_for_ability_filter(state, ability, &filter, acc.built());
+                    if legal_targets.is_empty() {
+                        return Err(no_legal_target_slots());
+                    }
+                    acc.push(
+                        &filter,
+                        TargetSelectionSlot {
+                            legal_targets,
+                            optional: false,
+                            chooser: None,
+                            effect_kind: EffectKind::Attach,
+                            effect_detail: TargetEffectDetail::None,
                         },
                     );
                 }
@@ -5895,7 +7540,8 @@ fn collect_sub_chain_slots(
     acc.record_group_end(ability);
     for (edge, child, disposition) in announced_child_links(ability) {
         let enters_coin = matches!(edge, ChainStep::CoinFlipBranch { .. });
-        if acc.declarations.is_some() {
+        let track_path = acc.declarations.is_some() || acc.departure_origins.is_some();
+        if track_path {
             acc.path.push(edge);
         }
         acc.coin_depth += usize::from(enters_coin);
@@ -5907,7 +7553,7 @@ fn collect_sub_chain_slots(
             }
         };
         acc.coin_depth -= usize::from(enters_coin);
-        if acc.declarations.is_some() {
+        if track_path {
             acc.path.pop();
         }
         result?;
@@ -5916,7 +7562,9 @@ fn collect_sub_chain_slots(
 }
 
 fn no_legal_target_slots() -> TargetSlotBuildError {
-    EngineError::ActionNotAllowed("No legal targets available".to_string()).into()
+    TargetSlotBuildError::NoLegalTargets {
+        message: "No legal targets available",
+    }
 }
 
 fn legal_choices_for_ability_filter(
@@ -6025,6 +7673,45 @@ pub(crate) fn cap_distribution_target_slots(
     }
 }
 
+/// CR 601.2c + CR 601.2d + CR 603.3d: Build an announcement-time target-slot
+/// list and bound it by the divisible pool through
+/// [`cap_distribution_target_slots`]. A prompt rebuilt after a departure must
+/// offer exactly the slot set the original announcement offered, so a rebuild
+/// builds and caps in one step instead of re-deriving the uncapped printed
+/// "up to N" shape.
+pub(crate) fn build_target_slots_with_distribution_cap(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> Result<Vec<TargetSelectionSlot>, EngineError> {
+    let mut target_slots = build_target_slots(state, ability)?;
+    cap_distribution_target_slots(state, ability, distribute, &mut target_slots);
+    Ok(target_slots)
+}
+
+/// CR 601.2c + CR 115.6: Check whether a complete target declaration exists,
+/// including a legal empty declaration, without selecting or retaining answers.
+pub(super) fn announcing_target_assignment_exists(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+) -> Result<bool, EngineError> {
+    let mut slots = match collect_announcement_target_slots(state, ability) {
+        Ok(slots) => slots,
+        Err(TargetSlotBuildError::Engine(_) | TargetSlotBuildError::NoLegalTargets { .. }) => {
+            return Ok(false)
+        }
+        Err(
+            error @ (TargetSlotBuildError::RequiresChosenX
+            | TargetSlotBuildError::UnresolvedTargetCount),
+        ) => return Err(error.into()),
+    };
+    cap_distribution_target_slots(state, ability, distribute, &mut slots);
+    Ok(slots.is_empty()
+        || has_legal_target_assignment_for_ability(state, ability, &slots, constraints))
+}
+
 /// CR 115.1d: A triggered ability's targets are chosen as it is put on the stack.
 /// CR 601.2c: Resolve a multi-target count after any required quantity choices
 /// have been announced, then cap optional slots at the live legal-target set
@@ -6035,10 +7722,20 @@ pub(crate) fn resolve_multi_target_bounds(
     spec: &MultiTargetSpec,
     legal_target_count: usize,
 ) -> Result<MultiTargetBounds, EngineError> {
+    resolve_multi_target_bounds_typed(state, ability, spec, legal_target_count)
+        .map_err(EngineError::from)
+}
+
+/// CR 601.2c + CR 603.3d: preserve required-target absence separately from
+/// unresolved quantities so trigger construction can remove only proven absences.
+fn resolve_multi_target_bounds_typed(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    spec: &MultiTargetSpec,
+    legal_target_count: usize,
+) -> Result<MultiTargetBounds, TargetSlotBuildError> {
     if multi_target_needs_quantity_choice(state, ability, spec) {
-        return Err(EngineError::ActionNotAllowed(
-            "Target count requires a resolved quantity before target selection".to_string(),
-        ));
+        return Err(TargetSlotBuildError::UnresolvedTargetCount);
     }
 
     let raw_min = resolve_multi_target_min(state, ability, spec);
@@ -6053,9 +7750,9 @@ pub(crate) fn resolve_multi_target_bounds(
     // static spec never reaches here (constructors keep min <= max).
     let min = raw_min.min(raw_max);
     if legal_target_count < min {
-        return Err(EngineError::ActionNotAllowed(
-            "Not enough legal targets available".to_string(),
-        ));
+        return Err(TargetSlotBuildError::NoLegalTargets {
+            message: "Not enough legal targets available",
+        });
     }
 
     Ok(MultiTargetBounds {
@@ -6211,7 +7908,7 @@ fn target_filter_contains_quantity_scope(filter: &TargetFilter, scope: ObjectSco
 }
 
 /// EXHAUSTIVE over `FilterProp` with NO wildcard, mirroring
-/// `layers::filter_prop_reads_life` — a future quantity-carrying prop must be
+/// `layers::filter_prop_reads_player_state` — a future quantity-carrying prop must be
 /// classified here rather than silently defaulting to "carries no threshold".
 fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) -> bool {
     match prop {
@@ -6245,6 +7942,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -6284,6 +7982,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -6291,9 +7990,9 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -6540,14 +8239,6 @@ fn union_over_declared_slot_candidates(
     legal_targets
 }
 
-/// CR 201.5a + CR 601.2c: a slot is enumerated with its ability in scope when the
-/// filter needs it or the ability carries a granter stamp.
-fn slot_needs_ability_context(filter: &TargetFilter, ability: &ResolvedAbility) -> bool {
-    target_filter_needs_ability_context(filter)
-        || ability.context.granting_object.is_some()
-        || ability.trigger_source.is_some()
-}
-
 fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
     target_filter_contains_chosen_x_ref(filter)
         || target_filter_contains_quantity_scope(filter, ObjectScope::AmassedArmy)
@@ -6556,7 +8247,7 @@ fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
 }
 
 /// CR 508.5 + CR 508.5a + CR 603.3d: a filter whose evaluation asks
-/// `combat::defending_player_cr508_5` for the attacked-player anaphor, or whose
+/// `combat::attack_defender_cr508` for the attacked-player anaphor, or whose
 /// `FilterProp::OtherThanTriggerObject` compares against the event subject,
 /// needs the resolving trigger context. The former needs the ability's
 /// `trigger_source`, because that authority's binding rule is
@@ -6637,11 +8328,11 @@ fn filter_needs_trigger_source(filter: &TargetFilter) -> bool {
     fn prop_needs(prop: &FilterProp) -> bool {
         match prop {
             FilterProp::Attacking {
-                defender: Some(ControllerRef::DefendingPlayer),
+                defender: Some(ControllerRef::DefendingPlayer { .. }),
                 ..
             }
             | FilterProp::AttackedThisTurn {
-                defender: Some(ControllerRef::DefendingPlayer),
+                defender: Some(ControllerRef::DefendingPlayer { .. }),
             }
             // CR 115.1d + CR 400.7: "other" in a triggered target clause is
             // relative to the event object, so enumeration must carry the
@@ -6653,10 +8344,19 @@ fn filter_needs_trigger_source(filter: &TargetFilter) -> bool {
         }
     }
 
-    crate::types::ability::filter_contains(
-        filter,
-        &|inner| matches!(inner, TargetFilter::Typed(typed) if typed.properties.iter().any(prop_needs)),
-    )
+    // CR 508.7a: unlike `DefendingPlayer` (deliberately excluded above), an
+    // `DefendingPlayer { reading: AsDeclared }` controller has no live-combat fallback — with no trigger
+    // source `combat::attack_defender_cr508` names no one — so it always
+    // needs the trigger context ("target creature that player controls",
+    // Gornog, the Red Reaper).
+    crate::types::ability::filter_contains(filter, &|inner| {
+        matches!(
+            inner,
+            TargetFilter::Typed(typed)
+                if typed.properties.iter().any(prop_needs)
+                    || typed.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::AsDeclared })
+        )
+    })
 }
 
 // CR 102.1 + CR 608.2c: "that player controls" filters lowered to
@@ -6937,7 +8637,7 @@ fn collect_attach_attachment_target_slots(
     attachment: &TargetFilter,
     selection: &AttachSelection,
     acc: &mut SlotAccumulator,
-) -> Result<(), EngineError> {
+) -> Result<(), TargetSlotBuildError> {
     if !attach_attachment_claims_announcement_slot(attachment, selection) {
         return Ok(());
     }
@@ -6949,12 +8649,11 @@ fn collect_attach_attachment_target_slots(
         legal_targets.len(),
     );
     if legal_targets.is_empty() && !attachment_optional {
-        return Err(EngineError::ActionNotAllowed(
-            "No legal targets available".to_string(),
-        ));
+        // CR 603.3d: a required attachment with no legal target prevents placement.
+        return Err(no_legal_target_slots());
     }
     if let Some(spec) = ability.multi_target.as_ref() {
-        let bounds = resolve_multi_target_bounds(state, ability, spec, legal_targets.len())?;
+        let bounds = resolve_multi_target_bounds_typed(state, ability, spec, legal_targets.len())?;
         for slot_index in 0..bounds.max {
             acc.push(
                 attachment,
@@ -6995,11 +8694,14 @@ fn collect_attach_attachment_target_slot_specs(
         return;
     }
     if let Some(spec) = ability.multi_target.as_ref() {
-        let count = pools.count(state, ability, attachment, CoinDeclarationRole::Attachment);
-        if let Some(bounds) =
-            count.and_then(|count| resolve_multi_target_bounds(state, ability, spec, count).ok())
-        {
-            let id = TargetInstanceId(*next_instance);
+        if let Some(bounds) = pools.multi_target_bounds(
+            state,
+            ability,
+            attachment,
+            CoinDeclarationRole::Attachment,
+            spec,
+        ) {
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             for slot_index in 0..bounds.max {
                 specs.push(TargetSlotSpec {
@@ -7013,7 +8715,7 @@ fn collect_attach_attachment_target_slot_specs(
             }
         }
     } else {
-        let id = TargetInstanceId(*next_instance);
+        let id = TargetInstanceId::Ordinary(*next_instance);
         *next_instance += 1;
         specs.push(TargetSlotSpec {
             shared_qualities: Vec::new(),
@@ -7269,6 +8971,7 @@ pub(crate) fn filter_selects_players(filter: &TargetFilter) -> bool {
         // objects a choice was recorded for (or, per object, the player it was
         // recorded with); the handler that acts on those objects reads it. It
         // is a context reference, not a declared player role.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -7292,7 +8995,7 @@ pub(crate) fn filter_selects_players(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -7470,7 +9173,7 @@ pub(crate) fn collect_player_targets(
                     ) == Some(p.id)
                 }
                 Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer) => false,
+                Some(ControllerRef::DefendingPlayer { .. }) => false,
                 // CR 613.1: no card scopes this shape to a persisted chosen
                 // player; fail closed (mirrors DefendingPlayer).
                 Some(ControllerRef::SourceChosenPlayer) => false,
@@ -7602,9 +9305,34 @@ struct TargetSpecPools<'a> {
     root: &'a ResolvedAbility,
     slots: &'a std::cell::OnceCell<Result<SlotAccumulator, EngineError>>,
     coin_depth: usize,
+    /// Checked walks reject any lossy spec read or topology-dependent instances.
+    unproved: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl TargetSpecPools<'_> {
+    fn mark_unproved(self) {
+        if let Some(unproved) = self.unproved {
+            unproved.set(true);
+        }
+    }
+
+    fn multi_target_bounds(
+        self,
+        state: &GameState,
+        ability: &ResolvedAbility,
+        filter: &TargetFilter,
+        role: CoinDeclarationRole,
+        spec: &MultiTargetSpec,
+    ) -> Option<MultiTargetBounds> {
+        let bounds = self
+            .count(state, ability, filter, role)
+            .and_then(|count| resolve_multi_target_bounds(state, ability, spec, count).ok());
+        if bounds.is_none() {
+            self.mark_unproved();
+        }
+        bounds
+    }
+
     fn count(
         self,
         state: &GameState,
@@ -7662,24 +9390,26 @@ fn collect_target_slot_specs(
     if ability.target_choice_timing == TargetChoiceTiming::Stack {
         if let Some(roles) = damage_replacement_target_roles(&ability.effect) {
             for role in roles {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: role.filter().clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: same skip authority as the slot builder's arm.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
                 });
             }
         } else if let Some(src_leaf) = damage_replacement_source_slot_filter(&ability.effect) {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: src_leaf.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7695,7 +9425,7 @@ fn collect_target_slot_specs(
     // CR 608.2k: the `None` superset admission is documented at that mirror.
     if paired_subject_filters(&ability.effect).is_some() {
         for filter in paired_subject_slot_filters(&ability.effect) {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
@@ -7716,12 +9446,14 @@ fn collect_target_slot_specs(
     if let Effect::Fight { subject, target } = &ability.effect {
         for filter in fight_declared_slot_filters(subject, target) {
             // Keep per-slot metadata aligned with the surfaced cast-time slots.
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: filter.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same authority as collect_target_slots_inner's
+                // Fight arm (a min-0 "fights up to one" declaration).
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7740,12 +9472,14 @@ fn collect_target_slot_specs(
     {
         for filter in move_counter_stack_target_filters(source, target, *selection) {
             if !filter.is_context_ref() {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: mirror the slot-collection arm — a min-zero
+                    // `multi_target` announces a declinable slot.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -7760,12 +9494,13 @@ fn collect_target_slot_specs(
         // so any divergence here fails SILENTLY as misaligned
         // `TargetInstanceId`s at runtime.
         for (_slot, filter) in role.surfaced_filters() {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: filter.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7788,7 +9523,7 @@ fn collect_target_slot_specs(
                 pools,
             );
             if attach_host_filter_needs_target_slot(target) {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
@@ -7814,11 +9549,14 @@ fn collect_target_slot_specs(
         // slots), then the single mandatory RECIPIENT slot (its own instance).
         if each_power_damage_recipient_slot_filter(ability).is_some() {
             if let Some(spec) = ability.multi_target.as_ref() {
-                if let Some(bounds) = pools
-                    .count(state, ability, sources, CoinDeclarationRole::DamageSources)
-                    .and_then(|count| resolve_multi_target_bounds(state, ability, spec, count).ok())
-                {
-                    let id = TargetInstanceId(*next_instance);
+                if let Some(bounds) = pools.multi_target_bounds(
+                    state,
+                    ability,
+                    sources,
+                    CoinDeclarationRole::DamageSources,
+                    spec,
+                ) {
+                    let id = TargetInstanceId::Ordinary(*next_instance);
                     *next_instance += 1;
                     for slot_index in 0..bounds.max {
                         specs.push(TargetSlotSpec {
@@ -7832,7 +9570,7 @@ fn collect_target_slot_specs(
                     }
                 }
             } else {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
@@ -7848,7 +9586,7 @@ fn collect_target_slot_specs(
             // group-B slot so specs line up one-for-one (the slot-count
             // debug_assert in `build_target_slots_labelled` stays balanced).
             if let Some(extra) = extra_source {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
@@ -7859,7 +9597,7 @@ fn collect_target_slot_specs(
                     path: Vec::new(),
                 });
             }
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
@@ -7871,8 +9609,8 @@ fn collect_target_slot_specs(
             });
         }
     } else {
-        if is_per_opponent_target_fanout(ability) {
-            collect_per_opponent_target_fanout_specs(state, ability, specs, next_instance);
+        if per_player_target_fanout_population(ability).is_some() {
+            collect_per_player_target_fanout_specs(state, ability, specs, next_instance);
             collect_sub_chain_slot_specs(state, ability, specs, next_instance, pools);
             return;
         }
@@ -7882,7 +9620,7 @@ fn collect_target_slot_specs(
         if ability.target_choice_timing == TargetChoiceTiming::Stack
             && ability_needs_companion_target_player_slot(ability)
         {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
@@ -7899,14 +9637,15 @@ fn collect_target_slot_specs(
             && effect_needs_target_creature_quantity_slot(&ability.effect)
             && !one_sided_fight_source_supplies_quantity_creature(&ability.effect)
         {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: effect_target_slot_filter(&ability.effect)
                     .expect("slot filter present when gate true")
                     .filter,
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7915,12 +9654,13 @@ fn collect_target_slot_specs(
         if ability.target_choice_timing == TargetChoiceTiming::Stack
             && effect_needs_parent_target_combat_relation_slot(&ability.effect)
         {
-            let id = TargetInstanceId(*next_instance);
+            let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: parent_target_combat_relation_slot_filter(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7942,12 +9682,40 @@ fn collect_target_slot_specs(
         // would wrongly forbid that.
         if ability.target_choice_timing == TargetChoiceTiming::Stack {
             if let Some(filter) = become_copy_recipient_slot_filter(&ability.effect) {
-                let id = TargetInstanceId(*next_instance);
+                let id = TargetInstanceId::Ordinary(*next_instance);
                 *next_instance += 1;
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: same skip authority as the slot builder's arm.
+                    optional: ability.targeting_is_optional(),
+                    instance: id,
+                    group: ability.declares_chosen_group,
+                    path: Vec::new(),
+                });
+            }
+        }
+        // CR 115.1 + CR 601.2c: EXACT MIRROR of the `GiveControl` recipient slot
+        // in `collect_target_slots_inner` — same gate, same position ahead of
+        // the generic object slot below. NO assertion links spec order to
+        // slot order, so a divergence here fails silently as misaligned
+        // `TargetInstanceId`s.
+        //
+        // CR 115.3: the recipient gets its OWN `TargetInstanceId` because it is
+        // a SEPARATE instance of the word "target" ("Target opponent gains
+        // control of target permanent you control").
+        //
+        // CR 115.6: the recipient is required unconditionally — same skip
+        // authority as the slot builder's arm (`optional: false`, never the
+        // `targeting_is_optional()` formula).
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let id = TargetInstanceId::Ordinary(*next_instance);
+                *next_instance += 1;
+                specs.push(TargetSlotSpec {
+                    shared_qualities: Vec::new(),
+                    filter: filter.clone(),
+                    optional: false,
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -7957,17 +9725,19 @@ fn collect_target_slot_specs(
         if ability.target_choice_timing == TargetChoiceTiming::Stack {
             if let Some(filter) = extract_target_filter_from_effect(&ability.effect) {
                 if let Some(spec) = ability.multi_target.as_ref() {
-                    let legal_target_count =
-                        pools.count(state, ability, filter, CoinDeclarationRole::Effect);
-                    if let Some(bounds) = legal_target_count.and_then(|count| {
-                        resolve_multi_target_bounds(state, ability, spec, count).ok()
-                    }) {
+                    if let Some(bounds) = pools.multi_target_bounds(
+                        state,
+                        ability,
+                        filter,
+                        CoinDeclarationRole::Effect,
+                        spec,
+                    ) {
                         // CR 601.2c + CR 115.3: all slots of one "up to N target
                         // creatures" run are ONE instance of "target" -> one shared
                         // TargetInstanceId. Allocate it once before the loop and
                         // stamp every spec in the run so the same object can't be
                         // chosen into two of these slots.
-                        let id = TargetInstanceId(*next_instance);
+                        let id = TargetInstanceId::Ordinary(*next_instance);
                         *next_instance += 1;
                         let shared_qualities: Vec<_> =
                             super::effects::extract_shares_quality_props(filter)
@@ -7986,12 +9756,42 @@ fn collect_target_slot_specs(
                         }
                     }
                 } else {
-                    let id = TargetInstanceId(*next_instance);
+                    let id = TargetInstanceId::Ordinary(*next_instance);
                     *next_instance += 1;
                     specs.push(TargetSlotSpec {
                         shared_qualities: Vec::new(),
                         filter: filter.clone(),
-                        optional: ability.optional_targeting,
+                        // CR 115.6: same skip authority as the slot builder's
+                        // generic single-target arm.
+                        optional: ability.targeting_is_optional(),
+                        instance: id,
+                        group: ability.declares_chosen_group,
+                        path: Vec::new(),
+                    });
+                }
+            } else if ability.kind == AbilityKind::Spell
+                && matches!(
+                    &ability.effect,
+                    Effect::Unimplemented {
+                        name,
+                        description: None,
+                    } if name.is_empty()
+                )
+                && state
+                    .targeting_source_object(ability.source_id)
+                    .is_some_and(|obj| obj.zone == Zone::Stack)
+            {
+                if let Some(filter) = crate::game::effects::change_targets::aura_enchant_filter(
+                    state,
+                    ability.source_id,
+                ) {
+                    // CR 303.4a: Mirror the stack Aura placeholder slot in spec collection.
+                    let id = TargetInstanceId::Ordinary(*next_instance);
+                    *next_instance += 1;
+                    specs.push(TargetSlotSpec {
+                        shared_qualities: Vec::new(),
+                        filter,
+                        optional: false,
                         instance: id,
                         group: ability.declares_chosen_group,
                         path: Vec::new(),
@@ -8147,7 +9947,6 @@ fn legal_targets_for_ability_filter_uncapped(
         return targets;
     }
     let filter = slot.filter();
-    let needs_ability_context = slot_needs_ability_context(filter, ability);
     // CR 109.5 + CR 108.3: original "your" ownership keeps the declaring
     // ability's authority even when a companion player narrows control.
     let mut bound_filter = filter.clone();
@@ -8180,13 +9979,7 @@ fn legal_targets_for_ability_filter_uncapped(
     // combination. Selection narrows it to the announced players.
     let groups = super::filter::declared_groups(&bound_filter);
     if groups.is_empty() {
-        return legal_targets_for_relative_filter(
-            state,
-            ability,
-            &bound_filter,
-            needs_ability_context,
-            existing_slots,
-        );
+        return legal_targets_for_relative_filter(state, ability, &bound_filter, existing_slots);
     }
     let mut assignments: Vec<Vec<(crate::types::ability::ChosenGroupId, PlayerId)>> =
         vec![Vec::new()];
@@ -8209,14 +10002,9 @@ fn legal_targets_for_ability_filter_uncapped(
         if !super::filter::bind_declared_groups(&mut group_bound, &assignment) {
             return Vec::new();
         }
-        let needs_context = slot_needs_ability_context(&group_bound, ability);
-        for target in legal_targets_for_relative_filter(
-            state,
-            ability,
-            &group_bound,
-            needs_context,
-            existing_slots,
-        ) {
+        for target in
+            legal_targets_for_relative_filter(state, ability, &group_bound, existing_slots)
+        {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
             }
@@ -8265,7 +10053,6 @@ fn legal_targets_for_relative_filter(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
-    needs_ability_context: bool,
     existing_slots: BuiltSlots<'_>,
 ) -> Vec<TargetRef> {
     let relative_kind = relative_controller_kind(filter);
@@ -8293,10 +10080,7 @@ fn legal_targets_for_relative_filter(
                 return union_over_prior_object_candidates(state, ability, filter, prior);
             }
         }
-        if needs_ability_context {
-            return targeting::find_legal_targets_for_ability(state, filter, ability);
-        }
-        return targeting::find_legal_targets(state, filter, ability.controller, ability.source_id);
+        return targeting::find_legal_targets_for_ability(state, filter, ability);
     }
 
     let player_slot = existing_slots.slots.iter().rev().find(|slot| {
@@ -8315,17 +10099,7 @@ fn legal_targets_for_relative_filter(
                 TargetRef::Object(_) => None,
             })
             .collect(),
-        None => {
-            if needs_ability_context {
-                return targeting::find_legal_targets_for_ability(state, filter, ability);
-            }
-            return targeting::find_legal_targets(
-                state,
-                filter,
-                ability.controller,
-                ability.source_id,
-            );
-        }
+        None => return targeting::find_legal_targets_for_ability(state, filter, ability),
     };
 
     // CR 601.2c: enumerate a declared target-player dependency against every
@@ -8341,16 +10115,12 @@ fn legal_targets_for_relative_filter(
 
     let mut legal_targets = Vec::new();
     for player_id in candidates {
-        let targets = if needs_ability_context {
-            targeting::find_legal_targets_for_ability_with_controller(
-                state,
-                &enumeration_filter,
-                ability,
-                player_id,
-            )
-        } else {
-            targeting::find_legal_targets(state, &enumeration_filter, player_id, ability.source_id)
-        };
+        let targets = targeting::find_legal_targets_for_ability_with_controller(
+            state,
+            &enumeration_filter,
+            ability,
+            player_id,
+        );
         for target in targets {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
@@ -8452,13 +10222,13 @@ fn attach_host_enchant_filter(
     Some((filter, attachment_id, controller))
 }
 
-/// CR 115.1 + CR 601.2c: one declared target PER OPPONENT, with the iterated
-/// opponent supplying the object filter's controller. Two printed shapes
+/// CR 115.1 + CR 601.2c: one declared target per player in the population, with that
+/// player supplying the object filter's controller. Two printed shapes
 /// declare it, so this is the single authority for both:
 ///
 /// * `"target creature that player controls"` — the filter names the relative
 ///   controller (`TargetPlayer`/`TargetOpponent`), and `multi_target.max`
-///   carries the per-opponent population (`PlayerCount { Opponent }`).
+///   carries the population (`PlayerCount { All | Opponent }`).
 /// * `"for each opponent, choose up to one target permanent that opponent
 ///   controls"` — the parser keeps `multi_target.max = 1` and puts the
 ///   per-opponent population in `repeat_for`; the filter's controller is
@@ -8467,79 +10237,77 @@ fn attach_host_enchant_filter(
 /// The fanout is gated on STACK-time target choice so a resolution-time
 /// "for each opponent, tap up to one untapped creature YOU control"
 /// (Nihiloor, CR 115.10a) keeps its single caster-scoped slot.
-pub(crate) fn is_per_opponent_target_fanout(ability: &ResolvedAbility) -> bool {
+pub(crate) fn per_player_target_fanout_population(
+    ability: &ResolvedAbility,
+) -> Option<&PlayerFilter> {
     if ability.target_choice_timing != TargetChoiceTiming::Stack {
-        return false;
+        return None;
     }
-    let Some(filter) = ability.effect.target_filter() else {
-        return false;
-    };
-    // CR 608.2c: a context reference names an earlier instruction's referent;
-    // it is not a fresh per-opponent population ("then return that creature to
-    // its owner's hand" after the choose — Decoy Gambit).
+    let filter = ability.effect.target_filter()?;
+    // CR 608.2c: a context reference names the earlier instruction's referent.
     if filter.is_context_ref() {
-        return false;
+        return None;
     }
-    let per_opponent_population = matches!(
-        ability
-            .multi_target
-            .as_ref()
-            .and_then(|spec| spec.max.as_ref()),
-        Some(QuantityExpr::Ref {
-            qty: QuantityRef::PlayerCount {
-                filter: PlayerFilter::Opponent
-            }
-        })
-    );
-    let per_opponent_repeat = matches!(
-        ability.repeat_for.as_ref(),
-        Some(QuantityExpr::Ref {
-            qty: QuantityRef::PlayerCount {
-                filter: PlayerFilter::Opponent
-            }
-        })
-    );
-    let one_object_per_opponent = matches!(
-        ability
-            .multi_target
-            .as_ref()
-            .and_then(|spec| spec.max.as_ref()),
-        Some(QuantityExpr::Fixed { value: 1 })
-    );
+    let maximum = ability
+        .multi_target
+        .as_ref()
+        .and_then(|spec| spec.max.as_ref());
     let controller = relative_controller_kind(filter);
-    // Shape A: the filter itself names the iterated opponent.
-    let relative_controller_declared =
-        controller == Some(ControllerRef::TargetPlayer) && per_opponent_population;
-    // Shape B: the anaphor lowers unbound or as `You`; the iterated opponent is
-    // that controller, so the filter must not stay table-wide or caster-scoped.
-    let repeated_object_choice = per_opponent_repeat
-        && one_object_per_opponent
-        && matches!(controller, None | Some(ControllerRef::You));
-    relative_controller_declared || repeated_object_choice
+    if let (
+        Some(ControllerRef::TargetPlayer),
+        Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::PlayerCount {
+                    filter: population @ (PlayerFilter::All | PlayerFilter::Opponent),
+                },
+        }),
+    ) = (&controller, maximum)
+    {
+        return Some(population);
+    }
+
+    // Shape B preserves the legacy opponent-only repeat with an implicit controller.
+    match (controller, maximum, ability.repeat_for.as_ref()) {
+        (
+            None | Some(ControllerRef::You),
+            Some(QuantityExpr::Fixed { value: 1 }),
+            Some(QuantityExpr::Ref {
+                qty:
+                    QuantityRef::PlayerCount {
+                        filter: population @ PlayerFilter::Opponent,
+                    },
+            }),
+        ) => Some(population),
+        _ => None,
+    }
 }
 
-fn per_opponent_fanout_players(state: &GameState, controller: PlayerId) -> Vec<PlayerId> {
-    players::apnap_order_from(state, None, controller)
+/// CR 115.1: Order the available seats for presentation, active seat first.
+/// The ability's controller makes the object choices for every seat, so the
+/// order is an engine presentation convention.
+fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
+    let Some(population) = per_player_target_fanout_population(ability) else {
+        return Vec::new();
+    };
+    players::apnap_order_from(state, None, ability.controller)
         .into_iter()
-        // Hygiene routing, behaviour-neutral BY CONSTRUCTION: the inline pair
-        // `!is_eliminated && !is_phased_out()` under a membership `any` is exactly what
-        // `players::player_exists_for_choice` spells (`is_alive` is itself membership ∧
-        // ¬eliminated). Routed so an existence fix propagates here rather than leaving a
-        // fifth hand-inlined copy of the predicate.
-        .filter(|&id| id != controller && players::player_exists_for_choice(state, id))
+        .filter(|&id| {
+            (*population == PlayerFilter::All || id != ability.controller)
+                && players::player_exists_for_choice(state, id)
+        })
         .collect()
 }
 
-fn per_opponent_fanout_constraint_targets(
+fn per_player_fanout_constraint_targets(
     state: &GameState,
-    controller: PlayerId,
-    opponent: PlayerId,
+    ability: &ResolvedAbility,
+    player: PlayerId,
 ) -> Vec<TargetRef> {
-    if per_opponent_fanout_players(state, controller).contains(&opponent) {
-        vec![TargetRef::Player(opponent)]
-    } else {
-        Vec::new()
-    }
+    per_player_fanout_players(state, ability)
+        .into_iter()
+        .filter(|&id| id == player)
+        .map(TargetRef::Player)
+        .collect()
 }
 
 /// CR 109.4: bind an unconstrained filter's controller to `controller`. The
@@ -8576,15 +10344,15 @@ fn scope_unbound_filter_controller(
     }
 }
 
-fn per_opponent_fanout_object_filter(ability: &ResolvedAbility) -> Option<TargetFilter> {
-    per_opponent_fanout_object_filter_as(ability, ControllerRef::You)
+fn per_player_fanout_object_filter(ability: &ResolvedAbility) -> Option<TargetFilter> {
+    per_player_fanout_object_filter_as(ability, ControllerRef::You)
 }
 
 /// The fanout's object filter with its "that player" controller read as
 /// `player`: `You` where the filter is evaluated with the paired opponent as
 /// its controller, or `SpecificPlayer` where it is evaluated for the
 /// ability's controller (a retarget's slot pool).
-fn per_opponent_fanout_object_filter_as(
+fn per_player_fanout_object_filter_as(
     ability: &ResolvedAbility,
     player: ControllerRef,
 ) -> Option<TargetFilter> {
@@ -8623,80 +10391,77 @@ fn per_opponent_fanout_object_filter_as(
     })
 }
 
-fn per_opponent_fanout_legal_object_targets(
+fn per_player_fanout_legal_object_targets(
     state: &GameState,
     ability: &ResolvedAbility,
     bound_player: PlayerId,
 ) -> Vec<TargetRef> {
-    let Some(object_filter) = per_opponent_fanout_object_filter(ability) else {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
         return Vec::new();
     };
+    legal_object_targets_for_fanout_seat(state, ability, &object_filter, bound_player)
+}
+
+fn legal_object_targets_for_fanout_seat(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    object_filter: &TargetFilter,
+    bound_player: PlayerId,
+) -> Vec<TargetRef> {
     targeting::find_legal_object_targets_for_ability_with_filter_controller(
         state,
-        &object_filter,
+        object_filter,
         ability,
         bound_player,
     )
 }
 
-/// CR 115.1 + CR 115.7d: the flat retarget pool for a per-opponent fanout —
-/// the union of each opponent's OWN legal object set.
+/// CR 115.1 + CR 115.7d: the flat retarget pool for a per-player fanout —
+/// the union of each included seat's legal object set.
 ///
-/// A fanout slot is legal only for the opponent its header names, so the
+/// A fanout slot is legal only for the player its header names, so the
 /// `You`/unbound controller in the printed filter must not be read against the
 /// retargeting spell's `pool_controller` (that offers the caster's own
 /// permanents). The pool is necessarily flat — the addressing layer marks every
 /// fanout position non-exact (`declared_position_addresses`) — so this is a
 /// UI/AI superset whose per-position legality the assignment seam still owns.
-pub(crate) fn per_opponent_fanout_retarget_options(
+pub(crate) fn per_player_fanout_retarget_options(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<TargetRef> {
-    per_opponent_fanout_players(state, ability.controller)
+    per_player_fanout_players(state, ability)
         .into_iter()
-        .flat_map(|opponent| per_opponent_fanout_legal_object_targets(state, ability, opponent))
+        .flat_map(|player| per_player_fanout_legal_object_targets(state, ability, player))
         .collect()
 }
 
-fn collect_per_opponent_target_fanout_slots(
+fn collect_per_player_target_fanout_slots(
     state: &GameState,
     ability: &ResolvedAbility,
     acc: &mut SlotAccumulator,
-) -> Result<(), EngineError> {
-    if per_opponent_fanout_object_filter(ability).is_none() {
-        return Err(EngineError::ActionNotAllowed(
-            "No legal targets available".to_string(),
-        ));
-    }
+) -> Result<(), TargetSlotBuildError> {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
+        // Failure to construct or bind the filter is not proof of target absence.
+        return Err(EngineError::ActionNotAllowed("No legal targets available".to_string()).into());
+    };
 
-    for opponent in per_opponent_fanout_players(state, ability.controller) {
-        let legal_targets = per_opponent_fanout_legal_object_targets(state, ability, opponent);
+    for player in per_player_fanout_players(state, ability) {
+        let legal_targets =
+            legal_object_targets_for_fanout_seat(state, ability, &object_filter, player);
         if legal_targets.is_empty() {
             if ability.targeting_is_optional() {
-                // CR 115.1 + CR 603.3d: "Up to one" per-opponent fanout — an
-                // opponent with no legal targets contributes no slots. Omitting
+                // CR 115.1 + CR 603.3d: "Up to one" per-player fanout — a
+                // player with no legal targets contributes no slots. Omitting
                 // both the player slot and the creature slot avoids presenting
                 // the player with an empty selection step they cannot act on.
                 continue;
             }
-            return Err(EngineError::ActionNotAllowed(
-                "No legal targets available".to_string(),
-            ));
+            // CR 603.3d: this player's required slot has no legal target.
+            return Err(no_legal_target_slots());
         }
-        let player_targets =
-            per_opponent_fanout_constraint_targets(state, ability.controller, opponent);
+        acc.push_fanout_header(player);
         acc.push(
-            &TargetFilter::Player,
-            TargetSelectionSlot {
-                legal_targets: player_targets,
-                optional: false,
-                chooser: None,
-                effect_kind: acc.current_effect_kind,
-                effect_detail: acc.current_effect_detail,
-            },
-        );
-        acc.push(
-            &per_opponent_fanout_object_filter(ability).expect("object filter checked above"),
+            &object_filter,
             TargetSelectionSlot {
                 legal_targets,
                 optional: ability.targeting_is_optional(),
@@ -8710,62 +10475,102 @@ fn collect_per_opponent_target_fanout_slots(
     Ok(())
 }
 
-fn collect_per_opponent_target_fanout_specs(
+fn collect_per_player_target_fanout_specs(
     state: &GameState,
     ability: &ResolvedAbility,
     specs: &mut Vec<TargetSlotSpec>,
     next_instance: &mut usize,
 ) {
-    let Some(object_filter) = per_opponent_fanout_object_filter(ability) else {
+    // Reserve one lexical ordinal even when no seat has a slot.
+    let declaration = *next_instance;
+    *next_instance += 1;
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
         return;
     };
 
-    for opponent in per_opponent_fanout_players(state, ability.controller) {
-        // CR 115.1 + CR 603.3d: Mirror the slot-builder: skip opponents whose
-        // creature pool is empty when targeting is optional so specs and slots
+    for player in per_player_fanout_players(state, ability) {
+        // CR 115.1 + CR 603.3d: Mirror the slot-builder: skip seats whose
+        // object pool is empty when targeting is optional so specs and slots
         // stay in lockstep.
         if ability.targeting_is_optional()
-            && per_opponent_fanout_legal_object_targets(state, ability, opponent).is_empty()
+            && legal_object_targets_for_fanout_seat(state, ability, &object_filter, player)
+                .is_empty()
         {
             continue;
         }
-        // CR 601.2c + CR 115.3: per-opponent fanout slots are SEPARATE instances
-        // of "target" — the Player slot and the object slot each get their own
-        // fresh TargetInstanceId so they never cross-constrain each other.
-        let player_id = TargetInstanceId(*next_instance);
-        *next_instance += 1;
-        let object_id = TargetInstanceId(*next_instance);
-        *next_instance += 1;
+        // CR 601.2c + CR 115.10a: give the binder and object slot independent
+        // selection identities. Only the object slot announces a target.
+        let instance = |role| TargetInstanceId::Fanout {
+            declaration,
+            seat: player,
+            role,
+        };
         specs.push(TargetSlotSpec {
             shared_qualities: Vec::new(),
-            filter: TargetFilter::SpecificPlayer { id: opponent },
+            filter: TargetFilter::SpecificPlayer { id: player },
             optional: false,
-            instance: player_id,
-            group: None,
+            instance: instance(FanoutSlotRole::Binder),
+            group: ability.declares_chosen_group,
             path: Vec::new(),
         });
         specs.push(TargetSlotSpec {
             shared_qualities: Vec::new(),
             filter: object_filter.clone(),
             optional: ability.targeting_is_optional(),
-            instance: object_id,
-            group: None,
+            instance: instance(FanoutSlotRole::Object),
+            group: ability.declares_chosen_group,
             path: Vec::new(),
         });
     }
 }
 
-fn validate_per_opponent_target_fanout_targets(
+/// Return the live root fanout's seat order only if it matches the prompt's
+/// binder slots. Departure uses this for mode labels, not to replay answers.
+pub(super) fn optional_fanout_prompt_seats(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    slots: &[TargetSelectionSlot],
+) -> Option<Vec<PlayerId>> {
+    if !ability.targeting_is_optional() || per_player_target_fanout_population(ability).is_none() {
+        return None;
+    }
+    let specs = target_slot_specs(state, ability);
+    let seats: Vec<_> = specs
+        .iter()
+        .take_while(|spec| spec.path.is_empty())
+        .filter_map(|spec| match spec.instance {
+            TargetInstanceId::Fanout {
+                role: FanoutSlotRole::Binder,
+                seat,
+                ..
+            } => Some(seat),
+            _ => None,
+        })
+        .collect();
+    (specs.len() == slots.len()
+        && seats
+            .iter()
+            .zip(slots.iter().step_by(2))
+            .all(|(seat, slot)| !slot.optional && slot.legal_targets == [TargetRef::Player(*seat)]))
+    .then_some(seats)
+}
+
+fn validate_per_player_target_fanout_targets(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<OccurrenceVerdict> {
-    if per_opponent_fanout_object_filter(ability).is_none() {
+    if per_player_fanout_object_filter(ability).is_none() {
         return vec![OccurrenceVerdict::Dropped; ability.targets.len()];
     }
 
     // CR 608.2b: a player header is a grouping marker, not a declared slot
     // (`chain_node_positions` skips it); it is dropped from storage exactly as
     // before and never published or stamped.
+    // Limit the live population check to the new all-player shape. The
+    // opponent path historically revalidates just the announced object.
+    let live_population = (per_player_target_fanout_population(ability)
+        == Some(&PlayerFilter::All))
+    .then(|| per_player_fanout_players(state, ability));
     let mut current_player = None;
     ability
         .targets
@@ -8773,7 +10578,10 @@ fn validate_per_opponent_target_fanout_targets(
         .enumerate()
         .map(|(position, target)| match target {
             TargetRef::Player(player_id) => {
-                current_player = Some(*player_id);
+                current_player = live_population
+                    .as_ref()
+                    .is_none_or(|players| players.contains(player_id))
+                    .then_some(*player_id);
                 OccurrenceVerdict::Dropped
             }
             // CR 400.7 + CR 608.2b: the occurrence must still be the object that
@@ -8786,7 +10594,7 @@ fn validate_per_opponent_target_fanout_targets(
             // already consults; this arm is its fanout counterpart.
             TargetRef::Object(_) => legal_or_dropped(
                 current_player.is_some_and(|player_id| {
-                    per_opponent_fanout_legal_object_targets(state, ability, player_id)
+                    per_player_fanout_legal_object_targets(state, ability, player_id)
                         .contains(target)
                 }) && target_is_current_at(ability, position, state),
             ),
@@ -8880,9 +10688,20 @@ fn target_slot_specs(state: &GameState, ability: &ResolvedAbility) -> Vec<Target
         root: ability,
         slots: &slots,
         coin_depth: 0,
+        unproved: None,
     };
     collect_target_slot_specs(state, ability, &mut specs, &mut next_instance, pools);
     specs
+}
+
+pub(super) fn target_slots_read_zone_transition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    origin: Zone,
+) -> bool {
+    target_slot_specs(state, ability)
+        .iter()
+        .any(|spec| targeting::target_filter_reads_cast_transition(&spec.filter, origin))
 }
 
 /// CR 608.2c + CR 115.1a: the first player announced for each declared group in the
@@ -8919,16 +10738,25 @@ fn relative_filter_controller(
 /// CR 115.4 + CR 601.2c: "other target" / "another target" filters require
 /// a different choice from the targets already announced for this spell/ability.
 fn target_filter_has_another_target_marker(filter: &TargetFilter) -> bool {
+    target_filter_has_target_marker(filter, |prop| {
+        matches!(
+            prop,
+            FilterProp::Another | FilterProp::OtherThanEarlierTargets
+        )
+    })
+}
+
+fn target_filter_has_target_marker(
+    filter: &TargetFilter,
+    matches_marker: fn(&FilterProp) -> bool,
+) -> bool {
     match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
+        TargetFilter::Typed(tf) => tf.properties.iter().any(matches_marker),
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => filters
             .iter()
-            .any(|p| matches!(p, FilterProp::Another)),
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().any(target_filter_has_another_target_marker)
-        }
+            .any(|filter| target_filter_has_target_marker(filter, matches_marker)),
         TargetFilter::TrackedSetFiltered { filter, .. } => {
-            target_filter_has_another_target_marker(filter)
+            target_filter_has_target_marker(filter, matches_marker)
         }
         _ => false,
     }
@@ -8961,6 +10789,37 @@ fn legal_targets_for_selected_slot(
     prior_specs: &[TargetSlotSpec],
     selected_slots: &[Option<TargetRef>],
 ) -> Vec<TargetRef> {
+    #[cfg(test)]
+    tests::record_slot_enumeration();
+    if let TargetInstanceId::Fanout {
+        declaration,
+        seat,
+        role,
+    } = spec.instance
+    {
+        let Some(node) = node_at(ability, &spec.path) else {
+            return Vec::new();
+        };
+        return match role {
+            FanoutSlotRole::Binder => per_player_fanout_constraint_targets(state, node, seat),
+            FanoutSlotRole::Object => {
+                let binder = TargetInstanceId::Fanout {
+                    declaration,
+                    seat,
+                    role: FanoutSlotRole::Binder,
+                };
+                if prior_specs
+                    .last()
+                    .is_some_and(|prior| prior.path == spec.path && prior.instance == binder)
+                    && matches!(selected_slots.last(), Some(Some(TargetRef::Player(id))) if *id == seat)
+                {
+                    legal_object_targets_for_fanout_seat(state, node, &spec.filter, seat)
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+    }
     // CR 601.2c: coin-branch declarations own their instruction-specific target
     // roles. Preserve root dispatch and chain-wide numbering for non-coin paths.
     let (declaring_node, local_index) = if spec.is_in_coin_branch() {
@@ -8999,49 +10858,6 @@ fn legal_targets_for_selected_slot(
     // distinctness filter (CR 601.2c + CR 115.3) is then applied ONCE at the
     // single tail return. For single-target / separate-instance / early-return
     // cases `already_in_instance` is empty, so the tail filter is a no-op.
-    let per_opponent_fanout_targets = if is_per_opponent_target_fanout(declaring_node) {
-        if let TargetFilter::SpecificPlayer { id } = spec.filter {
-            Some(per_opponent_fanout_constraint_targets(
-                state,
-                declaring_node.controller,
-                id,
-            ))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let per_opponent_fanout_object_targets = if is_per_opponent_target_fanout(declaring_node) {
-        match per_opponent_fanout_object_filter(declaring_node) {
-            Some(object_filter) if spec.filter == object_filter => {
-                if let Some(TargetSlotSpec {
-                    filter: TargetFilter::SpecificPlayer { id },
-                    ..
-                }) = prior_specs.last()
-                {
-                    if let Some(Some(TargetRef::Player(selected_id))) = selected_slots.last() {
-                        if id == selected_id {
-                            Some(per_opponent_fanout_legal_object_targets(
-                                state,
-                                declaring_node,
-                                *selected_id,
-                            ))
-                        } else {
-                            Some(Vec::new())
-                        }
-                    } else {
-                        Some(Vec::new())
-                    }
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
     let mut legal: Vec<TargetRef> = if matches!(declaring_node.effect, Effect::PairWith { .. }) {
         pair_with_legal_choices(state, declaring_node, &spec.filter)
     } else if let Some(targets) = damage_any_target_legal_targets(
@@ -9052,10 +10868,6 @@ fn legal_targets_for_selected_slot(
             filter: &spec.filter,
         },
     ) {
-        targets
-    } else if let Some(targets) = per_opponent_fanout_targets {
-        targets
-    } else if let Some(targets) = per_opponent_fanout_object_targets {
         targets
     } else {
         // CR 109.5 + CR 108.3: preserve original Your ownership before a
@@ -9096,9 +10908,9 @@ fn legal_targets_for_selected_slot(
         // in an EARLIER slot is re-enumerated against that exact object. The
         // object-valued mirror of the `relative_filter_controller` player
         // rebind directly above — same seam, same reason (`ability.targets` is
-        // still empty mid-walk), different axis. The door widens ONLY when a
-        // prior object selection existed and was bound, so
-        // `target_filter_needs_ability_context` stays untouched.
+        // still empty mid-walk), different axis. Bind the elected object without
+        // changing the carried ability's controller or the separate homogeneous-cache
+        // predicate `target_filter_needs_ability_context`.
         //
         // CR 601.2c + CR 701.3a: a declared-slot attachment referent ("Equipment
         // attached to that creature") names its antecedent by declared slot, so
@@ -9156,27 +10968,18 @@ fn legal_targets_for_selected_slot(
                 crate::game::perf_counters::record_prior_target_binding_selection();
             }
             let enumeration_ability = bound.as_ref().unwrap_or(declaring_node);
-            if bound.is_some() || slot_needs_ability_context(&enumeration_filter, declaring_node) {
-                if controller == ability.controller {
-                    targeting::find_legal_targets_for_ability(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                    )
-                } else {
-                    targeting::find_legal_targets_for_ability_with_controller(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                        controller,
-                    )
-                }
-            } else {
-                targeting::find_legal_targets(
+            if controller == ability.controller {
+                targeting::find_legal_targets_for_ability(
                     state,
                     &enumeration_filter,
+                    enumeration_ability,
+                )
+            } else {
+                targeting::find_legal_targets_for_ability_with_controller(
+                    state,
+                    &enumeration_filter,
+                    enumeration_ability,
                     controller,
-                    ability.source_id,
                 )
             }
         }
@@ -9311,11 +11114,7 @@ fn damage_any_target_legal_targets(
     // CR 115.4: "any target" is a creature, player, planeswalker or battle
     let player_targets =
         targeting::find_legal_targets_for_ability(state, &TargetFilter::Player, ability);
-    let mut permanent_filter = TypedFilter::default().with_type(TypeFilter::AnyOf(vec![
-        TypeFilter::Creature,
-        TypeFilter::Planeswalker,
-        TypeFilter::Battle,
-    ]));
+    let mut permanent_filter = TypedFilter::any_target_permanent();
     if let TargetFilter::Typed(tf) = slot.filter() {
         permanent_filter.properties = tf.properties.clone();
     }
@@ -9637,6 +11436,187 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
     constraints: &[TargetSelectionConstraint],
     limit: Option<usize>,
 ) -> Vec<Vec<Option<TargetRef>>> {
+    let mut out = Vec::new();
+    if limit != Some(0) {
+        any_legal_target_assignment(state, ability, target_slots, constraints, |assignment| {
+            out.push(assignment.to_vec());
+            limit == Some(out.len())
+        });
+    }
+    out
+}
+
+/// CR 601.2c: visit legal announcements until one satisfies the caller's predicate.
+pub(super) fn any_legal_target_assignment(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| visit_target_assignments(view, current, None, None, &mut accepts),
+    )
+}
+
+pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
+
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
+/// CR 601.2c: visit legal announcements in ascending target count. If the
+/// caller supplies a payment signature, exchange targets only when they have
+/// the same signature and the same membership in every slot's legal set.
+/// Independent slots can then use any available member of the class. With
+/// interchangeable slots and no signature, visit one assignment per subset:
+/// a run with N candidates and k selected targets has at most binomial(N, k)
+/// complete assignments, or 2^N across all cardinalities. With C classes, a
+/// run of length k has at most binomial(C + k - 1, k) class multisets before
+/// enforcing class capacity. Position-dependent assignments retain the
+/// ordinary ordered walk.
+pub(super) fn any_legal_target_assignment_by_cardinality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    policy: TargetAssignmentPolicy<'_>,
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let optional = target_slots.iter().filter(|slot| slot.optional).count();
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| {
+            let minimum = if optional == target_slots.len() {
+                current.resize(optional, None);
+                let accepted = view.validate(current).is_ok() && accepts(current);
+                current.clear();
+                if accepted {
+                    return true;
+                }
+                if optional == 0 {
+                    return false;
+                }
+                1
+            } else {
+                0
+            };
+
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
+            (minimum..=optional).any(|count| {
+                visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
+            })
+        },
+    )
+}
+
+struct IndependentTargetClasses {
+    by_target: std::collections::HashMap<TargetRef, usize>,
+    run_starts: Vec<usize>,
+}
+
+fn independent_target_classes(
+    view: &AbilityTargetingView<'_>,
+    signature: Option<TargetCostSignature<'_>>,
+) -> Option<IndependentTargetClasses> {
+    if !view.constraints.is_empty()
+        || view.specs.len() != view.target_slots.len()
+        || view.target_slots.iter().any(|slot| slot.chooser.is_some())
+        || ability_needs_companion_target_player_slot(view.ability)
+        || per_player_target_fanout_population(view.ability).is_some()
+        || matches!(
+            view.ability.effect,
+            Effect::Attach { .. } | Effect::PairWith { .. }
+        )
+        || view.specs.iter().any(|spec| {
+            spec.is_in_coin_branch()
+                || node_at(view.ability, &spec.path)
+                    .is_some_and(|node| matches!(node.effect, Effect::Attach { .. }))
+                || !spec.shared_qualities.is_empty()
+                || target_filter_has_another_target_marker(&spec.filter)
+                || relative_controller_kind(&spec.filter).is_some()
+                || target_filter_needs_ability_context(&spec.filter)
+                || target_filter_binds_prior_target(&spec.filter)
+                || crate::types::ability::filter_reads_declared_slot(&spec.filter)
+                || !super::filter::declared_groups(&spec.filter).is_empty()
+        })
+    {
+        return None;
+    }
+
+    let unselected = vec![None; view.specs.len()];
+    let candidates: Vec<_> = view
+        .specs
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            legal_targets_for_selected_slot(
+                view.state,
+                view.ability,
+                spec,
+                &view.specs[..index],
+                &unselected[..index],
+            )
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect();
+    let targets: std::collections::BTreeSet<_> = candidates.iter().flatten().collect();
+    let mut signatures = std::collections::HashMap::new();
+    let by_target = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let class = signature.map_or(index, |signature| {
+                let mut key = signature(target);
+                key.extend(candidates.iter().map(|slot| slot.contains(target)));
+                let next = signatures.len();
+                *signatures.entry(key).or_insert(next)
+            });
+            (target.clone(), class)
+        })
+        .collect();
+    let mut run_starts = Vec::with_capacity(candidates.len());
+    for (index, legal) in candidates.iter().enumerate() {
+        let start = index
+            .checked_sub(1)
+            .filter(|&prior| {
+                view.specs[prior] == view.specs[index]
+                    && view.target_slots[prior].optional == view.target_slots[index].optional
+                    && candidates[prior] == *legal
+            })
+            .map_or(index, |prior| run_starts[prior]);
+        run_starts.push(start);
+    }
+    Some(IndependentTargetClasses {
+        by_target,
+        run_starts,
+    })
+}
+
+fn walk_target_assignments(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    visit: impl FnOnce(&AbilityTargetingView<'_>, &mut Vec<Option<TargetRef>>) -> bool,
+) -> bool {
     let specs = target_slot_specs(state, ability);
     let view = AbilityTargetingView {
         state,
@@ -9644,85 +11624,83 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
     };
     let mut current = Vec::with_capacity(target_slots.len());
-    let mut out = Vec::new();
-    build_target_assignments_with_specs(&view, 0, &mut current, &mut out, limit);
-    out
+    visit(&view, &mut current)
 }
 
-fn build_target_assignments_with_specs(
+fn visit_target_assignments(
     view: &AbilityTargetingView<'_>,
-    index: usize,
     current: &mut Vec<Option<TargetRef>>,
-    out: &mut Vec<Vec<Option<TargetRef>>>,
-    limit: Option<usize>,
-) {
-    if limit.is_some_and(|limit| out.len() >= limit) {
-        return;
+    optional_left: Option<usize>,
+    classes: Option<&IndependentTargetClasses>,
+    accepts: &mut impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let index = current.len();
+    if optional_left.is_some_and(|left| left > view.target_slots.len() - index) {
+        return false;
     }
-
     if index == view.target_slots.len() {
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            out.push(current.clone());
-        }
-        return;
+        return view.validate(current).is_ok() && accepts(current);
     }
 
-    let slot = &view.target_slots[index];
-    if slot.optional {
-        current.push(None);
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
+    let optional = view.target_slots[index].optional;
+    // For an independent run, permutations declare the same targets. Visit
+    // classes in ascending order and put skipped slots at the end of the run.
+    let same_run = |other: usize| {
+        classes.is_some_and(|classes| classes.run_starts[other] == classes.run_starts[index])
+    };
+    let try_skip = |current: &mut Vec<_>, accepts: &mut _| {
+        let end = (index + 1..view.target_slots.len())
+            .find(|&other| !same_run(other))
+            .unwrap_or(view.target_slots.len());
+        current.resize(end, None);
+        let accepted = view.validate_prefix(current).is_ok()
+            && visit_target_assignments(view, current, optional_left, classes, accepts);
+        current.truncate(index);
+        accepted
+    };
+    if optional {
+        match optional_left {
+            Some(0) => return try_skip(current, accepts),
+            None if try_skip(current, accepts) => return true,
+            _ => {}
         }
-        current.pop();
     }
-
-    let legal_targets = legal_targets_for_spec_slot(
+    let next_optional = optional_left.map(|left| left - usize::from(optional));
+    let minimum_class = index
+        .checked_sub(1)
+        .filter(|&prior| same_run(prior))
+        .and_then(|prior| {
+            current[prior]
+                .as_ref()
+                .and_then(|target| classes?.by_target.get(target).copied())
+        });
+    let mut visited_classes = std::collections::HashSet::new();
+    legal_targets_for_spec_slot(
         view.state,
         view.ability,
         view.specs,
         view.target_slots,
         index,
         current,
-    );
-    for target in legal_targets {
-        if limit.is_some_and(|limit| out.len() >= limit) {
-            return;
+    )
+    .into_iter()
+    .any(|target| {
+        if let Some(class) = classes.and_then(|classes| classes.by_target.get(&target)) {
+            if minimum_class.is_some_and(|minimum| *class < minimum)
+                || !visited_classes.insert(*class)
+            {
+                return false;
+            }
         }
         current.push(Some(target));
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
-        }
+        let accepted = view.validate_prefix(current).is_ok()
+            && visit_target_assignments(view, current, next_optional, classes, accepts);
         current.pop();
-    }
+        accepted
+    }) || (optional && optional_left.is_some() && try_skip(current, accepts))
 }
 
 fn build_target_selection_progress(
@@ -9743,6 +11721,7 @@ fn build_target_selection_progress(
             current_slot,
             selected_slots,
             current_legal_targets: Vec::new(),
+            repair: None,
         });
     }
 
@@ -9776,6 +11755,7 @@ fn build_target_selection_progress(
         current_slot,
         selected_slots,
         current_legal_targets,
+        repair: None,
     })
 }
 
@@ -9787,31 +11767,72 @@ pub(crate) fn build_target_selection_progress_for_ability(
     current_slot: usize,
     selected_slots: Vec<Option<TargetRef>>,
 ) -> Result<TargetSelectionProgress, EngineError> {
+    let specs = target_slot_specs(state, ability);
+    build_target_selection_progress_with_specs(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        current_slot,
+        selected_slots,
+        &[],
+    )
+}
+
+fn build_target_selection_progress_with_specs(
+    view: AbilityTargetingView<'_>,
+    mut current_slot: usize,
+    mut selected_slots: Vec<Option<TargetRef>>,
+    mut held: &[HeldTargetAnswer],
+) -> Result<TargetSelectionProgress, EngineError> {
+    let AbilityTargetingView {
+        state,
+        ability,
+        specs,
+        target_slots,
+        constraints,
+        ..
+    } = view;
     if current_slot > target_slots.len() || selected_slots.len() != current_slot {
         return Err(EngineError::InvalidAction(
             "Target selection progress is out of sync".to_string(),
         ));
     }
-    validate_selected_slots_for_ability(
-        state,
-        ability,
-        target_slots,
-        &selected_slots,
-        constraints,
-    )?;
+    // CR 601.2c: consume saved answers as positional values, not actions.
+    while let Some((answer, rest)) = held.split_first() {
+        if answer.position > current_slot {
+            break;
+        }
+        if answer.position < current_slot
+            || current_slot == target_slots.len()
+            || !answer_player_is_live(state, answer.target.as_ref())
+        {
+            return Err(EngineError::InvalidAction(
+                "Invalid held target answer".into(),
+            ));
+        }
+        selected_slots.push(answer.target.clone());
+        current_slot += 1;
+        held = rest;
+    }
+    view.validate_prefix(&selected_slots)?;
 
     if current_slot == target_slots.len() {
         return Ok(TargetSelectionProgress {
             current_slot,
             selected_slots,
             current_legal_targets: Vec::new(),
+            repair: None,
         });
     }
 
-    let specs = target_slot_specs(state, ability);
-    if current_slot == 0 && selected_slots.is_empty() {
+    if held.is_empty() && current_slot == 0 && selected_slots.is_empty() {
         if let Some(first_spec) =
-            homogeneous_required_target_walk_spec(ability, target_slots, constraints, &specs)
+            homogeneous_required_target_walk_spec(ability, target_slots, constraints, specs)
         {
             #[cfg(feature = "test-support")]
             crate::game::perf_counters::record_homogeneous_target_walk_cache_initialization();
@@ -9826,93 +11847,79 @@ pub(crate) fn build_target_selection_progress_for_ability(
                 current_slot,
                 selected_slots,
                 current_legal_targets,
+                repair: None,
             });
         }
     }
-    let current_legal_targets = legal_targets_for_slot_with_specs(
-        state,
-        ability,
-        &specs,
-        target_slots,
-        constraints,
-        current_slot,
-        &selected_slots,
-    );
+    let current_legal_targets =
+        legal_targets_for_slot_with_specs(view, current_slot, &selected_slots, held);
     let slot = &target_slots[current_slot];
 
-    if current_legal_targets.is_empty() {
+    if slot.optional && (!held.is_empty() || current_legal_targets.is_empty()) {
         let mut skipped_slots = selected_slots.clone();
-        skipped_slots.push(None);
-        let can_skip = slot.optional
-            && has_legal_completion_with_specs(
-                state,
-                ability,
-                &specs,
-                target_slots,
-                constraints,
-                current_slot + 1,
-                &skipped_slots,
-            );
-        if !can_skip {
+        let end = if held.is_empty() {
+            if can_skip_empty_signed_target_suffix(view, current_slot) {
+                target_slots.len()
+            } else {
+                current_slot + 1
+            }
+        } else {
+            target_decline_end(specs, target_slots, current_slot)
+        };
+        skipped_slots.resize(end, None);
+        let can_skip = view.completes(&skipped_slots, held);
+        // CR 115.6: keeping a later answer must not foreclose an otherwise
+        // legal declaration of no more targets for this instance.
+        if !held.is_empty() && !can_skip && view.completes(&skipped_slots, &[]) {
             return Err(EngineError::ActionNotAllowed(
-                "No legal target combinations available".to_string(),
+                "Held targets block a legal decline".into(),
             ));
         }
-        // CR 115.6: Optional slots with no remaining legal targets are
-        // auto-skipped — do not surface an interactive step with an empty
-        // `current_legal_targets` (the field is omitted on the wire when empty,
-        // which crashes clients that read it unconditionally).
-        return build_target_selection_progress_for_ability(
-            state,
-            ability,
-            target_slots,
-            constraints,
-            current_slot + 1,
-            skipped_slots,
-        );
+        if current_legal_targets.is_empty() && can_skip {
+            return build_target_selection_progress_with_specs(view, end, skipped_slots, held);
+        }
+    }
+    if current_legal_targets.is_empty() {
+        return Err(EngineError::ActionNotAllowed(
+            "No legal target combinations available".into(),
+        ));
     }
 
-    // CR 115.10a: "Just because an object or player is being affected by a spell or
-    // ability doesn't make that object or player a target … Unless that object or
-    // player is identified by the word 'target'…". The `SpecificPlayer` half of a
-    // per-opponent target fanout (`collect_per_opponent_target_fanout_specs`) is a
-    // BINDER: it is pinned to one player by construction so the following object
-    // slot's `ControllerRef::TargetPlayer` scope resolves ("that player's
-    // graveyard"). The opponent is affected but never identified by "target" —
-    // Diluvian Primordial's "target" attaches to the card. CR 115.1d: only the card
-    // slot is an announced target. Announce the pinned player on the controller's
-    // behalf and advance, so the first prompt they see is the real choice.
-    //
-    // Same conjunction `legal_targets_for_selected_slot` already uses to identify a
-    // binder (fanout predicate + `SpecificPlayer` filter) — not a looser
-    // filter-shape test, so an ordinary pinned-player slot on a non-fanout ability
-    // still prompts.
+    // CR 115.10a: the player's seat is a binder for the following object
+    // slot, not a target. Auto-fill it only when targeting starts at a
+    // fanout root; a fanout under another instruction still publishes its
+    // binder step.
     //
     // CR 115.6: `!slot.optional` — declining an optional slot is a real choice the
     // controller owns ("may allow zero targets to be chosen"), so an optional slot
     // is never a non-choice even with a singleton legal set.
     // CR 601.2c + CR 115.1: `chooser.is_none()` — a slot announced by another player
     // is not the controller's to auto-resolve.
-    if is_per_opponent_target_fanout(ability) && !slot.optional && slot.chooser.is_none() {
+    if !slot.optional && slot.chooser.is_none() {
         if let Some(TargetSlotSpec {
-            filter: TargetFilter::SpecificPlayer { id },
+            instance:
+                TargetInstanceId::Fanout {
+                    seat,
+                    role: FanoutSlotRole::Binder,
+                    ..
+                },
             ..
         }) = specs.get(current_slot)
         {
             // `TargetRef` is NOT `Copy`, so `== [pinned]` would MOVE `pinned` into
             // the array literal and make the `push` below E0382. `from_ref`
             // borrows instead, and allocates nothing.
-            let pinned = TargetRef::Player(*id);
-            if current_legal_targets == std::slice::from_ref(&pinned) {
+            let pinned = TargetRef::Player(*seat);
+            if current_legal_targets == std::slice::from_ref(&pinned)
+                && per_player_target_fanout_population(ability).is_some()
+            {
                 let mut bound_slots = selected_slots;
                 bound_slots.push(Some(pinned));
-                return build_target_selection_progress_for_ability(
-                    state,
-                    ability,
-                    target_slots,
-                    constraints,
+                return build_target_selection_progress_with_specs(
+                    view,
                     current_slot + 1,
                     bound_slots,
+                    held,
                 );
             }
         }
@@ -9922,6 +11929,7 @@ pub(crate) fn build_target_selection_progress_for_ability(
         current_slot,
         selected_slots,
         current_legal_targets,
+        repair: (!held.is_empty()).then(|| held.into()),
     })
 }
 
@@ -9938,6 +11946,9 @@ fn homogeneous_required_target_walk_progress(
     next_slot: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> Option<TargetSelectionProgress> {
+    if progress.repair.is_some() {
+        return None;
+    }
     homogeneous_required_target_walk_spec(ability, target_slots, constraints, specs)?;
     if next_slot >= target_slots.len()
         || progress.current_slot + 1 != next_slot
@@ -9956,6 +11967,7 @@ fn homogeneous_required_target_walk_progress(
         current_slot: next_slot,
         selected_slots: selected_slots.to_vec(),
         current_legal_targets: cached_targets,
+        repair: None,
     })
 }
 
@@ -9990,7 +12002,7 @@ fn homogeneous_required_target_walk_spec<'a>(
                 || target_filter_binds_prior_target(&spec.filter)
         })
         || ability_needs_companion_target_player_slot(ability)
-        || is_per_opponent_target_fanout(ability)
+        || per_player_target_fanout_population(ability).is_some()
         || matches!(
             ability.effect,
             Effect::Attach { .. } | Effect::PairWith { .. }
@@ -10075,47 +12087,134 @@ fn legal_targets_for_spec_slot(
     legal_targets_for_selected_slot(state, ability, spec, &specs[..current_slot], selected_slots)
 }
 
-fn legal_targets_for_slot_with_specs(
-    state: &GameState,
-    ability: &ResolvedAbility,
+/// CR 115.6 + CR 601.2c: With no held answers, a single optional run for
+/// one chooser can be declined together once its first slot offers no target.
+/// The uniform declaration, independent filter, and equal pools make the slots
+/// interchangeable. Moving the first choice of any later completion into the
+/// first slot preserves the ordered targets, same-instance distinctness, and
+/// fixed signed total. Such a choice would already have been offered there.
+fn can_skip_empty_signed_target_suffix(view: AbilityTargetingView<'_>, index: usize) -> bool {
+    let [TargetSelectionConstraint::Total {
+        property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+        comparator: Comparator::LE | Comparator::LT,
+        value: QuantityExpr::Fixed { .. },
+    }] = view.constraints
+    else {
+        return false;
+    };
+    let Some(first) = view.specs.get(index) else {
+        return false;
+    };
+    matches!(first.instance, TargetInstanceId::Ordinary(_))
+        && first.path.is_empty()
+        && first.shared_qualities.is_empty()
+        && relative_controller_kind(&first.filter).is_none()
+        && !target_filter_needs_ability_context(&first.filter)
+        && !target_filter_binds_prior_target(&first.filter)
+        && !crate::types::ability::filter_reads_declared_slot(&first.filter)
+        && super::filter::declared_groups(&first.filter).is_empty()
+        && view.specs.len() == view.target_slots.len()
+        && matches!(node_slot_filters(view.ability), NodeSlotFilters::UniformRun(filter) if filter == first.filter)
+        && view.target_slots[index..]
+            .iter()
+            .all(|slot| slot.optional && slot.chooser.is_none())
+        && {
+            let runs = view.signed_pool_runs(*property);
+            runs.len() - runs.partition_point(|run| run.end <= index) == 1
+        }
+}
+
+fn target_decline_end(
     specs: &[TargetSlotSpec],
-    target_slots: &[TargetSelectionSlot],
-    constraints: &[TargetSelectionConstraint],
+    slots: &[TargetSelectionSlot],
+    index: usize,
+) -> usize {
+    let Some(spec) = specs.get(index) else {
+        return index + 1;
+    };
+    index
+        + 1
+        + slots[index + 1..]
+            .iter()
+            .zip(specs.iter().skip(index + 1))
+            .take_while(|(slot, next)| slot.optional && next.instance == spec.instance)
+            .count()
+}
+
+fn legal_targets_for_slot_with_specs(
+    view: AbilityTargetingView<'_>,
     current_slot: usize,
     selected_slots: &[Option<TargetRef>],
+    held: &[HeldTargetAnswer],
 ) -> Vec<TargetRef> {
-    legal_targets_for_spec_slot(
-        state,
-        ability,
-        specs,
-        target_slots,
+    #[cfg(test)]
+    tests::guard_slot_enumerations(true);
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held,
+        path: path_sets(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            selected_slots,
+        ),
+    };
+    let position = selected_slots.len();
+    walk.path.push(legal_targets_for_spec_slot(
+        view.state,
+        view.ability,
+        view.specs,
+        view.target_slots,
         current_slot,
         selected_slots,
-    )
-    .into_iter()
-    .filter(|target| {
+    ));
+    let mut legal = Vec::new();
+    for candidate in 0..walk.path[position].len() {
+        let target = walk.path[position][candidate].clone();
         let mut next_slots = selected_slots.to_vec();
         next_slots.push(Some(target.clone()));
-        validate_selected_slots_with_specs(
-            state,
-            ability,
-            specs,
-            target_slots,
-            &next_slots,
-            constraints,
+        if view.validate_prefix_known(&next_slots, &walk.path).is_ok()
+            && (held.is_empty()
+                && walk.signed_completion_witness(&next_slots) == WalkOutcome::Accepted
+                || walk.frame(current_slot + 1, &next_slots, false) == WalkOutcome::Accepted)
+        {
+            legal.push(target);
+        }
+    }
+    #[cfg(test)]
+    {
+        tests::guard_slot_enumerations(false);
+        let reference: Vec<TargetRef> = legal_targets_for_spec_slot(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            current_slot,
+            selected_slots,
         )
-        .is_ok()
-            && has_legal_completion_with_specs(
-                state,
-                ability,
-                specs,
-                target_slots,
-                constraints,
-                current_slot + 1,
-                &next_slots,
-            )
-    })
-    .collect()
+        .into_iter()
+        .filter(|target| {
+            let mut next_slots = selected_slots.to_vec();
+            next_slots.push(Some(target.clone()));
+            view.validate_prefix(&next_slots).is_ok() && view.completes(&next_slots, held)
+        })
+        .collect();
+        tests::record_existence_walk_differential();
+        assert_eq!(
+            legal, reference,
+            "the seeded walk's enumeration diverged from the per-candidate walk"
+        );
+    }
+    legal
 }
 
 /// The five units of work in the target-completion walk. The walk charges each
@@ -10293,10 +12392,52 @@ pub fn walk_target_completions<V: CompletionVisitor>(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
         visitor,
         budget,
+        held: &[],
+        path: path_sets(state, ability, &specs, target_slots, &[]),
     }
     .frame(0, &[], false)
+}
+
+fn path_sets(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+) -> Vec<Vec<TargetRef>> {
+    (selected_slots.iter().enumerate())
+        .map(|(index, selected)| {
+            path_set(
+                state,
+                ability,
+                specs,
+                target_slots,
+                &selected_slots[..index],
+                selected.as_ref(),
+            )
+        })
+        .collect()
+}
+
+/// CR 601.2c + CR 115.3: the legal set of the slot after `prefix` over exactly
+/// that prefix, the set validation would compute; an empty slot's is empty.
+fn path_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    prefix: &[Option<TargetRef>],
+    selected: Option<&TargetRef>,
+) -> Vec<TargetRef> {
+    match selected {
+        Some(_) => {
+            legal_targets_for_spec_slot(state, ability, specs, target_slots, prefix.len(), prefix)
+        }
+        None => Vec::new(),
+    }
 }
 
 struct TargetCompletionWalk<'a, V> {
@@ -10305,11 +12446,17 @@ struct TargetCompletionWalk<'a, V> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
     visitor: &'a mut V,
     budget: &'a mut WorkBudget,
+    held: &'a [HeldTargetAnswer],
+    /// CR 601.2c + CR 115.3: each selected slot's set is `legal_targets_for_spec_slot`
+    /// over exactly the prefix on this path, the set validation would compute; a
+    /// skipped slot's is empty and never read.
+    path: Vec<Vec<TargetRef>>,
 }
 
-impl<V: CompletionVisitor> TargetCompletionWalk<'_, V> {
+impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
     /// One frame of the walk at slot `index`. `empty_remainder_refused` is set
     /// only on the skip branch below a refused all-empty completion, where
     /// every completion still reachable by skipping is that same assignment.
@@ -10324,21 +12471,58 @@ impl<V: CompletionVisitor> TargetCompletionWalk<'_, V> {
         }
         record_walk_work(WalkOp::RecursiveEntry);
         let target_slots = self.target_slots;
+        let remaining = &self.held[self.held.partition_point(|answer| answer.position < index)..];
         if index == target_slots.len() {
             if empty_remainder_refused {
                 return WalkOutcome::Rejected;
             }
             return self.leaf(selected_slots);
         }
-        if !empty_remainder_refused && target_slots[index..].iter().all(|slot| slot.optional) {
+        if !empty_remainder_refused
+            && target_slots[index..].iter().all(|slot| slot.optional)
+            && remaining.iter().all(|answer| answer.target.is_none())
+        {
             let mut completed_slots = selected_slots.to_vec();
             completed_slots.resize(target_slots.len(), None);
             match self.leaf(&completed_slots) {
-                WalkOutcome::Rejected if self.visitor.explores_past_refused_empty_completion() => {
+                WalkOutcome::Rejected
+                    if self.visitor.explores_past_refused_empty_completion()
+                        || self
+                            .constraints
+                            .iter()
+                            .any(|c| !constraint_can_prune_prefix(c)) =>
+                {
                     empty_remainder_refused = true;
                 }
                 outcome => return outcome,
             }
+        }
+
+        if let Some(answer) = remaining.first().filter(|answer| answer.position == index) {
+            if !self.budget.charge(WalkOp::PrefixValidation) {
+                return WalkOutcome::BudgetExhausted;
+            }
+            record_walk_work(WalkOp::PrefixValidation);
+            if !answer_player_is_live(self.state, answer.target.as_ref()) {
+                return WalkOutcome::Rejected;
+            }
+            let mut next = selected_slots.to_vec();
+            next.push(answer.target.clone());
+            self.path.push(path_set(
+                self.state,
+                self.ability,
+                self.specs,
+                target_slots,
+                selected_slots,
+                answer.target.as_ref(),
+            ));
+            let outcome = if self.view().validate_prefix_known(&next, &self.path).is_ok() {
+                self.frame(index + 1, &next, false)
+            } else {
+                WalkOutcome::Rejected
+            };
+            self.path.pop();
+            return outcome;
         }
 
         if target_slots[index].optional {
@@ -10347,13 +12531,23 @@ impl<V: CompletionVisitor> TargetCompletionWalk<'_, V> {
             }
             record_walk_work(WalkOp::OptionalSkip);
             let mut skipped_slots = selected_slots.to_vec();
-            skipped_slots.push(None);
-            let outcome = self.frame(index + 1, &skipped_slots, empty_remainder_refused);
+            let end = if self.held.is_empty() {
+                index + 1
+            } else {
+                target_decline_end(self.specs, target_slots, index)
+            };
+            skipped_slots.resize(end, None);
+            self.path.resize(end, Vec::new());
+            let outcome = self.frame(end, &skipped_slots, empty_remainder_refused);
+            self.path.truncate(selected_slots.len());
             if self.budget.is_exhausted() {
                 return WalkOutcome::BudgetExhausted;
             }
             if outcome == WalkOutcome::Accepted {
                 return WalkOutcome::Accepted;
+            }
+            if !remaining.is_empty() && self.view().completes(&skipped_slots, &[]) {
+                return WalkOutcome::Rejected;
             }
         }
 
@@ -10369,22 +12563,27 @@ impl<V: CompletionVisitor> TargetCompletionWalk<'_, V> {
             index,
             selected_slots,
         );
-        for target in candidates {
+        self.path.push(candidates);
+        let outcome = self.candidates(index, selected_slots);
+        self.path.pop();
+        outcome
+    }
+
+    /// The candidate loop of [`Self::frame`] at slot `index`, over the set the
+    /// frame pushed last onto the path.
+    fn candidates(&mut self, index: usize, selected_slots: &[Option<TargetRef>]) -> WalkOutcome {
+        let position = selected_slots.len();
+        for candidate in 0..self.path[position].len() {
             if !self.budget.charge(WalkOp::PrefixValidation) {
                 return WalkOutcome::BudgetExhausted;
             }
             record_walk_work(WalkOp::PrefixValidation);
             let mut next_slots = selected_slots.to_vec();
-            next_slots.push(Some(target));
-            if validate_selected_slots_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                target_slots,
-                &next_slots,
-                self.constraints,
-            )
-            .is_err()
+            next_slots.push(Some(self.path[position][candidate].clone()));
+            if self
+                .view()
+                .validate_prefix_known(&next_slots, &self.path)
+                .is_err()
             {
                 continue;
             }
@@ -10399,18 +12598,73 @@ impl<V: CompletionVisitor> TargetCompletionWalk<'_, V> {
         WalkOutcome::Rejected
     }
 
+    /// Try a single lowest-total suffix for interchangeable optional slots.
+    /// The pools are optimistic, so a failed witness leaves the full search
+    /// available for any eligibility restrictions that depend on the prefix.
+    fn signed_completion_witness(&mut self, selected: &[Option<TargetRef>]) -> WalkOutcome {
+        let [TargetSelectionConstraint::Total {
+            property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+            comparator: Comparator::LE | Comparator::LT,
+            ..
+        }] = self.constraints
+        else {
+            return WalkOutcome::Rejected;
+        };
+        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+            return WalkOutcome::Rejected;
+        };
+        let Some((first, rest)) = remaining.split_first() else {
+            return WalkOutcome::Rejected;
+        };
+        if !self.target_slots[selected.len()..]
+            .iter()
+            .all(|slot| slot.optional)
+            || rest.iter().any(|spec| spec != first)
+            || validate_target_constraints(
+                Some(self.state),
+                &selected.iter().flatten().cloned().collect::<Vec<_>>(),
+                self.constraints,
+                Some(self.ability),
+            )
+            .is_ok()
+        {
+            return WalkOutcome::Rejected;
+        }
+
+        let mut completed = selected.to_vec();
+        completed.extend(
+            self.view()
+                .optimistic_negative_targets(selected, *property)
+                .map(Some),
+        );
+        completed.resize(self.target_slots.len(), None);
+        self.leaf(&completed)
+    }
+
+    fn view(&self) -> AbilityTargetingView<'a> {
+        AbilityTargetingView {
+            state: self.state,
+            ability: self.ability,
+            specs: self.specs,
+            target_slots: self.target_slots,
+            constraints: self.constraints,
+            signed_pools: self.signed_pools,
+        }
+    }
+
     fn leaf(&mut self, completed_slots: &[Option<TargetRef>]) -> WalkOutcome {
         if !self.budget.charge(WalkOp::LeafValidation) {
             return WalkOutcome::BudgetExhausted;
         }
         record_walk_work(WalkOp::LeafValidation);
-        if validate_selected_slots_with_specs(
+        if validate_selected_slots_with_specs_known(
             self.state,
             self.ability,
             self.specs,
             self.target_slots,
             completed_slots,
             self.constraints,
+            &self.path,
         )
         .is_err()
         {
@@ -10430,6 +12684,20 @@ fn record_walk_work(_op: WalkOp) {
     crate::game::perf_counters::record_completion_walk_work(_op);
 }
 
+fn signed_pools_match(left: &[TargetRef], right: &[TargetRef]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            record_signed_pool_visits(2, 0);
+            left == right
+        })
+}
+
+#[inline]
+fn record_signed_pool_visits(_build: usize, _merge: usize) {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_signed_pool_visits(_build, _merge);
+}
+
 fn has_legal_completion_with_specs(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -10439,42 +12707,92 @@ fn has_legal_completion_with_specs(
     index: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> bool {
-    let mut budget = WorkBudget::unlimited();
-    let found = TargetCompletionWalk {
+    target_completion_outcome_with_specs(
         state,
         ability,
         specs,
         target_slots,
         constraints,
-        visitor: &mut ExistenceVisitor,
-        budget: &mut budget,
-    }
-    .frame(index, selected_slots, false)
-        == WalkOutcome::Accepted;
-    // X3: every unit-test walk is checked against the pre-visitor body, so the
-    // existence visitor provably keeps upstream's exact answers.
-    #[cfg(test)]
-    {
-        let reference = has_legal_completion_with_specs_reference(
+        index,
+        selected_slots,
+    ) == WalkOutcome::Accepted
+}
+
+fn target_completion_outcome_with_specs(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
+    target_completion_outcome(
+        AbilityTargetingView {
             state,
             ability,
             specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        index,
+        selected_slots,
+    )
+}
+
+fn target_completion_outcome(
+    view: AbilityTargetingView<'_>,
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held: &[],
+        path: path_sets(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            selected_slots,
+        ),
+    };
+    let outcome = match walk.signed_completion_witness(selected_slots) {
+        WalkOutcome::Rejected => walk.frame(index, selected_slots, false),
+        outcome => outcome,
+    };
+    // Check the existence walk against complete assignments in unit tests.
+    #[cfg(test)]
+    {
+        let reference = has_legal_completion_with_specs_reference(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            view.constraints,
             index,
             selected_slots,
         );
         tests::record_existence_walk_differential();
         assert_eq!(
-            found, reference,
-            "the existence visitor diverged from the pre-visitor completion walk"
+            outcome == WalkOutcome::Accepted,
+            reference,
+            "the existence visitor diverged from the exhaustive completion reference"
         );
     }
-    found
+    outcome
 }
 
-/// The completion walk as it stood before the visitor refactor, kept only as
-/// the differential oracle for [`has_legal_completion_with_specs`].
+/// Enumerate assignments without pruning on partial constraint totals.
+/// A later signed value can make an over-cap prefix legal.
 #[cfg(test)]
 fn has_legal_completion_with_specs_reference(
     state: &GameState,
@@ -10496,20 +12814,6 @@ fn has_legal_completion_with_specs_reference(
         )
         .is_ok();
     }
-    if target_slots[index..].iter().all(|slot| slot.optional) {
-        let mut completed_slots = selected_slots.to_vec();
-        completed_slots.resize(target_slots.len(), None);
-        return validate_selected_slots_with_specs(
-            state,
-            ability,
-            specs,
-            target_slots,
-            &completed_slots,
-            constraints,
-        )
-        .is_ok();
-    }
-
     let slot = &target_slots[index];
     if slot.optional {
         let mut skipped_slots = selected_slots.to_vec();
@@ -10532,24 +12836,15 @@ fn has_legal_completion_with_specs_reference(
         .any(|target| {
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            validate_selected_slots_with_specs(
+            has_legal_completion_with_specs_reference(
                 state,
                 ability,
                 specs,
                 target_slots,
-                &next_slots,
                 constraints,
+                index + 1,
+                &next_slots,
             )
-            .is_ok()
-                && has_legal_completion_with_specs_reference(
-                    state,
-                    ability,
-                    specs,
-                    target_slots,
-                    constraints,
-                    index + 1,
-                    &next_slots,
-                )
         })
 }
 
@@ -10629,6 +12924,7 @@ fn validate_target_prefix_with_specs(
     )
 }
 
+#[cfg(test)]
 fn validate_selected_slots_for_ability(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -10655,38 +12951,60 @@ fn validate_selected_slots_with_specs(
     selected_slots: &[Option<TargetRef>],
     constraints: &[TargetSelectionConstraint],
 ) -> Result<(), EngineError> {
+    validate_selected_slots_with_specs_known(
+        state,
+        ability,
+        specs,
+        target_slots,
+        selected_slots,
+        constraints,
+        &[],
+    )
+}
+
+/// [`validate_selected_slots_with_specs`], reading slot `i`'s legal set from
+/// `known[i]` where the caller already holds it for this selection's prefix.
+fn validate_selected_slots_with_specs_known(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+    constraints: &[TargetSelectionConstraint],
+    known: &[Vec<TargetRef>],
+) -> Result<(), EngineError> {
     if selected_slots.len() > target_slots.len() {
         return Err(EngineError::InvalidAction(
             "Too many targets selected".to_string(),
         ));
     }
 
-    let mut compact_targets = Vec::new();
-    for (index, selected_slot) in selected_slots.iter().enumerate() {
-        let Some(slot) = target_slots.get(index) else {
-            return Err(EngineError::InvalidAction(
-                "Too many targets selected".to_string(),
-            ));
-        };
-
+    for (index, (selected_slot, slot)) in selected_slots.iter().zip(target_slots).enumerate() {
         match selected_slot {
             Some(target) => {
-                let legal_targets = specs
-                    .get(index)
-                    .map(|spec| {
-                        // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
-                        // lines up one-for-one with `&selected_slots[..index]`
-                        // (prior selections), so validation enforces the same
-                        // per-instance distinctness as the offered-set path.
-                        legal_targets_for_selected_slot(
-                            state,
-                            ability,
-                            spec,
-                            &specs[..index],
-                            &selected_slots[..index],
-                        )
-                    })
-                    .unwrap_or_else(|| slot.legal_targets.clone());
+                let computed;
+                let legal_targets = match known.get(index) {
+                    Some(set) => set,
+                    None => {
+                        computed = specs
+                            .get(index)
+                            .map(|spec| {
+                                // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
+                                // lines up one-for-one with `&selected_slots[..index]`
+                                // (prior selections), so validation enforces the same
+                                // per-instance distinctness as the offered-set path.
+                                legal_targets_for_selected_slot(
+                                    state,
+                                    ability,
+                                    spec,
+                                    &specs[..index],
+                                    &selected_slots[..index],
+                                )
+                            })
+                            .unwrap_or_else(|| slot.legal_targets.clone());
+                        &computed
+                    }
+                };
                 if !legal_targets.contains(target) {
                     return Err(EngineError::InvalidAction(
                         "Illegal target selected".to_string(),
@@ -10711,7 +13029,6 @@ fn validate_selected_slots_with_specs(
                         "Targets do not satisfy the declaration's shared quality".to_string(),
                     ));
                 }
-                compact_targets.push(target.clone());
             }
             None if slot.optional => {}
             None => {
@@ -10722,7 +13039,15 @@ fn validate_selected_slots_with_specs(
         }
     }
 
-    validate_target_constraints(Some(state), &compact_targets, constraints, Some(ability))
+    if constraints.is_empty() {
+        return Ok(());
+    }
+    let occurrences: Vec<_> = selected_slots
+        .iter()
+        .flatten()
+        .map(|target| (target, None))
+        .collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability))
 }
 
 /// CR 601.2c + CR 115.3: this is the generic multi-target declaration whose
@@ -10755,6 +13080,35 @@ fn drop_targets_of_unsatisfied_shared_quality(
         super::effects::extract_shares_quality_props(&filter),
         pins,
     ) {
+        return;
+    }
+    for verdict in verdicts.iter_mut() {
+        if *verdict == OccurrenceVerdict::Legal {
+            *verdict = OccurrenceVerdict::Dropped;
+        }
+    }
+}
+
+/// CR 608.2b + CR 601.2c: the declaration's announced group restrictions
+/// (`target_constraints`, e.g. "controlled by the same player") are part of its
+/// targets' legality on resolution, just like the per-slot filter. They are
+/// re-checked over EVERY announced occurrence, each read as the incarnation it
+/// names: a target that has left is compared as it last existed (CR 608.2h), so
+/// a pair split by a control change stays split after one of them leaves. If
+/// the group no longer satisfies them, none of the declaration's targets is
+/// legal — the same rule [`drop_targets_of_unsatisfied_shared_quality`] applies
+/// to a shared quality.
+fn drop_targets_of_unsatisfied_target_constraints(
+    state: &GameState,
+    node: &ResolvedAbility,
+    verdicts: &mut [OccurrenceVerdict],
+) {
+    let occurrences = node
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(position, target)| (target, node.target_pin_at(position)));
+    if pinned_occurrences_satisfy_constraints(state, occurrences, &node.target_constraints, node) {
         return;
     }
     for verdict in verdicts.iter_mut() {
@@ -10798,14 +13152,7 @@ fn matches_declared_shared_qualities<'a>(
         else {
             return false;
         };
-        match relation {
-            SharedQualityRelation::Shares => super::filter::quality_sets_have_common_value(&sets),
-            SharedQualityRelation::DoesNotShare => sets.iter().enumerate().all(|(index, set)| {
-                sets[..index]
-                    .iter()
-                    .all(|other| !super::filter::quality_sets_overlap(other, set))
-            }),
-        }
+        super::filter::chosen_quality_sets_satisfy_relation(&sets, quality, relation)
     })
 }
 
@@ -10901,7 +13248,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11042,7 +13389,7 @@ fn assign_targets_recursive(
             if let Some(chosen) = targets.get(*next_target) {
                 ability.push_chosen_target(chosen.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11072,7 +13419,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11094,7 +13441,7 @@ fn assign_targets_recursive(
                 if let Some(target) = targets.get(*next_target) {
                     ability.push_chosen_target(target.clone());
                     *next_target += 1;
-                } else if !ability.optional_targeting {
+                } else if !ability.targeting_is_optional() {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
                     ));
@@ -11111,7 +13458,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11145,7 +13492,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11157,7 +13504,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11180,7 +13527,28 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
+            return Err(EngineError::InvalidAction(
+                "Missing required target".to_string(),
+            ));
+        }
+    }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot pushed by
+    // `collect_target_slots`, at the SAME position in this ladder — after the
+    // companion/quantity/combat-relation slots and immediately before the
+    // generic object consumption below. Position parity is what makes
+    // `targets[0]` the recipient and `targets[1..]` the objects.
+    // The recipient is required unconditionally: a missing target is always an
+    // error (no `targeting_is_optional` escape — a Jon 0-object announcement
+    // is `[Some(P2), None]`, and the `None` belongs to the object run's own
+    // min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        if let Some(target) = targets.get(*next_target) {
+            ability.push_chosen_target(target.clone());
+            *next_target += 1;
+        } else {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11220,7 +13588,7 @@ fn assign_targets_recursive(
         } else if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11319,7 +13687,8 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                // CR 115.6: a min-zero `multi_target` declines like `optional_targeting`.
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11348,7 +13717,7 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11472,7 +13841,9 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(chosen) => ability.push_chosen_target(chosen.clone()),
-                None if ability.optional_targeting => {}
+                // CR 115.6 + CR 601.2c: min-0 "fights up to one target"
+                // (Summon: Magus Sisters) declines its empty slot cleanly.
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11497,7 +13868,7 @@ fn assign_selected_slots_recursive(
                 };
                 match selected_slot {
                     Some(target) => ability.push_chosen_target(target.clone()),
-                    None if ability.optional_targeting => {}
+                    None if ability.targeting_is_optional() => {}
                     None => {
                         return Err(EngineError::InvalidAction(
                             "Missing required target".to_string(),
@@ -11521,7 +13892,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11566,7 +13937,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11585,7 +13956,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11612,7 +13983,35 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
+            None => {
+                return Err(EngineError::InvalidAction(
+                    "Missing required target".to_string(),
+                ));
+            }
+        }
+        *next_slot += 1;
+    }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot for the
+    // ONE-SLOT-AT-A-TIME `ChooseTarget` walk (the path every AI game and the
+    // scenario driver take), at the SAME position in this ladder as in
+    // `collect_target_slots_inner` — after the companion/quantity/combat-relation
+    // slots and immediately before the generic object consumption below.
+    // Position parity is what makes `targets[0]` the recipient and
+    // `targets[1..]` the objects. The recipient is required unconditionally:
+    // `None` is always an error (no `targeting_is_optional` escape — a Jon
+    // 0-object announcement is `[Some(P2), None]`, and the `None` belongs to
+    // the object run's own min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        let Some(selected_slot) = selected_slots.get(*next_slot) else {
+            return Err(EngineError::InvalidAction(
+                "Missing target selection".to_string(),
+            ));
+        };
+        match selected_slot {
+            Some(target) => ability.push_chosen_target(target.clone()),
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11694,7 +14093,7 @@ fn assign_selected_slots_recursive(
 
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11798,6 +14197,136 @@ fn assign_selected_slots_after_deferred_effect(
     assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
+/// CR 115.7a + CR 115.7d + CR 115.7e + CR 601.2c: re-validate the
+/// declaration's group restrictions (`target_constraints`, e.g. "controlled by
+/// the same player") over the FINAL target set of a retarget. The per-slot
+/// pools only know each slot's own filter, so a change that is legal
+/// slot-by-slot can still break the group restriction announced with the
+/// spell.
+///
+/// Each position is read as the incarnation it names after the write: a changed
+/// position as the live object just chosen, a kept one as its announced
+/// occurrence. CR 115.7d lets a player keep a target "even if those targets
+/// would be illegal", so a kept occurrence that has left is not required to be
+/// where it was announced, but it still takes part in the group as it last
+/// existed (CR 608.2h) — the same reading resolution uses — so a new target
+/// must be legal alongside it (CR 115.7e).
+pub(crate) fn retarget_final_targets_satisfy_constraints(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    written: &[RetargetSlotAddress],
+) -> bool {
+    let occurrences = written.iter().filter_map(|address| {
+        let node = node_at(ability, &address.path)?;
+        let target = node.targets.get(address.slot)?;
+        Some((target, node.target_pin_at(address.slot)))
+    });
+    pinned_occurrences_satisfy_constraints(state, occurrences, &ability.target_constraints, ability)
+}
+
+/// One target occurrence as a group restriction reads it: the target and, once
+/// the targets are announced, the incarnation announced for it (CR 400.7).
+/// `None` reads the live object — the announcement itself, where every
+/// candidate is the object the player is choosing now.
+type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
+
+/// The characteristics of one object target occurrence that the announced
+/// group restrictions (`TargetSelectionConstraint`) compare.
+struct ConstraintMember<'a> {
+    controller: PlayerId,
+    owner: PlayerId,
+    /// The zone the occurrence is in now; `None` once it has left. A departed
+    /// occurrence satisfied the zone requirement when it was announced
+    /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
+    /// last known characteristics take part in the group comparison.
+    zone: Option<Zone>,
+    characteristics: Option<CharacteristicView<'a>>,
+    // Legacy mana-value comparisons have a successor fallback when no exit
+    // record exists. Other properties read only the announced incarnation.
+    legacy_mana_value: Option<i32>,
+}
+
+/// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
+/// group-restriction characteristics. The live object answers only while it is
+/// the announced incarnation; a departed occurrence answers with that exact
+/// incarnation's exit last known information (including `Zone::Graveyard`,
+/// which records `ExitLkiScope::IncarnationOnly` exit LKI — with card types —
+/// in `zones.rs::apply_zone_exit_cleanup`), never with a later object that
+/// reuses its id (a blinked creature returned under another controller). An
+/// occurrence that left a zone which keeps no exit record (`Zone::Hand` or
+/// `Zone::Library`) was neither a permanent nor a spell there, so its
+/// controller is its owner (CR 108.4a), and its owner is a property of the card
+/// that the move does not change (CR 108.3).
+fn constraint_member(
+    state: &GameState,
+    id: ObjectId,
+    pin: Option<ObjectIncarnationRef>,
+) -> Option<ConstraintMember<'_>> {
+    let live = state.objects.get(&id);
+    if let Some(object) =
+        live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
+    {
+        return Some(ConstraintMember {
+            controller: object.controller,
+            owner: object.owner,
+            zone: Some(object.zone),
+            characteristics: Some(CharacteristicView::Object(object)),
+            legacy_mana_value: None,
+        });
+    }
+    let pin = pin?;
+    if let Some(lki) = super::filter::exit_lki_for_incarnation(state, id, pin.incarnation) {
+        return Some(ConstraintMember {
+            controller: lki.controller,
+            owner: lki.owner,
+            zone: None,
+            characteristics: Some(CharacteristicView::Lki(lki)),
+            legacy_mana_value: None,
+        });
+    }
+    live.map(|card| ConstraintMember {
+        controller: card.owner,
+        owner: card.owner,
+        zone: None,
+        characteristics: None,
+        legacy_mana_value: Some(card.effective_mana_value() as i32),
+    })
+}
+
+/// The group-restriction reads of every object occurrence, in order.
+fn constraint_members<'a>(
+    state: &'a GameState,
+    occurrences: &[ConstraintOccurrence<'_>],
+) -> Result<Vec<ConstraintMember<'a>>, EngineError> {
+    occurrences
+        .iter()
+        .filter_map(|(target, pin)| match target {
+            TargetRef::Object(id) => Some(constraint_member(state, *id, *pin).ok_or_else(|| {
+                EngineError::InvalidAction("Selected object target is missing".into())
+            })),
+            TargetRef::Player(_) => None,
+        })
+        .collect()
+}
+
+/// CR 608.2b + CR 115.7e: the announced group restrictions hold over every
+/// announced occurrence of a declaration, each read as the incarnation it
+/// names (`target_pin_at`). Shared by resolution and by a retarget's final
+/// target set, so both compare a departed occurrence by its last known
+/// information.
+fn pinned_occurrences_satisfy_constraints<'a>(
+    state: &GameState,
+    occurrences: impl IntoIterator<Item = ConstraintOccurrence<'a>>,
+    constraints: &[TargetSelectionConstraint],
+    ability: &ResolvedAbility,
+) -> bool {
+    if constraints.is_empty() {
+        return true;
+    }
+    let occurrences: Vec<_> = occurrences.into_iter().collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability)).is_ok()
+}
+
 /// CR 115.3: Validate targeting constraints — e.g., different target players must be distinct.
 ///
 /// `ability` is `Some` only on the `_for_ability` validation family (resolution-time
@@ -11811,18 +14340,30 @@ fn validate_target_constraints(
     constraints: &[TargetSelectionConstraint],
     ability: Option<&ResolvedAbility>,
 ) -> Result<(), EngineError> {
+    let occurrences: Vec<ConstraintOccurrence<'_>> =
+        targets.iter().map(|target| (target, None)).collect();
+    validate_occurrence_constraints(state, &occurrences, constraints, ability)
+}
+
+/// CR 115.3 + CR 601.2c: the group restrictions over a list of target
+/// occurrences. Every object read goes through [`constraint_member`].
+fn validate_occurrence_constraints(
+    state: Option<&GameState>,
+    occurrences: &[ConstraintOccurrence<'_>],
+    constraints: &[TargetSelectionConstraint],
+    ability: Option<&ResolvedAbility>,
+) -> Result<(), EngineError> {
+    let targets = || occurrences.iter().map(|(target, _)| *target);
     for constraint in constraints {
         match constraint {
             TargetSelectionConstraint::DifferentTargetPlayers => {
-                let players = targets
-                    .iter()
+                let players = targets()
                     .filter_map(|target| match target {
                         TargetRef::Player(player) => Some(*player),
                         TargetRef::Object(_) => None,
                     })
                     .collect::<std::collections::HashSet<_>>();
-                let player_target_count = targets
-                    .iter()
+                let player_target_count = targets()
                     .filter(|target| matches!(target, TargetRef::Player(_)))
                     .count();
                 if players.len() != player_target_count {
@@ -11831,60 +14372,55 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::DifferentObjectControllers => {
+            TargetSelectionConstraint::ObjectControllers { relation } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut controllers = std::collections::HashSet::new();
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let controller = state
-                        .objects
-                        .get(object_id)
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction("Selected object target is missing".into())
-                        })?
-                        .controller;
-                    if !controllers.insert(controller) {
+                let members = constraint_members(state, occurrences)?;
+                let controllers: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.controller).collect();
+                match relation {
+                    SharedQualityRelation::DoesNotShare if controllers.len() != members.len() => {
                         return Err(EngineError::InvalidAction(
                             "Selected object targets must be controlled by different players"
                                 .to_string(),
                         ));
                     }
+                    SharedQualityRelation::Shares if controllers.len() > 1 => {
+                        return Err(EngineError::InvalidAction(
+                            "Selected object targets must be controlled by the same player"
+                                .to_string(),
+                        ));
+                    }
+                    SharedQualityRelation::DoesNotShare | SharedQualityRelation::Shares => {}
                 }
             }
             TargetSelectionConstraint::SameZoneOwner { zone } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut zone_owner = None;
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let object = state.objects.get(object_id).ok_or_else(|| {
-                        EngineError::InvalidAction("Selected object target is missing".into())
-                    })?;
-                    if object.zone != *zone {
-                        return Err(EngineError::InvalidAction(format!(
-                            "Selected object targets must be in {zone:?}"
-                        )));
-                    }
-                    match zone_owner {
-                        Some(owner) if owner != object.owner => {
-                            return Err(EngineError::InvalidAction(
-                                "Selected object targets must come from the same zone owner"
-                                    .to_string(),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => zone_owner = Some(object.owner),
-                    }
+                let members = constraint_members(state, occurrences)?;
+                if members
+                    .iter()
+                    .any(|member| member.zone.is_some_and(|current| current != *zone))
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected object targets must be in {zone:?}"
+                    )));
+                }
+                let owners: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.owner).collect();
+                if owners.len() > 1 {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object targets must come from the same zone owner".to_string(),
+                    ));
                 }
             }
-            TargetSelectionConstraint::TotalManaValue { comparator, value } => {
+            TargetSelectionConstraint::Total {
+                property,
+                comparator,
+                value,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -11900,26 +14436,58 @@ fn validate_target_constraints(
                         crate::game::quantity::resolve_quantity_with_targets(state, value, ability)
                     }
                 };
-                // CR 202.3 + CR 202.3e: combined mana value of the chosen object
-                // targets; on-stack spells include the announced X value.
-                let sum: i32 = targets
-                    .iter()
-                    .filter_map(|t| match t {
-                        // CR 202.3d + CR 709.4b: object targets may be off the
-                        // stack (cards in a graveyard), where a split card's mana
-                        // value is its combined halves; chosen X on the stack.
-                        TargetRef::Object(id) => state
-                            .objects
-                            .get(id)
-                            .map(|o| o.effective_mana_value() as i32),
-                        TargetRef::Player(_) => None,
-                    })
-                    .sum();
-                // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
-                // chosen set.
+                // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
+                // characteristics or the departing incarnation's own snapshot.
+                let sum = crate::game::arithmetic::sum_saturating_i32(
+                    constraint_members(state, occurrences)?
+                        .iter()
+                        .filter_map(|member| {
+                            match &member.characteristics {
+                                Some(view) => view.property_value(*property),
+                                None if *property == ObjectProperty::ManaValue => {
+                                    member.legacy_mana_value
+                                }
+                                // CR 107.2: a characteristic without a surviving
+                                // incarnation or exit record contributes zero.
+                                None => None,
+                            }
+                        }),
+                );
                 if !comparator.evaluate(sum, cap) {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected targets do not satisfy the allowed total {property:?}"
+                    )));
+                }
+            }
+            TargetSelectionConstraint::DistinctCardTypes { categories } => {
+                let Some(state) = state else {
+                    continue;
+                };
+                // CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h:
+                // Every chosen object target must cover a distinct card type
+                // from `categories`. Departed graveyard targets read their
+                // recorded `ExitLkiScope::IncarnationOnly` exit LKI captured
+                // by `zones.rs::apply_zone_exit_cleanup`.
+                let members = constraint_members(state, occurrences)?;
+                let Some(core_types) = members
+                    .iter()
+                    .map(|member| {
+                        member
+                            .characteristics
+                            .as_ref()
+                            .map(CharacteristicView::core_types)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
                     return Err(EngineError::InvalidAction(
-                        "Selected targets exceed the allowed total mana value".to_string(),
+                        "Selected object target is missing card types".to_string(),
+                    ));
+                };
+                if !super::effects::choose_from_zone::objects_cover_distinct_card_types(
+                    core_types, categories,
+                ) {
+                    return Err(EngineError::InvalidAction(
+                        "Selected targets must have distinct card types".to_string(),
                     ));
                 }
             }
@@ -12043,6 +14611,16 @@ fn node_has_target_sink(ability: &ResolvedAbility) -> bool {
         return true;
     }
 
+    // CR 115.1 + CR 601.2c: A `GiveControl` with an announced recipient consumes
+    // its recipient plus its object(s) into its own node, so it is a sink on
+    // the same footing as the `BecomeCopy` head above (covers Humble-shape
+    // multi-node chains, whose recipient is the node's only slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        return true;
+    }
+
     // CR 109.4 + CR 115.1: A node also acts as a target sink when its filter
     // references `ControllerRef::TargetPlayer` (DamageAll, PutCounterAll,
     // etc.) — `collect_target_slots` pushes a companion player slot for it,
@@ -12096,7 +14674,7 @@ fn chain_has_target_sink(ability: &ResolvedAbility) -> bool {
 /// The inheritance prerequisite must not invoke its own routing classifier.
 /// Preserve the pre-inheritance sink query: a rider's magnitude slot is a
 /// potential sink even when declaration routing will inherit it.
-fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
     if node_has_target_sink(ability) {
         return true;
     }
@@ -12205,6 +14783,14 @@ fn chain_has_target_sink_after_deferred_effect(sub_ability: Option<&ResolvedAbil
 enum NodeSlotFilters {
     PerSlot(Vec<TargetFilter>),
     UniformRun(TargetFilter),
+    /// CR 115.3 + CR 115.7: a mixed lead+run node — the announced
+    /// `GiveControl` recipient lead (each position its own instance, `PerSlot`
+    /// semantics) followed by an object run sharing one run id (`UniformRun`
+    /// semantics). Jon Irenicus, Coveted Falcon, Domineering Will.
+    LeadPlusRun {
+        lead: Vec<TargetFilter>,
+        run: TargetFilter,
+    },
     None,
     NotDerivable,
 }
@@ -12256,7 +14842,7 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
     }
 
     // Arm 5 — per-opponent target fanout: fail-closed.
-    if is_per_opponent_target_fanout(ability) {
+    if per_player_target_fanout_population(ability).is_some() {
         return NodeSlotFilters::NotDerivable;
     }
 
@@ -12283,6 +14869,17 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
         lead.push(parent_target_combat_relation_slot_filter());
     }
 
+    // CR 115.1 + CR 601.2c: the announced `GiveControl` recipient lead — the
+    // cast path's recipient slot, in the cast path's order (ahead of the
+    // generic object slot Arm 9 appends below). A non-multi node flows to
+    // `PerSlot` via Arm 9's `Some(f)`; a gate-fired multi node flows to
+    // `LeadPlusRun` via the producing sub-arm there.
+    if stack_timing {
+        if let Some(recipient) = give_control_recipient_slot_filter(&ability.effect) {
+            lead.push(recipient.clone());
+        }
+    }
+
     // Arm 8 — the `TargetChoiceTiming` guard: the cast path declares no
     // generic slot for a non-`Stack` node, so neither does this.
     if !stack_timing {
@@ -12297,6 +14894,24 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
     match extract_target_filter_from_effect(&ability.effect) {
         Some(f) if ability.multi_target.is_some() && lead.is_empty() => {
             NodeSlotFilters::UniformRun(f.clone())
+        }
+        // CR 115.3 + CR 115.7: a gate-fired multi node (Jon, Coveted Falcon,
+        // Domineering Will) pairs its announced recipient lead with the object
+        // run — per-position `Filtered` pools, the lead with its own instance
+        // and the run sharing one. Fires ONLY when the lead is exactly the
+        // gate-fired recipient; every other multi+lead shape keeps today's
+        // `NotDerivable`. Premise: no `GiveControl` node carries an Arm-7 lead
+        // (`effect_target_slot_filter` has no `GiveControl` arm, and no corpus
+        // object-target prop matches `filter_prop_target_slot_filter`).
+        Some(f)
+            if ability.multi_target.is_some()
+                && lead.len() == 1
+                && give_control_recipient_slot_filter(&ability.effect) == Some(&lead[0]) =>
+        {
+            NodeSlotFilters::LeadPlusRun {
+                lead: std::mem::take(&mut lead),
+                run: f.clone(),
+            }
         }
         Some(_) if ability.multi_target.is_some() => NodeSlotFilters::NotDerivable,
         Some(f) => {
@@ -12447,10 +15062,44 @@ pub struct RetargetSlotBinding {
     pub(crate) enforcement: SlotEnforcement,
     pub current: TargetRef,
     /// CR 115.3: slots sharing a run id are ONE instance of "target" and may not
-    /// receive the same object twice. MIRRORS `collect_target_slot_specs`'
-    /// `TargetInstanceId` allocation exactly — one shared id per `multi_target`
-    /// run, a distinct id per paired-subject slot. `None` = its own instance.
+    /// receive the same object twice. Uniform multi-target runs and per-player
+    /// fanouts each share one run id. `None` = its own instance.
     pub run: Option<usize>,
+}
+
+impl RetargetSlotBinding {
+    pub(crate) fn excludes_earlier_targets(&self) -> bool {
+        match &self.enforcement {
+            SlotEnforcement::Filtered(filter) => target_filter_has_target_marker(filter, |prop| {
+                matches!(prop, FilterProp::OtherThanEarlierTargets)
+            }),
+            SlotEnforcement::Legacy => false,
+        }
+    }
+}
+
+/// CR 115.3 + CR 115.7e: "other targets" excludes every earlier declared
+/// occurrence in the evaluated chain, including the positions outside a prompt.
+fn retarget_slot_repeats_earlier_target(
+    chain: &ResolvedAbility,
+    bindings: &[RetargetSlotBinding],
+    position: usize,
+) -> bool {
+    let identity_at = |binding: &RetargetSlotBinding| {
+        let address = &binding.address;
+        let node = node_at(chain, &address.path)?;
+        Some(super::target_occurrences::OccurrenceIdentity {
+            target: node.targets.get(address.slot)?.clone(),
+            pin: node.target_pin_at(address.slot),
+        })
+    };
+    bindings[position].excludes_earlier_targets()
+        && identity_at(&bindings[position]).is_some_and(|current| {
+            bindings[..position]
+                .iter()
+                .filter_map(identity_at)
+                .any(|earlier| current.same_object(&earlier))
+        })
 }
 
 /// Alignment-gate emission for one chain node: pushes zero or more
@@ -12473,8 +15122,10 @@ fn emit_node(
     if positions.is_empty() {
         return;
     }
-    if is_per_opponent_target_fanout(node) {
-        emit_fanout_objects(node, path, &positions, bindings);
+    if per_player_target_fanout_population(node).is_some() {
+        let run = *next_run;
+        *next_run += 1;
+        emit_fanout_objects(node, path, &positions, bindings, run);
         return;
     }
     let binding = |slot: usize, enforcement, run| RetargetSlotBinding {
@@ -12503,6 +15154,25 @@ fn emit_node(
                 ));
             }
         }
+        NodeSlotFilters::LeadPlusRun { lead, run } if positions.len() >= lead.len() => {
+            let run_id = *next_run;
+            *next_run += 1;
+            for (index, &slot) in positions.iter().enumerate() {
+                if index < lead.len() {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(lead[index].clone()),
+                        None,
+                    ));
+                } else {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(run.clone()),
+                        Some(run_id),
+                    ));
+                }
+            }
+        }
         other => {
             // Diagnostic for the coverage boundary, not a correctness-critical
             // guard — deliberately NOT attached to `None`/`NotDerivable`, which
@@ -12516,6 +15186,15 @@ fn emit_node(
                     node.effect,
                 );
             }
+            if let NodeSlotFilters::LeadPlusRun { lead, .. } = &other {
+                debug_assert!(
+                    false,
+                    "node_slot_filters LeadPlusRun lead length {} exceeds {} declared targets for {:?}",
+                    lead.len(),
+                    positions.len(),
+                    node.effect,
+                );
+            }
             if base_exposed {
                 for &slot in &positions {
                     bindings.push(binding(slot, SlotEnforcement::Legacy, None));
@@ -12525,15 +15204,15 @@ fn emit_node(
     }
 }
 
-/// CR 115.7a + CR 115.9a: a per-opponent fanout's object targets, each at its
-/// own stored address and checked against "that player controls" for the
-/// opponent its preceding player binder names. The binders are the iteration,
-/// not targets, so none is offered.
+/// CR 115.3 + CR 115.7a: a fanout's object positions share one instance of
+/// "target". Each position has its own address and a filter bound to the
+/// preceding player binder, which is omitted from the retarget choices.
 fn emit_fanout_objects(
     node: &ResolvedAbility,
     path: &[ChainStep],
     positions: &[usize],
     bindings: &mut Vec<RetargetSlotBinding>,
+    run: usize,
 ) {
     for &slot in positions {
         let Some(TargetRef::Player(bound)) = node.targets[..slot]
@@ -12543,10 +15222,9 @@ fn emit_fanout_objects(
         else {
             continue;
         };
-        let Some(filter) = per_opponent_fanout_object_filter_as(
-            node,
-            ControllerRef::SpecificPlayer { id: *bound },
-        ) else {
+        let Some(filter) =
+            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: *bound })
+        else {
             continue;
         };
         bindings.push(RetargetSlotBinding {
@@ -12556,7 +15234,7 @@ fn emit_fanout_objects(
             },
             enforcement: SlotEnforcement::Filtered(filter),
             current: node.targets[slot].clone(),
-            run: None,
+            run: Some(run),
         });
     }
 }
@@ -12578,7 +15256,7 @@ impl DeclaredPositions {
                 if let Some(declared) = declared {
                     // A fanout's numbering compacts its slots; its object
                     // targets are the positions it holds past its binders.
-                    let positions = if is_per_opponent_target_fanout(node) {
+                    let positions = if per_player_target_fanout_population(node).is_some() {
                         chain_node_positions(node)
                     } else {
                         declared.positions.clone()
@@ -12709,7 +15387,8 @@ pub fn chain_retarget_slots(ability: &ResolvedAbility) -> Vec<RetargetSlotBindin
     // Step 3: blanket early-outs — the faithful mirror of
     // `assign_targets_in_chain`'s own early-outs, which assign the node's
     // targets and stop without gating on derivability.
-    if !is_per_opponent_target_fanout(base_node) && chain_has_target_sink(base_node) {
+    if per_player_target_fanout_population(base_node).is_none() && chain_has_target_sink(base_node)
+    {
         // Step 4: descend.
         descend_retarget_slots(
             base_node,
@@ -12741,6 +15420,14 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
             )
         });
         let event_controller = filter_needs_trigger_source_for_retarget(&filter);
+        // CR 603.2: a predicate anchored on the trigger event (The Lord of
+        // Pain's "another target player" — not the caster; Oath of Druids'
+        // "more creatures than they do") names nobody without it, so its
+        // legality cannot be judged.
+        let event_player = crate::types::ability::filter_grammar_any(
+            &filter,
+            &crate::game::effects::filter_grammar_node_reads_trigger_event,
+        );
         let event_quantity =
             crate::types::ability::filter_contains_filter_prop(&filter, &|prop| match prop {
                 FilterProp::Counters { count, .. }
@@ -12758,7 +15445,7 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
                 }
                 _ => false,
             }) || (!cost_or_effect_snapshot_present && filter.references_cost_paid_object());
-        event_subject || event_controller || event_quantity
+        event_subject || event_controller || event_player || event_quantity
     })
 }
 
@@ -12771,10 +15458,10 @@ fn filter_needs_trigger_source_for_retarget(filter: &TargetFilter) -> bool {
         matches!(
             prop,
             FilterProp::Attacking {
-                defender: Some(ControllerRef::DefendingPlayer),
+                defender: Some(ControllerRef::DefendingPlayer { .. }),
                 ..
             } | FilterProp::AttackedThisTurn {
-                defender: Some(ControllerRef::DefendingPlayer)
+                defender: Some(ControllerRef::DefendingPlayer { .. })
             }
         )
     }
@@ -13006,6 +15693,234 @@ fn retarget_node_bound_to_prior_object(
         .map(|(_, referent)| resolved_ability_with_bound_object_target(node, referent))
 }
 
+/// Resolution of a [`super::filter::DeclaredPlayerRef`] against an explicit ability chain
+/// (`pre`, `post`, or `stack_ability`), rather than the unedited entry on `state.stack`.
+enum ChainDeclaredPlayer {
+    /// Declared by a slot in `chain`. `address` locates that slot in `chain_retarget_slots`
+    /// (when addressable), and `player` is its current live player in `chain`.
+    Local {
+        address: Option<RetargetSlotAddress>,
+        player: Option<PlayerId>,
+    },
+    /// Not declared by any node in `chain` (e.g., a carried declared player on a delayed
+    /// trigger, or an ability chain with no player target).
+    NotLocal { carried: Option<PlayerId> },
+}
+
+fn resolve_chain_declared_player(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    node: &ResolvedAbility,
+    node_path: &[ChainStep],
+    addresses: Option<&[Option<RetargetSlotAddress>]>,
+    player_ref: super::filter::DeclaredPlayerRef,
+) -> ChainDeclaredPlayer {
+    use super::filter::DeclaredPlayerRef;
+    match player_ref {
+        DeclaredPlayerRef::Group(group) => match declared_group_player_slot(chain, group) {
+            Some(Some((declared_slot, player))) => ChainDeclaredPlayer::Local {
+                address: addresses
+                    .and_then(|addrs| addrs.get(declared_slot))
+                    .and_then(Clone::clone),
+                // CR 800.4a: a declared-group reader sees no player once that player has left.
+                player: super::players::is_alive(state, player).then_some(player),
+            },
+            Some(None) => ChainDeclaredPlayer::Local {
+                address: None,
+                player: None,
+            },
+            None => ChainDeclaredPlayer::NotLocal {
+                carried: targeting::carried_declared_player(state, chain, group),
+            },
+        },
+        DeclaredPlayerRef::TargetPlayer => {
+            // Mirror `filter::declared_target_player`: local node player target first, else
+            // the chain's first declared player slot.
+            if let Some((slot, player)) =
+                node.targets
+                    .iter()
+                    .enumerate()
+                    .find_map(|(slot, target)| match target {
+                        TargetRef::Player(player) => Some((slot, *player)),
+                        TargetRef::Object(_) => None,
+                    })
+            {
+                return ChainDeclaredPlayer::Local {
+                    address: Some(RetargetSlotAddress {
+                        path: node_path.to_vec(),
+                        slot,
+                    }),
+                    player: Some(player),
+                };
+            }
+            if let Some((declared_slot, player)) = declared_target_entries_in_chain(chain)
+                .into_iter()
+                .enumerate()
+                .find_map(|(slot, entry)| match entry.target {
+                    TargetRef::Player(player) => Some((slot, player)),
+                    TargetRef::Object(_) => None,
+                })
+            {
+                return ChainDeclaredPlayer::Local {
+                    address: addresses
+                        .and_then(|addrs| addrs.get(declared_slot))
+                        .and_then(Clone::clone),
+                    player: Some(player),
+                };
+            }
+            ChainDeclaredPlayer::NotLocal { carried: None }
+        }
+    }
+}
+
+/// CR 115.7d + CR 115.7e + CR 608.2c: bind every declared-player reference in `filter`
+/// (`DeclaredPlayer { group }`, `TargetPlayer`, `TargetOpponent`) to the player named by
+/// `chain` (`pre` or `post`).
+///
+/// Returns:
+/// - `None` when `filter` has no local declared-player dependency in `chain`.
+/// - `Some(Some(bound))` when `filter` has a local declared-player dependency and binding
+///   completed.
+/// - `Some(None)` when the bounded population walk could not complete (fail closed).
+fn retarget_filter_bound_to_chain_players(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    node: &ResolvedAbility,
+    node_path: &[ChainStep],
+    filter: &TargetFilter,
+) -> Option<Option<TargetFilter>> {
+    let refs = super::filter::declared_player_refs(filter);
+    if refs.is_empty() {
+        return None;
+    }
+    let mut has_local = false;
+    let mut table = Vec::with_capacity(refs.len());
+    for player_ref in refs {
+        match resolve_chain_declared_player(state, chain, node, node_path, None, player_ref) {
+            ChainDeclaredPlayer::Local { player, .. } => {
+                has_local = true;
+                if let Some(player) = player {
+                    table.push((player_ref, player));
+                }
+            }
+            ChainDeclaredPlayer::NotLocal { carried } => {
+                if let Some(player) = carried {
+                    table.push((player_ref, player));
+                }
+            }
+        }
+    }
+    if !has_local {
+        return None;
+    }
+    let mut bound = filter.clone();
+    if !super::filter::bind_declared_player_refs(&mut bound, &table) {
+        return Some(None);
+    }
+    Some(Some(bound))
+}
+
+/// CR 115.7d + CR 601.2c: expand `filter` across every candidate player combination its
+/// local declared-player references may hold after an edit (each slot's current live player
+/// plus every live player in that slot's pool). Returns `None` when `filter` has no local
+/// declared-player dependency.
+fn retarget_widened_player_filters(
+    state: &GameState,
+    stack_ability: &ResolvedAbility,
+    node: &ResolvedAbility,
+    binding: &RetargetSlotBinding,
+    bindings: &[RetargetSlotBinding],
+    pools: &[Vec<TargetRef>],
+    addresses: &[Option<RetargetSlotAddress>],
+) -> Option<Vec<TargetFilter>> {
+    use super::filter::DeclaredPlayerRef;
+    const MAX_PLAYER_ASSIGNMENTS: usize = 256;
+
+    let SlotEnforcement::Filtered(filter) = &binding.enforcement else {
+        return None;
+    };
+    let node_path = &binding.address.path;
+    let refs = super::filter::declared_player_refs(filter);
+    if refs.is_empty() {
+        return None;
+    }
+    let mut has_local = false;
+    let mut assignments: Vec<Vec<(DeclaredPlayerRef, PlayerId)>> = vec![Vec::new()];
+    for player_ref in refs {
+        match resolve_chain_declared_player(
+            state,
+            stack_ability,
+            node,
+            node_path,
+            Some(addresses),
+            player_ref,
+        ) {
+            ChainDeclaredPlayer::Local { address, player } => {
+                has_local = true;
+                let mut candidates = Vec::new();
+                if let Some(current) = player {
+                    candidates.push(current);
+                }
+                if let Some(referent_address) = address {
+                    if let Some(pool) = bindings
+                        .iter()
+                        .position(|b| b.address == referent_address)
+                        .and_then(|j| pools.get(j))
+                    {
+                        for target in pool {
+                            if let TargetRef::Player(candidate) = *target {
+                                let usable = match player_ref {
+                                    DeclaredPlayerRef::Group(_) => {
+                                        super::players::is_alive(state, candidate)
+                                    }
+                                    DeclaredPlayerRef::TargetPlayer => true,
+                                };
+                                if usable && !candidates.contains(&candidate) {
+                                    candidates.push(candidate);
+                                }
+                            }
+                        }
+                    }
+                }
+                if candidates.is_empty() {
+                    return Some(Vec::new());
+                }
+                if assignments.len().saturating_mul(candidates.len()) > MAX_PLAYER_ASSIGNMENTS {
+                    return None;
+                }
+                assignments = assignments
+                    .into_iter()
+                    .flat_map(|assignment| {
+                        candidates.iter().map(move |&candidate| {
+                            let mut extended = assignment.clone();
+                            extended.push((player_ref, candidate));
+                            extended
+                        })
+                    })
+                    .collect();
+            }
+            ChainDeclaredPlayer::NotLocal { carried } => {
+                if let Some(player) = carried {
+                    for assignment in &mut assignments {
+                        assignment.push((player_ref, player));
+                    }
+                }
+            }
+        }
+    }
+    if !has_local {
+        return None;
+    }
+    let mut widened_filters = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let mut bound = filter.clone();
+        if super::filter::bind_declared_player_refs(&mut bound, &assignment) {
+            widened_filters.push(bound);
+        }
+    }
+    Some(widened_filters)
+}
+
 /// CR 115.7d (second clause) + CR 115.7e ("only the final set of targets is
 /// evaluated"): every UNCHANGED addressed slot that was LEGAL in `pre` must
 /// still be legal in `post`. A slot that was ALREADY illegal — not in the
@@ -13031,44 +15946,58 @@ pub(crate) fn unchanged_targets_stay_legal(
     trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
 ) -> Result<(), EngineError> {
     let slot_is_legal = |chain: &ResolvedAbility,
-                         path: &[ChainStep],
                          node: &ResolvedAbility,
                          filter: &TargetFilter,
-                         position: usize,
-                         current: &TargetRef| {
+                         binding_index: usize,
+                         current: &TargetRef|
+     -> Result<bool, EngineError> {
+        let address = &bindings[binding_index].address;
         // CR 400.7 + CR 608.2b: an unchanged target whose announced
         // incarnation is gone names a new object — it is already illegal, so
         // the CR 115.7d first clause lets it stay, whatever the live board
         // holds under its id.
-        if !target_is_current_at(node, position, state) {
-            return false;
+        if !target_is_current_at(node, address.slot, state)
+            || retarget_slot_repeats_earlier_target(chain, bindings, binding_index)
+        {
+            return Ok(false);
         }
         // CR 115.7d + CR 601.2c: a slot that reads an earlier object a
         // declaring ancestor holds is judged against that ancestor's target in
         // `chain`, so changing the ancestor's target is checked against the
         // unchanged dependent one.
-        let bound = retarget_node_bound_to_prior_object(chain, path, node, filter);
+        let bound = retarget_node_bound_to_prior_object(chain, &address.path, node, filter);
+        let bound_player =
+            retarget_filter_bound_to_chain_players(state, chain, node, &address.path, filter);
+        let effective_filter = match &bound_player {
+            Some(Some(bound_filter)) => bound_filter,
+            Some(None) => return Ok(false),
+            None => filter,
+        };
         let judged = bound.as_ref().unwrap_or(node);
-        if crate::types::ability::filter_reads_declared_slot(filter) {
+        if crate::types::ability::filter_reads_declared_slot(effective_filter) {
             let view = retarget_declared_view(pre, chain);
-            targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                &view,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
+                    state,
+                    effective_filter,
+                    judged,
+                    pool_controller,
+                    &view,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
         } else {
-            targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                    state,
+                    effective_filter,
+                    judged,
+                    pool_controller,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
         }
     };
     for (i, binding) in bindings.iter().enumerate() {
@@ -13088,14 +16017,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(pre_current) = pre_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(
-            pre,
-            &binding.address.path,
-            pre_node,
-            filter,
-            binding.address.slot,
-            pre_current,
-        ) {
+        if !slot_is_legal(pre, pre_node, filter, i, pre_current)? {
             // CR 115.7d FIRST clause: an already-illegal unchanged target
             // stays accepted.
             continue;
@@ -13106,14 +16028,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(
-            post,
-            &binding.address.path,
-            post_node,
-            filter,
-            binding.address.slot,
-            post_current,
-        ) {
+        if !slot_is_legal(post, post_node, filter, i, post_current)? {
             return Err(EngineError::InvalidAction(
                 "Retarget: the change would make an unchanged target illegal".to_string(),
             ));
@@ -13128,8 +16043,8 @@ pub(crate) fn unchanged_targets_stay_legal(
 /// EDITED referent — the final set is what is evaluated. A dependent slot's
 /// stored candidate pool over-approximates (it cannot know which referent the
 /// same submission elects), so this is the exact check for those slots. Slots
-/// whose filter reads neither are untouched (the stored pool is already
-/// exact).
+/// with an "other targets" marker also need an exact check against the final
+/// prefix of declared occurrences.
 pub(crate) fn changed_dependent_targets_are_legal(
     state: &GameState,
     pre: &ResolvedAbility,
@@ -13150,20 +16065,41 @@ pub(crate) fn changed_dependent_targets_are_legal(
         let Some(post_node) = node_at(post, &binding.address.path) else {
             continue;
         };
+        if retarget_slot_repeats_earlier_target(post, bindings, i) {
+            return Err(EngineError::InvalidAction(
+                "Retarget: a new target repeats an earlier target".to_string(),
+            ));
+        }
         let bound =
             retarget_node_bound_to_prior_object(post, &binding.address.path, post_node, filter);
+        let bound_player = retarget_filter_bound_to_chain_players(
+            state,
+            post,
+            post_node,
+            &binding.address.path,
+            filter,
+        );
         let reads_declared_slot = crate::types::ability::filter_reads_declared_slot(filter);
-        if !reads_declared_slot && bound.is_none() {
+        if !reads_declared_slot && bound.is_none() && bound_player.is_none() {
             continue;
         }
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
+        let effective_filter = match &bound_player {
+            Some(Some(bound_filter)) => bound_filter,
+            Some(None) => {
+                return Err(EngineError::InvalidAction(
+                    "Retarget: a new target is illegal for the edited selection".to_string(),
+                ));
+            }
+            None => filter,
+        };
         let judged = bound.as_ref().unwrap_or(post_node);
         let legal = if reads_declared_slot {
             targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
                 state,
-                filter,
+                effective_filter,
                 judged,
                 pool_controller,
                 &view,
@@ -13172,7 +16108,7 @@ pub(crate) fn changed_dependent_targets_are_legal(
         } else {
             targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
                 state,
-                filter,
+                effective_filter,
                 judged,
                 pool_controller,
                 trigger_context,
@@ -13200,7 +16136,7 @@ pub(crate) fn declared_position_addresses(
         DeclaredNumbering::of(ability),
         &mut |node, path, declared| {
             if let Some(declared) = declared {
-                let fanout = is_per_opponent_target_fanout(node);
+                let fanout = per_player_target_fanout_population(node).is_some();
                 out.extend(declared.positions.iter().map(|&slot| {
                     (!fanout).then(|| RetargetSlotAddress {
                         path: path.to_vec(),
@@ -13240,6 +16176,27 @@ pub(crate) fn widen_dependent_retarget_pools(
         let SlotEnforcement::Filtered(filter) = &bindings[i].enforcement else {
             continue;
         };
+        let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
+            continue;
+        };
+        // CR 115.7d + CR 601.2c + CR 608.2c: a filter naming a local declared player
+        // (`DeclaredPlayer { group }`, `TargetPlayer`, `TargetOpponent`) is widened
+        // over each candidate player its declaring slot may hold after the edit,
+        // composing with any prior-object or declared-slot dependency on the same slot.
+        let player_variants = retarget_widened_player_filters(
+            state,
+            stack_ability,
+            node,
+            &bindings[i],
+            bindings,
+            pools,
+            &addresses,
+        );
+        let has_player_dep = player_variants.is_some();
+        let filters_to_eval: &[TargetFilter] = player_variants
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(filter));
+
         // CR 115.7d + CR 601.2c: "another target creature that player
         // controls" is legal only for the controller of the object the
         // ancestor's slot holds after the edit — its current object or any
@@ -13249,9 +16206,6 @@ pub(crate) fn widen_dependent_retarget_pools(
             if let Some((referent_address, current)) =
                 retarget_prior_object_referent(stack_ability, &bindings[i].address.path, filter)
             {
-                let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
-                    continue;
-                };
                 let mut referents = vec![current];
                 let referent_pool = bindings
                     .iter()
@@ -13265,17 +16219,19 @@ pub(crate) fn widen_dependent_retarget_pools(
                     }
                 }
                 let mut widened = Vec::new();
-                for referent in referents {
-                    let bound = resolved_ability_with_bound_object_target(node, referent);
-                    for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                        state,
-                        filter,
-                        &bound,
-                        pool_controller,
-                        trigger_context,
-                    ) {
-                        if !widened.contains(&target) {
-                            widened.push(target);
+                for eval_filter in filters_to_eval {
+                    for &referent in &referents {
+                        let bound = resolved_ability_with_bound_object_target(node, referent);
+                        for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                            state,
+                            eval_filter,
+                            &bound,
+                            pool_controller,
+                            trigger_context,
+                        ) {
+                            if !widened.contains(&target) {
+                                widened.push(target);
+                            }
                         }
                     }
                 }
@@ -13283,62 +16239,100 @@ pub(crate) fn widen_dependent_retarget_pools(
                 continue;
             }
         }
-        let [slot] = declared_slots_read_by(filter)[..] else {
-            continue;
-        };
-        let Some(Some(address)) = addresses.get(slot) else {
-            continue;
-        };
-        let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
-            continue;
-        };
-        let referent_position = bindings.iter().position(|b| &b.address == address);
-        let referent_pool = referent_position
-            .and_then(|j| pools.get(j).cloned())
-            .unwrap_or_default();
-        let mut views = vec![announced.clone()];
-        for referent in referent_pool {
-            // Electing `referent` at the referent position is a change exactly
-            // when `retarget_positions_changed` says so — a different object,
-            // or the same id returned as a new, legal object (it is drawn from
-            // that position's own pool) — so a same-id re-election gets its
-            // own view (CR 115.7e).
-            let elects = referent_position.is_some_and(|j| {
-                retarget_positions_changed(
-                    state,
-                    stack_ability,
-                    std::slice::from_ref(&bindings[j].address),
-                    &[Some(referent.clone())],
-                )
-                .first()
-                .copied()
-                .unwrap_or(false)
-            });
-            if !elects {
+        let declared_slots = declared_slots_read_by(filter);
+        if let [slot] = declared_slots[..] {
+            let Some(Some(address)) = addresses.get(slot) else {
+                if has_player_dep {
+                    let mut widened = Vec::new();
+                    for eval_filter in filters_to_eval {
+                        for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                            state,
+                            eval_filter,
+                            node,
+                            pool_controller,
+                            trigger_context,
+                        ) {
+                            if !widened.contains(&target) {
+                                widened.push(target);
+                            }
+                        }
+                    }
+                    pools[i] = widened;
+                }
                 continue;
+            };
+            let referent_position = bindings.iter().position(|b| &b.address == address);
+            let referent_pool = referent_position
+                .and_then(|j| pools.get(j).cloned())
+                .unwrap_or_default();
+            let mut views = vec![announced.clone()];
+            for referent in referent_pool {
+                // Electing `referent` at the referent position is a change exactly
+                // when `retarget_positions_changed` says so — a different object,
+                // or the same id returned as a new, legal object (it is drawn from
+                // that position's own pool) — so a same-id re-election gets its
+                // own view (CR 115.7e).
+                let elects = referent_position.is_some_and(|j| {
+                    retarget_positions_changed(
+                        state,
+                        stack_ability,
+                        std::slice::from_ref(&bindings[j].address),
+                        &[Some(referent.clone())],
+                    )
+                    .first()
+                    .copied()
+                    .unwrap_or(false)
+                });
+                if !elects {
+                    continue;
+                }
+                let mut view = announced.clone();
+                if let Some(position) = view.get_mut(slot) {
+                    *position = Some(targeting::DeclaredSlotBinding::Elected(referent));
+                }
+                views.push(view);
             }
-            let mut view = announced.clone();
-            if let Some(position) = view.get_mut(slot) {
-                *position = Some(targeting::DeclaredSlotBinding::Elected(referent));
-            }
-            views.push(view);
-        }
-        let mut widened = Vec::new();
-        for view in &views {
-            for target in targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
-                state,
-                filter,
-                node,
-                pool_controller,
-                view,
-                trigger_context,
-            ) {
-                if !widened.contains(&target) {
-                    widened.push(target);
+            let mut widened = Vec::new();
+            for eval_filter in filters_to_eval {
+                for view in &views {
+                    for target in
+                        targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
+                            state,
+                            eval_filter,
+                            node,
+                            pool_controller,
+                            view,
+                            trigger_context,
+                        )
+                    {
+                        if !widened.contains(&target) {
+                            widened.push(target);
+                        }
+                    }
                 }
             }
+            pools[i] = widened;
+            continue;
         }
-        pools[i] = widened;
+        if has_player_dep {
+            let mut widened = Vec::new();
+            for eval_filter in filters_to_eval {
+                for target in
+                    targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                        state,
+                        eval_filter,
+                        node,
+                        pool_controller,
+                        trigger_context,
+                    )
+                {
+                    if !widened.contains(&target) {
+                        widened.push(target);
+                    }
+                }
+            }
+            pools[i] = widened;
+        }
     }
 }
 
@@ -13405,11 +16399,16 @@ fn restamp_chosen_group_targets(ability: &mut ResolvedAbility) {
     /// permanents" reader see the first slot and silently lose the rest.
     fn declared_group_targets(node: &ResolvedAbility) -> GroupTargets {
         let mut targets = node.target_occurrences();
+        if per_player_target_fanout_population(node).is_some() {
+            // CR 601.2c: seat headers constrain the announced objects but
+            // aren't targets and must not be published to group readers.
+            targets.retain(|(target, _)| matches!(target, TargetRef::Object(_)));
+        }
         let mut child = node.sub_ability.as_deref();
         if let Some(next) = child {
-            if next.instruction_join == crate::types::ability::InstructionJoin::ListSlot {
+            if next.instruction_join == Some(crate::types::ability::InstructionJoin::ListSlot) {
                 while let Some(list_slot) = child.filter(|child| {
-                    child.instruction_join == crate::types::ability::InstructionJoin::ListSlot
+                    child.instruction_join == Some(crate::types::ability::InstructionJoin::ListSlot)
                 }) {
                     targets.extend(list_slot.target_occurrences());
                     child = list_slot.sub_ability.as_deref();
@@ -13637,7 +16636,8 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         ..
     } = &ability.effect
     {
-        if ability.optional_targeting {
+        // CR 115.6: a min-zero `multi_target` declares no required targets.
+        if ability.targeting_is_optional() {
             0
         } else {
             move_counter_stack_target_filters(source, target, *selection)
@@ -13660,7 +16660,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         paired_subject_slot_filters(&ability.effect).count()
     };
     let damage_replacement_targets = if ability.target_choice_timing == TargetChoiceTiming::Stack
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
     {
         damage_replacement_target_roles(&ability.effect).map_or(0, |roles| roles.len())
     } else {
@@ -13697,7 +16697,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
     let mana_extra_roles = mana_multi_role(&ability.effect)
         .filter(|_| {
             ability.target_choice_timing == TargetChoiceTiming::Stack
-                && !ability.optional_targeting
+                && !ability.targeting_is_optional()
                 && ability.multi_target.is_none()
         })
         .map_or(0, |role| {
@@ -13756,7 +16756,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         && !one_sided_fight_source_supplies_quantity_creature(&ability.effect)
         && mana_multi_role(&ability.effect).is_none()
         && paired_subject_filters(&ability.effect).is_none()
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
     {
         1
     } else {
@@ -13767,7 +16767,18 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         && effect_needs_parent_target_combat_relation_slot(&ability.effect)
         && mana_multi_role(&ability.effect).is_none()
         && paired_subject_filters(&ability.effect).is_none()
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
+    {
+        1
+    } else {
+        0
+    };
+    // CR 115.1 + CR 601.2c: a `GiveControl` with an announced recipient
+    // reserves one required slot for it — gated on Stack timing plus the gate
+    // alone, NOT on `!targeting_is_optional()` (Jon reserves 1: the recipient
+    // is required while the objects are min-zero via the generic term).
+    let give_control_recipient = if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
     {
         1
     } else {
@@ -13788,7 +16799,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
             .filter(|spec| spec.max.is_some())
         {
             resolve_multi_target_min(state, ability, spec)
-        } else if ability.optional_targeting {
+        } else if ability.targeting_is_optional() {
             0
         } else {
             1
@@ -13804,6 +16815,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         + player_companion
         + target_creature_quantity_companion
         + parent_target_combat_relation_companion
+        + give_control_recipient
         + current;
 
     let rest = minimum_targets_below(state, ability);
@@ -14033,8 +17045,56 @@ fn build_mode_sequences(
     }
 }
 
+/// CR 115.1 + CR 601.2c: a `GiveControl` node whose recipient is a declared
+/// target but whose committed targets never announced it — the layout written
+/// by releases before the recipient slot existed (v0.146.0 and earlier). A
+/// current node holds the recipient at position 0, or, once CR 608.2b pruned
+/// it, records that position-0 announcement in `declared_player_target_slots`.
+pub(crate) fn give_control_recipient_unannounced(node: &ResolvedAbility) -> bool {
+    node.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&node.effect).is_some()
+        && !matches!(node.targets.first(), Some(TargetRef::Player(_)))
+        && !node
+            .declared_player_target_slots
+            .iter()
+            .any(|slot| slot.declared_position == 0)
+}
+
+/// CR 115.10a + CR 102.2 / CR 800.4a: resolve a legacy node's opponent recipient as the
+/// untargeted population it was cast with; `None` when the recipient is not
+/// the opponent shape (a "target player" recipient has no untargeted reading).
+pub(crate) fn untargeted_legacy_give_control_recipient(
+    node: &ResolvedAbility,
+) -> Option<TargetFilter> {
+    match &node.effect {
+        Effect::GiveControl { recipient, .. }
+            if is_declared_opponent_recipient_shape(recipient) =>
+        {
+            Some(TargetFilter::Opponent)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `pred` holds for `node` or any node of its sub-ability chain.
+pub(crate) fn chain_any(node: &ResolvedAbility, pred: &impl Fn(&ResolvedAbility) -> bool) -> bool {
+    pred(node) || node.child_links().any(|(_, child)| chain_any(child, pred))
+}
+
+/// Applies `f` to `node` and every node of its sub-ability chain.
+pub(crate) fn chain_for_each_mut(
+    node: &mut ResolvedAbility,
+    f: &mut impl FnMut(&mut ResolvedAbility),
+) {
+    f(node);
+    for (_, child) in node.child_links_mut() {
+        chain_for_each_mut(child, f);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use crate::types::ability::TurnWindow;
     use std::cell::RefCell;
 
@@ -14049,6 +17109,147 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+
+    /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
+    /// Absolute Virtue's controller while the activated ability belongs to an opponent.
+    #[test]
+    fn announced_activation_relative_selection_keeps_activator_for_protection() {
+        use crate::types::actions::GameAction;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let bob = PlayerId(2);
+        let dana = PlayerId(3);
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 11479);
+        sc.at_phase(Phase::PreCombatMain);
+        sc.add_creature(P0, "Absolute Virtue", 8, 8)
+            .as_legendary()
+            .with_subtypes(vec!["Avatar", "Warrior"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::Blue],
+                generic: 6,
+            })
+            .from_oracle_text_with_keywords(
+                &["Flying"],
+                "This spell can't be countered.\nFlying\nYou have protection from each of your opponents. (You can't be dealt damage, enchanted, or targeted by anything controlled by your opponents.)",
+            );
+        // Verbatim Land's Edge Oracle text, also in integration_cards/l.jsonl.
+        let edge = sc
+            .add_enchantment_from_oracle(
+                P0,
+                "Land's Edge",
+                "Discard a card: If the discarded card was a land card, this enchantment deals 2 damage to target player or planeswalker. Any player may activate this ability.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 1,
+            })
+            .id();
+        sc.add_card_to_hand(bob, "Forest");
+        sc.add_card_to_hand(bob, "Island");
+        let mut runner = sc.build();
+        runner.state_mut().active_player = bob;
+        runner.state_mut().priority_player = bob;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: bob };
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let definition = &runner.state().objects[&edge].abilities[0];
+        assert_eq!(definition.kind, AbilityKind::Activated);
+        assert_eq!(definition.activator_filter, Some(PlayerFilter::All));
+        let mixed = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Player,
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+            ],
+        };
+        assert!(matches!(
+            definition.effect.as_ref(),
+            Effect::DealDamage { target, .. } if *target == mixed
+        ));
+        let incarnation = runner.state().objects[&edge].incarnation;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: edge,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("Bob announces Alice's Land's Edge before paying its discard cost");
+        let WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("Land's Edge must reach target selection");
+        };
+        let expected = vec![
+            TargetRef::Player(P1),
+            TargetRef::Player(bob),
+            TargetRef::Player(dana),
+        ];
+        let assert_players = |targets: &[TargetRef]| {
+            assert_eq!(targets.len(), expected.len());
+            for target in &expected {
+                assert!(targets.contains(target), "missing {target:?}: {targets:?}");
+            }
+        };
+        assert_eq!(*player, bob);
+        assert_eq!(target_slots.len(), 1);
+        assert_players(&target_slots[0].legal_targets);
+        assert_players(&selection.current_legal_targets);
+        assert_eq!(pending_cast.ability.controller, bob);
+        assert_eq!(pending_cast.ability.source_id, edge);
+        assert_eq!(
+            pending_cast.ability.announced_source_incarnation,
+            Some(incarnation)
+        );
+        assert!(pending_cast.ability.trigger_source.is_none());
+        assert_eq!(runner.state().objects[&edge].controller, P0);
+        assert_eq!(runner.state().players[2].hand.len(), 2);
+        assert!(runner.state().stack.is_empty());
+
+        // Synthetic structural coverage, NOT Land's Edge's printed effect:
+        // no available printed non-controller activation has this companion shape.
+        // Land's Edge is the nearest printed mixed player/planeswalker witness.
+        // Retain its public announcement's provenance; change only the effect.
+        let mut relative = (*pending_cast.ability).clone();
+        relative.effect = Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Planeswalker)
+                            .controller(ControllerRef::TargetPlayer),
+                    ),
+                ],
+            },
+        };
+        let TargetSlotBuildOutcome::Slots(slots) =
+            build_target_slots_for_announcement(runner.state(), &relative)
+                .expect("relative announcement slots")
+        else {
+            panic!("this topology has no unresolved X");
+        };
+        assert_eq!(slots.len(), 2, "companion player and mixed primary slot");
+        assert!(!slots[1].optional);
+        assert_players(&slots[0].legal_targets);
+        let progress = build_target_selection_progress_for_ability(
+            runner.state(),
+            &relative,
+            &slots,
+            &[],
+            1,
+            vec![Some(TargetRef::Player(P1))],
+        )
+        .expect("Charlie's companion choice has a legal second-slot completion");
+        assert_eq!(progress.current_slot, 1);
+        assert_eq!(progress.selected_slots, vec![Some(TargetRef::Player(P1))]);
+        // CR 602.2a + CR 702.16k: Bob controls the ability even while Charlie
+        // supplies the filter scope. Replacing Bob with Charlie would admit Alice.
+        assert_players(&progress.current_legal_targets);
+    }
 
     #[test]
     fn inherit_result_branch_source_identity_follows_the_carrier_policy() {
@@ -14111,6 +17312,7 @@ mod tests {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -14661,6 +17863,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_declaration_witnesses(
@@ -14997,6 +18200,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let mut cases = Vec::new();
@@ -15427,12 +18631,14 @@ mod tests {
     /// none of them reads `trigger_source` — so leaving the existing corpus
     /// producers on the bare door is behaviour-preserving by construction, not
     /// by luck. Only `DefendingPlayer` reaches
-    /// `combat::defending_player_cr508_5`, whose binding rule requires a
+    /// `combat::attack_defender_cr508`, whose binding rule requires a
     /// `trigger_source` to consult the attack entries at all.
     #[test]
     fn filter_needs_trigger_source_routes_only_trigger_context_values() {
         // Positive: both trigger-context values, bare and under every recursive shape.
-        let bare = typed_with(vec![attacking(ControllerRef::DefendingPlayer)]);
+        let bare = typed_with(vec![attacking(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        })]);
         let other_than_trigger_object = typed_with(vec![FilterProp::OtherThanTriggerObject]);
         assert!(filter_needs_trigger_source(&bare));
         assert!(filter_needs_trigger_source(&other_than_trigger_object));
@@ -15450,18 +18656,27 @@ mod tests {
         }));
         assert!(filter_needs_trigger_source(&typed_with(vec![
             FilterProp::AnyOf {
-                props: vec![FilterProp::Token, attacking(ControllerRef::DefendingPlayer)],
+                props: vec![
+                    FilterProp::Token,
+                    attacking(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    })
+                ],
             }
         ])));
         assert!(filter_needs_trigger_source(&typed_with(vec![
             FilterProp::Not {
-                prop: Box::new(attacking(ControllerRef::DefendingPlayer)),
+                prop: Box::new(attacking(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })),
             }
         ])));
         // Sibling prop that shares the same `attacking_defender_matches` door.
         assert!(filter_needs_trigger_source(&typed_with(vec![
             FilterProp::AttackedThisTurn {
-                defender: Some(ControllerRef::DefendingPlayer),
+                defender: Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }),
             }
         ])));
 
@@ -15511,7 +18726,9 @@ mod tests {
     fn filter_needs_trigger_source_descends_every_nesting_variant() {
         use crate::types::ability::PlayerRelation;
 
-        let bare = typed_with(vec![attacking(ControllerRef::DefendingPlayer)]);
+        let bare = typed_with(vec![attacking(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        })]);
         let controls_bare = PlayerFilter::ControlsCount {
             relation: PlayerRelation::All,
             filter: bare.clone(),
@@ -15597,7 +18814,9 @@ mod tests {
     fn filter_needs_trigger_source_does_not_widen_to_defending_player_controller() {
         let controller_scoped = TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
-            controller: Some(ControllerRef::DefendingPlayer),
+            controller: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             ..Default::default()
         });
         assert!(
@@ -16457,6 +19676,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -16739,7 +19959,9 @@ mod tests {
         assert_eq!(slots.len(), 2, "root and child each declare a slot");
         assert!(slots[0].optional);
         assert!(!slots[1].optional);
-        let constraints = [TargetSelectionConstraint::DifferentObjectControllers];
+        let constraints = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let child_only = vec![None, Some(TargetRef::Object(opponent_creature))];
         validate_selected_slots_with_specs(
             &state,
@@ -16876,11 +20098,17 @@ mod tests {
             outcome.final_waiting_for(),
             WaitingFor::Priority { .. }
         ));
-        assert_eq!(runner.state().objects[&own].damage_marked, 2);
-        assert_eq!(runner.state().objects[&opponent].damage_marked, 4);
+        assert_eq!(
+            runner.state().objects[&own].damage_marked(Reader::Outside),
+            2
+        );
+        assert_eq!(
+            runner.state().objects[&opponent].damage_marked(Reader::Outside),
+            4
+        );
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore),
             Some(&2)
         );
@@ -16920,6 +20148,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         }
     }
@@ -17052,6 +20281,83 @@ mod tests {
             effective.max_choices, 2,
             "fixed cap is unaffected by source cost X"
         );
+    }
+
+    /// CR 700.2b + CR 603.3c: a `ConditionalSelection` override flips the
+    /// effective selection only while its condition holds for the choosing
+    /// player, and never changes the mode count ("choose one at random. If you
+    /// discarded a card this turn, you choose one instead").
+    #[test]
+    fn modal_choice_for_player_applies_conditional_selection() {
+        use crate::types::ability::{PlayerScope, StaticCondition, TargetSelectionMode};
+
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 3,
+            selection: TargetSelectionMode::Random,
+            constraints: vec![ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            }],
+            ..Default::default()
+        };
+
+        // The choosing player discarded a card this turn → controller chooses.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(0), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Chosen);
+        assert_eq!(
+            effective.max_choices, 1,
+            "the selection flip keeps the count"
+        );
+
+        // Only the opponent discarded → the printed random selection stands.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(1), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
+
+        // Nobody discarded → random.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
     }
 
     #[test]
@@ -17324,8 +20630,11 @@ mod tests {
         );
         // Sibling: DefendingPlayer stays fail-closed (empty) — proves the new arm
         // is genuinely resolvable, not a fail-closed default.
-        let defending =
-            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::DefendingPlayer));
+        let defending = TargetFilter::Typed(TypedFilter::default().controller(
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ));
         assert!(collect_player_targets(&state, &ability, &defending).is_empty());
     }
 
@@ -17872,6 +21181,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::ParentTargetController,
@@ -18008,7 +21318,10 @@ mod tests {
             )
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let rider = |origin: TargetReadOrigin| {
             let mut rider = ResolvedAbility::new(
@@ -18345,6 +21658,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::ParentTargetController,
@@ -18418,10 +21732,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Object(victim)],
             ObjectId(99),
@@ -18778,6 +22094,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(token)],
             ObjectId(99),
@@ -18986,6 +22303,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         mode2.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -19067,7 +22385,24 @@ mod tests {
         sub.description = Some("override description".to_string());
         sub.distribute = Some(crate::types::game_state::DistributionUnit::Damage);
 
+        let mut parent = parent;
+        parent.printed_clause = crate::types::display_only::DisplayOnly::new(Some(Box::new(
+            crate::types::ability::PrintedClause {
+                face_name: "Sentinel".into(),
+                producer: crate::types::ability::PrintedProducer::Spell(0),
+                depth: 0,
+                fragment: "private".into(),
+            },
+        )));
+        sub.sub_ability = Some(Box::new(parent.clone()));
         let swapped = apply_instead_swap(&parent, &sub);
+        assert!(swapped.printed_clause.is_none());
+        assert!(swapped
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
 
         // Effect-shape fields come from sub.
         assert!(
@@ -19177,6 +22512,126 @@ mod tests {
         );
     }
 
+    /// Issue #7850 / #10060 (CR 608.2c + CR 115.10a): an "instead" override
+    /// whose subject is the parent's referent through a qualified filter
+    /// ("return that card from your graveyard …") declares no target of its
+    /// own, so the swap keeps the parent's announced targets. An override that
+    /// declares its own (possibly empty, optional) target keeps adopting its
+    /// own list (CR 601.2c + CR 608.2b).
+    #[test]
+    fn apply_instead_swap_parent_referent_override_keeps_parent_targets() {
+        let card = ObjectId(42);
+        let parent = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        }]),
+                ),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![TargetRef::Object(card)],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        let mut referent_override = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(TypedFilter::default().properties(vec![
+                            FilterProp::InZone {
+                                zone: Zone::Graveyard,
+                            },
+                        ])),
+                    ],
+                },
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        referent_override.target_choice_timing = TargetChoiceTiming::Resolution;
+
+        let swapped = apply_instead_swap(&parent, &referent_override);
+        assert!(
+            matches!(
+                swapped.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            ),
+            "swap must adopt the override's effect"
+        );
+        assert_eq!(
+            swapped.targets,
+            vec![TargetRef::Object(card)],
+            "a parent-referent override must keep the parent's announced target"
+        );
+
+        // Hostile: an "up to one target creature that player controls"
+        // override declares its own optional target role (CR 601.2c). Its empty
+        // declared list is authoritative and must not be widened to the
+        // parent's target. The wording is synthetic. Divine Resilience ("instead
+        // any number of target creatures you control gain indestructible") is
+        // the nearest printed override that declares its own targets and can
+        // declare none; this fixture adds a parent reference ("that player")
+        // inside that declaration so the guard sees both at once.
+        let mut declared_override = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+                ),
+                cant_regenerate: false,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        declared_override.target_choice_timing = TargetChoiceTiming::Stack;
+        declared_override.multi_target = Some(MultiTargetSpec::fixed(0, 1));
+        assert!(
+            node_has_stack_target_declaration(&declared_override),
+            "reach guard: the declared override must carry a stack target declaration"
+        );
+
+        let swapped_declared = apply_instead_swap(&parent, &declared_override);
+        assert!(
+            swapped_declared.targets.is_empty(),
+            "an override with its own declared target adopts its own (empty) list"
+        );
+    }
+
     /// Issue #310: spell-cast and ability-activate paths now delegate to
     /// `build_resolved_from_def` so `player_scope` survives end-to-end. Pin
     /// that contract so accidental partial-clone regressions in casting
@@ -19270,6 +22725,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         let abilities = vec![mode_destroy, mode_draw, mode_discard];
@@ -19715,7 +23171,7 @@ mod tests {
     /// `collect_target_slots`. Deleting that restore leaves this test green,
     /// because no reachable path in `collect_target_slots_inner` pushes a slot
     /// after recursing into a sub-ability — the one mid-frame recursion
-    /// (`is_per_opponent_target_fanout`) returns immediately after. The restore
+    /// (`per_player_target_fanout_population`) returns immediately after. The restore
     /// is defensive symmetry with `current_chooser`, which has the identical
     /// set/restore structure, and would become load-bearing the moment a frame
     /// pushes after recursing. A whole-chain stamp is the bug that
@@ -19837,20 +23293,26 @@ mod tests {
         assert_eq!(buff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             buff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Increase)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase
+            }
         );
         let debuff = build_target_slots(&state, &pump(-3, -3)).expect("slots");
         assert_eq!(debuff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             debuff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            }
         );
 
         // A one-sided reduction ("-4/-0") IS directional and must resolve.
         let one_sided = build_target_slots(&state, &pump(-4, 0)).expect("slots");
         assert_eq!(
             one_sided[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            },
             "-4/-0 is a debuff, not an undirected modification"
         );
 
@@ -20751,6 +24213,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -20767,6 +24230,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -20877,6 +24341,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_block: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -20980,6 +24445,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -21023,6 +24489,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..choose_two.clone()
         };
         assert!(!predicate(
@@ -21302,7 +24769,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
         )
         .expect("selection starts");
 
@@ -21310,7 +24779,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &progress,
             Some(TargetRef::Object(p0_a)),
         )
@@ -21483,7 +24954,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_rejects_over_cap_and_accepts_at_cap() {
         let (state, ability, ids) = total_mv_fixture(&[2, 3, 4]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -21510,7 +24982,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_enforces_fixed_cap_without_ability() {
         let (state, _ability, ids) = total_mv_fixture(&[2]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 1 },
         };
@@ -21531,7 +25004,8 @@ mod tests {
         let (mut state, ability, ids) = total_mv_fixture(&[3, 4]);
         // CR 706.2: the cap is the rolled die result.
         state.die_result_this_resolution = Some(7);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -21566,7 +25040,8 @@ mod tests {
         // a legal completion.
         let (state, mut ability, ids) = total_mv_fixture(&[3, 3, 3]);
         ability.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 3 }));
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -21761,10 +25236,10 @@ mod tests {
                 create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
             for (id, toughness) in [(yours, 2), (opponents, 3)] {
                 let creature = state.objects.get_mut(&id).expect("test creature");
-                creature.power = Some(1);
-                creature.toughness = Some(toughness);
-                creature.base_power = Some(1);
-                creature.base_toughness = Some(toughness);
+                creature.set_power(Some(1));
+                creature.set_toughness(Some(toughness));
+                creature.set_copiable_base_power(Some(1));
+                creature.set_copiable_base_toughness(Some(toughness));
             }
             let parsed = crate::parser::oracle::parse_oracle_text(
                 "Whenever chaos ensues, choose up to one target creature you control and up to one target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -21813,8 +25288,8 @@ mod tests {
                 .expect("Great Aerie target combination must resolve");
             assert_eq!(
                 [
-                    state.objects[&yours].damage_marked,
-                    state.objects[&opponents].damage_marked,
+                    state.objects[&yours].damage_marked(Reader::Outside),
+                    state.objects[&opponents].damage_marked(Reader::Outside),
                 ],
                 expected_damage,
                 "pairwise damage mismatch for choices ({choose_yours}, {choose_opponents})"
@@ -21836,10 +25311,10 @@ mod tests {
         let opponents = create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
         for (id, toughness) in [(yours, 2), (opponents, 4)] {
             let creature = state.objects.get_mut(&id).expect("test creature");
-            creature.power = Some(1);
-            creature.toughness = Some(toughness);
-            creature.base_power = Some(1);
-            creature.base_toughness = Some(toughness);
+            creature.set_power(Some(1));
+            creature.set_toughness(Some(toughness));
+            creature.set_copiable_base_power(Some(1));
+            creature.set_copiable_base_toughness(Some(toughness));
         }
         let parsed = crate::parser::oracle::parse_oracle_text(
             "Choose target creature you control and target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -21887,8 +25362,8 @@ mod tests {
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("Grim Contest resolves");
-        assert_eq!(state.objects[&yours].damage_marked, 4);
-        assert_eq!(state.objects[&opponents].damage_marked, 2);
+        assert_eq!(state.objects[&yours].damage_marked(Reader::Outside), 4);
+        assert_eq!(state.objects[&opponents].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 608.2b + CR 608.2c: in a recorded chain, the illegal-slot stamp and
@@ -22229,15 +25704,21 @@ mod tests {
             0,
         )
         .expect("invalidated pair resolves as a no-op");
-        assert_eq!(invalidated.objects[&first].damage_marked, 0);
-        assert_eq!(invalidated.objects[&second].damage_marked, 0);
+        assert_eq!(
+            invalidated.objects[&first].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            invalidated.objects[&second].damage_marked(Reader::Outside),
+            0
+        );
 
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("pairwise chain resolves");
-        assert_eq!(state.objects[&unrelated].damage_marked, 0);
-        assert_eq!(state.objects[&first].damage_marked, 1);
-        assert_eq!(state.objects[&second].damage_marked, 1);
+        assert_eq!(state.objects[&unrelated].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&first].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&second].damage_marked(Reader::Outside), 1);
     }
 
     #[test]
@@ -22292,7 +25773,9 @@ mod tests {
         let p1_creature = create_creature(&mut state, PlayerId(1), CardId(3), "Opp");
 
         let mut ability = up_to_n_target_creatures(source, PlayerId(0), 3);
-        ability.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let target_slots = build_target_slots(&state, &ability).expect("target slots");
         let constraints = ability.target_constraints.clone();
 
@@ -22419,7 +25902,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -22460,7 +25943,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -22495,7 +25978,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -23397,7 +26880,7 @@ mod tests {
             ));
             let before = ability.clone();
             assert!(
-                is_per_opponent_target_fanout(&ability),
+                per_player_target_fanout_population(&ability).is_some(),
                 "mandatory and optional reach fanout dispatch"
             );
             let mut transactional = filter.clone();
@@ -23406,14 +26889,12 @@ mod tests {
                 P0
             ));
             assert_eq!(transactional, filter);
-            assert!(per_opponent_fanout_object_filter(&ability).is_none());
+            assert!(per_player_fanout_object_filter(&ability).is_none());
             assert!(
-                per_opponent_fanout_legal_object_targets(runner.state(), &ability, P1).is_empty()
+                per_player_fanout_legal_object_targets(runner.state(), &ability, P1).is_empty()
             );
             assert!(target_slot_specs(runner.state(), &ability).is_empty());
-            assert!(
-                validate_per_opponent_target_fanout_targets(runner.state(), &ability).is_empty()
-            );
+            assert!(validate_per_player_target_fanout_targets(runner.state(), &ability).is_empty());
             assert!(
                 matches!(build_target_slots(runner.state(), &ability), Err(EngineError::ActionNotAllowed(ref message)) if message == "No legal targets available")
             );
@@ -23927,7 +27408,7 @@ mod tests {
     #[test]
     fn binder_slot_with_a_foreign_chooser_is_not_autofilled() {
         let (state, ability, mut slots, _) = per_opponent_binder_chooser_fixture();
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[0].legal_targets, vec![TargetRef::Player(PlayerId(1))]);
         assert!(
@@ -24028,7 +27509,7 @@ mod tests {
             ObjectId(900),
             PlayerId(0),
         );
-        assert!(!is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_none());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         assert_eq!(slots.len(), 1);
@@ -24524,7 +28005,7 @@ mod tests {
             TargetFilter::Typed(TypedFilter::permanent()),
             TargetChoiceTiming::Stack,
         );
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         assert_eq!(
@@ -24572,7 +28053,7 @@ mod tests {
             TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
             TargetChoiceTiming::Stack,
         );
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         let object_pools: Vec<Vec<TargetRef>> = slots
@@ -24618,7 +28099,7 @@ mod tests {
         let at_resolution =
             repeated_per_opponent_object_choice(filter.clone(), TargetChoiceTiming::Resolution);
         assert!(
-            !is_per_opponent_target_fanout(&at_resolution),
+            per_player_target_fanout_population(&at_resolution).is_none(),
             "resolution-timed choice is not a declared fanout"
         );
         // Positive reach-guard: the identical declaration IS a fanout at Stack
@@ -24626,7 +28107,7 @@ mod tests {
         // because the fixture never matched the predicate.
         let at_stack = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
         assert!(
-            is_per_opponent_target_fanout(&at_stack),
+            per_player_target_fanout_population(&at_stack).is_some(),
             "the same declaration must fan out when its targets are announced"
         );
 
@@ -24681,7 +28162,7 @@ mod tests {
             TargetRef::Object(opp_two_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Legal,
@@ -24698,7 +28179,7 @@ mod tests {
             TargetRef::Object(opp_one_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24740,7 +28221,7 @@ mod tests {
             &mut Vec::new(),
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &declined_by_removal),
+            validate_per_player_target_fanout_targets(&state, &declined_by_removal),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24765,7 +28246,7 @@ mod tests {
             TargetRef::Object(opp_two_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &declined_optional),
+            validate_per_player_target_fanout_targets(&state, &declined_optional),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24792,7 +28273,7 @@ mod tests {
         ] {
             let ability = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
             assert_eq!(
-                per_opponent_fanout_retarget_options(&state, &ability),
+                per_player_fanout_retarget_options(&state, &ability),
                 vec![
                     TargetRef::Object(opp_one_creature),
                     TargetRef::Object(opp_two_creature),
@@ -24800,7 +28281,7 @@ mod tests {
                 "the pool is each opponent's own set, in APNAP order"
             );
             assert!(
-                !per_opponent_fanout_retarget_options(&state, &ability)
+                !per_player_fanout_retarget_options(&state, &ability)
                     .contains(&TargetRef::Object(controller_creature)),
                 "the caster's creature is never a legal new target for any fanout slot"
             );
@@ -24843,7 +28324,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Legal,
@@ -24868,7 +28349,7 @@ mod tests {
             "reach guard: the returned object is still in the header opponent's pool"
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24901,11 +28382,11 @@ mod tests {
         ));
         shape_a.target_pins = ability.target_pins.clone();
         assert!(
-            is_per_opponent_target_fanout(&shape_a),
+            per_player_target_fanout_population(&shape_a).is_some(),
             "reach guard: the shape-A declaration is a fanout"
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &shape_a),
+            validate_per_player_target_fanout_targets(&state, &shape_a),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24943,7 +28424,7 @@ mod tests {
                 (PlayerId(1), opp_one_creature),
                 (PlayerId(2), opp_two_creature),
             ] {
-                let filter = per_opponent_fanout_object_filter_as(
+                let filter = per_player_fanout_object_filter_as(
                     &ability,
                     ControllerRef::SpecificPlayer { id: bound },
                 )
@@ -25072,7 +28553,7 @@ mod tests {
                 },
             },
         ));
-        assert!(is_per_opponent_target_fanout(&fanout));
+        assert!(per_player_target_fanout_population(&fanout).is_some());
         assert_eq!(
             distribution_targets(&fanout),
             vec![
@@ -25282,6 +28763,7 @@ mod tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
             vec![],
             ObjectId(10),
@@ -25584,9 +29066,13 @@ mod tests {
         let small = create_creature(&mut state, PlayerId(0), CardId(1), "Small");
         let large = create_creature(&mut state, PlayerId(0), CardId(2), "Large");
         let reference = create_creature(&mut state, PlayerId(1), CardId(3), "Reference");
-        state.objects.get_mut(&small).unwrap().power = Some(2);
-        state.objects.get_mut(&large).unwrap().power = Some(5);
-        state.objects.get_mut(&reference).unwrap().power = Some(3);
+        state.objects.get_mut(&small).unwrap().set_power(Some(2));
+        state.objects.get_mut(&large).unwrap().set_power(Some(5));
+        state
+            .objects
+            .get_mut(&reference)
+            .unwrap()
+            .set_power(Some(3));
 
         let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             FilterProp::PtComparison {
@@ -25597,6 +29083,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 1,
@@ -25648,6 +29135,7 @@ mod tests {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                 },
@@ -25703,6 +29191,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert!(quantity_expr_references_target_creature(&damage));
@@ -25762,6 +29251,7 @@ mod tests {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }];
@@ -25799,6 +29289,7 @@ mod tests {
         assert_eq!(
             quantity_ref_target_slot_spec(&QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             })
             .map(|d| d.filter),
             Some(TargetFilter::Typed(TypedFilter::creature())),
@@ -25859,6 +29350,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         let spec = quantity_ref_target_slot_spec(&targeted_damage)
             .expect("targeted DamageDealtThisTurn must surface a slot")
@@ -25884,6 +29376,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         assert_eq!(
             quantity_ref_target_slot_spec(&opponents_damage),
@@ -26077,6 +29570,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Player,
@@ -26323,10 +29817,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(900),
@@ -26364,10 +29860,12 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(900),
@@ -26875,40 +30373,126 @@ mod tests {
 
     #[test]
     fn build_target_slots_for_unlimited_multi_target_caps_at_legal_targets() {
-        let mut state = crate::types::game_state::GameState::new_two_player(42);
-        for index in 0..3 {
-            let creature = crate::game::zones::create_object(
-                &mut state,
-                crate::types::identifiers::CardId(index + 1),
-                PlayerId(0),
-                format!("Creature {index}"),
-                Zone::Battlefield,
-            );
-            state
-                .objects
-                .get_mut(&creature)
-                .unwrap()
-                .card_types
-                .core_types
-                .push(crate::types::card_type::CoreType::Creature);
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::ManaCostShard;
+
+        let mut scenario = GameScenario::new();
+        for name in ["Grizzly Bears", "Runeclaw Bear", "Bear Cub"] {
+            scenario.add_creature(P0, name, 2, 2);
         }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Scapegoat",
+                true,
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
 
-        let mut ability = ResolvedAbility::new(
-            Effect::SetTapState {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                scope: EffectScope::Single,
-                state: TapStateChange::Tap,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(0),
-        );
-        ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
-
-        let slots = build_target_slots(&state, &ability).expect("multi-target slots should build");
+        let slots = build_target_slots(state, &ability).expect("multi-target slots should build");
 
         assert_eq!(slots.len(), 3);
         assert!(slots.iter().all(|slot| slot.optional));
+
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
+            |targets| targets.iter().all(Option::is_none),
+        ));
+
+        let mut sizes = Vec::new();
+        let offer = any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| {
+                sizes.push(targets.iter().flatten().count());
+                false
+            },
+        );
+        assert!(!offer);
+        assert_eq!(sizes, [0, 1, 2, 3]);
+
+        let mut subset_sizes = Vec::new();
+        assert!(!any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Subsets,
+            |targets| {
+                let chosen: Vec<_> = targets.iter().flatten().collect();
+                assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
+                subset_sizes.push(chosen.len());
+                false
+            },
+        ));
+        assert_eq!(subset_sizes, [0, 1, 1, 1, 2, 2, 2, 3]);
+    }
+
+    #[test]
+    fn grouped_fumarole_announcements_keep_dryad_arbor_for_both_slots() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaColor, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let arbor = scenario
+            .add_creature(P0, "Dryad Arbor", 1, 1)
+            .as_land()
+            .as_creature()
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Fumarole",
+                false,
+                "As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 3,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(
+            slots[0].legal_targets,
+            [TargetRef::Object(bear), TargetRef::Object(arbor)],
+        );
+        assert_eq!(slots[1].legal_targets, [TargetRef::Object(arbor)]);
+
+        // CR 115.3: Dryad Arbor qualifies for each separate instance of “target”.
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| targets
+                == [
+                    Some(TargetRef::Object(arbor)),
+                    Some(TargetRef::Object(arbor))
+                ],
+        ));
     }
 
     #[test]
@@ -27419,6 +31003,7 @@ mod tests {
                 description: None,
                 source_name: "Stack Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -27472,6 +31057,7 @@ mod tests {
                 description: None,
                 source_name: "Departed Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -27509,6 +31095,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -27576,6 +31163,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -27651,14 +31239,16 @@ mod tests {
         let gone_id = ObjectId(77);
         let mut ability = make_simple_ability(vec![], ObjectId(0));
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -27668,10 +31258,11 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: std::collections::HashMap::new(),
+                counters: (std::collections::HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -28763,7 +32354,9 @@ mod tests {
                 &specs,
                 &target_slots,
                 &same_controller,
-                &[TargetSelectionConstraint::DifferentObjectControllers],
+                &[TargetSelectionConstraint::ObjectControllers {
+                    relation: SharedQualityRelation::DoesNotShare
+                }],
             )
             .is_err(),
             "DifferentObjectControllers must still reject two P0-controlled objects"
@@ -29137,6 +32730,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut events = Vec::new();
         crate::game::effects::exchange_control::resolve(&mut state, &mixed, &mut events).unwrap();
@@ -29372,8 +32966,19 @@ mod tests {
         let ability = puca_mischief_ability(ObjectId(100));
         let target_slots = build_target_slots(&state, &ability).expect("slots must build");
         let specs = target_slot_specs(&state, &ability);
-        let pruned =
-            legal_targets_for_slot_with_specs(&state, &ability, &specs, &target_slots, &[], 0, &[]);
+        let pruned = legal_targets_for_slot_with_specs(
+            AbilityTargetingView {
+                state: &state,
+                ability: &ability,
+                specs: &specs,
+                target_slots: &target_slots,
+                constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
+            },
+            0,
+            &[],
+            &[],
+        );
         assert!(
             pruned.contains(&TargetRef::Object(my_art)),
             "MyArt (MV6, has a legal completion) must remain offered"
@@ -29445,6 +33050,7 @@ mod tests {
                         value: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Target,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     }],
@@ -29485,8 +33091,8 @@ mod tests {
         for (id, power) in [(mine, 5), (big, 7), (small, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let ability = spawnbroker_ability(ObjectId(100));
         let slots = build_target_slots(&state, &ability).expect("both slots must build");
@@ -29526,8 +33132,8 @@ mod tests {
         for (id, power) in [(mine, 5), (theirs, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let mut ability = spawnbroker_ability(ObjectId(100));
         ability.targets = vec![TargetRef::Object(mine), TargetRef::Object(theirs)];
@@ -29540,7 +33146,7 @@ mod tests {
         );
 
         // Pump the opponent's creature out of range in response.
-        state.objects.get_mut(&theirs).unwrap().power = Some(9);
+        state.objects.get_mut(&theirs).unwrap().set_power(Some(9));
         let validated_pumped = validate_targets_in_chain(&state, &ability);
         assert_eq!(
             validated_pumped.targets,
@@ -29622,6 +33228,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter {
@@ -29675,8 +33282,8 @@ mod tests {
         for (id, size) in [(a, 3), (b, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(size);
-            obj.toughness = Some(size);
+            obj.set_power(Some(size));
+            obj.set_toughness(Some(size));
         }
         (state, a, b)
     }
@@ -30266,7 +33873,7 @@ mod tests {
             .card_types
             .core_types
             .push(CoreType::Creature);
-        state.objects.get_mut(&mine).unwrap().power = Some(3);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(3));
 
         // A single Typed slot whose OWN prop references ObjectScope::Target —
         // Saruman-shaped: no prior object slot exists in this ability at all.
@@ -30280,6 +33887,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -30550,6 +34158,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -31364,6 +34973,34 @@ mod tests {
         assert!(
             validate_distribution(&partial, 3, &legal, DistributionCoverage::AnySubset).is_ok()
         );
+
+        // CR 614.5 + CR 614.9: a redirected child can converge on the same
+        // recipient as an original portion. Only the occurrence must be unique.
+        let recipient = legal[0].clone();
+        let row = DamageRow {
+            occurrence: 1,
+            source: Some(ObjectId(1)),
+            origin: recipient.clone(),
+            additional_origins: vec![],
+            recipient: recipient.clone(),
+            via: vec![],
+            incoming: 2,
+            max: 2,
+        };
+        let mut rows = [row.clone(), row];
+        let repeated = [recipient.clone(), recipient.clone()];
+        let shares = [(recipient.clone(), 0), (recipient, 2)];
+        let validate = |rows: &[DamageRow]| {
+            validate_distribution(
+                &shares,
+                2,
+                &repeated,
+                DistributionCoverage::Occurrences(rows),
+            )
+        };
+        assert!(validate(&rows).is_err());
+        rows[1].occurrence = 2;
+        assert!(validate(&rows).is_ok());
     }
 
     thread_local! {
@@ -31373,6 +35010,75 @@ mod tests {
 
     pub(super) fn record_existence_walk_differential() {
         EXISTENCE_WALK_DIFFERENTIALS.with(|count| count.set(count.get() + 1));
+    }
+
+    thread_local! {
+        static SLOT_ENUMERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static SLOT_ENUMERATION_GUARD: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn record_slot_enumeration() {
+        if SLOT_ENUMERATION_GUARD.with(std::cell::Cell::get) {
+            SLOT_ENUMERATIONS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    pub(super) fn guard_slot_enumerations(on: bool) {
+        SLOT_ENUMERATION_GUARD.with(|guard| guard.set(on));
+    }
+
+    /// `name`'s first printed ability, its face's Oracle text asserted verbatim.
+    fn printed_ability(name: &str, oracle_text: &str) -> ResolvedAbility {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+        assert_eq!(face.oracle_text.as_deref(), Some(oracle_text));
+        build_resolved_from_def(&face.abilities[0], ObjectId(9_999), PlayerId(0))
+    }
+
+    const KIKI_JIKI: (&str, &str) = (
+        "Kiki-Jiki, Mirror Breaker",
+        "Haste\n{T}: Create a token that's a copy of target nonlegendary creature you control, except it has haste. Sacrifice it at the beginning of the next end step.",
+    );
+    const PREY_UPON: (&str, &str) = (
+        "Prey Upon",
+        "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)",
+    );
+    const RITE_OF_RENEWAL: (&str, &str) = (
+        "Rite of Renewal",
+        "Return up to two target permanent cards from your graveyard to your hand. Target player shuffles up to four target cards from their graveyard into their library. Exile Rite of Renewal.",
+    );
+    const SYMBIOSIS: (&str, &str) = (
+        "Symbiosis",
+        "Two target creatures each get +2/+2 until end of turn.",
+    );
+
+    /// The offered set at `slot` after `chosen`, and the slot enumerations it
+    /// cost.
+    fn offered_with_enumerations(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        slot: usize,
+        chosen: &[Option<TargetRef>],
+        held: &[HeldTargetAnswer],
+    ) -> (Vec<TargetRef>, u64) {
+        let slots = build_target_slots(state, ability).unwrap();
+        let specs = target_slot_specs(state, ability);
+        let view = AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
+        };
+        let before = SLOT_ENUMERATIONS.with(std::cell::Cell::get);
+        let offered = legal_targets_for_slot_with_specs(view, slot, chosen, held);
+        (
+            offered,
+            SLOT_ENUMERATIONS.with(std::cell::Cell::get) - before,
+        )
     }
 
     /// A board of vanilla creatures, `p0` controlled by player 0 and `p1` by
@@ -31576,7 +35282,7 @@ mod tests {
 
     /// X3 reach guard: target legality really runs through the differential.
     #[test]
-    fn existence_walk_is_checked_against_the_pre_visitor_walk() {
+    fn existence_walk_is_checked_against_the_exhaustive_reference() {
         let (state, _) = completion_walk_board(2, 1);
         let ability = completion_walk_ability(2, 2);
         let slots = build_target_slots(&state, &ability).unwrap();
@@ -31585,12 +35291,236 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare
+            }],
         ));
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    /// Reach guard: the offered set really runs through its differential.
+    #[test]
+    fn offered_set_is_checked_against_the_per_candidate_walk() {
+        let (state, _) = completion_walk_board(2, 1);
+        let ability = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+        let (offered, _) = offered_with_enumerations(&state, &ability, 0, &[], &[]);
+        assert_eq!(offered.len(), 3);
+        assert!(
+            EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
+            "the offered set must be compared with its reference"
+        );
+    }
+
+    /// CR 601.2c + CR 115.3: a slot on the walk's path is enumerated once,
+    /// so the enumerations an offered set costs do not grow with the board: at
+    /// slot 0 (Kiki-Jiki, Mirror Breaker) and at slot 1 after a choice
+    /// (Symbiosis), whose set excludes that choice. At Symbiosis's slot 0 the
+    /// walk enumerates slot 1 once per candidate's path, so that leg costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn an_offered_set_enumerates_each_slot_once_per_path() {
+        let kiki = printed_ability(KIKI_JIKI.0, KIKI_JIKI.1);
+        let symbiosis = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let counts = [20, 40].map(|n| {
+            let (state, creatures) = completion_walk_board(n, 0);
+            let every: Vec<TargetRef> = creatures.iter().map(|&id| TargetRef::Object(id)).collect();
+            let (offered, kiki_count) = offered_with_enumerations(&state, &kiki, 0, &[], &[]);
+            assert_eq!(offered, every);
+            let chosen = [Some(every[0].clone())];
+            let (offered, symbiosis_count) =
+                offered_with_enumerations(&state, &symbiosis, 1, &chosen, &[]);
+            assert_eq!(offered, every[1..]);
+            let (offered, first_count) = offered_with_enumerations(&state, &symbiosis, 0, &[], &[]);
+            assert_eq!(offered, every);
+            assert_eq!(first_count, 1 + offered.len() as u64, "n = {n}");
+            [kiki_count, symbiosis_count]
+        });
+        assert_eq!(
+            counts[1], counts[0],
+            "enumerations at n = 40 against n = 20"
+        );
+    }
+
+    /// CR 601.2c + CR 800.4a: with Prey Upon's second answer held for a
+    /// departure's repair, the walk's held branch puts that slot's set on the
+    /// path once per candidate's path, so the first slot costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn a_held_answer_enumerates_its_slot_once_per_path() {
+        let prey_upon = printed_ability(PREY_UPON.0, PREY_UPON.1);
+        for n in [20, 40] {
+            let (state, creatures) = completion_walk_board(n, 1);
+            let yours: Vec<TargetRef> = creatures[..n]
+                .iter()
+                .map(|&id| TargetRef::Object(id))
+                .collect();
+            let held = [HeldTargetAnswer {
+                position: 1,
+                target: Some(TargetRef::Object(creatures[n])),
+            }];
+            let (offered, count) = offered_with_enumerations(&state, &prey_upon, 0, &[], &held);
+            assert_eq!(offered, yours);
+            assert_eq!(count, 1 + offered.len() as u64, "n = {n}");
+        }
+    }
+
+    /// CR 115.6 + CR 601.2c: a held repair that declines Rite of Renewal's
+    /// "up to two" declaration declines both of its slots, so the path still
+    /// lines up with the held player and card answers behind them.
+    #[test]
+    fn declining_a_whole_declaration_keeps_the_held_answers_behind_it_legal() {
+        let ability = printed_ability(RITE_OF_RENEWAL.0, RITE_OF_RENEWAL.1);
+        let mut state = GameState::new_two_player(42);
+        let mut cards = Vec::new();
+        for (index, owner) in [PlayerId(0), PlayerId(0), PlayerId(1), PlayerId(1)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                crate::types::identifiers::CardId(index as u64),
+                owner,
+                format!("Card {index}"),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Creature);
+            cards.push(id);
+        }
+        let slots = build_target_slots(&state, &ability).unwrap();
+        let specs = target_slot_specs(&state, &ability);
+        let view = AbilityTargetingView {
+            state: &state,
+            ability: &ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
+        };
+        assert_eq!(target_decline_end(&specs, &slots, 0), 2);
+        let held: Vec<HeldTargetAnswer> = [
+            Some(TargetRef::Player(PlayerId(1))),
+            Some(TargetRef::Object(cards[2])),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(None, slots.len() - 4))
+        .enumerate()
+        .map(|(offset, target)| HeldTargetAnswer {
+            position: 2 + offset,
+            target,
+        })
+        .collect();
+        assert!(view.completes(&[], &held));
+        assert_eq!(
+            legal_targets_for_slot_with_specs(view, 2, &[None, None], &held[1..]),
+            vec![TargetRef::Player(PlayerId(1))]
+        );
+    }
+
+    #[test]
+    fn existence_walk_checks_signed_power_completions_against_the_reference() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::load_fixture();
+        let mut scenario = GameScenario::new();
+        let reunion = scenario.add_real_card(P0, "Reunion of the House", Zone::Hand, &db);
+        let ghalta = scenario.add_real_card(P0, "Ghalta, Primal Hunger", Zone::Graveyard, &db);
+        let first = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let second = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&reunion].abilities[0], reunion, P0);
+        let specs = target_slot_specs(state, &ability);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(slots.len(), 3);
+        let constraints = &ability.target_constraints;
+        let [TargetSelectionConstraint::Total {
+            property: ObjectProperty::Power,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 10 },
+        }] = constraints.as_slice()
+        else {
+            panic!("expected Reunion's signed power cap, got {constraints:?}");
+        };
+        let ghalta = Some(TargetRef::Object(ghalta));
+        let first = Some(TargetRef::Object(first));
+        let second = Some(TargetRef::Object(second));
+
+        // One remaining slot can contribute only one of the two eligible -1s.
+        let one_slot_left = AbilityTargetingView {
+            state,
+            ability: &ability,
+            specs: &specs[..2],
+            target_slots: &slots[..2],
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        };
+        assert!(one_slot_left
+            .validate_prefix(std::slice::from_ref(&ghalta))
+            .is_err());
+
+        for (selected, expected) in [
+            (vec![ghalta.clone()], WalkOutcome::Accepted),
+            (
+                vec![ghalta.clone(), first.clone(), second],
+                WalkOutcome::Accepted,
+            ),
+            (vec![ghalta, first, None], WalkOutcome::Rejected),
+        ] {
+            let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+            assert_eq!(
+                target_completion_outcome_with_specs(
+                    state,
+                    &ability,
+                    &specs,
+                    &slots,
+                    constraints,
+                    selected.len(),
+                    &selected,
+                ),
+                expected
+            );
+            assert!(EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before);
+        }
+    }
+
+    /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked
+    /// against the announced group restriction, for both relations.
+    #[test]
+    fn retarget_final_targets_honor_object_controller_constraints() {
+        let (state, creatures) = completion_walk_board(3, 2);
+        let (p0_a, p0_b, p1_a) = (creatures[0], creatures[1], creatures[3]);
+        let written = [
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 0,
+            },
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 1,
+            },
+        ];
+        let check = |relation, first, second| {
+            let mut ability = completion_walk_ability(2, 2);
+            ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
+            ability.target_constraints =
+                vec![TargetSelectionConstraint::ObjectControllers { relation }];
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
+        };
+        assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
+        assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
+        assert!(check(SharedQualityRelation::DoesNotShare, p0_a, p1_a));
+        assert!(!check(SharedQualityRelation::DoesNotShare, p0_a, p0_b));
     }
 
     /// Known answers on small boards, then every visitor against the
@@ -31599,7 +35529,9 @@ mod tests {
     fn completion_walk_agrees_with_brute_force_on_small_boards() {
         let (state, creatures) = completion_walk_board(3, 2);
         let (p0_a, p1_a) = (creatures[0], creatures[3]);
-        let differ = [TargetSelectionConstraint::DifferentObjectControllers];
+        let differ = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
 
         // Known Accepted: two targets with different controllers, one of them
         // player 0's first creature.
@@ -31718,7 +35650,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &mut visitor,
             u32::MAX,
         );
@@ -31824,12 +35758,15 @@ mod tests {
             "a tagged node that announced no player"
         );
         assert_eq!(declared_group_player_slot(&root, g4), None, "no such group");
+        assert_eq!(declared_group_player_slots(&root, g3), Some(vec![]));
+        assert_eq!(declared_group_player_slots(&root, g4), None);
 
         // The tagged node's player P1 follows a head `A`; per shape the chain before it differs.
         let a = ObjectId(77);
         let head = || change_zone_head(Zone::Exile, vec![TargetRef::Object(a)]);
         let check = |label: &str, build: &dyn Fn(ResolvedAbility) -> ResolvedAbility| {
-            let declared = build(node(Some(g1), vec![p(1)]));
+            let targets = vec![p(1), o(2), p(2)];
+            let declared = build(node(Some(g1), targets.clone()));
             let (slot, player) = declared_group_player_slot(&declared, g1)
                 .flatten()
                 .unwrap_or_else(|| panic!("{label}: tagged node found"));
@@ -31839,13 +35776,15 @@ mod tests {
                 p(1),
                 "{label}: lookup slot is the engine's slot"
             );
-            let mut pruned = node(Some(g1), vec![p(1)]);
-            pruned.illegal_local_target_slots = vec![0];
+            let slots = declared_group_player_slots(&declared, g1).expect("local group");
+            assert_eq!(slots, vec![(slot, PlayerId(1)), (slot + 2, PlayerId(2))]);
+            let mut pruned = node(Some(g1), targets);
+            pruned.illegal_local_target_slots = vec![0, 2];
             let validated = build(pruned);
             assert_eq!(
                 illegal_declared_target_slots(&declared, &declared, &validated),
-                vec![slot],
-                "{label}: the stamp marks the lookup's slot when the player is pruned"
+                slots.into_iter().map(|(slot, _)| slot).collect::<Vec<_>>(),
+                "{label}: both player slots match the stamp when pruned"
             );
             let tagged_node =
                 std::iter::successors(Some(&declared), |node| node.sub_ability.as_deref())
@@ -31909,6 +35848,7 @@ mod tests {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let effect = |mods| Effect::GenericEffect {
@@ -31976,17 +35916,17 @@ mod tests {
         let prior = [
             CoinDeclaration {
                 path: vec![],
-                instance: TargetInstanceId(0),
+                instance: TargetInstanceId::Ordinary(0),
                 binds_prior: false,
             },
             CoinDeclaration {
                 path: vec![branch],
-                instance: TargetInstanceId(1),
+                instance: TargetInstanceId::Ordinary(1),
                 binds_prior: false,
             },
             CoinDeclaration {
                 path: path.clone(),
-                instance: TargetInstanceId(2),
+                instance: TargetInstanceId::Ordinary(2),
                 binds_prior: false,
             },
         ];
@@ -32028,8 +35968,11 @@ mod tests {
                 vec![0, 1],
             ),
         ] {
-            let scope =
-                CoinAntecedentScope::new(&path, TargetInstanceId(instance), prior.as_slice());
+            let scope = CoinAntecedentScope::new(
+                &path,
+                TargetInstanceId::Ordinary(instance),
+                prior.as_slice(),
+            );
             assert_eq!(scope.slot_base, 1);
             assert_eq!(
                 scope
@@ -32041,21 +35984,1208 @@ mod tests {
         let dependent = [
             CoinDeclaration {
                 path: vec![],
-                instance: TargetInstanceId(0),
+                instance: TargetInstanceId::Ordinary(0),
                 binds_prior: false,
             },
             CoinDeclaration {
                 path: vec![branch],
-                instance: TargetInstanceId(1),
+                instance: TargetInstanceId::Ordinary(1),
                 binds_prior: true,
             },
         ];
-        let scope = CoinAntecedentScope::new(&path, TargetInstanceId(2), dependent.as_slice());
+        let scope =
+            CoinAntecedentScope::new(&path, TargetInstanceId::Ordinary(2), dependent.as_slice());
         assert_eq!(
             scope
                 .object_slots(|_| CoinObjectPresence::Certain)
                 .collect::<Vec<_>>(),
             vec![0]
         );
+    }
+
+    /// CR 601.2c + CR 800.4a: a `TargetOnly` chain is the established
+    /// two-target lowering, so a source with two self-creature slots exercises
+    /// the rebuild against a real slot walk.
+    fn two_self_creature_target_slots(source: ObjectId, controller: PlayerId) -> ResolvedAbility {
+        let target = || Effect::TargetOnly {
+            target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+        };
+        let leaf = ResolvedAbility::new(target(), Vec::new(), source, controller);
+        let mut root = ResolvedAbility::new(target(), Vec::new(), source, controller);
+        root.sub_ability = Some(Box::new(leaf));
+        root
+    }
+
+    /// CR 601.2c: with no decided prefix the rebuild starts a fresh walk from
+    /// the current board's first slot.
+    #[test]
+    fn rebuild_target_selection_starts_fresh_without_a_prefix() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let second = create_creature(&mut state, PlayerId(0), CardId(3), "Second Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+
+        let (target_slots, selection) =
+            departure_rebuilt_walk(&state, &ability, &TargetSelectionProgress::default(), None);
+        assert_eq!(target_slots.len(), 2);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(first)));
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(second)));
+    }
+
+    /// CR 601.2c: a decided prefix whose target is still legal is replayed, so
+    /// the rebuilt prompt continues at the slot the player had reached.
+    #[test]
+    fn rebuild_target_selection_preserves_a_still_legal_prefix() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let second = create_creature(&mut state, PlayerId(0), CardId(3), "Second Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+        let (old, answers) = capture_first_target(&state, &ability, TargetRef::Object(first));
+        let (target_slots, selection) =
+            departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+        assert_eq!(target_slots.len(), 2);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, old.selected_slots);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(second)));
+    }
+
+    /// CR 601.2c + CR 115.6: an "up to two target creatures" declaration over
+    /// one creature offers a single optional slot, the shape a departure
+    /// contracts a live two-slot walk to.
+    fn up_to_two_self_creature_target_slots(
+        source: ObjectId,
+        controller: PlayerId,
+    ) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            },
+            Vec::new(),
+            source,
+            controller,
+        );
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 2));
+        ability
+    }
+
+    fn capture_first_target(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        target: TargetRef,
+    ) -> (TargetSelectionProgress, DepartureTargetAnswers) {
+        let slots = build_target_slots(state, ability).unwrap();
+        let initial = begin_target_selection_for_ability(state, ability, &slots, &[]).unwrap();
+        let TargetSelectionAdvance::InProgress(selection) =
+            choose_target_for_ability(state, ability, &slots, &[], &initial, Some(target)).unwrap()
+        else {
+            panic!("the first answer must leave a live target prompt");
+        };
+        let answers =
+            capture_departure_target_answers(state, ability, None, &[], &slots, &selection)
+                .expect("capture from the original live prompt");
+        (selection, answers)
+    }
+
+    fn departure_rebuilt_walk(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        old: &TargetSelectionProgress,
+        answers: Option<&DepartureTargetAnswers>,
+    ) -> (Vec<TargetSelectionSlot>, TargetSelectionProgress) {
+        let Some(RebuiltDepartureTargetSelection::Walk {
+            slots, selection, ..
+        }) = rebuild_target_selection_progress(state, ability, None, &[], old, answers).unwrap()
+        else {
+            panic!("expected a rebuilt walk");
+        };
+        (slots, selection)
+    }
+
+    /// CR 601.2c + CR 800.4a: a departure contracted the rebuilt list to the
+    /// one slot the announced prefix already fills. Replaying that prefix is a
+    /// completed walk — the announced target persists and there is nothing left
+    /// to ask — not stale prompt data that restarts at slot 0.
+    #[test]
+    fn rebuild_target_selection_keeps_a_prefix_that_fills_the_contracted_list() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let only = create_creature(&mut state, PlayerId(0), CardId(2), "Only Bear");
+        let ability = up_to_two_self_creature_target_slots(source, PlayerId(0));
+        let other = create_creature(&mut state, PlayerId(0), CardId(3), "Other Bear");
+        let (old, answers) = capture_first_target(&state, &ability, TargetRef::Object(only));
+        super::super::zones::move_to_zone(&mut state, other, Zone::Exile, &mut Vec::new());
+
+        // REACH: the same contracted board still starts an unanswered walk at
+        // slot 0 with the survivor legal.
+        let (empty_slots, empty_selection) =
+            departure_rebuilt_walk(&state, &ability, &TargetSelectionProgress::default(), None);
+        assert_eq!(empty_slots.len(), 1);
+        assert_eq!(empty_selection.current_slot, 0);
+        assert!(empty_selection.selected_slots.is_empty());
+        assert!(empty_selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(only)));
+
+        let (target_slots, selection) =
+            departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+        assert_eq!(target_slots.len(), 1, "the list is contracted to one slot");
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, old.selected_slots);
+        assert!(
+            selection.current_legal_targets.is_empty(),
+            "a completed walk has nothing left to offer"
+        );
+    }
+
+    /// CR 601.2c + CR 603.3d: a filling prefix whose target is no longer legal
+    /// is stale prompt data. The replay rejects it, so the rebuild restarts at
+    /// slot 0 with an empty selection rather than completing on a departed
+    /// target.
+    #[test]
+    fn rebuild_target_selection_restarts_when_the_filling_prefix_is_stale() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let only = create_creature(&mut state, PlayerId(0), CardId(2), "Only Bear");
+        let ability = up_to_two_self_creature_target_slots(source, PlayerId(0));
+        let departed = create_creature(&mut state, PlayerId(0), CardId(3), "Departing Bear");
+        let (old, answers) = capture_first_target(&state, &ability, TargetRef::Object(departed));
+        super::super::zones::move_to_zone(&mut state, departed, Zone::Exile, &mut Vec::new());
+
+        let (target_slots, selection) =
+            departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(only)));
+    }
+
+    /// CR 603.3d + CR 800.4a: restart for an illegal old target even when
+    /// each required declaration still has a slot.
+    #[test]
+    fn rebuild_target_selection_restarts_when_the_prefix_is_stale() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+        let departed = create_creature(&mut state, PlayerId(0), CardId(3), "Departing Bear");
+        let (old, answers) = capture_first_target(&state, &ability, TargetRef::Object(departed));
+        super::super::zones::move_to_zone(&mut state, departed, Zone::Exile, &mut Vec::new());
+        let (slots, selection) = departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+        assert_eq!(slots.len(), 2);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(first)));
+    }
+
+    /// CR 115.6: the caller can complete a zero-slot declaration instead of
+    /// publishing a prompt whose cursor cannot be answered.
+    #[test]
+    fn rebuild_target_selection_reports_an_empty_slot_set() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, PlayerId(0));
+
+        assert!(matches!(
+            rebuild_target_selection_progress(
+                &state,
+                &ability,
+                None,
+                &[],
+                &TargetSelectionProgress::default(),
+                None,
+            ),
+            Ok(Some(RebuiltDepartureTargetSelection::Empty))
+        ));
+    }
+
+    /// Synthetic slot-chain fixture; the nearest printed shape is Donatello's
+    /// Science Lesson. CR 601.2c: a declaration that announced zero targets
+    /// stays declined as one or two creature slots become available.
+    #[test]
+    fn rebuild_target_selection_keeps_a_zero_slot_decline_before_a_retained_answer() {
+        let mut state = GameState::new_two_player(601);
+        let source = ObjectId(100);
+        let player_slot = || {
+            ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Player,
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            )
+        };
+        let mut ability = up_to_two_self_creature_target_slots(source, PlayerId(0));
+        let mut middle = player_slot();
+        middle.sub_ability = Some(Box::new(player_slot()));
+        ability.sub_ability = Some(Box::new(middle));
+
+        let elected = TargetRef::Player(PlayerId(1));
+        let (old, answers) = capture_first_target(&state, &ability, elected.clone());
+        assert_eq!(old.selected_slots, [Some(elected.clone())]);
+        for (index, card_id) in [CardId(2), CardId(3)].into_iter().enumerate() {
+            create_creature(&mut state, P0, card_id, "New Bear");
+            let new_count = index + 1;
+            let (slots, rebuilt) = departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+            assert_eq!(slots.len(), new_count + 2);
+            assert_eq!(rebuilt.current_slot, new_count + 1);
+            let mut expected = vec![None; new_count];
+            expected.push(Some(elected.clone()));
+            assert_eq!(rebuilt.selected_slots, expected);
+        }
+    }
+
+    fn rebuild_regrown_declaration(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        receipt: &KeyedAnnouncingTargetReceipt,
+    ) -> (usize, TargetSelectionProgress) {
+        let live = checked_departure_target_slots(state, ability, None)
+            .ok()
+            .flatten()
+            .expect("checked live target slots");
+        let selection = rebuild_checked_progress(
+            AbilityTargetingView {
+                state,
+                ability,
+                specs: &live.specs,
+                target_slots: &live.slots,
+                constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
+            },
+            Some(receipt),
+        )
+        .unwrap()
+        .expect("the existing declaration can be rebuilt");
+        (live.specs.len(), selection)
+    }
+
+    /// Synthetic receipt/live shape: an originally optional declaration with
+    /// no old slot now requires one. The nearest printed optional shape is
+    /// Donatello's Science Lesson; the required slot is a totality control.
+    #[test]
+    fn rebuild_checked_progress_leaves_a_hole_for_a_new_required_first_slot() {
+        let mut state = GameState::new_two_player(601);
+        let source = ObjectId(100);
+        let mut ability = up_to_two_self_creature_target_slots(source, P0);
+        ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            Vec::new(),
+            source,
+            P0,
+        )));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let player = Some(TargetRef::Player(P1));
+        let receipt = park_announcing_receipt(old.specs, vec![player.clone()], None);
+
+        let bear = create_creature(&mut state, P0, CardId(2), "New Bear");
+        ability.multi_target = Some(MultiTargetSpec::fixed(1, 1));
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 2);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert_eq!(selection.current_legal_targets, [TargetRef::Object(bear)]);
+        let held = selection
+            .repair
+            .expect("the independent player declaration is held");
+        assert_eq!(held[0].position, 1);
+        assert_eq!(held[0].target, player);
+    }
+
+    /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); no printed card
+    /// has a three-target declaration this board can grow by two, the nearest printed
+    /// shape being Donatello's Science Lesson ("up to two target creatures"), which the
+    /// departure_completed_announcement_settlement rows exercise.
+    #[test]
+    fn rebuild_checked_progress_keeps_a_completed_declaration_that_gains_two_tail_slots() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 3));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
+
+        create_creature(&mut state, P0, CardId(3), "New Bear");
+        create_creature(&mut state, P0, CardId(4), "Another Bear");
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 3);
+        assert_eq!(selection.current_slot, 3);
+        assert_eq!(selection.selected_slots, [first, None, None]);
+    }
+
+    /// Synthetic fixture: no printed card exhibits this shape; nearest printed
+    /// shape is Donatello's Science Lesson.
+    #[test]
+    fn rebuild_checked_progress_keeps_the_prefix_of_a_partial_regrown_declaration() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let second = create_creature(&mut state, P0, CardId(3), "Second Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 3));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 2);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
+
+        let third = create_creature(&mut state, P0, CardId(4), "New Bear");
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 3);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, [first]);
+        assert_eq!(selection.current_legal_targets.len(), 2);
+        for creature in [second, third] {
+            assert!(selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(creature)));
+        }
+    }
+
+    /// Totality fallback: no printed card exhibits this shape; nearest printed
+    /// shape is Donatello's Science Lesson.
+    #[test]
+    fn rebuild_checked_progress_leaves_a_hole_for_a_new_required_slot() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(1, 1));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
+
+        let second = create_creature(&mut state, P0, CardId(3), "New Bear");
+        let third = create_creature(&mut state, P0, CardId(4), "Another Bear");
+        ability.multi_target = Some(MultiTargetSpec::fixed(2, 2));
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 2);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, [first]);
+        assert_eq!(selection.current_legal_targets.len(), 2);
+        for creature in [second, third] {
+            assert!(selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(creature)));
+        }
+    }
+
+    /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); the printed
+    /// nearest shape is Donatello's Science Lesson, exercised by the integration rows.
+    #[test]
+    fn rebuild_checked_progress_refuses_a_changed_spec_at_the_same_address() {
+        let state = GameState::new_two_player(601);
+        let ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            Vec::new(),
+            ObjectId(100),
+            P0,
+        );
+        let CheckedTargetSlots { slots, specs } =
+            checked_departure_target_slots(&state, &ability, None)
+                .ok()
+                .flatten()
+                .expect("checked target slots");
+        let target = Some(TargetRef::Player(P1));
+        let mut receipt = park_announcing_receipt(specs.clone(), vec![target.clone()], None);
+        let view = AbilityTargetingView {
+            state: &state,
+            ability: &ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
+        };
+
+        let matching = rebuild_checked_progress(view, Some(&receipt))
+            .unwrap()
+            .expect("the identical spec replays the answer");
+        assert_eq!(matching.selected_slots, [target]);
+
+        receipt.specs[0].optional = !specs[0].optional;
+        assert!(rebuild_checked_progress(view, Some(&receipt))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn rebuild_target_selection_refuses_incomplete_capture() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        create_creature(&mut state, PlayerId(0), CardId(3), "Second Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), PlayerId(0));
+        ability.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        }));
+        ability.chosen_x = Some(2);
+        let (old, answers) = capture_first_target(&state, &ability, TargetRef::Object(first));
+        let (_, replay) = departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+        assert_eq!(replay.selected_slots, old.selected_slots);
+
+        let mut mismatched = answers.slots.clone();
+        mismatched[0].legal_targets.reverse();
+        assert!(
+            capture_departure_target_answers(&state, &ability, None, &[], &mismatched, &old)
+                .is_none()
+        );
+        ability.chosen_x = None;
+        assert!(matches!(
+            build_target_slots_for_announcement(&state, &ability),
+            Ok(TargetSlotBuildOutcome::RequiresChosenX)
+        ));
+        assert!(capture_departure_target_answers(
+            &state,
+            &ability,
+            None,
+            &[],
+            &answers.slots,
+            &old
+        )
+        .is_none());
+    }
+
+    fn keyed_announcing_receipt_with_held_answers() -> KeyedAnnouncingTargetReceipt {
+        KeyedAnnouncingTargetReceipt {
+            specs: [0, 1, 1, 2]
+                .into_iter()
+                .map(|declaration| TargetSlotSpec {
+                    filter: TargetFilter::Player,
+                    optional: true,
+                    instance: TargetInstanceId::Ordinary(declaration),
+                    shared_qualities: Vec::new(),
+                    group: None,
+                    path: Vec::new(),
+                })
+                .collect(),
+            answers: [(1, P0), (2, P1), (3, P0)]
+                .into_iter()
+                .map(|(position, player)| HeldTargetAnswer {
+                    position,
+                    target: Some(TargetRef::Player(player)),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_duplicate_position() {
+        let mut receipt = keyed_announcing_receipt_with_held_answers();
+        assert!(receipt.is_structurally_valid());
+        // Keep the picks distinct; only the second slot's position is wrong.
+        receipt.answers[1].position = receipt.answers[0].position;
+        assert!(!receipt.is_structurally_valid());
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_unsorted_positions() {
+        let mut receipt = keyed_announcing_receipt_with_held_answers();
+        assert!(receipt.is_structurally_valid());
+        // Move the last declaration ahead of the first without splitting a run.
+        receipt.answers.rotate_right(1);
+        assert!(!receipt.is_structurally_valid());
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_pick_after_decline() {
+        let mut held = keyed_announcing_receipt_with_held_answers();
+        assert!(held.is_structurally_valid());
+        held.answers[0].target = None;
+        assert!(!held.is_structurally_valid());
+        assert!(!valid_held_runs(&held.specs, 0, &held.answers));
+
+        // A contiguous prefix bypasses the held-run check, so it must reject
+        // the same ordering on its own.
+        let mut prefix = park_announcing_receipt(
+            held.specs.into_vec(),
+            vec![
+                None,
+                Some(TargetRef::Player(P0)),
+                Some(TargetRef::Player(P1)),
+            ],
+            None,
+        );
+        assert!(prefix.is_structurally_valid());
+        prefix.answers[1].target = None;
+        assert!(!prefix.is_structurally_valid());
+    }
+
+    // Predicate input-space rows for `give_control_recipient_unannounced` /
+    // `untargeted_legacy_give_control_recipient`: synthetic node shapes, no
+    // card claim.
+    fn give_control_node(recipient: TargetFilter, targets: Vec<TargetRef>) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GiveControl {
+                target: TargetFilter::Any,
+                recipient,
+            },
+            targets,
+            ObjectId(900),
+            P0,
+        )
+    }
+
+    fn typed_opponent() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+    }
+
+    #[test]
+    fn give_control_recipient_unannounced_input_space() {
+        let forest = TargetRef::Object(ObjectId(1));
+        // A current node holds the announced recipient at position 0.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![TargetRef::Player(P1), forest.clone()],
+        )));
+        // A current node whose recipient CR 608.2b pruned keeps the
+        // position-0 announcement.
+        let mut pruned = give_control_node(typed_opponent(), vec![forest.clone()]);
+        pruned.declared_player_target_slots = vec![DeclaredPlayerTargetSlot {
+            declared_position: 0,
+            stored_position: None,
+        }];
+        assert!(!give_control_recipient_unannounced(&pruned));
+        // Released layouts: only the permanent, or nothing yet.
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![forest.clone()],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Player,
+            vec![forest.clone()],
+        )));
+        // Resolution-timed nodes announce nothing on the stack.
+        let mut resolution = give_control_node(typed_opponent(), vec![forest.clone()]);
+        resolution.target_choice_timing = TargetChoiceTiming::Resolution;
+        assert!(!give_control_recipient_unannounced(&resolution));
+        // An untargeted recipient claims no slot.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Opponent,
+            vec![forest],
+        )));
+    }
+
+    #[test]
+    fn untargeted_legacy_give_control_recipient_input_space() {
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(typed_opponent(), vec![])),
+            Some(TargetFilter::Opponent)
+        );
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(
+                TargetFilter::Player,
+                vec![]
+            )),
+            None
+        );
+    }
+
+    /// CR 115.7d + CR 115.7e + CR 608.2c: synthetic fixture combining two
+    /// player declarations with a land target that reads the second one. The
+    /// two declarations have a printed analogue in Cruel Entertainment
+    /// ("Choose target player and another target player"), and the land that
+    /// depends on a declared player has one in The Fall of Kroog ("Destroy
+    /// target land that player controls"); no printed card combines both.
+    /// A dependent filter reading the second group (`G2`) widens and
+    /// validates strictly against `G2`, not the first player target (`G1`).
+    #[test]
+    fn retarget_multi_group_declared_player_reads_its_own_group() {
+        use crate::game::effects::change_targets::derive_slot_pools;
+        use crate::game::engine::{validate_retarget_submission, RetargetProposal};
+        use crate::game::zones::create_object;
+        use crate::types::ability::{ChosenGroupId, ControllerRef};
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{RetargetScope, StackEntry, StackEntryKind};
+        use crate::types::identifiers::CardId;
+        use crate::types::zones::Zone;
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 7);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let make_land = |state: &mut GameState, owner: PlayerId, name: &str| {
+            let id = create_object(state, CardId(1), owner, name.to_string(), Zone::Battlefield);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Land);
+            obj.base_card_types = obj.card_types.clone();
+            id
+        };
+        let p1_land = make_land(&mut state, p1, "P1 Land");
+        let p2_land = make_land(&mut state, p2, "P2 Land");
+
+        let g1 = ChosenGroupId(ChosenGroupId::DECLARED_PLAYER_BASE);
+        let g2 = ChosenGroupId(ChosenGroupId::DECLARED_PLAYER_BASE + 1);
+        let spell_id = create_object(&mut state, CardId(99), p0, "Two Groups".into(), Zone::Stack);
+
+        let destroy = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::DeclaredPlayer { group: g2 }),
+                ),
+                cant_regenerate: false,
+            },
+            vec![TargetRef::Object(p2_land)],
+            spell_id,
+            p0,
+        );
+        let mut second_player = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                ),
+            },
+            vec![TargetRef::Player(p2)],
+            spell_id,
+            p0,
+        );
+        second_player.declares_chosen_group = Some(g2);
+        second_player.sub_ability = Some(Box::new(destroy));
+
+        let mut root = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                ),
+            },
+            vec![TargetRef::Player(p1)],
+            spell_id,
+            p0,
+        );
+        root.declares_chosen_group = Some(g1);
+        root.sub_ability = Some(Box::new(second_player));
+
+        let entry = StackEntry {
+            id: spell_id,
+            source_id: spell_id,
+            controller: p0,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(99),
+                ability: Some(Box::new(root.clone())),
+                casting_variant: Default::default(),
+                actual_mana_spent: 0,
+            },
+        };
+        state.stack.push_back(entry.clone());
+
+        let bindings = chain_retarget_slots(&root);
+        assert_eq!(bindings.len(), 3);
+        let slot_pools = derive_slot_pools(&state, &entry, &root, &bindings, None);
+        assert!(slot_pools[2].contains(&TargetRef::Object(p1_land)));
+        assert!(slot_pools[2].contains(&TargetRef::Object(p2_land)));
+
+        let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
+        let current_targets: Vec<_> = bindings.iter().map(|b| b.current.clone()).collect();
+        let legal_union: Vec<_> = slot_pools.iter().flatten().cloned().collect();
+        let propose = |picks: &[Option<TargetRef>]| {
+            validate_retarget_submission(
+                &state,
+                &entry,
+                &RetargetProposal {
+                    scope: &RetargetScope::All,
+                    current_targets: &current_targets,
+                    slots: &slots,
+                    slot_pools: &slot_pools,
+                    legal_new_targets: &legal_union,
+                    new_targets: picks,
+                },
+            )
+        };
+
+        // Changing G1 while keeping G2 = P2 leaves G2's land legal.
+        assert!(propose(&[Some(TargetRef::Player(p2)), None, None]).is_ok());
+        // Changing G2 to P1 while keeping P2's land makes the unchanged land illegal.
+        assert!(propose(&[None, Some(TargetRef::Player(p1)), None]).is_err());
+        // Changing G2 to P1 and the land to P1's land is legal.
+        assert!(propose(&[
+            None,
+            Some(TargetRef::Player(p1)),
+            Some(TargetRef::Object(p1_land)),
+        ])
+        .is_ok());
+    }
+
+    /// CR 115.7d + CR 115.7e: synthetic `AttachedTo { Player }` fixture for the
+    /// `ControllerRef::TargetPlayer` and `ControllerRef::TargetOpponent`
+    /// controller-alias shapes (nearest printed player-dependent multi-target
+    /// witnesses are The Fall of Kroog for `DeclaredPlayer` controller and
+    /// Memory's Journey for `DeclaredPlayer` `Owned` graveyard cards). Verifies
+    /// widening, unchanged-slot rejection, changed-dependent rejection on a
+    /// distinct object, supplied-pool membership enforcement, and outer-empty
+    /// compatibility fallback.
+    #[test]
+    fn retarget_target_player_and_target_opponent_controllers_and_pool_membership() {
+        use crate::game::effects::change_targets::derive_slot_pools;
+        use crate::game::engine::{validate_retarget_submission, RetargetProposal};
+        use crate::game::zones::create_object;
+        use crate::types::ability::ControllerRef;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{RetargetScope, StackEntry, StackEntryKind};
+        use crate::types::identifiers::CardId;
+        use crate::types::zones::Zone;
+
+        for ctrl in [ControllerRef::TargetPlayer, ControllerRef::TargetOpponent] {
+            let mut state = GameState::new(FormatConfig::standard(), 3, 11);
+            let p0 = PlayerId(0);
+            let p1 = PlayerId(1);
+            let p2 = PlayerId(2);
+            let make_aura = |state: &mut GameState, host: PlayerId, name: &str| {
+                let id = create_object(state, CardId(1), p0, name.to_string(), Zone::Battlefield);
+                let obj = state.objects.get_mut(&id).unwrap();
+                obj.card_types.core_types.push(CoreType::Enchantment);
+                obj.base_card_types = obj.card_types.clone();
+                obj.attached_to = Some(crate::game::game_object::AttachTarget::Player(host));
+                id
+            };
+            let p1_c1 = make_aura(&mut state, p1, "Curse 1 on P1");
+            let p1_c2 = make_aura(&mut state, p1, "Curse 2 on P1");
+            let p2_c = make_aura(&mut state, p2, "Curse on P2");
+
+            let spell_id = create_object(
+                &mut state,
+                CardId(88),
+                p0,
+                "Target Player Spell".into(),
+                Zone::Stack,
+            );
+            let destroy = ResolvedAbility::new(
+                Effect::Destroy {
+                    target: TargetFilter::Typed(
+                        TypedFilter::new(crate::types::ability::TypeFilter::Enchantment)
+                            .properties(vec![FilterProp::AttachedTo {
+                                to: crate::types::ability::AttachmentReferent::Player {
+                                    player: ctrl,
+                                },
+                            }]),
+                    ),
+                    cant_regenerate: false,
+                },
+                vec![TargetRef::Object(p1_c1)],
+                spell_id,
+                p0,
+            );
+            let mut root = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    ),
+                },
+                vec![TargetRef::Player(p1)],
+                spell_id,
+                p0,
+            );
+            root.sub_ability = Some(Box::new(destroy));
+
+            let entry = StackEntry {
+                id: spell_id,
+                source_id: spell_id,
+                controller: p0,
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(88),
+                    ability: Some(Box::new(root.clone())),
+                    casting_variant: Default::default(),
+                    actual_mana_spent: 0,
+                },
+            };
+            state.stack.push_back(entry.clone());
+
+            let bindings = chain_retarget_slots(&root);
+            let slot_pools = derive_slot_pools(&state, &entry, &root, &bindings, None);
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c1)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c2)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p2_c)));
+
+            let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
+            let current_targets: Vec<_> = bindings.iter().map(|b| b.current.clone()).collect();
+            let legal_union: Vec<_> = slot_pools.iter().flatten().cloned().collect();
+            let check = |pools: &[Vec<TargetRef>], picks: &[Option<TargetRef>]| {
+                validate_retarget_submission(
+                    &state,
+                    &entry,
+                    &RetargetProposal {
+                        scope: &RetargetScope::All,
+                        current_targets: &current_targets,
+                        slots: &slots,
+                        slot_pools: pools,
+                        legal_new_targets: &legal_union,
+                        new_targets: picks,
+                    },
+                )
+            };
+
+            // Consistent coordinated change (P2 + P2's aura) succeeds.
+            assert!(check(
+                &slot_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
+            )
+            .is_ok());
+            // Keeping P1 and changing to P1's second aura succeeds.
+            assert!(check(&slot_pools, &[None, Some(TargetRef::Object(p1_c2))]).is_ok());
+
+            // Changing player while keeping P1's announced aura hits unchanged-target validation.
+            let keep_err = check(&slot_pools, &[Some(TargetRef::Player(p2)), None])
+                .expect_err("changing player while keeping P1's aura must fail");
+            assert!(
+                keep_err.to_string().contains("unchanged target illegal"),
+                "expected unchanged-target error, got: {keep_err}"
+            );
+
+            // Changing BOTH slots to mismatched targets using a DISTINCT eligible
+            // aura on P1 (`p1_c2 != p1_c1`) must reach `changed_dependent_targets_are_legal`.
+            let both_changed_err = check(
+                &slot_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("changing both slots to mismatched player and distinct aura must fail");
+            assert!(
+                both_changed_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {both_changed_err}"
+            );
+
+            // Keeping P1 while changing slot 1 to P2's aura also hits `changed_dependent_targets_are_legal`.
+            let keep_player_mismatch_err =
+                check(&slot_pools, &[None, Some(TargetRef::Object(p2_c))])
+                    .expect_err("keeping P1 while changing to P2's aura must fail");
+            assert!(
+                keep_player_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {keep_player_mismatch_err}"
+            );
+
+            // Supplied-pool membership check: candidates absent from the
+            // caller-supplied `slot_pools` are rejected at slot membership.
+            let narrowed_pools = vec![vec![TargetRef::Player(p1)], vec![TargetRef::Object(p1_c1)]];
+            let membership_err = check(
+                &narrowed_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))],
+            )
+            .expect_err("candidates outside supplied slot_pools must be rejected");
+            assert!(
+                membership_err
+                    .to_string()
+                    .contains("not legal for target slot"),
+                "expected slot membership error, got: {membership_err}"
+            );
+
+            // Outer-empty compatibility fallback (`slot_pools: &[]`) derives
+            // widened pools and enforces the same cross-slot legality rules.
+            assert!(check(
+                &[],
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
+            )
+            .is_ok());
+            let fallback_mismatch_err = check(
+                &[],
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("outer-empty fallback must still reject mismatched edited selection");
+            assert!(
+                fallback_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error under fallback, got: {fallback_mismatch_err}"
+            );
+        }
+    }
+
+    /// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h + CR 115.7e:
+    /// `TargetSelectionConstraint::DistinctCardTypes` supports multi-type
+    /// bipartite matching, prefix pruning on saturation, CR 608.2h departed
+    /// graveyard card checks via recorded `IncarnationOnly` exit LKI, and
+    /// CR 115.7e retarget rejection when two mono-type cards collide.
+    #[test]
+    fn distinct_card_types_target_constraint_bipartite_pruning_departure_and_retarget() {
+        use crate::types::identifiers::CardId;
+
+        let mut state = GameState::new_two_player(71);
+        let add_gy = |state: &mut GameState, name: &str, types: &[CoreType]| -> ObjectId {
+            let cid = CardId(state.next_object_id);
+            let id = create_object(state, cid, P0, name.to_string(), Zone::Graveyard);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = types.to_vec();
+            obj.base_card_types.core_types = types.to_vec();
+            id
+        };
+        let bear = add_gy(&mut state, "Grizzly Bears", &[CoreType::Creature]);
+        let elf = add_gy(&mut state, "Llanowar Elves", &[CoreType::Creature]);
+        let golem = add_gy(
+            &mut state,
+            "Solemn Simulacrum",
+            &[CoreType::Artifact, CoreType::Creature],
+        );
+        let ring = add_gy(&mut state, "Sol Ring", &[CoreType::Artifact]);
+
+        let constraint = TargetSelectionConstraint::DistinctCardTypes {
+            categories: vec![CoreType::Artifact, CoreType::Creature],
+        };
+        assert!(constraint_can_prune_prefix(&constraint));
+
+        // Multi-type bipartite match: Creature + Artifact Creature succeeds.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[TargetRef::Object(bear), TargetRef::Object(golem)],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_ok());
+
+        // Two mono-Creatures fail.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[TargetRef::Object(bear), TargetRef::Object(elf)],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+
+        // Saturation: 3 cards (Creature, Artifact Creature, Artifact) cannot fit 2 types.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[
+                TargetRef::Object(bear),
+                TargetRef::Object(golem),
+                TargetRef::Object(ring),
+            ],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+
+        // CR 608.2b + CR 608.2h + CR 400.7: Pin Creature + Artifact, then move
+        // Creature out of graveyard so `zones.rs` records `IncarnationOnly`
+        // exit LKI. Mutate the live object in exile to Artifact so the check
+        // passes ONLY if recorded exit LKI (`Creature`) is read.
+        let bear_pin = ObjectIncarnationRef::of(bear, state.objects[&bear].incarnation);
+        let ring_pin = ObjectIncarnationRef::of(ring, state.objects[&ring].incarnation);
+        crate::game::zones::move_to_zone(&mut state, bear, Zone::Exile, &mut Vec::new());
+        let lki = crate::game::filter::exit_lki_for_incarnation(&state, bear, bear_pin.incarnation)
+            .expect("departing graveyard card must record IncarnationOnly exit LKI");
+        assert_eq!(lki.card_types, vec![CoreType::Creature]);
+        let exiled_bear = state.objects.get_mut(&bear).unwrap();
+        exiled_bear.base_card_types.core_types = vec![CoreType::Artifact];
+        exiled_bear.card_types.core_types = vec![CoreType::Artifact];
+        let bear_ref = TargetRef::Object(bear);
+        let ring_ref = TargetRef::Object(ring);
+        let occurrences = vec![(&bear_ref, Some(bear_pin)), (&ring_ref, Some(ring_pin))];
+        assert!(validate_occurrence_constraints(
+            Some(&state),
+            &occurrences,
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_ok());
+
+        // CR 115.7e retarget check: replacing Sol Ring with Llanowar Elves
+        // alongside departed Grizzly Bears violates DistinctCardTypes because
+        // recorded exit LKI still sees Grizzly Bears as a Creature.
+        let elf_pin = ObjectIncarnationRef::of(elf, state.objects[&elf].incarnation);
+        let elf_ref = TargetRef::Object(elf);
+        let bad_retarget = vec![(&bear_ref, Some(bear_pin)), (&elf_ref, Some(elf_pin))];
+        assert!(validate_occurrence_constraints(
+            Some(&state),
+            &bad_retarget,
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+    }
+
+    /// CR 303.4a (R1-B1): Only a stack Aura spell carrying the empty
+    /// placeholder (`Effect::Unimplemented { name: "", description: None }`)
+    /// surfaces an `EffectKind::Attach` slot. A battlefield Aura with an
+    /// unimplemented triggered/activated ability (or a stack Aura with a
+    /// non-empty unimplemented gap) must produce 0 slots in both
+    /// `collect_target_slots_inner` and `collect_target_slot_specs`.
+    #[test]
+    fn battlefield_aura_unimplemented_ability_does_not_surface_attach_slot() {
+        use crate::types::identifiers::CardId;
+        use crate::types::keywords::Keyword;
+
+        let mut state = GameState::new_two_player(72);
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+
+        // Positive reach-guard: stack Aura spell with empty placeholder
+        // surfaces 1 Attach slot in both slot and spec collection.
+        let stack_aura = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Pacifism".to_string(),
+            Zone::Stack,
+        );
+        {
+            let obj = state.objects.get_mut(&stack_aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        }
+        let stack_placeholder = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: String::new(),
+                description: None,
+            },
+            Vec::new(),
+            stack_aura,
+            P0,
+        )
+        .kind(AbilityKind::Spell);
+        let slots = build_target_slots(&state, &stack_placeholder)
+            .expect("stack Aura placeholder must surface an Attach slot");
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].effect_kind, EffectKind::Attach);
+        assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(creature)]);
+        let specs = target_slot_specs(&state, &stack_placeholder);
+        assert_eq!(specs.len(), 1);
+
+        // Negative 1: stack Aura with a NON-empty unimplemented gap must not surface Attach.
+        let stack_non_empty = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "some_gap".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            stack_aura,
+            P0,
+        )
+        .kind(AbilityKind::Spell);
+        assert!(build_target_slots(&state, &stack_non_empty)
+            .expect("non-empty unimplemented gap builds cleanly")
+            .is_empty());
+        assert!(target_slot_specs(&state, &stack_non_empty).is_empty());
+
+        // Negative 2: battlefield Aura with unimplemented triggered (`Spell`)
+        // or `Activated` ability (even with empty name) must NOT surface Attach.
+        let bf_aura = create_object(
+            &mut state,
+            CardId(3),
+            P0,
+            "Battlefield Aura".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&bf_aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        }
+        for (kind, name) in [
+            (AbilityKind::Spell, ""),
+            (AbilityKind::Spell, "some_gap"),
+            (AbilityKind::Activated, "some_gap"),
+        ] {
+            let unimpl = ResolvedAbility::new(
+                Effect::Unimplemented {
+                    name: name.to_string(),
+                    description: None,
+                },
+                Vec::new(),
+                bf_aura,
+                P0,
+            )
+            .kind(kind);
+            let bf_slots = build_target_slots(&state, &unimpl)
+                .expect("battlefield Aura unimplemented ability builds cleanly");
+            assert!(
+                bf_slots.is_empty(),
+                "battlefield Aura {kind:?} ({name:?}) must not surface Attach slot, got {bf_slots:?}"
+            );
+            let bf_specs = target_slot_specs(&state, &unimpl);
+            assert!(
+                bf_specs.is_empty(),
+                "battlefield Aura {kind:?} ({name:?}) must not surface Attach spec, got {bf_specs:?}"
+            );
+        }
     }
 }

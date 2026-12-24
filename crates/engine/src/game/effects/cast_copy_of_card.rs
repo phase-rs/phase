@@ -1,12 +1,12 @@
-use crate::game::ability_utils::build_resolved_from_def;
-use crate::game::effects::prepare::open_copy_target_selection;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
-    TargetRef,
+    AbilityCost, CastPermissionConstraint, ChooseFromZoneConstraint, Comparator, Effect,
+    EffectError, EffectKind, QuantityExpr, ResolutionCastCleanup, ResolutionCastCost,
+    ResolutionCastFacePolicy, ResolutionCastSuccessAction, ResolutionMvRejectAction,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{CastingVariant, GameState, StackEntry, StackEntryKind, WaitingFor};
+use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::zones::Zone;
 
@@ -16,6 +16,74 @@ pub(crate) fn cast_copy_spell_cast_ledger_error(
     format!("failed to record cast copy: {error}")
 }
 
+/// CR 202.3d + CR 707.12: Translate an active upper-bound `TotalManaValue`
+/// budget into a per-face `CastPermissionConstraint::ManaValue`. Preserves
+/// `Comparator::LT` strictly (without clamping `value - 1` to `0`) so `LT 0`
+/// or negative remaining budgets reject even 0-MV spells.
+fn face_constraint_from_budget(
+    constraint: Option<&ChooseFromZoneConstraint>,
+) -> Option<CastPermissionConstraint> {
+    match constraint? {
+        ChooseFromZoneConstraint::TotalManaValue {
+            comparator: comparator @ (Comparator::LE | Comparator::LT),
+            value,
+        } => Some(CastPermissionConstraint::ManaValue {
+            comparator: *comparator,
+            value: QuantityExpr::Fixed { value: *value },
+        }),
+        ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::GE | Comparator::GT | Comparator::EQ | Comparator::NE,
+            ..
+        }
+        | ChooseFromZoneConstraint::DistinctCardTypes { .. }
+        | ChooseFromZoneConstraint::SharesQualities { .. } => None,
+    }
+}
+
+/// CR 202.3d + CR 608.2g + CR 707.12: Deduct a committed copy's cast mana
+/// value from an upper-bound `TotalManaValue` budget without clamping at `0`
+/// so `LT` and `LE` remain exact if the budget is exhausted or exceeded.
+pub(crate) fn deduct_total_mv_budget(
+    constraint: &mut Option<ChooseFromZoneConstraint>,
+    cast_mv: u32,
+) {
+    if let Some(ChooseFromZoneConstraint::TotalManaValue {
+        comparator: Comparator::LE | Comparator::LT,
+        value,
+    }) = constraint
+    {
+        *value = value.saturating_sub(i32::try_from(cast_mv).unwrap_or(i32::MAX));
+    }
+}
+
+/// Walk a parked continuation chain and deduct `cast_mv` ONLY from a parked
+/// `Effect::CastCopyOfCard` resume node whose provenance matches
+/// `(cleanup_source_id, player)` and `target == TargetFilter::None` (never
+/// an unstarted `TrackedSet` iteration, another player's `player_scope`
+/// frame, or a different source's `CastCopyOfCard`).
+pub(crate) fn deduct_total_mv_budget_in_chain(
+    chain: &mut ResolvedAbility,
+    cleanup_source_id: ObjectId,
+    player: crate::types::player::PlayerId,
+    cast_mv: u32,
+) {
+    let mut cursor = Some(chain);
+    while let Some(node) = cursor {
+        if node.source_id == cleanup_source_id && node.controller == player {
+            if let Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                constraint,
+                ..
+            } = &mut node.effect
+            {
+                deduct_total_mv_budget(constraint, cast_mv);
+                return;
+            }
+        }
+        cursor = node.sub_ability.as_deref_mut();
+    }
+}
+
 /// CR 707.12: Cast a copy of a card/object. The copy is created from the
 /// source object's copiable values and put onto the stack as part of casting.
 pub fn resolve(
@@ -23,12 +91,13 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (target_filter, cost, count) = match &ability.effect {
+    let (target_filter, cost, count, constraint) = match &ability.effect {
         Effect::CastCopyOfCard {
             target,
             cost,
             count,
-        } => (target, cost, count),
+            constraint,
+        } => (target, cost, count, constraint),
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
 
@@ -93,9 +162,12 @@ pub fn resolve(
             resume.effect = Effect::CastCopyOfCard {
                 target: TargetFilter::None,
                 cost: cost.clone(),
-                // The cap is consumed by this choice; the resumed cast of the
-                // chosen copies (explicit targets) must not re-apply it.
+                // The count cap is consumed by this choice, while an active
+                // `TotalManaValue` budget stays threaded into the resumed cast
+                // loop to bound split-card face election and deduct per commit
+                // (CR 202.3d + CR 709.3c).
                 count: None,
+                constraint: constraint.clone(),
             };
             resume.sub_ability = None;
             // CR 707.12a: under a "copy that card N times" loop the
@@ -103,15 +175,16 @@ pub fn resolve(
             // of the CURRENT iteration and must not re-enter the loop.
             resume.repeat_for = None;
             super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 cards: source_ids,
                 count: choose,
                 up_to: true,
-                constraint: None,
+                constraint: constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
             return Ok(());
         }
     }
@@ -125,53 +198,149 @@ pub fn resolve(
         return Ok(());
     }
 
+    let mut current_constraint = constraint.clone();
     for (index, source_id) in source_ids.iter().copied().enumerate() {
         if !copy_castable_from_original_zone(state, source_id, ability.controller) {
             continue;
         }
-        let copy_id =
-            cast_one_copy(state, source_id, ability, events).map_err(EffectError::InvalidParam)?;
+        let copy_id = synthesize_card_copy_for_cast(state, source_id, ability.controller)
+            .map_err(EffectError::InvalidParam)?;
 
-        if !open_copy_target_selection(state, copy_id, ability.controller, None)
-            .map_err(EffectError::InvalidParam)?
-        {
-            crate::game::casting_costs::commit_copy_cast(
-                state,
-                copy_id,
-                ability.controller,
-                events,
-            )
-            .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
+        let face_constraint = face_constraint_from_budget(current_constraint.as_ref());
+        let face_policy = ResolutionCastFacePolicy::new(
+            TargetFilter::Any,
+            ability.source_id,
+            ability.controller,
+            face_constraint,
+        );
+        let cleanup = ResolutionCastCleanup {
+            source_id: ability.source_id,
+            offer_id: None,
+            face_policy: face_policy.clone(),
+            exiled_misses: Vec::new(),
+            reject_action: ResolutionMvRejectAction::RemainExiled,
+            success_action: ResolutionCastSuccessAction::BottomMisses,
+            delayed_trigger_receipts: Vec::new(),
+            indicated_action: None,
+        };
+        let resolution_cost = if cost.is_without_paying_mana() {
+            ResolutionCastCost::Free
         } else {
-            let mut resume = ability.clone();
-            resume.effect = Effect::CastCopyOfCard {
-                target: TargetFilter::None,
-                cost: cost.clone(),
-                count: None,
-            };
-            resume.sub_ability = None;
-            // The rest of this iteration only (see the choice resume above).
-            resume.repeat_for = None;
-            if index + 1 < source_ids.len() {
-                if source_positions.len() == source_ids.len() {
-                    // The remaining sources are this ability's own target
-                    // occurrences: project them, pins included.
-                    resume.project_target_occurrences(&source_positions[index + 1..]);
-                } else {
-                    // A tracked-set population: fresh, unpinned.
-                    resume.set_unpinned_targets(
-                        source_ids[index + 1..]
-                            .iter()
-                            .copied()
-                            .map(TargetRef::Object)
-                            .collect(),
-                    );
-                }
-            } else {
-                resume.clear_targets();
+            ResolutionCastCost::Alternative {
+                cost: AbilityCost::Mana { cost: cost.clone() },
             }
-            super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            return Ok(());
+        };
+        let request = crate::game::casting::ResolutionCastRequest {
+            face_policy,
+            cast_transformed: false,
+            cleanup,
+            graveyard_replacement: None,
+            enters_with_modifications: Default::default(),
+            cost: resolution_cost,
+        };
+
+        // CR 707.12 + CR 608.2g + CR 601.2a-i + CR 118.9d: Cast each card copy
+        // through the single resolution-election authority so targets, split
+        // faces, X=0, mandatory additional costs, and cost modifiers are
+        // enforced identically to every other during-resolution spell cast.
+        match crate::game::casting::initiate_resolution_election(
+            state,
+            ability.controller,
+            copy_id,
+            request,
+            events,
+        ) {
+            Err(crate::game::engine::EngineError::ActionNotAllowed(_)) => {
+                // CR 601.2e + CR 704.5e + CR 707.12: If a copy cannot legally
+                // be cast (e.g., unpayable alternative cost or casting
+                // prohibition), discard any tentative reversal root, cease the
+                // ephemeral copy, and continue with the remaining copies.
+                if state
+                    .spell_cast_reversal
+                    .as_ref()
+                    .is_some_and(|root| root.object_id == copy_id)
+                {
+                    state.spell_cast_reversal = None;
+                }
+                crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, copy_id);
+                continue;
+            }
+            Err(err) => {
+                if state
+                    .spell_cast_reversal
+                    .as_ref()
+                    .is_some_and(|root| root.object_id == copy_id)
+                {
+                    state.spell_cast_reversal = None;
+                }
+                crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, copy_id);
+                return Err(EffectError::InvalidParam(err.to_string()));
+            }
+            Ok(crate::game::casting::ResolutionElectionInitiation::Cast(
+                crate::game::casting::ResolutionCastInitiation::Rejected(_cleanup),
+            )) => {
+                // CR 704.5e + CR 707.12: An uncast ephemeral copy ceases to
+                // exist and consumes none of the remaining total-MV budget.
+                crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, copy_id);
+                continue;
+            }
+            Ok(crate::game::casting::ResolutionElectionInitiation::Cast(
+                crate::game::casting::ResolutionCastInitiation::WaitingFor(waiting),
+            )) if matches!(*waiting, WaitingFor::Priority { .. }) => {
+                // CR 202.3d + CR 608.2g: Synchronous commit onto the stack.
+                // Gate deduction on `Zone::Stack` so a synchronous rejection
+                // returning `Priority` after ceasing the copy never deducts.
+                if let Some(cast_mv) = state
+                    .objects
+                    .get(&copy_id)
+                    .filter(|obj| obj.zone == Zone::Stack)
+                    .map(crate::game::game_object::GameObject::spell_mana_value)
+                {
+                    deduct_total_mv_budget(&mut current_constraint, cast_mv);
+                }
+                continue;
+            }
+            Ok(crate::game::casting::ResolutionElectionInitiation::Cast(
+                crate::game::casting::ResolutionCastInitiation::WaitingFor(waiting),
+            )) => {
+                let mut resume = ability.clone();
+                resume.effect = Effect::CastCopyOfCard {
+                    target: TargetFilter::None,
+                    cost: cost.clone(),
+                    count: None,
+                    constraint: current_constraint,
+                };
+                resume.sub_ability = None;
+                // The rest of this iteration only (see the choice resume above).
+                resume.repeat_for = None;
+                if index + 1 < source_ids.len() {
+                    if source_positions.len() == source_ids.len() {
+                        // The remaining sources are this ability's own target
+                        // occurrences: project them, pins included.
+                        resume.project_target_occurrences(&source_positions[index + 1..]);
+                    } else {
+                        // A tracked-set population: fresh, unpinned.
+                        resume.set_unpinned_targets(
+                            source_ids[index + 1..]
+                                .iter()
+                                .copied()
+                                .map(TargetRef::Object)
+                                .collect(),
+                        );
+                    }
+                } else {
+                    resume.clear_targets();
+                }
+                super::append_to_pending_continuation(state, Some(Box::new(resume)));
+                state.set_waiting_for(*waiting);
+                return Ok(());
+            }
+            Ok(crate::game::casting::ResolutionElectionInitiation::PlayLandFace { .. }) => {
+                crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, copy_id);
+                return Err(EffectError::InvalidParam(
+                    "CastCopyOfCard cannot elect a land face".to_string(),
+                ));
+            }
         }
     }
 
@@ -183,24 +352,31 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 707.12 + CR 601.3 + CR 113.6f: the copy is created in the original's
-/// zone and cast from there, and it copies the original's own restriction on
-/// where it may be cast from (Haakon, Stromgald Scourge). A copy that can't be
-/// cast from that zone by `caster` (CR 109.5: "your graveyard" is the caster's)
-/// is neither offered nor created. A missing source is left to `cast_one_copy`,
-/// which reports it.
+/// CR 707.12 + CR 601.3 + CR 113.6f + CR 202.3d + CR 709.3a: Initial offer
+/// admission for `CastCopyOfCard`. Checks only the original zone's cast-origin
+/// restrictions (Haakon, Stromgald Scourge) and that at least one castable
+/// spell face exists (excluding lands and off-graveyard aftermath halves).
+/// Target legality and additional-cost affordability are deferred to
+/// `casting::initiate_resolution_election` when each copy's turn arrives so an
+/// earlier copy placed onto the stack can be a legal target for a later copy
+/// (CR 608.2g).
 fn copy_castable_from_original_zone(
     state: &GameState,
     source_id: ObjectId,
     caster: crate::types::player::PlayerId,
 ) -> bool {
-    state.objects.get(&source_id).is_none_or(|source| {
-        crate::game::restrictions::restrictions_permit_cast_origin(
-            &source.casting_restrictions,
-            caster,
-            Some(crate::game::game_object::CastOrigin::of(source)),
-        )
-    })
+    let Some(source) = state.objects.get(&source_id) else {
+        return true;
+    };
+    let origin = crate::game::game_object::CastOrigin::of(source);
+    if !crate::game::restrictions::restrictions_permit_cast_origin(
+        &source.casting_restrictions,
+        caster,
+        Some(origin),
+    ) {
+        return false;
+    }
+    !crate::game::casting::resolution_spell_face_mana_values(state, source_id).is_empty()
 }
 
 fn references_tracked_set(filter: &TargetFilter) -> bool {
@@ -230,121 +406,52 @@ fn tracked_set_binding_from_filter(
     }
 }
 
-fn cast_one_copy(
+/// CR 707.2 + CR 707.12 + CR 709.3c: Synthesize an ephemeral copy of
+/// `source_id` physically in `Zone::Exile` for `casting::initiate_resolution_election`,
+/// preserving printed characteristics (including `back_face` and characteristic
+/// `replacement_definitions`) and recording its logical cast origin in
+/// `copied_from_zone`.
+fn synthesize_card_copy_for_cast(
     state: &mut GameState,
     source_id: ObjectId,
-    ability: &ResolvedAbility,
-    events: &mut Vec<GameEvent>,
+    controller: crate::types::player::PlayerId,
 ) -> Result<ObjectId, String> {
-    let (mut source, card_id, origin) = {
+    let (source, origin) = {
         let Some(source) = state.objects.get(&source_id) else {
             return Err(format!("copy source {source_id:?} not found"));
         };
         (
             source.clone(),
-            source.card_id,
             crate::game::game_object::CastOrigin::of(source),
         )
     };
-    let origin_zone = origin.zone;
-    // CR 123.1 + CR 707.2 + CR 707.12: the copy has the card's copiable values;
-    // stickers and their changes aren't among them. Stripped before anything
-    // (the spell ability, the keyword snapshot) is derived from the clone.
-    crate::game::stickers::remove_stickers_from_copy(&mut source);
-    crate::game::ledger::validate_spell_cast_recording(state, ability.controller)
+    crate::game::ledger::validate_spell_cast_recording(state, controller)
         .map_err(cast_copy_spell_cast_ledger_error)?;
 
     let copy_id = ObjectId(state.next_object_id);
     state.next_object_id += 1;
 
-    let ability_def = spell_ability_definition(&source.abilities);
     let mut copy = source;
     copy.id = copy_id;
-    copy.controller = ability.controller;
-    copy.owner = ability.controller;
-    // CR 707.12 + CR 601.2a: The copy is created and cast as a spell on the stack.
-    // allow-raw-zone: spell-copy birth directly on stack has no from-zone event (CR 707.12).
-    copy.zone = Zone::Stack;
+    // allow-raw-zone: ephemeral copy birth in exile before resolution casting (CR 707.12).
+    copy.zone = Zone::Exile;
+    copy.controller = controller;
+    copy.owner = controller;
+    // CR 707.2: Strip non-copiable state (stickers, counters, status, cast
+    // stamps, resolution-installed replacement riders, commander status) while
+    // keeping printed `replacement_definitions` and `back_face` (CR 709.3c).
+    crate::game::effects::prepare::strip_non_copiable_state(&mut copy);
+    // CR 707.12a + CR 111.13 + CR 707.10f: A card copy is not a token until a
+    // permanent spell copy resolves onto the battlefield.
     copy.is_token = false;
-    // The clone above may carry a token source's descriptor; a nontoken
-    // spell copy has no intrinsic token body.
     copy.token_art = None;
-    // CR 707.12a: the copy is NOT represented by a card, so abilities gated on
-    // "if this spell is represented by a card" (e.g. Cipher's encode, CR 702.99a)
-    // must not fire for it. `is_token` stays false (this copy goes to the
-    // graveyard like a card per the engine's CastCopyOfCard model), so the
-    // copy-ness is recorded separately here.
     copy.is_copy = true;
-    copy.tapped = false;
     copy.prepared = None;
     copy.prepared_copy_source = None;
-    // CR 707.12: The copy is created in the same zone as the source object before casting.
-    copy.cast_from_zone = Some(origin_zone);
     copy.copied_from_zone = Some(origin);
-    copy.cost_x_paid = None;
-    copy.kickers_paid.clear();
-    copy.additional_cost_payment_count = 0;
-    // CR 707.12: the copy is cast, but it pays its OWN costs — the source's
-    // payment record must not carry over. This path bypasses `finalize_cast`
-    // (see the keyword-snapshot block below), so the helper establishes the
-    // fresh-cast no-payment baseline; a future variant that actually pays
-    // mana for the copy must stamp AFTER this reset.
-    copy.clear_cast_payment_stamps();
-    state.objects.insert(copy_id, copy);
-
-    // CR 611.2f + CR 707.12: This cast path bypasses `finalize_cast`, so snapshot
-    // the copy's effective keywords here (mirroring the finalize_cast snapshot at
-    // casting_costs.rs). The post-record SpellCast trigger seams (Cascade per
-    // CR 702.85a, Demonstrate per CR 702.144a) read `obj.cast_spell_keywords`
-    // rather than re-querying `effective_spell_keywords`; without this, a copy of
-    // a printed-Cascade card would carry an empty snapshot and silently drop its
-    // Cascade trigger. `effective_spell_keyword_instances` preserves multi-instance
-    // keywords (Cascade x2, Ripple) exactly as the seams' instance counting expects.
-    crate::game::casting::snapshot_cast_spell_keywords(state, ability.controller, copy_id);
-
-    let mut resolved =
-        ability_def.map(|def| build_resolved_from_def(&def, copy_id, ability.controller));
-    if let Some(resolved) = resolved.as_mut() {
-        resolved.context.cast_from_zone = Some(origin_zone);
-        // CR 707.12: a cast copy declares only the targets chosen for it.
-        resolved.start_target_record_recursive();
-    }
-
-    // CR 707.12 + CR 707.10: the copy-onto-stack authority emits `StackPushed`.
-    crate::game::stack::push_copy_to_stack(
-        state,
-        StackEntry {
-            id: copy_id,
-            source_id: copy_id,
-            controller: ability.controller,
-            kind: StackEntryKind::Spell {
-                card_id,
-                ability: resolved.map(Box::new),
-                casting_variant: CastingVariant::Normal,
-                // CR 118.9 + CR 601.2f: "Without paying its mana cost" is an alternative cost.
-                // DEFERRED: the parsed `Effect::CastCopyOfCard.cost` is intentionally
-                // ignored here. Every card in this class today is a free recast, so
-                // the parser only ever emits `ManaCost::zero()`; the copy is cast for
-                // free (`actual_mana_spent: 0`). A future "cast a copy and pay {cost}"
-                // card must thread that alt-cost into this stack entry at this site.
-                actual_mana_spent: 0,
-            },
-        },
-        None,
-        events,
-    );
-    // CR 707.12 + CR 601.2i: the copy becomes cast once its announcement is
-    // complete (`casting_costs::commit_copy_cast`): immediately when it has
-    // no target to announce, else at the end of its announcement walk.
+    copy.casting_permissions.clear();
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy);
     Ok(copy_id)
-}
-
-fn spell_ability_definition(abilities: &[AbilityDefinition]) -> Option<AbilityDefinition> {
-    abilities
-        .iter()
-        .find(|ability| ability.kind == AbilityKind::Spell)
-        .or_else(|| abilities.first())
-        .cloned()
 }
 
 #[cfg(test)]
@@ -354,9 +461,11 @@ mod tests {
 
     use crate::game::zones::create_object;
     use crate::types::ability::{AbilityDefinition, AbilityKind};
-    use crate::types::card_type::CoreType;
+    use crate::types::card::{CardFace, LayoutKind};
+    use crate::types::card_type::{CardType, CoreType, Supertype};
+    use crate::types::game_state::{StackEntry, StackEntryKind};
     use crate::types::identifiers::{CardId, TrackedSetId};
-    use crate::types::mana::ManaCost;
+    use crate::types::mana::{ManaCost, ManaCostShard};
     use crate::types::player::PlayerId;
 
     fn add_exiled_spell_card(state: &mut GameState, name: &str) -> ObjectId {
@@ -372,11 +481,174 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Instant);
         obj.abilities = Arc::new(vec![AbilityDefinition::new(
             AbilityKind::Spell,
-            Effect::Unimplemented {
-                name: "test spell".to_string(),
-                description: None,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
             },
         )]);
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_printed_card_in_zone(
+        state: &mut GameState,
+        owner: PlayerId,
+        zone: Zone,
+        name: &str,
+        supertypes: Vec<Supertype>,
+        core_types: Vec<CoreType>,
+        subtypes: Vec<&str>,
+        mana_cost: ManaCost,
+        oracle_text: &str,
+    ) -> ObjectId {
+        add_printed_card_in_zone_with_keywords(
+            state,
+            owner,
+            zone,
+            name,
+            supertypes,
+            core_types,
+            subtypes,
+            mana_cost,
+            &[],
+            oracle_text,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_printed_card_in_zone_with_keywords(
+        state: &mut GameState,
+        owner: PlayerId,
+        zone: Zone,
+        name: &str,
+        supertypes: Vec<Supertype>,
+        core_types: Vec<CoreType>,
+        subtypes: Vec<&str>,
+        mana_cost: ManaCost,
+        keyword_names: &[&str],
+        oracle_text: &str,
+    ) -> ObjectId {
+        let kw_strs: Vec<String> = keyword_names.iter().map(|k| (*k).to_string()).collect();
+        let type_strs: Vec<String> = core_types.iter().map(|t| format!("{t:?}")).collect();
+        let sub_strs: Vec<String> = subtypes.iter().map(|s| (*s).to_string()).collect();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            name,
+            &kw_strs,
+            &type_strs,
+            &sub_strs,
+        );
+        let mut keywords: Vec<crate::types::keywords::Keyword> = kw_strs
+            .iter()
+            .filter_map(|s| {
+                let kw: crate::types::keywords::Keyword = s.parse().unwrap();
+                (!matches!(kw, crate::types::keywords::Keyword::Unknown(_))).then_some(kw)
+            })
+            .collect();
+        crate::database::synthesis::merge_extracted_keywords(
+            &mut keywords,
+            parsed.extracted_keywords,
+        );
+        let face = CardFace {
+            name: name.to_string(),
+            mana_cost,
+            card_type: CardType {
+                supertypes,
+                core_types,
+                subtypes: sub_strs,
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            keywords,
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            additional_cost: parsed.additional_cost,
+            casting_restrictions: parsed.casting_restrictions,
+            ..Default::default()
+        };
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            owner,
+            name.to_string(),
+            zone,
+        );
+        crate::game::printed_cards::apply_card_face_to_object(
+            state.objects.get_mut(&id).expect("just created"),
+            &face,
+        );
+        id
+    }
+
+    fn add_fire_ice_in_zone(state: &mut GameState, owner: PlayerId, zone: Zone) -> ObjectId {
+        let fire_text = "Fire deals 2 damage divided as you choose among one or two targets.";
+        let ice_text = "Tap target permanent.\nDraw a card.";
+        let fire_parsed = crate::parser::oracle::parse_oracle_text(
+            fire_text,
+            "Fire",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let ice_parsed = crate::parser::oracle::parse_oracle_text(
+            ice_text,
+            "Ice",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let fire_face = CardFace {
+            name: "Fire".to_string(),
+            mana_cost: ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Instant],
+                ..Default::default()
+            },
+            oracle_text: Some(fire_text.to_string()),
+            keywords: fire_parsed.extracted_keywords,
+            abilities: fire_parsed.abilities,
+            triggers: fire_parsed.triggers,
+            static_abilities: fire_parsed.statics,
+            replacements: fire_parsed.replacements,
+            ..Default::default()
+        };
+        let ice_face = CardFace {
+            name: "Ice".to_string(),
+            mana_cost: ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Instant],
+                ..Default::default()
+            },
+            oracle_text: Some(ice_text.to_string()),
+            keywords: ice_parsed.extracted_keywords,
+            abilities: ice_parsed.abilities,
+            triggers: ice_parsed.triggers,
+            static_abilities: ice_parsed.statics,
+            replacements: ice_parsed.replacements,
+            ..Default::default()
+        };
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            owner,
+            "Fire".to_string(),
+            zone,
+        );
+        {
+            let obj = state.objects.get_mut(&id).expect("just created");
+            crate::game::printed_cards::apply_card_face_to_object(obj, &fire_face);
+            let mut back = crate::game::game_object::BackFaceData::default();
+            crate::game::printed_cards::apply_card_face_to_back_face(&mut back, &ice_face);
+            back.layout_kind = Some(LayoutKind::Split);
+            obj.back_face = Some(back);
+        }
         id
     }
 
@@ -394,6 +666,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -401,11 +674,8 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        let copy_id = cast_one_copy(&mut state, source_id, &ability, &mut events)
-            .expect("the card copy is put on the stack");
-        // CR 601.2i: the copy becomes cast when its announcement completes.
-        crate::game::casting_costs::commit_copy_cast(&mut state, copy_id, PlayerId(0), &mut events)
-            .expect("the card copy is cast");
+        resolve(&mut state, &ability, &mut events).expect("the card copy is cast");
+        let copy_id = state.stack.back().expect("copy on stack").id;
         let expected = crate::types::game_state::CastOccurrence {
             caster: PlayerId(0),
             turn_journal_index: 0,
@@ -446,6 +716,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -493,7 +764,7 @@ mod tests {
     #[test]
     fn explicit_target_casts_a_stack_copy_without_moving_source_card() {
         let mut state = GameState::new_two_player(7);
-        let source_id = add_exiled_spell_card(&mut state, "Lightning Bolt");
+        let source_id = add_exiled_spell_card(&mut state, "Opt");
         let source_card_id = state
             .objects
             .get(&source_id)
@@ -505,6 +776,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -535,15 +807,10 @@ mod tests {
 
     /// CR 707.12 (issue #5943): the copy is cast, but pays its OWN (zero)
     /// costs — the source object's cast-payment record must not carry over.
-    /// This path bypasses `finalize_cast`, so `clear_cast_payment_stamps` in
-    /// `cast_one_copy` is the fresh-cast no-payment baseline. The source keeps
-    /// its own record (reach-guard).
     #[test]
     fn cast_copy_resets_cast_payment_stamps() {
         let mut state = GameState::new_two_player(7);
-        let source_id = add_exiled_spell_card(&mut state, "Lightning Bolt");
-        // Stamp all five cast-payment fields non-default, including a
-        // synthetic Phyrexian life payment, to verify the copy reset.
+        let source_id = add_exiled_spell_card(&mut state, "Opt");
         {
             let lki = state.objects[&source_id].snapshot_for_mana_spent();
             let obj = state.objects.get_mut(&source_id).unwrap();
@@ -561,6 +828,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -616,6 +884,7 @@ mod tests {
                 },
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             Vec::new(),
             ObjectId(99),
@@ -662,6 +931,7 @@ mod tests {
                 },
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             Vec::new(),
             ObjectId(99),
@@ -682,7 +952,7 @@ mod tests {
     #[test]
     fn cast_copy_uses_spell_ability_when_non_spell_ability_is_first() {
         let mut state = GameState::new_two_player(7);
-        let source_id = add_exiled_spell_card(&mut state, "Lightning Bolt");
+        let source_id = add_exiled_spell_card(&mut state, "Divination");
         let source = state
             .objects
             .get_mut(&source_id)
@@ -690,16 +960,16 @@ mod tests {
         source.abilities = Arc::new(vec![
             AbilityDefinition::new(
                 AbilityKind::Activated,
-                Effect::Unimplemented {
-                    name: "activated ability".to_string(),
-                    description: None,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
                 },
             ),
             AbilityDefinition::new(
                 AbilityKind::Spell,
-                Effect::Unimplemented {
-                    name: "spell ability".to_string(),
-                    description: None,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Controller,
                 },
             ),
         ]);
@@ -709,6 +979,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -724,9 +995,12 @@ mod tests {
                 ..
             } => assert!(matches!(
                 resolved.effect,
-                Effect::Unimplemented { ref name, .. } if name == "spell ability"
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    ..
+                }
             )),
-            other => panic!("expected spell with resolved ability, got {other:?}"),
+            other => panic!("expected spell with resolved Draw(2) ability, got {other:?}"),
         }
     }
 
@@ -734,12 +1008,6 @@ mod tests {
     fn cast_copy_snapshots_printed_keywords_for_spellcast_seams() {
         use crate::types::keywords::Keyword;
 
-        // CR 611.2f + CR 707.12: A copy cast via this effect bypasses
-        // `finalize_cast`, so the cast-time keyword snapshot must be stamped here.
-        // The post-record SpellCast trigger seams (Cascade per CR 702.85a,
-        // Demonstrate per CR 702.144a) read `obj.cast_spell_keywords`; if the copy
-        // were left with an empty snapshot, a copy of a printed-Cascade card would
-        // silently drop its Cascade trigger.
         let mut state = GameState::new_two_player(7);
         let source_id = add_exiled_spell_card(&mut state, "Bloodbraid Elf");
         {
@@ -755,6 +1023,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -773,9 +1042,6 @@ mod tests {
              post-record SpellCast seam can enqueue the trigger"
         );
 
-        // Drive the post-record SpellCast seam end-to-end: the snapshot stamped
-        // above must let the Cascade trigger enqueue even though this cast path
-        // bypassed `finalize_cast`.
         let cast_event = events
             .iter()
             .find_map(|event| match event {
@@ -795,6 +1061,733 @@ mod tests {
             )),
             "a cast copy of a printed-Cascade card should enqueue a Cascade trigger \
              via the SpellCast seam reading the cast-time keyword snapshot"
+        );
+    }
+
+    /// CR 707.12 + CR 608.3a: A permanent card with an activated ability must
+    /// NOT attach that activated ability as `StackEntryKind::Spell.ability` when
+    /// cast as a copy.
+    #[test]
+    fn cast_copy_of_permanent_with_activated_ability_has_no_spell_ability() {
+        use crate::types::ability::ManaProduction;
+        use crate::types::mana::ManaColor;
+
+        let mut state = GameState::new_two_player(7);
+        let source_cid = CardId(state.next_object_id);
+        let source_id = create_object(
+            &mut state,
+            source_cid,
+            PlayerId(0),
+            "Llanowar Elves".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&source_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.abilities = Arc::new(vec![AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Mana {
+                    produced: ManaProduction::Fixed {
+                        colors: vec![ManaColor::Green],
+                        contribution: crate::types::ability::ManaContribution::Base,
+                    },
+                    restrictions: Vec::new(),
+                    grants: Vec::new(),
+                    expiry: None,
+                    target: None,
+                },
+            )]);
+        }
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(source_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("permanent copy casts cleanly");
+
+        let entry = state.stack.back().expect("copy on stack");
+        assert!(
+            matches!(entry.kind, StackEntryKind::Spell { ability: None, .. }),
+            "permanent copy must carry ability: None on the stack, got {:?}",
+            entry.kind
+        );
+    }
+
+    /// CR 303.4a + CR 601.2e + CR 704.5e: An Aura copy rejects cleanly (ceasing
+    /// its ephemeral copy) when 0 legal hosts exist, opens `TargetSelection`
+    /// with 2 hosts, and commits onto the stack with 1 host.
+    #[test]
+    fn cast_copy_of_aura_builds_placeholder_and_filters_untargetable_copy() {
+        let mut state = GameState::new_two_player(7);
+        let aura_id = add_printed_card_in_zone_with_keywords(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Pacifism",
+            Vec::new(),
+            vec![CoreType::Enchantment],
+            vec!["Aura"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::White],
+            },
+            &["Enchant"],
+            "Enchant creature\nEnchanted creature can't attack or block.",
+        );
+
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(aura_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+
+        // 0 creatures on battlefield -> rejected cleanly, ephemeral copy ceases.
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("untargetable Aura rejects cleanly");
+        assert!(state.stack.is_empty(), "no Aura copy pushed onto stack");
+        assert!(
+            !state.objects.values().any(|obj| obj.is_copy),
+            "rejected ephemeral Aura copy must cease to exist (CR 704.5e)"
+        );
+
+        // 1 creature on battlefield -> auto-targets and commits onto stack.
+        let bear1 = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Battlefield,
+            "Grizzly Bears",
+            Vec::new(),
+            vec![CoreType::Creature],
+            vec!["Bear"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            "",
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("single-host Aura commits");
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(
+            state.stack.back().unwrap().ability().unwrap().targets,
+            vec![TargetRef::Object(bear1)]
+        );
+
+        // 2 creatures on battlefield -> opens WaitingFor::TargetSelection.
+        let _bear2 = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Battlefield,
+            "Grizzly Bears",
+            Vec::new(),
+            vec![CoreType::Creature],
+            vec!["Bear"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            "",
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("two-host Aura prompts");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TargetSelection { .. }),
+            "expected TargetSelection with 2 legal hosts, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 107.3b + CR 202.3e + CR 601.2b: Casting `{X}` Blaze without paying
+    /// its mana cost sets X = 0 via `initiate_resolution_election`, while
+    /// text-defined X on verbatim Aether Burst publishes `1 + graveyard count`
+    /// (NOT 0).
+    #[test]
+    fn cast_copy_of_x_spell_stamps_zero_and_threads_constraint() {
+        let mut state = GameState::new_two_player(7);
+        let blaze_id = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Blaze",
+            Vec::new(),
+            vec![CoreType::Sorcery],
+            Vec::new(),
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                generic: 0,
+            },
+            "Blaze deals X damage to any target.",
+        );
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(blaze_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("Blaze copy opens TargetSelection");
+        match &state.waiting_for {
+            WaitingFor::TargetSelection { pending_cast, .. } => {
+                assert_eq!(pending_cast.ability.chosen_x, Some(0));
+            }
+            other => panic!("expected TargetSelection for Blaze copy, got {other:?}"),
+        }
+
+        // Verbatim Aether Burst: text-defined announced_x = 1 + graveyard count (2), NOT 0.
+        // With zero creatures on the battlefield or in graveyards, "up to X target
+        // creatures" (min 0) commits synchronously onto the stack with `chosen_x == Some(2)`.
+        let mut ab_state = GameState::new_two_player(7);
+        let aether_burst_text = "Return up to X target creatures to their owners' hands, where X is one plus the number of cards named Aether Burst in all graveyards as you cast this spell.";
+        let _gy_ab = add_printed_card_in_zone(
+            &mut ab_state,
+            PlayerId(0),
+            Zone::Graveyard,
+            "Aether Burst",
+            Vec::new(),
+            vec![CoreType::Instant],
+            Vec::new(),
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            },
+            aether_burst_text,
+        );
+        let exiled_ab = add_printed_card_in_zone(
+            &mut ab_state,
+            PlayerId(0),
+            Zone::Exile,
+            "Aether Burst",
+            Vec::new(),
+            vec![CoreType::Instant],
+            Vec::new(),
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            },
+            aether_burst_text,
+        );
+        let ab_ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(exiled_ab)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut ab_events = Vec::new();
+        resolve(&mut ab_state, &ab_ability, &mut ab_events)
+            .expect("Aether Burst copy commits onto stack");
+        assert!(
+            matches!(ab_state.waiting_for, WaitingFor::Priority { .. }),
+            "zero legal targets for 'up to X' Aether Burst must commit synchronously, got {:?}",
+            ab_state.waiting_for
+        );
+        assert_eq!(
+            ab_state.stack.len(),
+            1,
+            "Aether Burst copy must be on stack"
+        );
+        assert_eq!(
+            ab_state
+                .stack
+                .back()
+                .and_then(|entry| entry.ability())
+                .and_then(|ability| ability.chosen_x),
+            Some(2),
+            "Aether Burst must preserve text-defined announced_x = 1 + 1 graveyard copy"
+        );
+
+        // TotalManaValue constraint threads into WaitingFor::ChooseFromZoneChoice.
+        let mut choice_state = GameState::new_two_player(7);
+        let choice_blaze = add_printed_card_in_zone(
+            &mut choice_state,
+            PlayerId(0),
+            Zone::Exile,
+            "Blaze",
+            Vec::new(),
+            vec![CoreType::Sorcery],
+            Vec::new(),
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                generic: 0,
+            },
+            "Blaze deals X damage to any target.",
+        );
+        choice_state
+            .tracked_object_sets
+            .insert(TrackedSetId(5), vec![choice_blaze]);
+        let constrained = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(5),
+                },
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LE,
+                    value: 6,
+                }),
+            },
+            Vec::new(),
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut choice_events = Vec::new();
+        resolve(&mut choice_state, &constrained, &mut choice_events).expect("choice opens");
+        assert!(matches!(
+            &choice_state.waiting_for,
+            WaitingFor::ChooseFromZoneChoice {
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LE,
+                    value: 6,
+                }),
+                up_to: true,
+                ..
+            }
+        ));
+    }
+
+    /// CR 202.3d + CR 704.5e: Strict `Comparator::LT` budget does not clamp at
+    /// 0: `LT 0` rejects 0-MV Ornithopter and ceases its copy, while `LT 2`
+    /// deducts `1` after casting Opt (leaving `LT 1`, which rejects a second
+    /// 1-MV Opt and still admits 0-MV Ornithopter).
+    #[test]
+    fn cast_copy_strict_lt_budget_rejects_zero_mv_and_deducts_without_clamping() {
+        let mut state = GameState::new_two_player(7);
+        let ornithopter = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Ornithopter",
+            Vec::new(),
+            vec![CoreType::Artifact, CoreType::Creature],
+            vec!["Thopter"],
+            ManaCost::generic(0),
+            "Flying",
+        );
+        let lt_zero = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LT,
+                    value: 0,
+                }),
+            },
+            vec![TargetRef::Object(ornithopter)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &lt_zero, &mut events).expect("LT 0 settles cleanly");
+        assert!(
+            state.stack.is_empty(),
+            "LT 0 must reject even 0-MV Ornithopter"
+        );
+        assert!(
+            !state.objects.values().any(|obj| obj.is_copy),
+            "rejected Ornithopter copy must cease to exist"
+        );
+
+        let opt_text =
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+        let opt1 = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Opt",
+            Vec::new(),
+            vec![CoreType::Instant],
+            Vec::new(),
+            ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            },
+            opt_text,
+        );
+        let opt2 = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Opt",
+            Vec::new(),
+            vec![CoreType::Instant],
+            Vec::new(),
+            ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            },
+            opt_text,
+        );
+        let lt_two = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LT,
+                    value: 2,
+                }),
+            },
+            vec![
+                TargetRef::Object(opt1),
+                TargetRef::Object(opt2),
+                TargetRef::Object(ornithopter),
+            ],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &lt_two, &mut events).expect("LT 2 sequence settles");
+        let stack_names: Vec<&str> = state
+            .stack
+            .iter()
+            .map(|entry| state.objects[&entry.id].name.as_str())
+            .collect();
+        assert_eq!(
+            stack_names,
+            vec!["Opt", "Ornithopter"],
+            "first Opt (1 < 2) commits leaving LT 1, second Opt (1 !< 1) rejects, Ornithopter (0 < 1) commits"
+        );
+        assert!(
+            !state
+                .objects
+                .values()
+                .any(|obj| obj.is_copy && obj.zone != Zone::Stack),
+            "rejected second Opt copy must cease to exist"
+        );
+    }
+
+    /// CR 202.3d + CR 608.2g + CR 704.5e: Cancelling a copy at `PayCost`
+    /// deducts 0 MV from the parked budget so remaining copies still see the
+    /// full budget (6 -> Hedron Archive 4 + Fire // Ice 2 both legal).
+    #[test]
+    fn cast_copy_explicit_targets_cancel_preserves_budget() {
+        let mut state = GameState::new_two_player(7);
+        let _forest = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Hand,
+            "Forest",
+            vec![Supertype::Basic],
+            vec![CoreType::Land],
+            vec!["Forest"],
+            ManaCost::NoCost,
+            "({T}: Add {G}.)",
+        );
+        let _island = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Hand,
+            "Island",
+            vec![Supertype::Basic],
+            vec![CoreType::Land],
+            vec!["Island"],
+            ManaCost::NoCost,
+            "({T}: Add {U}.)",
+        );
+        let _bear = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(1),
+            Zone::Battlefield,
+            "Grizzly Bears",
+            Vec::new(),
+            vec![CoreType::Creature],
+            vec!["Bear"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            "",
+        );
+        let thrill = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Thrill of Possibility",
+            Vec::new(),
+            vec![CoreType::Instant],
+            Vec::new(),
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            },
+            "As an additional cost to cast this spell, discard a card.\nDraw two cards.",
+        );
+        let hedron = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            "Hedron Archive",
+            Vec::new(),
+            vec![CoreType::Artifact],
+            Vec::new(),
+            ManaCost::generic(4),
+            "{T}: Add {C}{C}.\n{2}, {T}, Sacrifice this artifact: Draw two cards.",
+        );
+        let fire_ice = add_fire_ice_in_zone(&mut state, PlayerId(0), Zone::Exile);
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LE,
+                    value: 6,
+                }),
+            },
+            vec![
+                TargetRef::Object(thrill),
+                TargetRef::Object(hedron),
+                TargetRef::Object(fire_ice),
+            ],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("Thrill opens PayCost");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::PayCost { .. }),
+            "expected PayCost for Thrill of Possibility, got {:?}",
+            state.waiting_for
+        );
+
+        let result = crate::game::engine::apply(
+            &mut state,
+            PlayerId(0),
+            crate::types::actions::GameAction::CancelCast,
+        )
+        .expect("CancelCast aborts Thrill and resumes remaining copies");
+        assert!(
+            matches!(result.waiting_for, WaitingFor::ModalFaceChoice { .. }),
+            "after cancelling Thrill (budget still 6) and casting Hedron Archive (4), Fire // Ice (2/2) must open ModalFaceChoice; got {:?}",
+            result.waiting_for
+        );
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(state.objects[&state.stack[0].id].name, "Hedron Archive");
+        assert!(
+            !state
+                .objects
+                .values()
+                .any(|obj| obj.is_copy && obj.name == "Thrill of Possibility"),
+            "cancelled Thrill copy must cease to exist"
+        );
+    }
+
+    /// CR 202.3d + CR 608.2g: A synchronous commit inside `cast_copy_of_card::resolve`
+    /// must never deduct from an unrelated parked outer `CastCopyOfCard`
+    /// continuation (different `source_id`, another player's `controller`, or an
+    /// unstarted `TrackedSet` node).
+    #[test]
+    fn cast_copy_synchronous_commit_leaves_unrelated_outer_continuation_budget_untouched() {
+        let divination_text = "Draw two cards.";
+        for (label, outer_source, outer_controller, outer_target) in [
+            (
+                "different source_id",
+                ObjectId(777),
+                PlayerId(0),
+                TargetFilter::None,
+            ),
+            (
+                "unstarted TrackedSet on same source",
+                ObjectId(99),
+                PlayerId(0),
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(1),
+                },
+            ),
+            (
+                "different player on same source",
+                ObjectId(99),
+                PlayerId(1),
+                TargetFilter::None,
+            ),
+        ] {
+            let mut state = GameState::new_two_player(7);
+            let divination = add_printed_card_in_zone(
+                &mut state,
+                PlayerId(0),
+                Zone::Exile,
+                "Divination",
+                Vec::new(),
+                vec![CoreType::Sorcery],
+                Vec::new(),
+                ManaCost::Cost {
+                    generic: 2,
+                    shards: vec![ManaCostShard::Blue],
+                },
+                divination_text,
+            );
+            let outer = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: outer_target,
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                        comparator: Comparator::LE,
+                        value: 6,
+                    }),
+                },
+                Vec::new(),
+                outer_source,
+                outer_controller,
+            );
+            super::super::append_to_pending_continuation(&mut state, Some(Box::new(outer)));
+
+            let inner = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: TargetFilter::None,
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                },
+                vec![TargetRef::Object(divination)],
+                ObjectId(99),
+                PlayerId(0),
+            );
+            let mut events = Vec::new();
+            resolve(&mut state, &inner, &mut events)
+                .unwrap_or_else(|e| panic!("{label}: inner cast copy failed: {e:?}"));
+            assert_eq!(
+                state.stack.len(),
+                1,
+                "{label}: Divination copy commits onto stack"
+            );
+            let parked = &state
+                .active_ability_continuation()
+                .expect("outer continuation stays parked")
+                .chain
+                .effect;
+            assert!(
+                matches!(
+                    parked,
+                    Effect::CastCopyOfCard {
+                        constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                            comparator: Comparator::LE,
+                            value: 6,
+                        }),
+                        ..
+                    }
+                ),
+                "{label}: unrelated parked outer budget must stay LE 6, got {parked:?}"
+            );
+        }
+    }
+
+    /// CR 707.12 + CR 113.6f: A copy of a graveyard card synthesized physically
+    /// in exile preserves its logical graveyard origin (`copied_from_zone`) for
+    /// `OnlyFromZones` (`Haakon, Stromgald Scourge`), `cast_from_zone`,
+    /// `spells_cast_this_turn_by_player`, and physical exile cleanup.
+    #[test]
+    fn cast_copy_from_graveyard_preserves_cr707_12_origin_for_haakon() {
+        let haakon_text = "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.";
+        let mut state = GameState::new_two_player(7);
+        let haakon = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Graveyard,
+            "Haakon, Stromgald Scourge",
+            vec![Supertype::Legendary],
+            vec![CoreType::Creature],
+            vec!["Zombie", "Knight"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            },
+            haakon_text,
+        );
+
+        // Positive: P0 casts a copy of Haakon from P0's graveyard.
+        let p0_cast = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(haakon)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &p0_cast, &mut events)
+            .expect("P0 casts copy of Haakon from own graveyard");
+        assert_eq!(state.stack.len(), 1);
+        let copy_id = state.stack[0].id;
+        assert_eq!(state.objects[&copy_id].zone, Zone::Stack);
+        assert_eq!(
+            state.objects[&copy_id].cast_from_zone,
+            Some(Zone::Graveyard)
+        );
+        assert_eq!(
+            state.spells_cast_this_turn_by_player[&PlayerId(0)][0].from_zone,
+            Zone::Graveyard
+        );
+        assert!(
+            !state.exile.contains(&copy_id),
+            "physical exile staging zone must not leak the committed copy"
+        );
+
+        // Negative hostile: P1 cannot cast a copy of P0's graveyard Haakon
+        // (OwnGraveyard checks copied_origin.zone_owner == caster).
+        let mut neg_state = GameState::new_two_player(7);
+        let p0_haakon = add_printed_card_in_zone(
+            &mut neg_state,
+            PlayerId(0),
+            Zone::Graveyard,
+            "Haakon, Stromgald Scourge",
+            vec![Supertype::Legendary],
+            vec![CoreType::Creature],
+            vec!["Zombie", "Knight"],
+            ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            },
+            haakon_text,
+        );
+        let p1_cast = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(p0_haakon)],
+            ObjectId(99),
+            PlayerId(1),
+        );
+        let mut neg_events = Vec::new();
+        resolve(&mut neg_state, &p1_cast, &mut neg_events)
+            .expect("P1 disallowed cast rejects cleanly");
+        assert!(
+            neg_state.stack.is_empty(),
+            "P1 must not cast a copy of P0's graveyard Haakon"
+        );
+        assert!(
+            !neg_state.objects.values().any(|obj| obj.is_copy),
+            "rejected Haakon copy must not remain in state"
         );
     }
 }

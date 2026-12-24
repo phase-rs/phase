@@ -14,6 +14,7 @@ pub mod game_state;
 mod game_state_size;
 pub mod identifiers;
 pub mod interaction;
+pub mod js_safe_json;
 pub mod log;
 pub mod mana;
 pub mod match_config;
@@ -23,6 +24,7 @@ pub mod proposed_event;
 pub mod replay;
 pub mod resolution;
 pub mod resolved_commands;
+pub mod sleeve;
 pub mod un_actions;
 
 pub use phase_ast::types::*;
@@ -83,9 +85,10 @@ pub use replay::{
 };
 pub use resolution::{
     AbilityContinuationFrame, ChangeZoneFrame, ChildStackDepth, DirectChoiceGate, FrameGate,
-    FrameKind, MultiDrawFrame, OptionalEffectFrame, ParkedOpponentMayPoll,
-    PerCategoryZoneChoiceFrame, RepeatedOptionalPaymentFrame, ResolutionFrame, ResolutionStack,
-    ResolutionStackError, ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION,
+    FrameKind, MultiDrawFrame, OptionalEffectFrame, OptionalEffectPromptOwner,
+    ParkedOpponentMayPoll, PerCategoryZoneChoiceFrame, RepeatedOptionalPaymentFrame,
+    ResolutionFrame, ResolutionStack, ResolutionStackError, ResolutionStateWire,
+    RESOLUTION_STATE_WIRE_VERSION,
 };
 pub use resolved_commands::{
     ManaPaymentRecipient, ProducedManaUnit, ResolvedCommandJournalEntry, ResolvedCommandOrdinal,
@@ -95,9 +98,9 @@ pub use resolved_commands::{
     ResolvedLibraryShuffleReplayInvariantError, ResolvedManaInsertCommand,
     ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
     ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
-    ResolvedObjectCounterReplayInvariantError, ResolvedObjectStatus, ResolvedObjectStatusCommand,
-    ResolvedObjectStatusReplayInvariantError, ResolvedOncePerTurnPermission, ResolvedPlayerEdit,
-    ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
+    ResolvedObjectCounterReplayInvariantError, ResolvedObjectEdit, ResolvedObjectEditCommand,
+    ResolvedObjectEditReplayInvariantError, ResolvedObjectStatus, ResolvedOncePerTurnPermission,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
     ResolvedRngReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, ResolvedStackEntryFinalizeCommand,
     ResolvedStackEntryFinalizeReplayInvariantError, ResolvedStackPushCommand,

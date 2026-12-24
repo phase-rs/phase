@@ -10,11 +10,13 @@ use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
 
 use super::ability::{
-    ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
-    LibraryPosition, TargetRef,
+    AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
+    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
 };
-use super::events::EventObjectSnapshot;
-use super::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
+use super::events::{DamageResultSource, EventObjectSnapshot};
+use super::identifiers::{
+    ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt, TrackedSetId,
+};
 use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
 use super::phase::Phase;
@@ -22,7 +24,7 @@ use super::player::{PlayerCounterKind, PlayerId};
 use super::zones::Zone;
 
 pub use super::token_spec::{
-    TokenAttackRequest, TokenCharacteristics, TokenHostRequest, TokenSpec,
+    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenHostRequest, TokenSpec,
 };
 pub use super::zones::{ChainReferentIntent, EtbTapState};
 
@@ -404,6 +406,17 @@ pub enum CounterPlacement {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 614.1a + CR 702.43a: keyword origin of the resolving ability that
+        /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
+        /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
+        /// (`resolved_counter_additions`) and the probes that mirror it
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`, the
+        /// mill-observer relief in `analysis::resource`);
+        /// `None` for every other producer. Survives replacement modification
+        /// (appliers move `placement` whole; `promote_counter_placement_cause`
+        /// rewrites only `cause`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -459,7 +472,8 @@ impl ProposedEvent {
     /// counter appliers that return a modified placement (`add_counter_applier`'s
     /// three `Modified` arms and `apply_compleated_replacement`); every other
     /// shape — including the move's remove stage, which is not a "put" — is
-    /// returned unchanged.
+    /// returned unchanged. The placement's `ability_tag` is preserved: a
+    /// modified placement is still proposed by the same ability (CR 616.1f + CR 616.2).
     pub fn promote_counter_placement_cause(mut event: ProposedEvent) -> ProposedEvent {
         match &mut event {
             ProposedEvent::AddCounter { placement, .. } => match placement {
@@ -516,6 +530,10 @@ pub struct CopyTokenSpec {
     /// CR 509.4: the bound attacker when a creation replacement makes a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker: Option<ObjectIncarnationRef>,
+    /// CR 509.4 + CR 614.1a: matching default-omitted choice field for copy
+    /// delivery (`Pinned` if absent; `ControllerChooses` never carries a pin).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sacrifice_at: Option<Duration>,
     pub source_id: ObjectId,
@@ -533,6 +551,43 @@ pub struct CopyTokenSpec {
     /// an effect creating a token copy (each states why at its literal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_faced: Option<CopiedDoubleFaces>,
+}
+
+impl CopyTokenSpec {
+    /// CR 509.4: write a named pin. Writing a pin is a resolved choice, so it
+    /// resets `blocking_choice` to `Pinned`.
+    pub fn set_blocking_attacker_ref(&mut self, attacker: Option<ObjectIncarnationRef>) {
+        self.blocking_attacker = attacker;
+        if attacker.is_some() {
+            self.blocking_choice = TokenBlockingChoice::Pinned;
+        }
+    }
+
+    /// CR 509.4: set whether the blocking attacker is pinned or chosen on
+    /// entry. `ControllerChooses` clears the pin.
+    pub fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+        }
+    }
+
+    /// CR 509.4: the one setter contract for a complete blocking intent.
+    pub fn set_blocking_intent(
+        &mut self,
+        choice: TokenBlockingChoice,
+        pin: Option<ObjectIncarnationRef>,
+    ) {
+        match choice {
+            TokenBlockingChoice::ControllerChooses => {
+                self.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+            }
+            TokenBlockingChoice::Pinned => {
+                self.blocking_choice = TokenBlockingChoice::Pinned;
+                self.set_blocking_attacker_ref(pin);
+            }
+        }
+    }
 }
 
 /// CR 707.8a: the faces of a token copy of a double-faced permanent, or of a
@@ -788,6 +843,11 @@ pub enum ProposedEvent {
         /// CR 616.1 pause. Boxed like `face_down_profile`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         with_entry_effect: Option<Box<WithEntryEffect>>,
+        /// CR 303.4f: the instruction's restriction on this Aura entrant's host
+        /// ([`EntryHostRestriction`]), carried through every replacement pass and
+        /// CR 616.1 pause to the host choice. Boxed like `with_entry_effect`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_restriction: Option<Box<EntryHostRestriction>>,
         /// CR 614.4 + CR 614.12: the other members of this battlefield entry's event
         /// ([`CoEntrants`]), carried through every replacement pass and CR 616.1 pause.
         /// `None` when there are none; built only by [`CoEntrants::for_entrant`], so `Some` is
@@ -933,10 +993,15 @@ pub enum ProposedEvent {
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
-    /// CR 701.37a + CR 614.1a: A creature is about to explore. Replacement
+    /// CR 701.44a + CR 614.1a: A permanent is about to explore. Replacement
     /// effects can modify the explore action (e.g., add a scry prelude).
     Explore {
-        object_id: ObjectId,
+        /// CR 400.7 + CR 701.44c: the exact exploring incarnation, bound once by
+        /// the explore resolver before this proposal. A replacement's explore
+        /// chain carries it onto every explore link, so a departed explorer is
+        /// still the object that explores. Intentionally no serde default: a
+        /// legacy raw-id-only parked event cannot reconstruct this authority.
+        explorer: ObjectIncarnationRef,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -962,6 +1027,12 @@ pub enum ProposedEvent {
     /// (Tekuthal, Inquiry Dominus — "proliferate twice instead").
     Proliferate {
         player_id: PlayerId,
+        /// The instruction's source, unknown only in legacy saves.
+        #[serde(default = "crate::types::game_state::zero_object_id")]
+        source_id: ObjectId,
+        /// The instruction may pause for ordering before its first choice frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        referent_set: Option<TrackedSetId>,
         count: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
@@ -971,12 +1042,21 @@ pub enum ProposedEvent {
         amount: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
+        /// CR 120.3f + CR 702.15b: set when this gain is the lifelink result of a
+        /// source's damage, so a gain parked on a CR 616.1 choice still names its
+        /// source when it settles. Unset for every gain that is not damage-caused.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     LifeLoss {
         player_id: PlayerId,
         amount: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
+        /// CR 120.3a: set when this loss is a hit's result, so a loss parked on a
+        /// CR 616.1 choice still names its source when it settles.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     AddCounter {
         /// CR 122.1 + CR 107.14: Counter placement may affect an object or a
@@ -1105,6 +1185,9 @@ pub enum ProposedEvent {
         object_id: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// CR 603.3a: The resolving ability's controller can differ from its source's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_controller: Option<PlayerId>,
         /// CR 614.1a + CR 701.9a: `true` when the discard is caused by resolving
         /// a spell or ability effect; `false` for cost payment or turn-based
         /// actions (cleanup hand-size discard).
@@ -1244,6 +1327,8 @@ pub enum ProposedEvent {
     Attach {
         attachment_id: ObjectId,
         target_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<crate::types::identifiers::AttachOperationId>,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -1281,6 +1366,20 @@ pub struct WithEntryEffect {
     pub source_id: ObjectId,
     pub controller: PlayerId,
     pub modifications: Vec<ContinuousModification>,
+}
+
+/// CR 303.4f + CR 109.2: an instruction's restriction on what an Aura it puts onto the
+/// battlefield may be attached to (Retether's "Only creatures can be enchanted this way."):
+/// only battlefield permanents matching `filter`, evaluated for the instruction's `source_id`
+/// and `controller` (a controller-relative term is the instruction's, not the entering Aura
+/// controller's). Carried with each member of that instruction until the CR 303.4f host
+/// choice reads it; it does not persist after the entry. A restriction on that choice, not
+/// the CR 611.2e continuous effect [`WithEntryEffect`] describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryHostRestriction {
+    pub filter: TargetFilter,
+    pub source_id: ObjectId,
+    pub controller: PlayerId,
 }
 
 /// CR 611.2e + CR 613.1f + CR 614.12: whether a battlefield entrant has its own
@@ -1463,6 +1562,7 @@ impl ProposedEvent {
             discard_frame: None,
             performed_by: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
@@ -1511,9 +1611,11 @@ impl ProposedEvent {
     }
 
     /// CR 701.34a + CR 614.1a: Construct a `Proliferate` proposed event.
-    pub fn proliferate(player_id: PlayerId, count: u32) -> Self {
+    pub fn proliferate(player_id: PlayerId, source_id: ObjectId, count: u32) -> Self {
         Self::Proliferate {
             player_id,
+            source_id,
+            referent_set: None,
             count,
             applied: HashSet::new(),
         }
@@ -2022,12 +2124,22 @@ impl ProposedEvent {
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }
             | ProposedEvent::Destroy { object_id, .. }
-            | ProposedEvent::RemoveCounter { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. } => state
+            | ProposedEvent::RemoveCounter { object_id, .. } => state
                 .objects
                 .get(object_id)
                 .map(|o| o.controller)
                 .unwrap_or(PlayerId(0)),
+            // CR 616.1 + CR 701.44c: the affected object is the exploring
+            // incarnation; once it left, its last known controller chooses —
+            // never a new object at the same id.
+            ProposedEvent::Explore { explorer, .. } => {
+                crate::game::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .unwrap_or(PlayerId(0))
+            }
             // CR 701.50a: The conniving permanent's controller is the affected
             // player — they draw/discard and choose the connive replacement order.
             ProposedEvent::Connive { subject, .. } => subject.controller,
@@ -2128,11 +2240,11 @@ impl ProposedEvent {
             | ProposedEvent::RemoveCounter { object_id, .. }
             | ProposedEvent::Discard { object_id, .. }
             | ProposedEvent::Sacrifice { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. }
             | ProposedEvent::SearchFound { object_id, .. }
             // CR 614.1a: the conniving permanent is the affected object the
             // `valid_card` filter ("a creature you control") is matched against.
             | ProposedEvent::Connive { object_id, .. } => Some(*object_id),
+            ProposedEvent::Explore { explorer, .. } => Some(explorer.object_id),
             ProposedEvent::TokenEntry { entry_ref, .. }
             | ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
             ProposedEvent::AddCounter { placement, .. } => placement.object_id(),
@@ -2182,6 +2294,27 @@ mod tests {
     use crate::types::attack_target::AttackTarget;
     use crate::types::card_type::CoreType;
     use crate::types::mana::ManaColor;
+
+    #[test]
+    fn proliferate_source_round_trips_and_defaults_for_legacy_events() {
+        let mut event = ProposedEvent::proliferate(PlayerId(1), ObjectId(42), 2);
+        let ProposedEvent::Proliferate { referent_set, .. } = &mut event else {
+            unreachable!()
+        };
+        *referent_set = Some(TrackedSetId(7));
+        let mut wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire.clone()).unwrap(),
+            event
+        );
+        let fields = wire["Proliferate"].as_object_mut().unwrap();
+        fields.remove("source_id");
+        fields.remove("referent_set");
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire).unwrap(),
+            ProposedEvent::proliferate(PlayerId(1), ObjectId(0), 2)
+        );
+    }
 
     #[test]
     fn loyalty_cost_root_marker_round_trips_and_defaults_for_legacy_removals() {
@@ -2319,6 +2452,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2334,6 +2468,9 @@ mod tests {
         assert!(add_counter.get("actor").is_some());
         assert!(add_counter.get("object_id").is_some());
         assert!(add_counter.get("counter_type").is_some());
+        // CR 702.43a: an origin-less placement keeps the pre-origin wire shape
+        // (no `ability_tag` key at all).
+        assert!(add_counter.get("ability_tag").is_none());
 
         let roundtrip: ProposedEvent = serde_json::from_value(value).unwrap();
         assert!(matches!(
@@ -2351,6 +2488,50 @@ mod tests {
         ));
     }
 
+    /// CR 614.1a + CR 702.43a: a keyword-origin stamp serializes flat beside
+    /// `object_id`, round-trips, and a pre-origin save (no `ability_tag` key)
+    /// loads as `None`.
+    #[test]
+    fn add_counter_object_serde_carries_ability_tag() {
+        let event = ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(1),
+                counter_type: CounterType::Plus1Plus1,
+                cause: CounterCause::ResolvingEffect,
+                ability_tag: Some(AbilityTag::Modular),
+            },
+            count: 2,
+            applied: HashSet::new(),
+        };
+        let mut wire = serde_json::to_value(&event).unwrap();
+        // Reach-guard: a fresh save carries the origin key flat in the payload.
+        assert_eq!(
+            wire["AddCounter"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: ProposedEvent = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(roundtrip, event);
+
+        wire["AddCounter"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ability_tag");
+        let legacy: ProposedEvent = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            legacy,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    object_id: ObjectId(1),
+                    ability_tag: None,
+                    ..
+                },
+                count: 2,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn add_counter_object_serde_accepts_legacy_missing_actor() {
         let event = ProposedEvent::AddCounter {
@@ -2359,6 +2540,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2399,6 +2581,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             CounterPlacement::Player {
                 actor: PlayerId(0),
@@ -2580,6 +2763,7 @@ mod tests {
         Box::new(TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: Some(1),
@@ -2601,6 +2785,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         })
     }
 
@@ -2894,6 +3079,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -2915,6 +3101,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -2929,6 +3116,7 @@ mod tests {
         );
         CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&id],
             )),
@@ -2947,6 +3135,49 @@ mod tests {
             donor: None,
             double_faced: None,
         }
+    }
+
+    /// CR 509.4 + old-save compatibility: a CopyTokenSpec serialized before
+    /// `blocking_choice` existed loads as `Pinned` with its named pin intact,
+    /// while only an unresolved choice writes the field.
+    #[test]
+    fn old_copy_token_spec_without_blocking_choice_loads_as_pinned() {
+        let mut old = serde_json::to_value(copy_token_spec_with(TokenAttackRequest::Unspecified))
+            .expect("serializes");
+        let object = old
+            .as_object_mut()
+            .expect("CopyTokenSpec serializes as an object");
+        object.remove("blocking_choice");
+        object.insert(
+            "blocking_attacker".to_string(),
+            serde_json::json!({
+                "object_id": 7,
+                "incarnation": crate::types::identifiers::LEGACY_INCARNATION
+            }),
+        );
+        let loaded: CopyTokenSpec =
+            serde_json::from_value(old).expect("old CopyTokenSpec JSON must load");
+        assert_eq!(loaded.blocking_choice, TokenBlockingChoice::Pinned);
+        assert_eq!(
+            loaded.blocking_attacker,
+            Some(ObjectIncarnationRef::of(
+                ObjectId(7),
+                crate::types::identifiers::LEGACY_INCARNATION
+            ))
+        );
+        let serialized = serde_json::to_value(&loaded).expect("serializes");
+        assert!(
+            serialized.get("blocking_choice").is_none(),
+            "Pinned stays omitted: {serialized}"
+        );
+        let mut choice = loaded;
+        choice.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        let serialized = serde_json::to_value(&choice).expect("serializes");
+        assert_eq!(
+            serialized.get("blocking_choice"),
+            Some(&serde_json::json!("ControllerChooses"))
+        );
+        assert!(serialized.get("blocking_attacker").is_none());
     }
 
     /// An unspecified request is omitted from the wire, a payload without the

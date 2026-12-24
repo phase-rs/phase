@@ -104,8 +104,9 @@ and relative paths, optional query or fragment suffixes, and percent-encoded
 path characters. If a literal can resolve to a root source being removed, the
 preparer fails and names the bundle and source path. This is a bounded static
 check, not a JavaScript parser. Remote URLs are handled as bundle evidence;
-tree-shaken or templated locale URLs are not required to appear as literals,
-and their correspondence remains unproven when evidence is incomplete.
+tree-shaken or templated URLs (the per-locale art shards and the per-oracle
+printings shards) are not required to appear as literals, and their
+correspondence remains unproven when evidence is incomplete.
 
 For a Brotli companion, the report records its compressed-byte size and SHA-256
 separately from the decoded-content size and SHA-256. The intended public

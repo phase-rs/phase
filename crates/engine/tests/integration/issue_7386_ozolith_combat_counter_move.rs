@@ -60,6 +60,7 @@
 //!     effect is applied; a player can't choose an impossible option.
 
 use super::rules::{GameScenario, Phase, WaitingFor, Zone, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     Effect, QuantityExpr, ResolvedAbility, SubAbilityLink, TargetFilter, TargetRef,
 };
@@ -84,7 +85,7 @@ fn counters(runner: &super::rules::GameRunner, id: ObjectId, ct: &CounterType) -
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(ct).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(ct).copied())
         .unwrap_or(0)
 }
 
@@ -485,7 +486,7 @@ fn issue_7386_intervening_if_rechecked_at_resolution() {
         .objects
         .get_mut(&ozolith)
         .expect("The Ozolith is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .clear();
 
     let prompts = drive_trigger(&mut runner, receiver, true);

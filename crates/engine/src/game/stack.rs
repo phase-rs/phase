@@ -1,4 +1,7 @@
+use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
+use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
@@ -8,17 +11,19 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, StackResolutionOutcome};
+use crate::types::game_state::StackReportDebt;
 use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, CastingVariant, CyclingOccurrence, DepartedStackSpell, ExileLink,
     ExileLinkKind, GameState, MayTriggerAutoChoiceKey, OwedSpellFinalPart,
     PendingCounterPostAction, PendingSpellResolution, StackEntry, StackEntryKind,
-    StackPaidSnapshot, TriggerSourceContext, WaitingFor,
+    StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
+    ResolvedStackEntryEditCommand, ResolvedStackEntryEditReplayInvariantError,
     ResolvedStackEntryFinalizeCommand, ResolvedStackEntryFinalizeReplayInvariantError,
     ResolvedStackPushCommand, ResolvedStackPushOrigin, ResolvedStackPushReplayInvariantError,
     ResolvedStackRemovalCommand, ResolvedStackRemovalReplayInvariantError,
@@ -30,11 +35,13 @@ use std::collections::BTreeMap;
 
 use super::ability_utils::{
     build_target_slots, clear_illegal_local_target_slots, flatten_specified_targets_in_chain,
-    flatten_targets_in_chain, illegal_declared_target_slots, validate_targets_in_chain,
+    flatten_targets_in_chain, has_required_target_slot, illegal_declared_target_slots,
+    validate_targets_in_chain,
 };
 use super::effects;
+use super::engine_replacement::stamp_cast_variant_paid;
 use super::targeting;
-use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
+use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult, ZoneMoveTerminalResult};
 
 /// A second carrier cannot begin while one is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +64,7 @@ pub(super) fn begin_resolving_stack_entry(
     if state.resolving_stack_entry.is_some()
         || state.resolving_trigger_firing.is_some()
         || state.resolving_spell_final_part.is_some()
+        || state.resolving_stack_outcome.is_some()
     {
         return Err(ResolutionCarrierError::AlreadyResolving);
     }
@@ -89,15 +97,25 @@ pub(super) fn finish_resolving_stack_entry(
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
     let entry = state.resolving_stack_entry.take();
+    state.arranged_libraries_this_resolution = Default::default();
+    if entry.is_some() {
+        super::effects::choose::clear_player_quality_choices(state, None);
+    }
     let firing = state.resolving_trigger_firing.take();
     // CR 608.2n: an owed final part belongs to this carrier and ends with it.
     state.resolving_spell_final_part = None;
     // CR 608.2n: the resolution's object pin ends with its carrier.
+    state.resolving_stack_outcome = None;
     state.resolving_stack_object = None;
+    // CR 405.2 + CR 107.3a: the pop position and paid snapshot end with the carrier.
+    state.resolving_stack_metadata = None;
     // CR 608.2c: the resolving stack entry owns every nested instruction-result
     // occurrence, including ones parked across replacement choices.
     state.return_result_frames.clear();
     state.active_return_result_occurrence = None;
+    // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
+    // them, including one that paused for a replacement or copy choice.
+    state.die_results_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
     // revealed until it leaves the stack, which a resolving ability does only
     // as the final part of its resolution — after any pause for a choice, not
@@ -206,13 +224,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.resolving_stack_entry.take(),
             state.resolving_spell_final_part.take(),
             state.resolving_stack_object.take(),
+            state.resolving_stack_metadata.take(),
         )
     });
     finish_resolving_stack_entry(state, disposition);
-    if let Some((entry, owed, object)) = owed_spell {
+    if let Some((entry, owed, object, metadata)) = owed_spell {
         state.resolving_stack_entry = entry;
         state.resolving_spell_final_part = owed;
         state.resolving_stack_object = object;
+        state.resolving_stack_metadata = metadata;
     }
     state.resolution_source_relatch = None;
     // CR 603.2 + CR 800.4a: completed entries already happened and survive,
@@ -339,18 +359,23 @@ pub(crate) fn push_copy_to_stack(
     copied_trigger_firing: Option<TriggerFiring>,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 707.10: all three copies are new stack objects, even when
+    // the ability retains its original source and definition occurrence.
+    if let Some(ability) = entry.ability_mut() {
+        ability.clear_printed_clauses();
+    }
     // CR 707.10: Copying a spell on the stack is not casting it. A copied
     // carrier must not inherit the original spell's cast coordinate.
     if matches!(entry.kind, StackEntryKind::Spell { .. }) {
         // CR 707.10 + CR 400.7: a copy is a new spell, so it gets its own
         // identity rather than the original's.
         let announcement = state.mint_spell_announcement();
-        if let Some(object) = state.objects.get_mut(&entry.id) {
-            object.cast_occurrence = None;
+        super::zones::stamp_cast(state, entry.id, |stamp| {
+            stamp.cast_occurrence = None;
             // CR 707.10: the copy wasn't cast, so it wasn't cast "this way".
-            object.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
-            object.spell_announcement = Some(announcement);
-        }
+            stamp.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+            stamp.spell_announcement = Some(announcement);
+        });
         if let Some(ability) = entry.ability_mut() {
             ability.set_cast_occurrence_recursive(None);
         }
@@ -417,6 +442,10 @@ fn journal_stack_push(
         trigger_firing,
         origin,
         resulting_position,
+        // CR 117.3d: a push no longer interrupts a standing `AutoPass`, so it
+        // latches nobody. The field stays so a record written under the
+        // previous reading (which latched opposing actors) replays unchanged.
+        interrupted_actors: Vec::new(),
         spell_announcement,
         cause,
     };
@@ -477,6 +506,9 @@ pub fn apply_resolved_stack_push(
         ));
     }
 
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     state.stack.push_back(command.entry.as_ref().clone());
     if let Some(firing) = command.trigger_firing {
         state.stack_trigger_firings.insert(command.entry.id, firing);
@@ -520,36 +552,107 @@ pub(crate) fn rewrite_stack_object_x(
     modify: impl FnOnce(u32) -> u32,
 ) -> Option<XRewrite> {
     let object_x = state.objects.get(&entry_id).and_then(|obj| obj.cost_x_paid);
-    let entry = state.stack.iter_mut().rev().find(|e| e.id == entry_id)?;
-    match &mut entry.kind {
+    let entry = state.stack.iter().rev().find(|e| e.id == entry_id)?;
+    let (from, spell) = match &entry.kind {
         // CR 107.3i: every instance of X on the spell shares one value, so the
         // object, its paid snapshot and its ability chain move together.
+        StackEntryKind::Spell { .. } => (object_x?, true),
+        // CR 107.3k: an activated ability's X is its own, independent of any X
+        // its source object has.
+        StackEntryKind::ActivatedAbility { ability, .. } => (ability.chosen_x?, false),
+        StackEntryKind::TriggeredAbility { .. }
+        | StackEntryKind::KeywordAction { .. }
+        | StackEntryKind::CombatDamage { .. } => return None,
+    };
+    let to = modify(from);
+    edit_stack_entry(state, entry_id, |entry| match &mut entry.kind {
         StackEntryKind::Spell { ability, .. } => {
-            let from = object_x?;
-            let to = modify(from);
             if let Some(a) = ability.as_mut() {
                 a.set_chosen_x_recursive(to);
             }
-            if let Some(obj) = state.objects.get_mut(&entry_id) {
-                obj.cost_x_paid = Some(to);
-            }
-            if let Some(paid) = state.stack_paid_facts.get_mut(&entry_id) {
-                paid.x_value = Some(to);
-            }
-            Some(XRewrite { from, to })
         }
-        // CR 107.3k: an activated ability's X is its own, independent of any X
-        // its source object has.
-        StackEntryKind::ActivatedAbility { ability, .. } => {
-            let from = ability.chosen_x?;
-            let to = modify(from);
-            ability.set_chosen_x_recursive(to);
-            Some(XRewrite { from, to })
-        }
+        StackEntryKind::ActivatedAbility { ability, .. } => ability.set_chosen_x_recursive(to),
         StackEntryKind::TriggeredAbility { .. }
         | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => None,
+        | StackEntryKind::CombatDamage { .. } => {}
+    });
+    if spell {
+        super::zones::stamp_cast(state, entry_id, |stamp| {
+            stamp.cost_x_paid = Some(to);
+        });
+        if let Some(paid) = state.stack_paid_facts.get_mut(&entry_id) {
+            paid.x_value = Some(to);
+        }
     }
+    Some(XRewrite { from, to })
+}
+
+/// The single authority for an in-place edit of a stack entry between its push
+/// and its removal: `edit` runs on a copy of the entry `id` names, and a change
+/// is recorded and applied as one [`ResolvedStackEntryEditCommand`].
+///
+/// CR 405.2: the entry keeps its position. Recording the edit is what lets a
+/// replayed removal see the entry the replayed pushes and edits built. Returns
+/// `None` when no entry carries `id`.
+pub(crate) fn edit_stack_entry<R>(
+    state: &mut GameState,
+    id: ObjectId,
+    edit: impl FnOnce(&mut StackEntry) -> R,
+) -> Option<R> {
+    let entry_position = state.stack.iter().rposition(|entry| entry.id == id)?;
+    let expected_old = state.stack[entry_position].clone();
+    let mut resulting = expected_old.clone();
+    let output = edit(&mut resulting);
+    // An edit is recorded exactly when it changes the entry's rendering.
+    if !position_eq(&resulting, &expected_old) {
+        let command = ResolvedStackEntryEditCommand {
+            object: id,
+            entry_position,
+            expected_old: Box::new(expected_old),
+            resulting: Box::new(resulting),
+            cause: state.current_or_begin_rules_execution_node(),
+        };
+        apply_resolved_stack_entry_edit(state, &command)
+            .expect("the edited entry was just read at its position");
+        state
+            .resolved_rules_journal
+            .record_stack_entry_edit(command)
+            .expect("stack-entry edit must have a live journal cause");
+    }
+    Some(output)
+}
+
+/// Installs one already-resolved stack-entry edit verbatim, at its recorded
+/// CR 405.2 position, after checking the entry there is exactly the recorded
+/// predecessor.
+pub fn apply_resolved_stack_entry_edit(
+    state: &mut GameState,
+    command: &ResolvedStackEntryEditCommand,
+) -> Result<(), ResolvedStackEntryEditReplayInvariantError> {
+    let entry = state.stack.get(command.entry_position).ok_or(
+        ResolvedStackEntryEditReplayInvariantError::PositionOutOfRange {
+            position: command.entry_position,
+            depth: state.stack.len(),
+        },
+    )?;
+    if entry.id != command.object {
+        return Err(
+            ResolvedStackEntryEditReplayInvariantError::EntryIdentityMismatch {
+                position: command.entry_position,
+                expected: command.object,
+                found: entry.id,
+            },
+        );
+    }
+    if !position_eq(entry, command.expected_old.as_ref()) {
+        return Err(
+            ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(command.entry_position),
+        );
+    }
+    state
+        .stack
+        .set(command.entry_position, command.resulting.as_ref().clone());
+    Ok(())
 }
 
 /// Stamp the just-placed cycling graph after its ledger append.
@@ -583,6 +686,7 @@ pub(crate) fn finalize_completed_cycle(
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
             resulting_cycling_occurrence: Some(occurrence),
+            interrupted_actors: Vec::new(),
             cause,
         })
         .expect("cycling finalization must have a live journal cause");
@@ -620,7 +724,7 @@ pub fn apply_resolved_stack_entry_finalize(
             },
         );
     }
-    if entry.kind != *command.expected_old_kind {
+    if !position_eq(&entry.kind, command.expected_old_kind.as_ref()) {
         return Err(
             ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(
                 command.entry_position,
@@ -669,6 +773,10 @@ pub fn apply_resolved_stack_entry_finalize(
         .get_mut(command.entry_position)
         .expect("the entry was just read at this position")
         .kind = command.resulting_kind.as_ref().clone();
+    // CR 117.3d + CR 601.2i: the interruption the cast finalization latched.
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     if let Some(paid) = command.resulting_paid_facts.as_deref() {
         state.stack_paid_facts.insert(command.object, paid.clone());
         state
@@ -689,6 +797,7 @@ pub fn apply_resolved_stack_entry_finalize(
 /// the rest.
 pub(crate) struct PoppedStackEntry {
     pub entry: StackEntry,
+    pub stack_index: usize,
     pub paid_facts: Option<StackPaidSnapshot>,
     pub trigger_event_batch: Option<Vec<GameEvent>>,
     pub trigger_firing: Option<TriggerFiring>,
@@ -752,6 +861,11 @@ fn remove_stack_entry_at_unobserved(
         return None;
     }
     let entry = state.stack.remove(index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
@@ -779,6 +893,7 @@ fn remove_stack_entry_at_unobserved(
 
     Some(PoppedStackEntry {
         entry,
+        stack_index: index,
         paid_facts,
         trigger_event_batch,
         trigger_firing,
@@ -936,12 +1051,17 @@ pub fn apply_resolved_stack_removal(
     };
     // Compared WHOLE rather than by id: an applier that matched on `id` alone
     // would discard a divergent object that merely reused the identifier.
-    if found != command.entry.as_ref() {
+    if !position_eq(found, command.entry.as_ref()) {
         return Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch);
     }
 
     // In range: the `get` above returned `Some`, so this cannot panic.
     let entry = state.stack.remove(command.index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if command.index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
@@ -975,26 +1095,28 @@ pub fn apply_resolved_stack_removal(
 pub(super) fn pop_uncommitted_pending_trigger_entry(
     state: &mut GameState,
     disposition: super::lifecycle::DelayedTerminalDisposition,
-) {
-    let Some(entry_id) = state.pending_trigger_entry.take() else {
-        // No cursor: nothing was consumed and nothing settled, so there is no
-        // mutation to journal.
-        return;
-    };
-    let removed = (state.stack.back().map(|e| e.id) == Some(entry_id))
-        .then(|| {
-            let entry = state.stack.pop_back().expect("the entry was just observed");
-            state.stack_paid_facts.remove(&entry_id);
-            state.stack_trigger_event_batches.remove(&entry_id);
-            let firing = take_stack_trigger_firing(state, &entry);
-            PoppedStackEntry {
-                entry,
-                paid_facts: None,
-                trigger_event_batch: None,
-                trigger_firing: firing,
+) -> Option<PoppedStackEntry> {
+    // Without a cursor nothing was consumed, so there is no mutation to journal.
+    let entry_id = state.pending_trigger_entry.take()?;
+    let removed = (state.stack.back().map(|e| e.id) == Some(entry_id)).then(|| {
+        let entry = state.stack.pop_back().expect("the entry was just observed");
+        let stack_index = state.stack.len();
+        if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+            if stack_index < meta.stack_index {
+                meta.stack_index -= 1;
             }
-        })
-        .map(Box::new);
+        }
+        state.stack_paid_facts.remove(&entry_id);
+        state.stack_trigger_event_batches.remove(&entry_id);
+        let firing = take_stack_trigger_firing(state, &entry);
+        PoppedStackEntry {
+            entry,
+            stack_index,
+            paid_facts: None,
+            trigger_event_batch: None,
+            trigger_firing: firing,
+        }
+    });
 
     if let Some(removed) = removed.as_ref() {
         let pending_firing = state
@@ -1028,10 +1150,11 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
     // ends its reveal lease; a cursor consumed without a pop leaves nothing.
     if let Some(removed) = removed.as_ref() {
         state.release_stack_bound_reveals(removed.entry.id);
+        if let Some(firing) = removed.trigger_firing {
+            super::lifecycle::record_delayed_terminal(firing, disposition);
+        }
     }
-    if let Some(firing) = removed.and_then(|removed| removed.trigger_firing) {
-        super::lifecycle::record_delayed_terminal(firing, disposition);
-    }
+    removed
 }
 
 /// Installs one already-resolved CR 603.3d removal verbatim.
@@ -1096,6 +1219,12 @@ pub fn apply_resolved_uncommitted_trigger_removal(
     state.pending_trigger_entry = None;
     if command.removed.is_some() {
         state.stack.pop_back();
+        let removed_index = state.stack.len();
+        if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+            if removed_index < meta.stack_index {
+                meta.stack_index -= 1;
+            }
+        }
         state.stack_paid_facts.remove(&command.consumed_entry_id);
         state
             .stack_trigger_event_batches
@@ -1218,7 +1347,7 @@ fn deliver_resolved_spell_off_stack(
     spell_controller: PlayerId,
     dest: Zone,
     events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
+) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
     // CR 603.7a + CR 702.170c: snapshot the exile-instead
     // consequence rider BEFORE the move — every zone exit clears the
@@ -1229,8 +1358,11 @@ fn deliver_resolved_spell_off_stack(
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
-    let result = zone_pipeline::move_object(state, req, events);
-    if matches!(result, ZoneMoveResult::Done) {
+    let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
+    if matches!(
+        result,
+        ZoneMoveTerminalResult::Completed(crate::types::game_state::ZoneMoveCompletion::Moved)
+    ) {
         // CR 607.2b + CR 406.6: a spell exiled by Rod of
         // Absorption's per-object linked-source rider is "exiled
         // with" the trigger source that stamped it. Now that the
@@ -1296,7 +1428,7 @@ fn deliver_resolved_spell_off_stack(
 /// CR 400.7 + CR 712.11a + CR 715.3d + CR 720.3d: the bookkeeping a spell's
 /// stack exit owes by how it was cast: a face-swapped spell reverts to its
 /// front face unless it resolved onto the battlefield, an Adventure exiled
-/// this way may be cast as its creature, and an Omen's owner shuffles.
+/// this way may be played from exile, and an Omen's owner shuffles.
 fn finish_spell_stack_exit(
     state: &mut GameState,
     spell_id: ObjectId,
@@ -1312,12 +1444,25 @@ fn finish_spell_stack_exit(
         restore_alternative_spell_normal_face(state, spell_id, casting_variant);
     }
 
-    // CR 715.3d: When an Adventure spell resolves to exile, grant
-    // AdventureCreature permission so it can be cast from exile.
+    // CR 715.3d: When an Adventure spell resolves to exile, grant the
+    // AdventureCreature permission: the player who exiled it may play the card
+    // from exile (the engine grants the owner; see the variant doc) — cast its
+    // permanent face, or play a land face as a land (CR 116.2a).
+    // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
+    // Comprehensive Rules entry, so the Adventure follow-on cast (CR 715.3d,
+    // which names "a spell that was cast as an Adventure") isn't granted.
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
-            obj.casting_permissions
-                .push(crate::types::ability::CastingPermission::AdventureCreature);
+            let vengeance = obj.back_face.as_ref().is_some_and(|face| {
+                face.card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Vengeance")
+            });
+            if !vengeance {
+                obj.casting_permissions
+                    .push(crate::types::ability::CastingPermission::AdventureCreature);
+            }
         }
     }
     if casting_variant == CastingVariant::Omen {
@@ -1366,63 +1511,122 @@ pub(crate) fn has_missing_required_stack_targets(
         return false;
     }
 
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots.iter().any(|slot| !slot.optional),
-        Err(_) => true,
-    }
+    has_required_target_slot(state, ability).unwrap_or(true)
 }
 
-fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbility) -> bool {
-    if !flatten_targets_in_chain(ability).is_empty() {
-        return false;
-    }
-
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots
-            .iter()
-            .any(|slot| !slot.optional && slot.legal_targets.is_empty()),
-        Err(_) => true,
-    }
-}
-
-fn top_pending_trigger_has_no_legal_required_targets(
+pub(super) fn top_pending_trigger_has_no_legal_required_targets(
     state: &mut GameState,
     pending_id: ObjectId,
 ) -> bool {
-    let Some((ability, trigger_event, trigger_events, subject_match_count)) = state
+    let Some((ability, trigger_event, trigger_events, subject_match_count, damage_total)) = state
         .stack
         .back()
         .filter(|entry| entry.id == pending_id)
         .and_then(|entry| {
             let ability = entry.ability()?.clone();
-            let (trigger_event, subject_match_count) = match &entry.kind {
+            let (trigger_event, subject_match_count, damage_total) = match &entry.kind {
                 StackEntryKind::TriggeredAbility {
                     trigger_event,
                     subject_match_count,
+                    damage_total,
                     ..
-                } => (trigger_event.clone(), *subject_match_count),
-                _ => (None, None),
+                } => (trigger_event.clone(), *subject_match_count, *damage_total),
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. } => (None, None, None),
             };
             let trigger_events = state
                 .stack_trigger_event_batches
                 .get(&entry.id)
                 .cloned()
                 .unwrap_or_else(|| trigger_event.iter().cloned().collect());
-            Some((ability, trigger_event, trigger_events, subject_match_count))
+            Some((
+                ability,
+                trigger_event,
+                trigger_events,
+                subject_match_count,
+                damage_total,
+            ))
         })
     else {
         return false;
     };
 
+    // CR 603.3d: once the chain records chosen targets the target step is done,
+    // so this guard must not judge a later step.
+    if !flatten_targets_in_chain(&ability).is_empty() {
+        return false;
+    }
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
         trigger_event.as_ref(),
         &trigger_events,
         subject_match_count,
+        damage_total,
     );
     let missing_required_targets = has_no_legal_required_stack_targets(state, &ability);
     super::triggers::restore_trigger_event_context(state, context_snapshot);
     missing_required_targets
+}
+
+fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbility) -> bool {
+    // CR 603.3d: a required slot with no legal target is the direct case. With
+    // every slot individually satisfiable, the ability can still have no legal
+    // target choice as a whole — a cross-target constraint (CR 601.2c /
+    // CR 115.3, e.g. Vindictive Lich's "each mode must target a different
+    // player") can leave every slot with a legal target while no combination
+    // satisfies the set. Ask the same full-assignment authority the target
+    // prompt itself was built from.
+    match super::ability_utils::build_trigger_target_slots(state, ability) {
+        Ok(None) => true,
+        Err(_) => false,
+        Ok(Some(slots)) => {
+            slots
+                .iter()
+                .any(|slot| !slot.optional && slot.legal_targets.is_empty())
+                || pending_trigger_prompt_has_no_legal_target_assignment(state, ability, &slots)
+        }
+    }
+}
+
+/// CR 603.3d + CR 601.2c + CR 115.3: a trigger still choosing its targets (its
+/// stack entry is mid-construction) has no legal choice when no complete
+/// assignment satisfies both per-slot legality and the trigger's cross-target
+/// constraints. `DifferentTargetPlayers` (Vindictive Lich) can leave every
+/// required slot with a legal target yet admit no legal combination once an
+/// opponent has left the game, which the empty-slot test alone cannot detect.
+///
+/// The constraints come from the live prompt, which
+/// `begin_pending_trigger_target_selection`/`handle_triggered_mode_choice` built
+/// from the trigger's own `target_constraints` and mode set. This is an
+/// existence check on the live board, not a replay of answers from the old
+/// prompt. Without a live prompt, use the pending trigger's constraints.
+fn pending_trigger_prompt_has_no_legal_target_assignment(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    slots: &[TargetSelectionSlot],
+) -> bool {
+    if slots.is_empty() {
+        // No target is required, so there is nothing that could be unanswerable.
+        return false;
+    }
+    let constraints = match &state.waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            target_constraints, ..
+        } => target_constraints.as_slice(),
+        _ => state
+            .pending_trigger
+            .as_ref()
+            .map(|trigger| trigger.target_constraints.as_slice())
+            .unwrap_or_default(),
+    };
+    !super::ability_utils::has_legal_target_assignment_for_ability(
+        state,
+        ability,
+        slots,
+        constraints,
+    )
 }
 
 /// CR 614.1a + CR 608.2n + CR 607.2b: The per-object linked source is also the
@@ -1521,6 +1725,31 @@ pub fn stack_object_controller(state: &GameState, entry: &StackEntry) -> PlayerI
     state
         .objects
         .get(&entry.id)
+        .map_or(entry.controller, |obj| obj.controller)
+}
+
+/// CR 112.2 + CR 109.4: the controller a stack row and its display group are
+/// drawn under.
+///
+/// The display variant of [`stack_object_controller`], and the single authority
+/// for the seat a stack entry shows. `derived_views::stack_entry_detail` renders
+/// it and [`group_key`] coalesces on it, so two entries are only "the same thing
+/// twice" when they would be drawn under the same player.
+///
+/// CR 601.2a: the player proposing a spell becomes its controller. Between
+/// `announce_spell_on_stack` and cast finalization, the engine has a stack
+/// entry but the card is still in its origin zone. The display uses the
+/// entry's controller until the object reaches the stack.
+///
+/// CR 113.8: an ability has no `state.objects` row keyed by `entry.id`, so the
+/// `map_or` fallback is the CR 113.8 answer (the controller fixed at trigger or
+/// activation). Two players' identically worded triggers are therefore told
+/// apart here, which is the whole point for display grouping.
+pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) -> PlayerId {
+    state
+        .objects
+        .get(&entry.id)
+        .filter(|obj| obj.zone == Zone::Stack)
         .map_or(entry.controller, |obj| obj.controller)
 }
 
@@ -1682,6 +1911,7 @@ pub(crate) fn bind_resolution_scope(
             condition,
             trigger_event,
             subject_match_count,
+            damage_total,
             die_result,
             ..
         } => {
@@ -1730,6 +1960,7 @@ pub(crate) fn bind_resolution_scope(
                     .and_then(|ability| ability.trigger_definition_ref.as_ref()),
                 trigger_event: pinned_event.as_ref().or(trigger_event.as_ref()),
                 subject_match_count: *subject_match_count,
+                damage_total: *damage_total,
                 die_result: *die_result,
             })
         }
@@ -1759,6 +1990,7 @@ pub(crate) struct TriggeredResolutionScope<'a> {
     pub trigger_definition: Option<&'a TriggerDefinitionRef>,
     pub trigger_event: Option<&'a GameEvent>,
     pub subject_match_count: Option<u32>,
+    pub damage_total: Option<u32>,
     pub die_result: Option<i32>,
 }
 
@@ -1814,6 +2046,7 @@ pub(crate) fn bind_triggered_resolution_scope(
     // `current_trigger_event` and cleared at every reset site below.
     if let Some(scope) = &triggered {
         state.current_trigger_match_count = scope.subject_match_count;
+        state.current_trigger_damage_total = scope.damage_total;
         // CR 706.2 + CR 706.4 + CR 603.12: re-stamp the carried die-roll result
         // into resolution scope so a reflexive "When you do … the result"
         // sub-ability resolving on its own stack entry (a later apply(), after
@@ -1827,6 +2060,7 @@ pub(crate) fn bind_triggered_resolution_scope(
 
 /// CR 714.2 + CR 714.2d: The Saga-chapter identity of a stack entry that is
 /// about to resolve, or `None` if the entry is not a Saga chapter ability.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ResolvingSagaChapter {
     saga: TriggerSourceContext,
     controller: PlayerId,
@@ -1861,6 +2095,7 @@ fn resolving_saga_chapter(entry: &StackEntry) -> Option<ResolvingSagaChapter> {
     let chapter = ability.triggered_definition()?.saga_chapter?;
     // CR 714.2d: greatest chapter number among that same incarnation's chapter
     // abilities.
+    #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
     let final_chapter = saga
         .trigger_entries
         .iter()
@@ -2000,6 +2235,12 @@ struct OnResolutionArming {
 /// paradigm (CR 702.192a), rebound (CR 702.88a) and epic (CR 702.50a) — which
 /// run once its instructions are done, as it is about to leave the stack.
 ///
+/// The inline completion also calls this for a spell that already left the
+/// stack (CR 608.2m), so each hook decides for itself whether that spell still
+/// arms it: rebound (CR 702.88a) replaces the final move and does not; epic
+/// (CR 702.50a) is a spell ability and does. The deferred completion never
+/// calls this for a departed spell.
+///
 /// Returns `None` when the cipher encode offer took the resolution's next
 /// answer: the card is held off the stack until that choice completes, and the
 /// caller must not route it anywhere. Otherwise, what the hooks armed.
@@ -2096,7 +2337,14 @@ fn arm_on_resolution_hooks(
         // arming condition CR 702.88a makes false for them.
         // KNOWN LIMITATION (CR 702.88a): closing it requires the arming test to
         // record WHOSE hand, then both halves move together.
-        if has_rebound && cast_from_zone == Some(Zone::Hand) {
+        // CR 702.88a + CR 608.2n: rebound replaces only "putting it into your
+        // graveyard as it resolves", the final part of the resolution. A spell that
+        // already left the stack, exiled by its own end procedure (CR 724.1b /
+        // CR 724.2b) or moved by its own instruction ("Exile Treasured Find."), has
+        // no such move left to replace, so no upkeep cast is set up.
+        let final_move_is_still_due =
+            resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack;
+        if has_rebound && cast_from_zone == Some(Zone::Hand) && final_move_is_still_due {
             super::effects::rebound::arm_rebound(state, entry.id, entry.controller, events)
         } else {
             false
@@ -2159,7 +2407,9 @@ fn resolved_spell_destination(
         // queued by `arm_rebound`.
         Zone::Exile
     } else if casting_variant == CastingVariant::Adventure {
-        // CR 715.3d: Adventure spell resolves → exile with casting permission.
+        // CR 715.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
+        // (Dark Tutor) shares this destination for its printed "Then exile it." The
+        // follow-on casting permission is handled at stack exit.
         Zone::Exile
     } else if casting_variant == CastingVariant::Omen {
         // CR 720.3d: Omen spell resolves → shuffle into owner's library.
@@ -2243,6 +2493,13 @@ fn owed_final_part(state: &GameState) -> Option<OwedSpellFinalPart> {
     })
 }
 
+fn take_final_part(state: &mut GameState, spell: ObjectId) -> OwedSpellFinalPart {
+    state
+        .resolving_spell_final_part
+        .take_if(|owed| owed.spell == spell)
+        .expect("only the owning spell may complete or hand off its final part")
+}
+
 /// CR 400.7 + CR 608.2m + CR 608.2n: where the instant or sorcery a resolution
 /// carrier names stands, relative to that resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2288,6 +2545,94 @@ pub(super) fn resolving_spell_owes_final_part(state: &GameState) -> bool {
     owed_final_part(state).is_some()
 }
 
+pub(super) fn resolving_spell_owes_completion(state: &GameState) -> bool {
+    state.resolving_stack_outcome.is_some() || resolving_spell_owes_final_part(state)
+}
+
+/// CR 603.3b: a constructing batch must not be held by its own parent.
+pub(super) fn resolution_holds_trigger_placement(state: &GameState) -> bool {
+    resolving_spell_owes_completion(state)
+        && !super::triggers::ability_resolution_has_put_an_ability_on_the_stack(state)
+}
+
+/// CR 608.2n: only this delivery slice can discharge the exact move.
+pub(super) fn publish_delivered_stack_report(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+) {
+    let Some(StackReportDebt::SpellDelivery { spell, .. }) = state.resolving_stack_outcome else {
+        return;
+    };
+    if zone_pipeline::zone_move_completion_from_delivery(spell, &events[start..])
+        == crate::types::game_state::ZoneMoveCompletion::Moved
+    {
+        complete_parked_spell_delivery(state, spell, events);
+    }
+}
+
+pub(super) fn complete_parked_spell_delivery(
+    state: &mut GameState,
+    member: ObjectIncarnationRef,
+    events: &mut Vec<GameEvent>,
+) {
+    if let Some(StackReportDebt::SpellDelivery { spell, outcome, .. }) =
+        state.resolving_stack_outcome.take_if(|debt| {
+            matches!(
+                debt, StackReportDebt::SpellDelivery { spell, .. } if *spell == member
+            )
+        })
+    {
+        TerminalStackReport::without_chapter(spell.object_id).publish(outcome, events);
+    }
+}
+
+pub(super) fn complete_parked_instructions(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    let Some(StackReportDebt::Instructions { entry: id }) = state
+        .resolving_stack_outcome
+        .take_if(|debt| matches!(debt, StackReportDebt::Instructions { .. }))
+    else {
+        return false;
+    };
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("checked carrier");
+    assert_eq!(entry.id, id, "terminal instructions belong to this entry");
+    let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    TerminalStackReport {
+        object_id: id,
+        chapter: resolving_saga_chapter(entry),
+    }
+    .finish_instructions(state, is_spell, events);
+    true
+}
+
+pub(super) fn owe_spell_delivery(
+    state: &mut GameState,
+    destination: Zone,
+    outcome: StackResolutionOutcome,
+) {
+    let spell = state
+        .resolving_stack_object
+        .expect("a final move belongs to a stack incarnation");
+    if let Some(pending) = state.pending_replacement.as_mut().filter(|pending| matches!(
+        pending.delivery_boundary_event(),
+        crate::types::proposed_event::ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+            if *object_id == spell.object_id && *to == destination))
+    {
+        pending.bind_terminal_spell_report(outcome);
+    }
+    state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+        spell,
+        destination,
+        outcome,
+    });
+}
+
 /// CR 608.2n: the instant or sorcery whose deferred final part is still owed
 /// (see [`resolving_spell_owes_final_part`]) and that is still on the stack.
 /// It was popped from `state.stack` as it began resolving, but it is still an
@@ -2304,6 +2649,24 @@ pub(super) fn spell_awaiting_final_part(state: &GameState) -> Option<&StackEntry
             matches!(entry.kind, StackEntryKind::Spell { .. })
                 && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
         })
+}
+
+/// CR 800.4a + CR 118.12: whether `source_id` is the spell being resolved and
+/// that spell is still an object on the stack (a copy qualifies too: CR 112.1a,
+/// a copy of a spell is also a spell). A spell whose card left
+/// the stack during its own resolution — its owner left the game (CR 800.4a),
+/// an earlier instruction moved it (CR 608.2m), or it was cast again
+/// (CR 400.7) — is no longer "this spell", so a self-exile naming it can't be
+/// paid in full.
+pub(crate) fn resolving_spell_is_still_on_the_stack(
+    state: &GameState,
+    source_id: ObjectId,
+) -> bool {
+    state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        entry.id == source_id
+            && matches!(entry.kind, StackEntryKind::Spell { .. })
+            && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
+    })
 }
 
 /// CR 800.4a + CR 608.2n: the instant or sorcery the resolution carrier names,
@@ -2333,10 +2696,7 @@ pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option
 /// resolution, including one whose card was cast again, is finished by
 /// `finish_deferred_resolution_of_departed_spell`.
 ///
-/// This is also where the resolution is reported (`GameEvent::StackResolved`):
-/// at the pause the spell was still on the stack, still resolving. As on the
-/// inline path, the report accompanies the final part whether the move
-/// completes or parks a question of its own.
+/// The report follows terminal delivery, never an offer or ordering prompt.
 pub(super) fn finish_deferred_spell_resolution(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -2370,33 +2730,35 @@ pub(super) fn finish_deferred_spell_resolution(
         }
         ability
     });
-    let resolved = GameEvent::StackResolved {
-        object_id: entry.id,
-    };
     let Some(arming) =
         arm_on_resolution_hooks(state, &entry, ability.as_ref(), live_controller, events)
     else {
         // CR 702.99a: the cipher encode offer owns the resolution's next
         // answer; its choice handler moves the card.
-        events.push(resolved);
-        clear_deferred_final_part(state);
+        let owed = take_final_part(state, entry.id);
+        state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
     let dest =
         resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
+    let start = events.len();
     match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
-        ZoneMoveResult::Done => {
+        ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
-            events.push(resolved);
+            let owed = take_final_part(state, entry.id);
+            TerminalStackReport::without_chapter(owed.spell)
+                .publish(StackResolutionOutcome::Resolved, events);
             DeferredFinalPart::Completed
         }
         // CR 616.1: a replacement-ordering choice parked the move; the
         // replacement-choice resume path delivers it.
-        ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice => {
-            events.push(resolved);
-            clear_deferred_final_part(state);
+        ZoneMoveTerminalResult::NeedsChoice(_)
+        | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
+            take_final_part(state, entry.id);
+            owe_spell_delivery(state, dest, StackResolutionOutcome::Resolved);
+            publish_delivered_stack_report(state, events, start);
             DeferredFinalPart::Parked
         }
     }
@@ -2456,17 +2818,10 @@ fn finish_deferred_resolution_of_departed_spell(
         // the card no longer remains exiled), no Omen shuffle.
         ResolvingSpellPresence::CastAgain => {}
     }
-    events.push(GameEvent::StackResolved {
-        object_id: spell_id,
-    });
+    let owed = take_final_part(state, spell_id);
+    TerminalStackReport::without_chapter(owed.spell)
+        .publish(StackResolutionOutcome::Resolved, events);
     DeferredFinalPart::Completed
-}
-
-/// The deferred final part has run (and parked a question of its own): clear
-/// the carrier's deferral latch, so the carrier, which stays installed until
-/// that question is answered, is not later read as still owing it.
-fn clear_deferred_final_part(state: &mut GameState) {
-    state.resolving_spell_final_part = None;
 }
 
 /// CR 608.2: Resolve the top object on the stack.
@@ -2497,14 +2852,10 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // CR 603.3d: A stale construction cursor on a malformed trigger
             // with no legal required targets cannot keep a triggered ability
             // suspended forever.
-            if let Some(firing) = state.pending_trigger_firing.take() {
-                assert_eq!(
-                    state.stack_trigger_firings.get(&pending_id).copied(),
-                    Some(firing),
-                    "stale pending trigger must transfer its firing to the live stack entry"
-                );
+            if let Some(removed) = super::engine::remove_mid_construction_pending_trigger(state) {
+                report_trigger_without_legal_target(removed, events);
             }
-            super::triggers::release_pending_trigger_construction(state);
+            return 1;
         }
     }
 
@@ -2528,6 +2879,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     if state.resolving_stack_entry.is_some()
         || state.resolving_trigger_firing.is_some()
         || state.resolving_spell_final_part.is_some()
+        || state.resolving_stack_outcome.is_some()
     {
         tracing::error!(
             "resolve_top refused: a resolution carrier is still installed; the stack top was not popped"
@@ -2551,10 +2903,14 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // that stamped it, and never passes through here.
     state.last_effect_count = None;
     state.last_effect_counts_by_player.clear();
+    // CR 706.4 + CR 608.2c: the individual die results a roll instruction
+    // published are this resolution's; no other stack object may read them.
+    state.die_results_this_resolution.clear();
 
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {
         entry,
+        stack_index,
         paid_facts: paid_snapshot,
         trigger_event_batch,
         trigger_firing,
@@ -2562,10 +2918,24 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     else {
         return 0;
     };
+    let report = TerminalStackReport {
+        object_id: entry.id,
+        chapter: resolving_saga_chapter(&entry),
+    };
     // CR 603.4 + CR 608.2b: transfer the exact firing before any branch can
     // abort, resolve, or park this popped triggered ability.
     begin_resolving_stack_entry(state, entry.clone(), trigger_firing)
         .expect("the carrier slot was checked empty before popping");
+    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position, paid
+    // facts, and trigger event batch on the resolution carrier so a duel-ending
+    // interruption can restore it below any CR 608.2g spells cast during its
+    // resolution.
+    state.resolving_stack_metadata =
+        Some(Box::new(crate::types::game_state::ResolvingStackMetadata {
+            stack_index,
+            paid_facts: paid_snapshot.clone(),
+            trigger_event_batch: trigger_event_batch.clone(),
+        }));
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
     // resolve via their typed payload — they have no ResolvedAbility and no
@@ -2574,10 +2944,17 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // Returning early keeps the keyword-action branch out of the targeting /
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
-        resolve_keyword_action(state, entry.controller, action, events);
-        events.push(GameEvent::StackResolved {
-            object_id: entry.id,
-        });
+        let Some(outcome) = resolve_keyword_action(state, entry.controller, action, events) else {
+            state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: entry.id });
+            return 1;
+        };
+        // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: if the keyword action
+        // ended a duel via elimination, keep its carrier installed so
+        // `retire_finished_game_resolution` restores it onto the terminal stack.
+        if super::elimination::preserves_terminal_duel_board(state) {
+            return 1;
+        }
+        report.publish(outcome, events);
         finish_resolving_stack_entry(
             state,
             super::lifecycle::DelayedTerminalDisposition::Resolved,
@@ -2587,15 +2964,13 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     }
 
     // CR 603.4: the intervening-if recheck lives inside `bind_resolution_scope`; a `false`
-    // return means the condition failed and this entry resolves with no effect. The
+    // return means the condition failed and this ability does not resolve (CR 608.2a).
     // SETTLEMENT stays HERE, at the caller, and must never move into the helper:
     // `analysis/resource.rs` calls `bind_resolution_scope` on CLONED PROBE BOARDS (five
     // sites), where running terminal delayed-trigger disposition would mutate lifecycle
     // state for a board that is only being measured.
     if !bind_resolution_scope(state, &entry, trigger_event_batch) {
-        events.push(GameEvent::StackResolved {
-            object_id: entry.id,
-        });
+        report.publish(StackResolutionOutcome::InterveningIfFalse, events);
         finish_resolving_stack_entry(
             state,
             super::lifecycle::DelayedTerminalDisposition::InterveningIfFalse,
@@ -2604,26 +2979,19 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         return 1;
     }
 
-    // CR 714.2: Snapshot the Saga-chapter identity while the Saga is still
-    // reachable — the chapter ability's own effect may remove it. Only the
-    // success path below publishes it; a fizzle (CR 608.2b) or a failed
-    // intervening-if (CR 603.4) leaves the stack without resolving.
-    let saga_chapter = resolving_saga_chapter(&entry);
-
     // Extract the resolved ability from the stack entry. `KeywordAction` is
     // handled by the early return above and never reaches this match.
-    let (mut ability, is_spell, casting_variant, actual_mana_spent) = match &entry.kind {
+    let (mut ability, is_spell, casting_variant) = match &entry.kind {
         StackEntryKind::Spell {
             ability,
             casting_variant,
-            actual_mana_spent,
             ..
-        } => (ability.clone(), true, *casting_variant, *actual_mana_spent),
+        } => (ability.clone(), true, *casting_variant),
         StackEntryKind::ActivatedAbility { ability, .. } => {
-            (Some(ability.clone()), false, CastingVariant::Normal, 0)
+            (Some(ability.clone()), false, CastingVariant::Normal)
         }
         StackEntryKind::TriggeredAbility { ability, .. } => {
-            (Some(ability.clone()), false, CastingVariant::Normal, 0)
+            (Some(ability.clone()), false, CastingVariant::Normal)
         }
         StackEntryKind::KeywordAction { .. } => unreachable!(
             "KeywordAction stack entries are resolved via the early-return branch above"
@@ -2712,16 +3080,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         .as_ref()
         .is_some_and(|ability| has_missing_required_stack_targets(state, ability))
     {
-        // CR 603.3d: If a triggered ability needs a stack-time target choice and
-        // no legal choice was made, remove it from the stack.
-        // CR 608.2b: A resolving spell or ability with no legal targets does not
-        // resolve.
-        events.push(GameEvent::StackResolved {
-            object_id: entry.id,
-        });
+        // An unannounced malformed entry has no placement witness; do not fabricate a report.
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
         finish_resolving_stack_entry(
             state,
@@ -2790,41 +3153,26 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     //     `merge::handle_mutate_merge_choice` performs the merge.
     let mut mutate_reverted_at_resolution = false;
     if casting_variant == CastingVariant::Mutate {
-        let mutate_target = spell_targets.iter().find_map(|t| match t {
-            crate::types::ability::TargetRef::Object(id) => Some(*id),
-            _ => None,
-        });
-        // CR 608.2b + CR 702.140b: re-check the captured target is STILL legal at
-        // resolution — not merely present. A target that stopped being a creature,
-        // became Human, or changed owner is now illegal and the spell reverts to a
-        // plain creature spell. Re-evaluate against the SAME predicate the
-        // cast-offer / target-attachment path used (`casting::mutate_target_filter`)
-        // via the shared targeting/filter machinery so the two cannot drift.
-        //
-        // CR 702.140a: mutate "targets a non-Human creature WITH THE SAME OWNER AS
-        // THIS SPELL". `casting::mutate_target_filter()`'s property is
-        // `FilterProp::Owned { controller: ControllerRef::You }` — an OWNER-axis test
-        // whose "you" this context resolves. The CR-correct authority is therefore
-        // `state.objects[&entry.id].owner`, which is NEITHER `entry.controller` NOR
-        // the live controller; `entry.controller` is the closer approximation
-        // because owner == caster in every cast that is not Gonti-class. Do NOT
-        // route this to `live_controller` — that would be wrong in a new direction.
-        // KNOWN LIMITATION (CR 702.140a): seam is `mutate_target_filter`'s
-        // `FilterProp::Owned` and this context's controller argument; closing it
-        // means giving the recheck the spell's owner.
-        let legal_target = mutate_target.filter(|&id| {
-            if !state.battlefield.contains(&id) {
-                return false;
-            }
-            let filter = super::casting::mutate_target_filter();
-            let ctx = super::filter::FilterContext::from_source_with_controller(
-                entry.id,
-                entry.controller,
-            );
-            super::filter::matches_target_filter(state, id, &filter, &ctx)
+        let mutate_target = ability
+            .as_ref()
+            .and_then(|ability| ability.target_pin_at(0));
+        // CR 400.7 + CR 702.140a: the announced incarnation and spell owner,
+        // not the caster, govern mutate's target; protection uses the controller.
+        let legal_target = mutate_target.filter(|&pin| {
+            state.objects.get(&entry.id).is_some_and(|spell| {
+                targeting::pinned_battlefield_target_is_legal(
+                    state,
+                    pin,
+                    &super::casting::mutate_target_filter(spell.owner),
+                    live_controller,
+                    entry.id,
+                    super::keywords::ProtectionSourceRef::Live(spell),
+                )
+            })
         });
         match legal_target {
-            Some(target_id) => {
+            Some(host_pin) => {
+                let target_id = host_pin.object_id;
                 // CR 702.140c: pause for the top/bottom choice. The merging spell
                 // (`entry.id`) has already been popped from the stack.
                 //
@@ -2835,22 +3183,30 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // correct by a different route — the spell is put onto the battlefield
                 // "under the control of the spell's controller" via the ETB
                 // `controller_override` path (CR 110.2b).
-                state.push_mutate_merge_frame(crate::types::resolution::PendingMutateMerge {
-                    merging_id: entry.id,
-                    target_id,
-                    controller: live_controller,
-                });
-                state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
-                    player: live_controller,
-                    merging_id: entry.id,
-                    target_id,
-                };
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
+                let spell_pin = state.resolving_stack_object;
+                state
+                    .install_direct_choice_frame(
+                        crate::types::resolution::ResolutionFrame::MutateMerge(
+                            crate::types::resolution::PendingMutateMerge {
+                                merging_id: entry.id,
+                                target_id,
+                                controller: live_controller,
+                                spell_pin,
+                                host_pin: Some(host_pin),
+                                report: crate::types::resolution::MergeReport::Owed,
+                            },
+                        ),
+                        crate::types::game_state::WaitingFor::MutateMergeChoice {
+                            player: live_controller,
+                            merging_id: entry.id,
+                            target_id,
+                        },
+                    )
+                    .expect("a mutate-merge owner installs with its own prompt");
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 state.die_result_this_resolution = None;
                 return 1;
             }
@@ -2927,8 +3283,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 IllegalTargetsDisposition::StillResolves => false,
             };
             if fizzle_applies && targeting::check_fizzle(&original_targets, &legal_targets) {
-                // CR 608.2b: Fizzle — all targets illegal, spell is countered on resolution.
-                if is_spell {
+                // CR 608.2b: no legal targets means no resolution.
+                let delivery_start = events.len();
+                let move_pending = if is_spell {
                     // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
                     // Aftermath, and Harmonize exile when leaving the stack
                     // for any reason, including fizzle. This is a STATIC
@@ -2952,31 +3309,33 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                             casting_variant,
                         );
                     }
-                    // CR 608.2n + CR 614.6: route the stack → graveyard/exile
-                    // move through the pipeline so self-scoped `Moved` redirects
-                    // (the Invoke Calamity rider) and board-wide RIP/Leyline
-                    // redirects fire. On a CR 616.1 ordering pause (rider + RIP
-                    // = two simultaneous graveyard→exile candidates) the prompt
-                    // AND the move are parked by `move_object`; the spell has
-                    // left the stack either way, so fall through to the shared
-                    // fizzle epilogue below (StackResolved + trigger-context /
-                    // die-result clears) exactly as the delivered path does, and
-                    // let the replacement-choice resume path deliver the parked
-                    // move. A bare early return here leaked stale
-                    // cross-resolution context and never emitted StackResolved
-                    // (review fix).
+                    // CR 608.2b + CR 616.1: report after the terminal move.
                     let req = ZoneMoveRequest::spell_resolution_default(entry.id, dest);
-                    let _ = zone_pipeline::move_object(state, req, events);
-                }
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
+                    !matches!(
+                        zone_pipeline::move_object_with_terminal(state, req, &[], events),
+                        ZoneMoveTerminalResult::Completed(_)
+                    )
+                } else {
+                    false
+                };
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 // CR 706.2 + CR 706.4: clear the carried die-roll result at the
                 // same cross-resolution boundary as the batched subject count.
                 state.die_result_this_resolution = None;
+                if move_pending {
+                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
+                        Zone::Exile
+                    } else {
+                        Zone::Graveyard
+                    };
+                    owe_spell_delivery(state, dest, StackResolutionOutcome::AllTargetsIllegal);
+                    publish_delivered_stack_report(state, events, delivery_start);
+                    return 1;
+                }
+                report.publish(StackResolutionOutcome::AllTargetsIllegal, events);
                 finish_resolving_stack_entry(
                     state,
                     super::lifecycle::DelayedTerminalDisposition::AllTargetsIllegal,
@@ -2993,6 +3352,25 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    }
+
+    // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
+    // a player wins, when the game is a draw, or when the game is restarted." In
+    // a two-player game, when a player's loss or win ends the duel, every object
+    // (including spells and abilities on the stack, CR 109.1) stays where it was
+    // when the game ended (CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a). The
+    // rest of the resolution never runs: a spell is not put into a graveyard and
+    // an ability is not removed from the stack (CR 608.2n), no permanent enters
+    // (CR 608.3), and no on-resolution hook arms. Both spells and abilities keep
+    // their carrier installed so `retire_finished_game_resolution` retires their
+    // execution state and restores their display row to the terminal stack view.
+    if super::elimination::preserves_terminal_duel_board(state) {
+        state.current_trigger_event = None;
+        state.current_trigger_events.clear();
+        state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
+        state.die_result_this_resolution = None;
+        return 1;
     }
 
     // CR 608.2c + CR 608.2n: the controller follows the spell's instructions in
@@ -3033,24 +3411,111 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
+        state.current_trigger_damage_total = None;
         state.die_result_this_resolution = None;
         return 1;
     }
 
+    finish_stack_resolution(
+        state,
+        StackResolutionFinalPart {
+            entry,
+            ability,
+            live_controller,
+            paid_snapshot,
+            spell_targets,
+            report: Some(report),
+        },
+        events,
+    );
+    1
+}
+
+struct StackResolutionFinalPart {
+    entry: StackEntry,
+    ability: Option<Box<ResolvedAbility>>,
+    live_controller: PlayerId,
+    paid_snapshot: Option<StackPaidSnapshot>,
+    spell_targets: Vec<TargetRef>,
+    report: Option<TerminalStackReport>,
+}
+
+/// CR 702.140b + CR 608.3: resume the initial mutate instruction as ordinary
+/// permanent-spell delivery, without popping a second entry or rerunning its effects.
+pub(super) fn finish_reverted_mutate_spell(
+    state: &mut GameState,
+    pending: crate::types::resolution::PendingMutateMerge,
+    events: &mut Vec<GameEvent>,
+) {
+    let entry = state
+        .resolving_stack_entry
+        .clone()
+        .expect("verified resolving mutate spell");
+    let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+        unreachable!("verified resolving mutate spell");
+    };
+    let live_controller = stack_object_controller(state, &entry);
+    let mut ability = ability.clone();
+    if let Some(ability) = ability.as_mut() {
+        ability.set_controller_recursive(live_controller);
+        super::text_substitution::restamp_resolving_spell_text(state, entry.id, ability);
+    }
+    let paid_snapshot = state
+        .resolving_stack_metadata
+        .as_ref()
+        .and_then(|meta| meta.paid_facts.clone());
+    super::casting::revert_mutate_form(state, entry.id);
+    let report = (pending.report == crate::types::resolution::MergeReport::Owed)
+        .then(|| TerminalStackReport::without_chapter(entry.id));
+    finish_stack_resolution(
+        state,
+        StackResolutionFinalPart {
+            entry,
+            ability,
+            live_controller,
+            paid_snapshot,
+            spell_targets: Vec::new(),
+            report,
+        },
+        events,
+    );
+}
+
+fn finish_stack_resolution(
+    state: &mut GameState,
+    final_part: StackResolutionFinalPart,
+    events: &mut Vec<GameEvent>,
+) {
+    let StackResolutionFinalPart {
+        entry,
+        ability,
+        live_controller,
+        paid_snapshot,
+        spell_targets,
+        report,
+    } = final_part;
+    let (is_spell, casting_variant, actual_mana_spent) = match &entry.kind {
+        StackEntryKind::Spell {
+            casting_variant,
+            actual_mana_spent,
+            ..
+        } => (true, *casting_variant, *actual_mana_spent),
+        _ => (false, CastingVariant::Normal, 0),
+    };
     let arming = if is_spell {
         match arm_on_resolution_hooks(state, &entry, ability.as_deref(), live_controller, events) {
             Some(arming) => arming,
             // CR 702.99a: the cipher encode offer owns the resolution's next
             // answer; the card is held off the stack until it completes.
             None => {
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
+                state.resolving_stack_outcome =
+                    report.map(TerminalStackReport::into_instruction_debt);
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
+                state.current_trigger_damage_total = None;
                 state.die_result_this_resolution = None;
-                return 1;
+                return;
             }
         }
     } else {
@@ -3248,12 +3713,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // variants (Sneak/Evoke/Escape), but those have no ETB-replacement
             // gate; web-slinging does, so its write must precede `replace_event`.
             if let CastingVariant::WebSlinging { .. } = casting_variant {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::WebSlinging,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::WebSlinging,
+                );
             }
 
             // CR 702.33d + CR 400.7d + CR 603.4: Normalize the authoritative
@@ -3267,21 +3731,23 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // on-resolve Spell ability) have `ability == None`, so the stack
             // object's already-stamped value is left untouched.
             if let Some(ability) = ability.as_ref() {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.kickers_paid = ability.context.kickers_paid.clone();
-                    obj.gift_recipient = ability.context.gift_recipient;
-                    obj.additional_cost_payment_count =
+                let caster = entry.controller;
+                super::zones::stamp_cast(state, entry.id, |stamp| {
+                    stamp.kickers_paid = ability.context.kickers_paid.clone();
+                    stamp.gift_recipient = ability.context.gift_recipient;
+                    stamp.additional_cost_payment_count =
                         ability.context.additional_cost_payment_count;
-                    obj.additional_cost_payments = ability.context.additional_cost_payments.clone();
+                    stamp.additional_cost_payments =
+                        ability.context.additional_cost_payments.clone();
                     // CR 400.7d: carry the object paid as a cost to cast this
                     // spell (e.g. the emerge-sacrificed creature) onto the stack
                     // object so the `CastLinkSnapshot` restores it onto the
                     // resulting permanent (Adipose Offspring). `cost_paid_object`
                     // is a field on the resolving `ResolvedAbility` itself, not
                     // on its `context`.
-                    obj.cast_cost_paid_object = ability.cost_paid_object.clone();
+                    stamp.cast_cost_paid_object = ability.cost_paid_object.clone();
                     if let Some(cast_from_zone) = ability.context.cast_from_zone {
-                        obj.cast_from_zone = Some(cast_from_zone);
+                        stamp.cast_from_zone = Some(cast_from_zone);
                     }
                     // CR 601.2a: "that player becomes its controller" — the CASTER, a
                     // historical fact keyed by every "if you cast it" rider on the resulting
@@ -3290,9 +3756,8 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     // `sub_ability` / `else_ability`; it never touches `context.cast_
                     // controller`, so the preferred arm is unchanged and this fallback still
                     // answers the CR 112.2 by-default caster.
-                    obj.cast_controller =
-                        ability.context.cast_controller.or(Some(entry.controller));
-                }
+                    stamp.cast_controller = ability.context.cast_controller.or(Some(caster));
+                });
             }
             match super::replacement::replace_event(state, proposed, events) {
                 super::replacement::ReplacementResult::Execute(event) => {
@@ -3406,14 +3871,13 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                         ),
                                         entry_child_stack_start,
                                     );
-                                    events.push(GameEvent::StackResolved {
-                                        object_id: entry.id,
-                                    });
+                                    state.resolving_stack_outcome = report.map(TerminalStackReport::into_instruction_debt);
                                     state.current_trigger_event = None;
                                     state.current_trigger_events.clear();
                                     state.current_trigger_match_count = None;
+                                    state.current_trigger_damage_total = None;
                                     state.die_result_this_resolution = None;
-                                    return 1;
+                                    return;
                                 }
                             }
                             // CR 702.146b / CR 702.162a + CR 712.11a + CR
@@ -3472,6 +3936,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                     kind: ExileLinkKind::UntilSourceLeaves {
                                         return_zone: Zone::Hand,
                                     },
+                                    supplier: None,
                                 });
                             }
                         }
@@ -3526,20 +3991,27 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     // replacement-choice resume path delivers it. (The post-tail
                     // below is all `spell_in_zone(Battlefield)`-gated, so it is a
                     // no-op for a parked-on-stack spell regardless.)
+                    let delivery_start = events.len();
                     match move_prevented_permanent_spell_to_graveyard_if_still_on_stack(
                         state, entry.id, events,
                     ) {
                         ZoneMoveResult::Done => {}
                         ZoneMoveResult::NeedsChoice(_)
                         | ZoneMoveResult::NeedsAuraAttachmentChoice => {
-                            events.push(GameEvent::StackResolved {
-                                object_id: entry.id,
-                            });
+                            if report.is_some() {
+                                owe_spell_delivery(
+                                    state,
+                                    Zone::Graveyard,
+                                    StackResolutionOutcome::Resolved,
+                                );
+                            }
+                            publish_delivered_stack_report(state, events, delivery_start);
                             state.current_trigger_event = None;
                             state.current_trigger_events.clear();
                             state.current_trigger_match_count = None;
+                            state.current_trigger_damage_total = None;
                             state.die_result_this_resolution = None;
-                            return 1;
+                            return;
                         }
                     }
                 }
@@ -3574,21 +4046,21 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         &spell_targets,
                         live_controller,
                     ));
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
-                    // Emit StackResolved now — the spell has left the stack even though
-                    // the replacement choice is pending.
-                    events.push(GameEvent::StackResolved {
-                        object_id: entry.id,
-                    });
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
+                    // CR 608.3a + CR 614.12a: an entry replacement choice must finish before the permanent spell enters the battlefield.
+                    state.resolving_stack_outcome =
+                        report.map(TerminalStackReport::into_instruction_debt);
                     state.current_trigger_event = None;
                     state.current_trigger_events.clear();
                     state.current_trigger_match_count = None;
+                    state.current_trigger_damage_total = None;
                     // CR 706.2 + CR 706.4: clear the carried die-roll result at
                     // the same cross-resolution boundary as the batched subject
                     // count.
                     state.die_result_this_resolution = None;
-                    return 1;
+                    return;
                 }
             }
         } else {
@@ -3604,6 +4076,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // CR 608.2n + CR 614.6: route the spell's stack → graveyard/exile
                 // default move through the pipeline — see
                 // `deliver_resolved_spell_off_stack`.
+                let start = events.len();
                 match deliver_resolved_spell_off_stack(
                     state,
                     entry.id,
@@ -3611,8 +4084,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     dest,
                     events,
                 ) {
-                    ZoneMoveResult::Done => {}
-                    ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice => {
+                    ZoneMoveTerminalResult::Completed(_) => {}
+                    ZoneMoveTerminalResult::NeedsChoice(_)
+                    | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
                         // NOTE: the `exile_rider` snapshot is intentionally
                         // dropped on this bail — a parked move here can only be
                         // a Graveyard-destination replacement-ordering prompt
@@ -3621,14 +4095,16 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         // consequence rider can currently park. If a stack→Exile
                         // replacement choice is ever added, the rider must be
                         // carried through the pending-resolution resume path.
-                        events.push(GameEvent::StackResolved {
-                            object_id: entry.id,
-                        });
+                        if report.is_some() {
+                            owe_spell_delivery(state, dest, StackResolutionOutcome::Resolved);
+                        }
+                        publish_delivered_stack_report(state, events, start);
                         state.current_trigger_event = None;
                         state.current_trigger_events.clear();
                         state.current_trigger_match_count = None;
+                        state.current_trigger_damage_total = None;
                         state.die_result_this_resolution = None;
-                        return 1;
+                        return;
                     }
                 }
             }
@@ -3735,14 +4211,14 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                 &spell_targets,
                                 live_controller,
                             ));
-                            state.waiting_for = wf;
+                            state.set_waiting_for(wf);
                         }
                         WaitingFor::Priority { .. } => {}
                         other => {
                             // Tribute / Siege NamedChoice — surface the prompt
                             // and continue the caller epilogue. Do not push
                             // SpellResolution on top of an AbilityContinuation.
-                            state.waiting_for = other;
+                            state.set_waiting_for(other);
                         }
                     }
                 }
@@ -3778,12 +4254,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // object (CR 400.7) and re-casts from exile use
                 // `CastingVariant::Normal`, so the warp tag never persists past
                 // the cast turn's end-step exile.
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Warp,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Warp,
+                );
             }
 
             // CR 702.190b: Sneak-cast permanent enters tapped (already seeded on
@@ -3794,12 +4269,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // Sneak }` trigger/ability condition fires on resolved Sneak casts
             // regardless of card type.
             if let CastingVariant::Sneak { placement, .. } = casting_variant {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Sneak,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Sneak,
+                );
                 if let Some(p) = placement {
                     super::combat::place_attacking_alongside(
                         state,
@@ -3818,11 +4292,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // CR 702.74a: Evoke-cast permanent gets the `cast_variant_paid` tag
             // so the synthesized intervening-if ETB sacrifice trigger fires.
             if casting_variant == CastingVariant::Evoke {
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Evoke,
+                );
                 if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Evoke,
-                        state.turn_number,
-                    ));
                     // CR 702.74a + CR 611.2 + CR 604.1: install the ETB-sac on
                     // the resolving permanent for granted evoke (keyword lived
                     // on the spell, not the permanent). Idempotent no-op for
@@ -3845,12 +4320,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // illegal-target → resolved as creature) — the audit trail is the
             // *cost* paid, not the form at ETB.
             if casting_variant == CastingVariant::Bestow {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Bestow,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Bestow,
+                );
             }
 
             // CR 702.138b: Escape-cast permanent is tagged so the "unless it
@@ -3860,12 +4334,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // permanent 'escaped' if that spell ... was cast from a graveyard
             // with an escape ability."
             if casting_variant == CastingVariant::Escape {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Escape,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Escape,
+                );
             }
 
             // CR 702.117a: Surge-cast permanent is tagged so "if its surge cost
@@ -3873,12 +4346,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // can distinguish a surge cast from a hard-cast. The intervening-if
             // re-checks at resolution (CR 603.4) and the marker must be present.
             if casting_variant == CastingVariant::Surge {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Surge,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Surge,
+                );
             }
 
             // CR 702.137a: Spectacle-cast permanent is tagged so "if its
@@ -3886,12 +4358,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // "...instead" clauses (Rix Maadi Reveler) can distinguish a
             // spectacle cast from a hard-cast.
             if casting_variant == CastingVariant::Spectacle {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Spectacle,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Spectacle,
+                );
             }
 
             // CR 702.76a: Prowl-cast permanent is tagged so "if its prowl cost
@@ -3899,12 +4370,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // cast from a hard-cast. The intervening-if re-checks at resolution
             // (CR 603.4) and the marker must be present.
             if casting_variant == CastingVariant::Prowl {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Prowl,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Prowl,
+                );
             }
 
             // CR 702.176a: Impending-cast permanent gets the `cast_variant_paid`
@@ -3912,12 +4382,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // The "not a creature" layer fixup and the end-step counter-removal
             // trigger both gate on this marker being present.
             if casting_variant == CastingVariant::Impending {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Impending,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Impending,
+                );
             }
 
             // CR 702.62a: Suspend-cast permanent gets the `cast_variant_paid`
@@ -3934,12 +4403,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // a Threaten-style control swap flips the predicate false and the
             // static is gathered out of layer evaluation.
             if casting_variant == CastingVariant::Suspend {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Suspend,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Suspend,
+                );
 
                 let is_creature = state
                     .objects
@@ -3980,12 +4448,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // resolution; the marker is read by
             // `AbilityCondition::CastVariantPaid` / `CastVariantPaidInstead`.
             if casting_variant == CastingVariant::Emerge {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Emerge,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Emerge,
+                );
             }
 
             // CR 702.109a: a dash-cast permanent gains haste and is returned to
@@ -4028,28 +4495,24 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     state.current_trigger_event = None;
     state.current_trigger_events.clear();
     state.current_trigger_match_count = None;
+    state.current_trigger_damage_total = None;
     // CR 706.2 + CR 706.4: clear the carried die-roll result at the same
     // cross-resolution boundary as the batched subject count.
     state.die_result_this_resolution = None;
 
-    events.push(GameEvent::StackResolved {
-        object_id: entry.id,
-    });
-    // CR 608.2p: "Once all possible steps described in 608.2c–n are completed,
-    // any abilities that trigger when that spell or ability resolves trigger."
-    // This is the only exit from `resolve_top` on which a triggered ability
-    // actually RESOLVED — the fizzle, no-legal-target and failed-intervening-if
-    // paths returned earlier, each pushing their own `StackResolved`. Publishing
-    // the chapter-resolution event only here is what keeps "whenever the final
-    // chapter ability of a Saga you control resolves" (Narci, Fable Singer) from
-    // firing on a chapter ability that never did.
-    if let Some(chapter) = saga_chapter {
-        events.push(GameEvent::SagaChapterAbilityResolved {
-            saga: Box::new(chapter.saga),
-            controller: chapter.controller,
-            chapter: chapter.chapter,
-            final_chapter: chapter.final_chapter,
-        });
+    if state.resolving_stack_outcome.is_some() {
+        return;
+    }
+    if !super::engine::resolution_instructions_are_done(state) {
+        state.resolving_stack_outcome = report.map(TerminalStackReport::into_instruction_debt);
+        return;
+    }
+    if let Some(report) = report {
+        report.finish_instructions(
+            state,
+            matches!(entry.kind, StackEntryKind::Spell { .. }),
+            events,
+        );
     }
     // The popped object remains the resolving carrier through every typed
     // resolution frame, including a direct optional-choice frame. In particular,
@@ -4065,23 +4528,308 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         );
         state.resolution_source_relatch = None;
     }
-    1
+}
+
+struct TerminalStackReport {
+    object_id: ObjectId,
+    chapter: Option<ResolvingSagaChapter>,
+}
+
+/// CR 118.12a + CR 608.2c: a popped ability may leave its carrier before its
+/// unless instruction finishes. Its payment, then any unpaid child, owns the
+/// report until the instruction's actual completion. Under CR 608.2m the
+/// started ability continues if its controller leaves during that payment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DetachedUnlessReport {
+    object_id: ObjectId,
+    source_id: ObjectId,
+    chapter: Option<ResolvingSagaChapter>,
+}
+
+impl DetachedUnlessReport {
+    pub(crate) fn publish(self, events: &mut Vec<GameEvent>) {
+        TerminalStackReport {
+            object_id: self.object_id,
+            chapter: self.chapter,
+        }
+        .publish(StackResolutionOutcome::Resolved, events);
+    }
+
+    pub(crate) fn source_id(&self) -> ObjectId {
+        self.source_id
+    }
+
+    pub(crate) fn entry_id(&self) -> ObjectId {
+        self.object_id
+    }
+
+    /// CR 118.12a: the payment that owns this report, as its source and whether it already holds
+    /// one: the retained APNAP poll when there is one, else the payment prompt.
+    fn payment_owner(state: &GameState) -> Option<(ObjectId, bool)> {
+        let prompt = state.waiting_for.pending_unless_effect()?;
+        Some(
+            if let Some(poll) = &state.pending_player_scope_unless_punishment {
+                (poll.ability.source_id, poll.terminal_report.is_some())
+            } else if let Some(poll) = &state.pending_player_scope_unless_payment {
+                (
+                    poll.pending_effect.source_id,
+                    poll.pending_effect.terminal_report.is_some(),
+                )
+            } else {
+                (prompt.source_id, prompt.terminal_report.is_some())
+            },
+        )
+    }
+
+    /// Gives this report to [`Self::payment_owner`]'s payment.
+    fn hold(self: Box<Self>, state: &mut GameState) {
+        if let Some(poll) = state.pending_player_scope_unless_punishment.as_mut() {
+            poll.terminal_report = Some(self);
+        } else if let Some(poll) = state.pending_player_scope_unless_payment.as_mut() {
+            poll.pending_effect.terminal_report = Some(self);
+        } else {
+            // The prompt is journaled state, so its slot is filled through the prompt editor.
+            state.edit_waiting_for(|prompt| {
+                prompt
+                    .pending_unless_effect_mut()
+                    .expect("the payment prompt owns the report")
+                    .terminal_report = Some(self);
+            });
+        }
+    }
+
+    pub(crate) fn after_unless_instruction(
+        mut self: Box<Self>,
+        state: &mut GameState,
+        boundary: crate::types::resolution::ChildStackDepth,
+        events: &mut Vec<GameEvent>,
+    ) {
+        use crate::types::resolution::ResolutionFrame;
+        if state.game_end.is_some() {
+            return;
+        }
+        if state.resolution_stack.capture_child_boundary() > boundary {
+            state
+                .resolution_stack
+                .insert_parent_at_child_boundary(ResolutionFrame::UnlessCompletion(self), boundary)
+                .expect("the resumed payment created a child above its captured boundary");
+        } else if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            self.publish(events);
+        } else if let Some((source_id, false)) = Self::payment_owner(state) {
+            // A second ordinary payment is the remaining instruction and owns
+            // this same receipt through its own payer and cost selection.
+            self.source_id = source_id;
+            self.hold(state);
+        } else {
+            // The unframed replacement or direct choice is the live child.
+            state
+                .resolution_stack
+                .push_inner(ResolutionFrame::UnlessCompletion(self));
+        }
+    }
+}
+
+/// CR 118.12a + CR 608.2c: a terminal action wakes only after the child of
+/// its answered payment has been delivered.
+pub(super) fn settle_answered_unless_reports(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    use crate::types::resolution::{FrameKind, ResolutionFrame};
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        || state.pending_replacement.is_some()
+    {
+        return;
+    }
+    while matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::UnlessCompletion(_))
+    ) {
+        let ResolutionFrame::UnlessCompletion(report) = state
+            .resolution_stack
+            .pop_expected(FrameKind::UnlessCompletion)
+            .expect("checked active payment completion")
+        else {
+            unreachable!()
+        };
+        if state.game_end.is_none() {
+            report.publish(events);
+        }
+    }
+}
+
+impl TerminalStackReport {
+    fn finish_instructions(
+        self,
+        state: &mut GameState,
+        is_spell: bool,
+        events: &mut Vec<GameEvent>,
+    ) {
+        // CR 118.12a: this payment holds the instruction after the nonspell
+        // carrier retires. In an APNAP poll the retained poll owns the work;
+        // the per-seat prompts it generates are views of that work.
+        if let Some((source_id, held)) =
+            DetachedUnlessReport::payment_owner(state).filter(|_| !is_spell)
+        {
+            assert!(
+                !held,
+                "the pending payment can receive its stack report only once"
+            );
+            Box::new(DetachedUnlessReport {
+                object_id: self.object_id,
+                source_id,
+                chapter: self.chapter,
+            })
+            .hold(state);
+        } else {
+            self.publish(StackResolutionOutcome::Resolved, events);
+        }
+    }
+
+    fn without_chapter(object_id: ObjectId) -> Self {
+        Self {
+            object_id,
+            chapter: None,
+        }
+    }
+
+    fn into_instruction_debt(self) -> StackReportDebt {
+        StackReportDebt::Instructions {
+            entry: self.object_id,
+        }
+    }
+
+    /// CR 608.2p: only a successful chapter notifies its observers, using the
+    /// original trigger context after its terminal outcome has been delivered.
+    fn publish(self, outcome: StackResolutionOutcome, events: &mut Vec<GameEvent>) {
+        events.push(GameEvent::StackResolved {
+            object_id: self.object_id,
+            outcome,
+        });
+        if let (StackResolutionOutcome::Resolved, Some(chapter)) = (outcome, self.chapter) {
+            events.push(GameEvent::SagaChapterAbilityResolved {
+                saga: Box::new(chapter.saga),
+                controller: chapter.controller,
+                chapter: chapter.chapter,
+                final_chapter: chapter.final_chapter,
+            });
+        }
+    }
+}
+
+/// The removed spell's unpaid terminal report, transferred with its zone move.
+/// Construction requires ownership of the stack entry that was actually removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CounteredSpell {
+    identity: ObjectIncarnationRef,
+}
+
+impl CounteredSpell {
+    pub(super) fn from_removed(removed: PoppedStackEntry, identity: ObjectIncarnationRef) -> Self {
+        debug_assert_eq!(removed.entry.id, identity.object_id);
+        debug_assert!(matches!(removed.entry.kind, StackEntryKind::Spell { .. }));
+        Self { identity }
+    }
+
+    pub(crate) fn identity(&self) -> ObjectIncarnationRef {
+        self.identity
+    }
+
+    pub(super) fn finish_delivery(self, events: &mut Vec<GameEvent>) {
+        TerminalStackReport::without_chapter(self.identity.object_id)
+            .publish(StackResolutionOutcome::Countered, events);
+    }
+}
+
+pub(super) fn report_countered_ability(removed: PoppedStackEntry, events: &mut Vec<GameEvent>) {
+    debug_assert!(!matches!(removed.entry.kind, StackEntryKind::Spell { .. }));
+    TerminalStackReport::without_chapter(removed.entry.id)
+        .publish(StackResolutionOutcome::Countered, events);
+}
+
+pub(super) fn report_trigger_without_legal_target(
+    removed: PoppedStackEntry,
+    events: &mut Vec<GameEvent>,
+) {
+    TerminalStackReport::without_chapter(removed.entry.id)
+        .publish(StackResolutionOutcome::NoLegalTarget, events);
+}
+
+pub(super) fn report_unplaced_trigger_without_legal_target(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
+    let id = super::triggers::allocate_trigger_entry(state);
+    TerminalStackReport::without_chapter(id).publish(StackResolutionOutcome::NoLegalTarget, events);
+}
+
+pub(super) fn report_mutate_merge(
+    pending: crate::types::resolution::PendingMutateMerge,
+    events: &mut Vec<GameEvent>,
+) {
+    if pending.report == crate::types::resolution::MergeReport::Owed {
+        TerminalStackReport::without_chapter(pending.merging_id)
+            .publish(StackResolutionOutcome::Resolved, events);
+    }
+}
+
+/// CR 702.171a + CR 307.5: Saddle requires an empty stack, so matching
+/// Saddle entries still on the stack can only share this activation.
+/// CR 702.171c + CR 707.10: the original activation is the only Saddle payment.
+/// When the engine reports the riders at resolution, clear them from the
+/// remaining entries. Each entry can still grant the designation.
+pub(super) fn consume_shared_saddle_payment(
+    state: &mut GameState,
+    source: ObjectIncarnationRef,
+    payers: &[ObjectId],
+) {
+    if payers.is_empty() {
+        return;
+    }
+    let pending: Vec<_> = state
+        .stack
+        .iter()
+        .filter_map(|entry| {
+            let StackEntryKind::KeywordAction {
+                action:
+                    KeywordAction::Saddle {
+                        source: other,
+                        paid_creature_ids,
+                    },
+            } = &entry.kind
+            else {
+                return None;
+            };
+            (*other == source && paid_creature_ids.as_slice() == payers).then_some(entry.id)
+        })
+        .collect();
+    for id in pending {
+        edit_stack_entry(state, id, |entry| {
+            let StackEntryKind::KeywordAction {
+                action:
+                    KeywordAction::Saddle {
+                        paid_creature_ids, ..
+                    },
+            } = &mut entry.kind
+            else {
+                unreachable!("matched a pending Saddle entry");
+            };
+            paid_creature_ids.clear();
+        })
+        .expect("editing the payment keeps the entry on the stack");
+    }
 }
 
 /// CR 113.3b + CR 113.7a: Resolve an activated keyword ability from the stack.
 ///
-/// The cost has already been paid at announcement. Resolution applies the
-/// keyword's effect against last-known information — if a participating
-/// object has left its expected zone between announcement and resolution,
-/// the effect is either skipped or applied using the snapshot carried on
-/// the `KeywordAction` payload (e.g. `Station::snapshot_power`). An equip
-/// whose one target is illegal doesn't resolve at all (CR 608.2b).
+/// CR 400.7 + CR 702.26b + CR 609.3: a missing or phased-out source
+/// cannot receive its own effect. Only Equip checks a target (CR 608.2b).
 fn resolve_keyword_action(
     state: &mut GameState,
     controller: PlayerId,
     action: KeywordAction,
     events: &mut Vec<GameEvent>,
-) {
+) -> Option<StackResolutionOutcome> {
+    let source_controller = |source: ObjectIncarnationRef| {
+        targeting::phased_in_permanent_for_pin(state, source).map(|object| object.controller)
+    };
     match action {
         // CR 608.2b + CR 702.6a + CR 400.7: equip's one target is the creature chosen
         // at activation, rechecked as "target creature you control". One that left the
@@ -4102,15 +4850,14 @@ fn resolve_keyword_action(
                 Some(equipment.object_id),
                 Some(equipment.incarnation),
             );
-            if !targeting::pinned_battlefield_target_is_legal(
+            if !targeting::equip_target_is_legal(
                 state,
                 target_creature,
-                &TargetFilter::equip_target(),
                 controller,
-                equipment.object_id,
+                equipment,
                 source,
             ) {
-                return;
+                return Some(StackResolutionOutcome::AllTargetsIllegal);
             }
             // CR 113.7a + CR 400.7 + CR 702.26b: the ability resolves independently.
             // Only the original, phased-in Equipment can move.
@@ -4133,35 +4880,29 @@ fn resolve_keyword_action(
         }
         // CR 702.122a: This permanent becomes an artifact creature UEOT.
         KeywordAction::Crew {
-            vehicle_id,
+            source,
             paid_creature_ids,
         } => {
-            if let Some(v) = state.objects.get(&vehicle_id) {
-                if v.zone == Zone::Battlefield {
-                    let controller = v.controller;
-                    state.add_transient_continuous_effect(
-                        vehicle_id,
-                        controller,
-                        Duration::UntilEndOfTurn,
-                        TargetFilter::SpecificObject { id: vehicle_id },
-                        vec![ContinuousModification::AddType {
-                            core_type: CoreType::Creature,
-                        }],
-                        None,
-                    );
-                    // CR 702.122a: the crew RESOLVED — the payoff is now in
-                    // force. Record the resolved-crew marker exactly here (single
-                    // write authority: `engine::record_crew_resolution`) so the
-                    // AI crew-repeat guard's payoff-in-force predicate keys on
-                    // explicit successful-Crew provenance rather than a
-                    // transient-effect shape match. Only installed payoffs and
-                    // only battlefield Vehicles record; a countered or otherwise
-                    // unresolved entry never reaches this arm.
-                    crate::game::engine::record_crew_resolution(state, vehicle_id);
-                }
+            let vehicle_id = source.object_id;
+            let controller = source_controller(source);
+            if let Some(controller) = controller {
+                state.add_transient_continuous_effect(
+                    vehicle_id,
+                    controller,
+                    Duration::UntilEndOfTurn,
+                    TargetFilter::SpecificObject { id: vehicle_id },
+                    vec![ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    }],
+                    None,
+                );
+                // CR 702.122e: only this Vehicle becomes crewed.
+                crate::game::engine::record_crew_resolution(state, vehicle_id);
             }
+            // CR 702.122b: losing the Vehicle does not undo the crew payment.
             events.push(GameEvent::VehicleCrewed {
-                vehicle_id,
+                vehicle_id: controller.map(|_| vehicle_id),
+                source: Some(source),
                 creatures: paid_creature_ids,
             });
             events.push(GameEvent::EffectResolved {
@@ -4174,45 +4915,43 @@ fn resolve_keyword_action(
         // CR 702.171b: The saddled designation is stored on the GameObject and
         // cleared at end of turn or when it leaves the battlefield.
         KeywordAction::Saddle {
-            mount_id,
+            source,
             paid_creature_ids,
         } => {
-            // CR 702.171b + CR 702.171c: single authority shared with the
-            // effect-level `BecomeSaddled` path — set the designation, record the
-            // saddling creatures, and emit `GameEvent::Saddled`.
-            crate::game::effects::saddle::mark_saddled(state, mount_id, paid_creature_ids, events);
+            effects::saddle::mark_saddled(state, source, paid_creature_ids, events);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Saddle,
-                source_id: mount_id,
+                source_id: source.object_id,
                 subject: None,
             });
         }
-        // CR 702.184a: Put charge counters equal to the tapped creature's power.
-        // The power reading was snapshot at announcement (CR 113.7a) so this is
-        // safe even if the paid creature has since left the battlefield.
+        // CR 702.184a + CR 702.184c: put charge counters equal to the tapped
+        // creature's power, or the characteristic a static ability names, plus
+        // any static-ability delta. CR 608.2h: the rules determine that number
+        // once, when this effect is applied, from the creature's current or last
+        // known information. Engine limitation: the engine places the value
+        // captured at announcement instead of reading it here.
         KeywordAction::Station {
-            spacecraft_id,
+            source,
             paid_creature_id,
             snapshot_power,
         } => {
-            let counters_added = snapshot_power.max(0) as u32;
-            let spacecraft_controller = state
-                .objects
-                .get(&spacecraft_id)
-                .filter(|sc| sc.zone == Zone::Battlefield)
-                .map(|sc| sc.controller);
-            if let (Some(controller), true) = (spacecraft_controller, counters_added > 0) {
-                if !effects::counters::add_counter_with_replacement(
-                    state,
-                    controller,
-                    spacecraft_id,
-                    CounterType::Generic("charge".to_string()),
-                    counters_added,
-                    // CR 614.16: station's charge counters are placed by a
-                    // resolving keyword action.
-                    crate::types::proposed_event::CounterCause::ResolvingEffect,
-                    events,
-                ) {
+            let spacecraft_id = source.object_id;
+            if let Some(controller) = source_controller(source) {
+                let counters_added = snapshot_power;
+                if counters_added > 0
+                    && !effects::counters::add_counter_with_replacement(
+                        state,
+                        controller,
+                        spacecraft_id,
+                        CounterType::Generic("charge".to_string()),
+                        counters_added,
+                        // CR 614.16: station's charge counters are placed by a
+                        // resolving keyword action.
+                        crate::types::proposed_event::CounterCause::ResolvingEffect,
+                        events,
+                    )
+                {
                     effects::counters::stash_pending_counter_completion_with_actions(
                         state,
                         EffectKind::Station,
@@ -4223,20 +4962,25 @@ fn resolve_keyword_action(
                             counters_added,
                         }],
                     );
-                    return;
+                    return None;
                 }
+                events.push(GameEvent::Stationed {
+                    spacecraft_id,
+                    creature_id: paid_creature_id,
+                    counters_added,
+                });
             }
-            events.push(GameEvent::Stationed {
-                spacecraft_id,
-                creature_id: paid_creature_id,
-                counters_added,
-            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Station,
                 source_id: spacecraft_id,
                 subject: None,
             });
         }
+    }
+    if resolution_is_paused(state) {
+        None
+    } else {
+        Some(StackResolutionOutcome::Resolved)
     }
 }
 
@@ -4249,7 +4993,9 @@ fn resolve_keyword_action(
 // executor (`resolve_bulk_token_run`) runs member 1's full post-action
 // checkpoint and elides the later ones its admission proves inert, and the
 // sequential proof (`resolve_proven_inert_trigger_batch`) runs the normal
-// post-action pipeline after every member.
+// post-action pipeline after every member; for a run of delayed triggers it
+// also stops at the first member whose window a non-consenting seat holds on
+// that member's board (`engine::stack_resolution_session_passes_delayed_member_window`).
 
 /// CR 608.2: Resolve the next stack object, collapsing a batch-safe run when
 /// one begins at the top. Returns the number of stack entries consumed
@@ -4276,6 +5022,9 @@ pub fn resolve_next_with_limit(
         .pending_trigger_entry
         .is_some_and(|pending| state.stack.back().map(|e| e.id) == Some(pending));
     if !pending_top {
+        if let Some(consumed) = tally_occurrences(state, events) {
+            return consumed;
+        }
         if let Some(consumed) = inert_noop_run_len(state) {
             let consumed = consumed.min(max_consumed);
             if consumed >= 2 {
@@ -4314,6 +5063,22 @@ pub fn resolve_next_with_limit(
                 if let Some(consumed) =
                     resolve_proven_fixed_opponent_effect_batch(state, events, run_len)
                 {
+                    return consumed;
+                }
+            }
+        }
+        if let Some(run_len) = delayed_referent_run_len(state) {
+            let run_len = run_len.min(max_consumed);
+            if run_len >= 2 {
+                crate::game::perf_counters::record_stack_batch_candidate();
+                if let Some(consumed) = resolve_proven_inert_trigger_batch_with_proof_hook(
+                    state,
+                    events,
+                    run_len,
+                    None,
+                    MemberWindows::EachMemberBoard,
+                    |_| {},
+                ) {
                     return consumed;
                 }
             }
@@ -4540,6 +5305,9 @@ fn resolve_bulk_members(
         return None;
     }
 
+    // CR 117.5 + CR 704.3: each elided checkpoint settles where member 1's did.
+    let checkpoint_settled = bulk.resolved_rules_journal.settles().last()
+        == Some(&bulk.resolved_rules_journal.next_command_ordinal());
     let collection = super::triggers::BulkMemberTriggerCollection::prepare(&bulk);
     let mut last_member_start = 0;
     for (index, member) in members.iter().enumerate().skip(1) {
@@ -4565,6 +5333,9 @@ fn resolve_bulk_members(
         }
         last_member_start = member_start;
         if index + 1 < members.len() {
+            if checkpoint_settled {
+                bulk.resolved_rules_journal.record_settle();
+            }
             let member_events = bulk_events[member_start..].to_vec();
             if !collection.collect(&mut bulk, &member_events).is_empty() {
                 return Some(BulkMemberRun::StoppedAt { index });
@@ -4615,11 +5386,7 @@ fn resolve_bulk_token_run(
     if state.pending_cast.is_some() || !bulk_checkpoint_carriers_are_empty(state) {
         return None;
     }
-    let StackEntryKind::TriggeredAbility { ability, .. } = &state.stack.back()?.kind else {
-        return None;
-    };
-    let run_members = run_member_abilities(state, run_len)?;
-    if !effects::admits_bulk_token_run(state, ability, &run_members) {
+    if !admits_token_run(state, run_len) {
         return None;
     }
     let mut members = capture_batch_members(state, run_len);
@@ -4660,6 +5427,97 @@ fn resolve_bulk_token_run(
     Some(consumed)
 }
 
+/// Whether Layer B admits the top `run_len` entries as one token run
+/// (`effects::admits_bulk_token_run`).
+fn admits_token_run(state: &GameState, run_len: u32) -> bool {
+    let Some(StackEntryKind::TriggeredAbility { ability, .. }) =
+        state.stack.back().map(|e| &e.kind)
+    else {
+        return false;
+    };
+    run_member_abilities(state, run_len)
+        .is_some_and(|members| effects::admits_bulk_token_run(state, ability, &members))
+}
+
+/// How far a guarded repetition's self-multiplying run has been taken, across the
+/// resolver's calls (`period_batch::with_tally`).
+pub(crate) enum OccurrenceTally {
+    /// No run captured yet.
+    Idle,
+    /// Member 1's call captured the run, in resolution order.
+    Captured(Vec<CapturedBatchMember>),
+    /// Member 2 resolved from `start`, its resolution writing the journal to `resolved`.
+    Measured {
+        run: Vec<CapturedBatchMember>,
+        start: Box<GameState>,
+        resolved: JournalLengths,
+    },
+    /// The run was tallied or refused; the rest resolves one entry at a time.
+    Spent,
+}
+
+/// Under the take's tally guard, performs members 1 and 2 of an admitted run of three or
+/// more and applies members 3..m from member 2's live part; the consumed count, or `None` when
+/// the ordinary path resolves the top.
+fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<u32> {
+    let (settles, tally) = with_tally(|(settles, tally)| {
+        (*settles, std::mem::replace(tally, OccurrenceTally::Spent))
+    })?;
+    let top_is = |run: &[CapturedBatchMember], at: usize| {
+        run.get(at)
+            .is_some_and(|member| top_matches_captured_member(state, member))
+    };
+    let (next, consumed) = match tally {
+        OccurrenceTally::Idle => {
+            match batch_run_len(state).filter(|&len| len >= 3 && admits_token_run(state, len)) {
+                Some(len) => (
+                    OccurrenceTally::Captured(capture_batch_members(state, len)),
+                    None,
+                ),
+                None => (OccurrenceTally::Idle, None),
+            }
+        }
+        OccurrenceTally::Captured(run) if top_is(&run, 1) => {
+            let start = Box::new(state.clone());
+            let consumed = resolve_top(state, events);
+            let resolved = JournalLengths::of(&state.resolved_rules_journal);
+            let measured = OccurrenceTally::Measured {
+                run,
+                start,
+                resolved,
+            };
+            (measured, Some(consumed))
+        }
+        // CR 732.2c + CR 111.1: the accepted shortcut takes these resolutions; each tallied token
+        // is still its own object.
+        OccurrenceTally::Measured {
+            run,
+            start,
+            resolved,
+        } if top_is(&run, 2) => {
+            let members: Vec<StackEntry> = run[2..].iter().map(|m| m.entry.clone()).collect();
+            let consumed = tally_members(&start, resolved, state, &run[1].entry, &members)
+                .and_then(|slice| {
+                    let mut tallied = state.clone();
+                    apply_slice_settling(&mut tallied, &slice, settles, |_| {}).ok()?;
+                    crate::game::layers::mark_layers_full(&mut tallied);
+                    crate::game::layers::flush_layers(&mut tallied);
+                    Some(tallied)
+                })
+                .and_then(|tallied| {
+                    *state = tallied;
+                    u32::try_from(members.len()).ok()
+                });
+            (OccurrenceTally::Spent, consumed)
+        }
+        OccurrenceTally::Captured(_)
+        | OccurrenceTally::Measured { .. }
+        | OccurrenceTally::Spent => (OccurrenceTally::Spent, None),
+    };
+    with_tally(|(_, tally)| *tally = next);
+    consumed
+}
+
 fn authorized_batch_limit(state: &GameState, requested: Option<u32>) -> u32 {
     let Some(requested) = requested.filter(|limit| *limit > 1) else {
         return 1;
@@ -4681,7 +5539,7 @@ enum InertTriggerBatchPipelineInvariant {
 /// proof cannot accidentally validate an entry after its paid or trigger-event
 /// facts have been replaced by another entry with the same object id.
 #[derive(Clone, PartialEq)]
-struct CapturedBatchMember {
+pub(crate) struct CapturedBatchMember {
     entry: StackEntry,
     paid_facts: Option<StackPaidSnapshot>,
     trigger_event_batch: Option<Vec<GameEvent>>,
@@ -4713,9 +5571,12 @@ fn top_matches_captured_member(state: &GameState, member: &CapturedBatchMember) 
 
 /// CR 117.4 + CR 117.5 + CR 608.2 + CR 704.3: Shared authority for proving a
 /// contiguous inert triggered-ability run may skip priority. Runs the exact
-/// sequential `resolve_top` → post-action-pipeline path on a clone; refuses
-/// when any checkpoint creates events, pushes triggers, pauses, or fails the
-/// optional class invariant. Callers specialize only run-key / candidate shape.
+/// sequential `resolve_top` → post-action-pipeline path on a clone and stops at
+/// the first member whose checkpoint creates events, pushes triggers, pauses, or
+/// fails the optional class invariant, committing the members before it; refuses
+/// when that is the first. Callers specialize the run-key / candidate shape, and
+/// the delayed-trigger caller also stops before a member whose window a
+/// non-consenting seat holds (`MemberWindows::EachMemberBoard`).
 fn resolve_proven_inert_trigger_batch(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -4727,15 +5588,30 @@ fn resolve_proven_inert_trigger_batch(
         events,
         run_len,
         pipeline_invariant,
+        MemberWindows::SessionLimit,
         |_| {},
     )
 }
+
+/// The windows a sequential proof asks about between its members.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberWindows {
+    /// Only the session's consent authority, which already set the run length.
+    SessionLimit,
+    /// Also each non-consenting seat's window on the board that member sees
+    /// (`engine::stack_resolution_session_passes_delayed_member_window`).
+    EachMemberBoard,
+}
+
+/// Members proved between snapshots of the proof, so a refusal resolves at most this many again.
+const PROOF_SNAPSHOT_STRIDE: usize = 32;
 
 fn resolve_proven_inert_trigger_batch_with_proof_hook<F>(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     run_len: u32,
     pipeline_invariant: Option<InertTriggerBatchPipelineInvariant>,
+    member_windows: MemberWindows,
     proof_hook: F,
 ) -> Option<u32>
 where
@@ -4757,59 +5633,141 @@ where
         player: proof.active_player,
     };
     let initial_len = proof.stack.len();
+    // The proof before member `at`, with the length of its events.
+    let mut snapshot = (proof.clone(), 0, 0);
 
     for (index, member) in members.iter().enumerate() {
-        if !top_matches_captured_member(&proof, member) {
-            return None;
+        // CR 117.3b + CR 117.4: a window a seat holds on the board after the members above
+        // it resolved commits those members.
+        if index > 0
+            && member_windows == MemberWindows::EachMemberBoard
+            && !super::engine::stack_resolution_session_passes_delayed_member_window(&proof)
+        {
+            let proved_members = u32::try_from(index).expect("a batch fits a u32 run length");
+            return Some(commit_proven_batch(
+                state,
+                events,
+                proof,
+                proof_events,
+                proved_members,
+            ));
         }
-        let event_start = proof_events.len();
-        let stack_before = proof.stack.len();
-        // CR 608.2: each ability still resolves individually via `resolve_top`.
-        resolve_top(&mut proof, &mut proof_events);
-        if stack_before.saturating_sub(proof.stack.len()) != 1 {
-            return None;
+        if index > 0 && index % PROOF_SNAPSHOT_STRIDE == 0 {
+            snapshot = (proof.clone(), proof_events.len(), index);
         }
-        if !matches!(proof.waiting_for, WaitingFor::Priority { .. }) {
-            return None;
-        }
-
-        let events_after_resolution = proof_events.len();
-        let stack_after_resolution = proof.stack.len();
-        let counters_after_resolution = matches!(
-            pipeline_invariant,
-            Some(InertTriggerBatchPipelineInvariant::UnchangedBattlefieldCounters)
-        )
-        .then(|| battlefield_counter_snapshot(&proof));
-        // CR 117.5 + CR 704.3 + CR 603.3b: full priority checkpoint after each
-        // resolution; refuse when the effect would enqueue observers or other
-        // non-inert checkpoint work.
-        let wf = super::engine_priority::run_post_action_pipeline_from(
+        let proved = prove_batch_member(
             &mut proof,
             &mut proof_events,
-            event_start,
+            member,
+            index,
+            initial_len,
             &default_wf,
-            false,
-            false,
-        )
-        .ok()?;
-        if !matches!(wf, WaitingFor::Priority { .. })
-            || !matches!(proof.waiting_for, WaitingFor::Priority { .. })
-            || proof_events.len() != events_after_resolution
-            || proof.stack.len() != stack_after_resolution
-            || counters_after_resolution
-                .is_some_and(|before| battlefield_counter_snapshot(&proof) != before)
-            || initial_len.saturating_sub(proof.stack.len()) != index + 1
-            || !priority_checkpoint_is_settled(&proof)
-        {
-            return None;
-        }
-        if let Some(next) = members.get(index + 1) {
-            if !top_matches_captured_member(&proof, next) {
+            &pipeline_invariant,
+        );
+        if proved.is_none() {
+            if index == 0 {
                 return None;
             }
+            // CR 117.5: a refusal commits the members proved before it, so only the
+            // refusing member resolves again, as the next boundary's top.
+            let (mut committed, event_start, at) = snapshot;
+            proof_events.truncate(event_start);
+            for (replayed, member) in members.iter().enumerate().take(index).skip(at) {
+                prove_batch_member(
+                    &mut committed,
+                    &mut proof_events,
+                    member,
+                    replayed,
+                    initial_len,
+                    &default_wf,
+                    &pipeline_invariant,
+                )?;
+            }
+            let proved_members = u32::try_from(index).expect("a batch fits a u32 run length");
+            return Some(commit_proven_batch(
+                state,
+                events,
+                committed,
+                proof_events,
+                proved_members,
+            ));
         }
     }
 
+    Some(commit_proven_batch(
+        state,
+        events,
+        proof,
+        proof_events,
+        run_len,
+    ))
+}
+
+/// CR 608.2 + CR 117.5 + CR 704.3: resolves the captured `member` on the proof and runs the
+/// full priority checkpoint after it; `None` when it is not the top, or its resolution or
+/// checkpoint does anything an inert run may not.
+fn prove_batch_member(
+    proof: &mut GameState,
+    proof_events: &mut Vec<GameEvent>,
+    member: &CapturedBatchMember,
+    index: usize,
+    initial_len: usize,
+    default_wf: &WaitingFor,
+    pipeline_invariant: &Option<InertTriggerBatchPipelineInvariant>,
+) -> Option<()> {
+    if !top_matches_captured_member(proof, member) {
+        return None;
+    }
+    // CR 603.7a: the member's checkpoint scans only its own events, as its one-at-a-time action
+    // does, so a delayed trigger it creates never sees an earlier member's events.
+    let mut member_events = Vec::new();
+    let stack_before = proof.stack.len();
+    // CR 608.2: each ability still resolves individually via `resolve_top`.
+    resolve_top(proof, &mut member_events);
+    if stack_before.saturating_sub(proof.stack.len()) != 1 {
+        return None;
+    }
+    if !matches!(proof.waiting_for, WaitingFor::Priority { .. }) {
+        return None;
+    }
+
+    let events_after_resolution = member_events.len();
+    let stack_after_resolution = proof.stack.len();
+    let counters_after_resolution = matches!(
+        pipeline_invariant,
+        Some(InertTriggerBatchPipelineInvariant::UnchangedBattlefieldCounters)
+    )
+    .then(|| battlefield_counter_snapshot(proof));
+    // CR 117.5 + CR 704.3 + CR 603.3b: full priority checkpoint after each
+    // resolution; refuse when the effect would enqueue observers or other
+    // non-inert checkpoint work.
+    let wf = super::engine_priority::run_post_action_pipeline_from(
+        proof,
+        &mut member_events,
+        0,
+        default_wf,
+        false,
+        false,
+    )
+    .ok()?;
+    let proved = matches!(wf, WaitingFor::Priority { .. })
+        && matches!(proof.waiting_for, WaitingFor::Priority { .. })
+        && member_events.len() == events_after_resolution
+        && proof.stack.len() == stack_after_resolution
+        && counters_after_resolution
+            .is_none_or(|before| battlefield_counter_snapshot(proof) == before)
+        && initial_len.saturating_sub(proof.stack.len()) == index + 1
+        && priority_checkpoint_is_settled(proof);
+    proved.then(|| proof_events.extend(member_events))
+}
+
+fn commit_proven_batch(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    proof: GameState,
+    proof_events: Vec<GameEvent>,
+    consumed: u32,
+) -> u32 {
     *state = proof;
     // CR 603.2c: every member's checkpoint ran on the clone, so every proof event
     // was already collected; claim them at their positions in the caller's buffer.
@@ -4818,8 +5776,8 @@ where
     state.consumed_before_priority_trigger_events =
         consumed_trigger_event_occurrences(events, batch_start..events.len());
     crate::game::perf_counters::record_stack_batch_plan();
-    crate::game::perf_counters::record_stack_batched_entries(run_len);
-    Some(run_len)
+    crate::game::perf_counters::record_stack_batched_entries(consumed);
+    consumed
 }
 
 /// CR 117.4 + CR 608.2 + CR 704.3: Self-counter class — shared inert proof plus
@@ -4843,7 +5801,12 @@ fn battlefield_counter_snapshot(
     state
         .battlefield
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|obj| (*id, obj.counters.clone())))
+        .filter_map(|id| {
+            state
+                .objects
+                .get(id)
+                .map(|obj| (*id, obj.counters(Reader::Bookkeeping).clone()))
+        })
         .collect()
 }
 
@@ -4884,6 +5847,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.current_trigger_event.is_none()
         && state.current_trigger_events.is_empty()
         && state.current_trigger_match_count.is_none()
+        && state.current_trigger_damage_total.is_none()
         && state.die_result_this_resolution.is_none()
         && state.resolution_stack.is_empty()
         && state.resolving_stack_entry.is_none()
@@ -4898,6 +5862,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.pending_liminal_entry_resume.is_none()
         && state.pending_token_battlefield_entry.is_none()
         && state.pending_team_draw_step.is_empty()
+        && state.pending_draw_step_teams.is_empty()
         && state.pending_untap_declines.is_empty()
 }
 
@@ -4940,6 +5905,7 @@ fn self_counter_run_key<'a>(
         description,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -4972,7 +5938,9 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5005,6 +5973,8 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for,
         multi_target,
@@ -5066,7 +6036,9 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && source_incarnation.is_none()
@@ -5146,7 +6118,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5188,6 +6160,7 @@ fn fixed_controller_gain_life_run_len(state: &GameState) -> Option<u32> {
                     && inert_trigger_abilities_eq_ignoring_provenance(
                         key.ability,
                         top_key.ability,
+                        TargetComparison::Exact,
                     ) =>
             {
                 len += 1
@@ -5210,6 +6183,7 @@ fn fixed_controller_gain_life_run_key<'a>(
         description: _,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -5238,7 +6212,9 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5271,6 +6247,8 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for,
         multi_target,
@@ -5331,7 +6309,9 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -5389,7 +6369,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5433,6 +6413,7 @@ fn fixed_opponent_effect_run_len(state: &GameState) -> Option<u32> {
                     && inert_trigger_abilities_eq_ignoring_provenance(
                         key.ability,
                         top_key.ability,
+                        TargetComparison::Exact,
                     ) =>
             {
                 len += 1
@@ -5455,6 +6436,7 @@ fn fixed_opponent_effect_run_key<'a>(
         description: _,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -5483,7 +6465,9 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5516,6 +6500,8 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for,
         multi_target,
@@ -5581,7 +6567,9 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -5639,11 +6627,97 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
         && control_change_instruction.is_none()
+}
+
+struct DelayedReferentRunKey<'a> {
+    controller: PlayerId,
+    ability: &'a ResolvedAbility,
+    condition: Option<&'a TriggerCondition>,
+    paid: Option<&'a StackPaidSnapshot>,
+}
+
+/// CR 603.7c + CR 603.3b + CR 608.2: Length of the top contiguous run of identical delayed
+/// triggered abilities, each referring to its own object. The trigger's controller is
+/// compared, never the referent's or the source's, and the members' referents are skipped;
+/// effect-agnostic, since the shared clone proof resolves every member before committing.
+fn delayed_referent_run_len(state: &GameState) -> Option<u32> {
+    let top = state.stack.back()?;
+    let top_key = delayed_referent_run_key(state, top)?;
+    let mut len = 1u32;
+    for entry in state.stack.iter().rev().skip(1) {
+        match delayed_referent_run_key(state, entry) {
+            Some(key)
+                if key.controller == top_key.controller
+                    && key.condition == top_key.condition
+                    && key.paid == top_key.paid
+                    && inert_trigger_abilities_eq_ignoring_provenance(
+                        key.ability,
+                        top_key.ability,
+                        TargetComparison::OwnReferent,
+                    ) =>
+            {
+                len += 1
+            }
+            _ => break,
+        }
+    }
+    Some(len)
+}
+
+fn delayed_referent_run_key<'a>(
+    state: &'a GameState,
+    entry: &'a StackEntry,
+) -> Option<DelayedReferentRunKey<'a>> {
+    let StackEntryKind::TriggeredAbility {
+        source_id: _,
+        ability,
+        condition,
+        trigger_event: _,
+        description: _,
+        source_name: _,
+        subject_match_count: _,
+        damage_total: _,
+        die_result: _,
+        provenance: None,
+    } = &entry.kind
+    else {
+        return None;
+    };
+    delayed_referent_ability_is_batch_candidate(ability).then(|| DelayedReferentRunKey {
+        controller: entry.controller,
+        ability,
+        condition: condition.as_ref(),
+        paid: state.stack_paid_facts.get(&entry.id),
+    })
+}
+
+/// CR 603.7a + CR 603.7c: a delayed triggered ability whose only targets are the objects it
+/// refers to, pinned as its referents and chosen by no one.
+fn delayed_referent_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
+    ability.delayed_origin.is_some()
+        && !ability.targets.is_empty()
+        && ability.modal_instruction_ordinal.is_none()
+        && matches!(ability.detached_remainder, DetachedRemainder::NoProducer)
+        && ability.control_change_instruction.is_none()
+        && targets_are_own_referents(ability)
+}
+
+fn targets_are_own_referents(ability: &ResolvedAbility) -> bool {
+    ability.target_pins.is_empty()
+        && ability.chosen_target_slots.slots().is_empty()
+        && ability.target_incarnations.len() == ability.targets.len()
+        && ability.targets.iter().all(|target| {
+            matches!(target, TargetRef::Object(id)
+                if ability.target_incarnations.iter().any(|pin| pin.object_id == *id))
+        })
+        && ability
+            .child_links()
+            .all(|(_, child)| targets_are_own_referents(child))
 }
 
 fn optional_ability_is_inert_under_auto_choice(
@@ -5683,8 +6757,13 @@ fn ability_has_no_legal_resolution_targets(
     }
 
     let trigger_events = trigger_event.iter().cloned().cloned().collect::<Vec<_>>();
-    let context_snapshot =
-        super::triggers::push_trigger_event_context(state, trigger_event, &trigger_events, None);
+    let context_snapshot = super::triggers::push_trigger_event_context(
+        state,
+        trigger_event,
+        &trigger_events,
+        None,
+        None,
+    );
     let empty = build_target_slots(state, ability).is_ok_and(|slots| {
         // CR 115.1: only effects that DECLARE a target surface a chooseable slot.
         // `extract_target_filter_from_effect` is the single authority the slot
@@ -5694,7 +6773,12 @@ fn ability_has_no_legal_resolution_targets(
         // etc.), all of which are ALWAYS resolvable. Testing raw `target_filter()`
         // here would fork from that authority and silently drop an auto-accepted
         // "you may put a creature from your hand …" trigger (Kaalia et al.).
+        // CR 608.2d + CR 115.10a: a described Resolution-timed choice (such as an
+        // untargeted "you may turn a creature you control face up") does not
+        // declare a stack slot at all; it is chosen while applying the effect,
+        // so it must never be classified inert for lacking one.
         (crate::types::ability::extract_target_filter_from_effect(&ability.effect).is_some()
+            && ability.target_choice_timing == TargetChoiceTiming::Stack
             && slots.is_empty())
             || (!slots.is_empty() && slots.iter().all(|slot| slot.legal_targets.is_empty()))
     });
@@ -5702,18 +6786,40 @@ fn ability_has_no_legal_resolution_targets(
     empty
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per `inert_noop_run_len` call: the entries it copied and the run length it returned.
+    static INERT_NOOP_COPIES: std::cell::RefCell<Vec<(usize, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn inert_noop_run_len(state: &mut GameState) -> Option<u32> {
-    // The classifier can consult mutable choice caches, so do not retain an
-    // immutable borrow into `state.stack` while it runs.
-    let entries = state.stack.iter().rev().cloned().collect::<Vec<_>>();
-    let count = entries
-        .iter()
-        // An already-recorded Decline is resolution-inert regardless of the
-        // trigger source or firing event.  The speculative runner still proves
-        // each exact entry and checkpoint before committing the prefix.
-        .take_while(|entry| stack_entry_is_inert_noop(state, entry))
-        .count()
-        .min(u32::MAX as usize) as u32;
+    let mut count = 0usize;
+    #[cfg(test)]
+    let mut copied = 0usize;
+    // The classifier can consult mutable choice caches, so each entry is copied out of
+    // `state.stack` before it runs. An already-recorded Decline is resolution-inert
+    // regardless of the trigger source or firing event; the speculative runner still
+    // proves each exact entry and checkpoint before committing the prefix.
+    while let Some(entry) = state
+        .stack
+        .len()
+        .checked_sub(count + 1)
+        .and_then(|index| state.stack.get(index))
+        .cloned()
+    {
+        #[cfg(test)]
+        {
+            copied += 1;
+        }
+        if !stack_entry_is_inert_noop(state, &entry) {
+            break;
+        }
+        count += 1;
+    }
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    #[cfg(test)]
+    INERT_NOOP_COPIES.with(|copies| copies.borrow_mut().push((copied, count)));
     (count > 0).then_some(count)
 }
 
@@ -5823,6 +6929,13 @@ fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
     out
 }
 
+/// Whether a run's members must name the same targets, or each its own referent.
+#[derive(Clone, Copy)]
+enum TargetComparison {
+    Exact,
+    OwnReferent,
+}
+
 /// Non-allocating structural equality for `SourceIndependent` inert-trigger run
 /// identity (issue #5946). Ignores provenance stamps and `source_id` that vary
 /// across distinct ETB sources; recursively compares sub/else chains the same
@@ -5831,6 +6944,7 @@ fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
 fn inert_trigger_abilities_eq_ignoring_provenance(
     a: &ResolvedAbility,
     b: &ResolvedAbility,
+    comparison: TargetComparison,
 ) -> bool {
     let ResolvedAbility {
         effect: a_effect,
@@ -5838,7 +6952,9 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         targets: a_targets,
         declares_chosen_group: a_declares_chosen_group,
         reads_chosen_group: a_reads_chosen_group,
+        linked_exile_role: a_linked_exile_role,
         declares_return_result: a_declares_return_result,
+        instruction_card_type: a_instruction_card_type,
         reads_return_result: a_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -5861,6 +6977,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         context: a_context,
         optional_targeting: a_optional_targeting,
         optional: a_optional,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player: a_optional_player,
         optional_for: a_optional_for,
         multi_target: a_multi_target,
@@ -5869,7 +6987,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         description: _,
         selected_mode_labels: a_selected_mode_labels,
         // CR 700.2: deliberately NOT part of run identity. At the ROOT it is
-        // provably `None` — this function is entered ONLY through the three
+        // provably `None` — this function is entered ONLY through the four
         // `*_ability_is_batch_candidate` gates, each of which now requires
         // `modal_instruction_ordinal.is_none()`. That guarantee is ONE HOP
         // deep: the `sub_ability`/`else_ability` recursions below re-enter
@@ -5937,7 +7055,9 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         targets: b_targets,
         declares_chosen_group: b_declares_chosen_group,
         reads_chosen_group: b_reads_chosen_group,
+        linked_exile_role: b_linked_exile_role,
         declares_return_result: b_declares_return_result,
+        instruction_card_type: b_instruction_card_type,
         reads_return_result: b_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -5960,6 +7080,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         context: b_context,
         optional_targeting: b_optional_targeting,
         optional: b_optional,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_player: b_optional_player,
         optional_for: b_optional_for,
         multi_target: b_multi_target,
@@ -5968,7 +7090,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         description: _,
         selected_mode_labels: b_selected_mode_labels,
         // CR 700.2: deliberately NOT part of run identity. At the ROOT it is
-        // provably `None` — this function is entered ONLY through the three
+        // provably `None` — this function is entered ONLY through the four
         // `*_ability_is_batch_candidate` gates, each of which now requires
         // `modal_instruction_ordinal.is_none()`. That guarantee is ONE HOP
         // deep: the `sub_ability`/`else_ability` recursions below re-enter
@@ -6031,33 +7153,46 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         control_change_instruction: _,
     } = b;
 
+    let referents_equal = match comparison {
+        // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
+        // DIFFERENT incarnations are not the same ability. Participating here
+        // keeps this manual comparison in agreement with the type's derived
+        // `PartialEq`; disagreeing with the derive would be the actual defect.
+        TargetComparison::Exact => {
+            a_targets == b_targets && a_target_incarnations == b_target_incarnations
+        }
+        // CR 603.7c: each delayed member refers to its own object, which the
+        // delayed-referent candidate predicate constrains instead.
+        TargetComparison::OwnReferent => true,
+    };
     a_effect == b_effect
         && match (a_coin_branches.as_deref(), b_coin_branches.as_deref()) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 (match (&a.won, &b.won) {
                     (None, None) => true,
-                    (Some(a), Some(b)) => inert_trigger_abilities_eq_ignoring_provenance(a, b),
+                    (Some(a), Some(b)) => {
+                        inert_trigger_abilities_eq_ignoring_provenance(a, b, comparison)
+                    }
                     (None, Some(_)) | (Some(_), None) => false,
                 }) && match (&a.lost, &b.lost) {
                     (None, None) => true,
-                    (Some(a), Some(b)) => inert_trigger_abilities_eq_ignoring_provenance(a, b),
+                    (Some(a), Some(b)) => {
+                        inert_trigger_abilities_eq_ignoring_provenance(a, b, comparison)
+                    }
                     (None, Some(_)) | (Some(_), None) => false,
                 }
             }
             (None, Some(_)) | (Some(_), None) => false,
         }
-        && a_targets == b_targets
+        && referents_equal
         && a_declares_chosen_group == b_declares_chosen_group
         && a_reads_chosen_group == b_reads_chosen_group
+        && a_linked_exile_role == b_linked_exile_role
         && a_declares_return_result == b_declares_return_result
-        && a_reads_return_result == b_reads_return_result
+        && a_instruction_card_type == b_instruction_card_type
+            && a_reads_return_result == b_reads_return_result
         && a_force_block_attacker == b_force_block_attacker
-        // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
-        // DIFFERENT incarnations are not the same ability. Participating here
-        // keeps this manual comparison in agreement with the type's derived
-        // `PartialEq`; disagreeing with the derive would be the actual defect.
-        && a_target_incarnations == b_target_incarnations
         && a.aligned_target_pins() == b.aligned_target_pins()
         && a_chosen_target_slots == b_chosen_target_slots
         // CR 608.2b: the resolution legality stamp participates for the same
@@ -6074,14 +7209,14 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && match (a_sub_ability, b_sub_ability) {
             (None, None) => true,
             (Some(a_sub), Some(b_sub)) => {
-                inert_trigger_abilities_eq_ignoring_provenance(a_sub, b_sub)
+                inert_trigger_abilities_eq_ignoring_provenance(a_sub, b_sub, comparison)
             }
             _ => false,
         }
         && match (a_else_ability, b_else_ability) {
             (None, None) => true,
             (Some(a_else), Some(b_else)) => {
-                inert_trigger_abilities_eq_ignoring_provenance(a_else, b_else)
+                inert_trigger_abilities_eq_ignoring_provenance(a_else, b_else, comparison)
             }
             _ => false,
         }
@@ -6177,6 +7312,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
 ///   (would never break a run the other fields kept together). Each member
 ///   still resolves its own entry through `resolve_top`, whose
 ///   `bind_resolution_scope` lifts that entry's count into resolution scope.
+/// - `damage_total` — carried by each member, re-bound by `resolve_top`.
+///   The bulk proof compares the results after each member restores its total.
 /// - `die_result` — EXCLUDED for the same reason as `subject_match_count`: it
 ///   is CR 706.2 resolution data (the carried die-roll result that
 ///   `bind_resolution_scope` re-stamps from each member's own entry), not run
@@ -6191,6 +7328,7 @@ fn batch_run_key<'a>(state: &'a GameState, entry: &'a StackEntry) -> Option<Batc
         description,
         source_name: _,
         subject_match_count: _,
+        damage_total: _,
         die_result: _,
         provenance: None,
     } = &entry.kind
@@ -6335,22 +7473,32 @@ pub fn stack_display_groups(state: &GameState) -> Vec<StackDisplayGroup> {
 /// on an occurrence that has since changed zones names nothing). This is the
 /// public, unindexed presentation of the lease map; read it from rules state.
 pub(crate) fn stack_revealed_card_names(state: &GameState) -> BTreeMap<ObjectId, Vec<String>> {
-    state
-        .stack_bound_reveals
-        .iter()
-        .filter_map(|(entry, occurrences)| {
-            let names: Vec<String> = occurrences
-                .iter()
-                .filter_map(|occurrence| {
-                    state.objects.get(&occurrence.object_id).and_then(|object| {
-                        (ObjectIncarnationRef::from_object(object) == *occurrence)
-                            .then(|| object.name.clone())
-                    })
-                })
-                .collect();
-            (!names.is_empty()).then_some((*entry, names))
-        })
-        .collect()
+    let mut publications = BTreeMap::<_, Vec<_>>::new();
+    for (entry, occurrences) in state.stack_bound_reveals.iter() {
+        let names = occurrences.iter().filter_map(|occurrence| {
+            state.objects.get(&occurrence.object_id).and_then(|object| {
+                (ObjectIncarnationRef::from_object(object) == *occurrence)
+                    .then(|| object.name.clone())
+            })
+        });
+        let mut names = names.peekable();
+        if names.peek().is_some() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    for (entry, occurrences) in state.unindexed_library_pile_reveals.iter().chain(
+        state
+            .private_library_piles
+            .iter()
+            .map(|frame| (&frame.reveal_anchor, &frame.face_up)),
+    ) {
+        let names =
+            super::effects::separate_piles::private_library::public_pile_names(state, occurrences);
+        if !names.is_empty() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    publications
 }
 
 /// [`stack_display_groups`] over a viewer projection, with the public reveal
@@ -6408,11 +7556,20 @@ pub fn stack_display_groups_revealing(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackGroupKey {
+    /// The seat returned by `stack_display_controller`. Entries drawn under
+    /// different seats must not coalesce.
+    controller: PlayerId,
     source_name: String,
     tag: &'static str,
     description: Option<String>,
     selected_mode_labels: Vec<String>,
     targets: Vec<TargetRef>,
+    /// CR 400.7 + CR 608.2b: the ordered target currency from
+    /// `derived_views::stack_entry_target_currency`, as published by
+    /// `stack_entry_targets`. Two otherwise-equal entries where only one still
+    /// names the pinned incarnation must not coalesce, because the drawn
+    /// representative is the only row whose targets the display reads.
+    target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
@@ -6425,6 +7582,8 @@ struct StackGroupKey {
 /// visually-identical triggers that fire against different targets (e.g.
 /// N copies of "target player loses 1 life" picking different players)
 /// remain separate — coalescing them would misrepresent the resolution.
+/// A drawn row carries one seat marker: entries coalesce only when
+/// [`stack_display_controller`] gives their rows the same seat.
 fn group_key(
     state: &GameState,
     entry: &StackEntry,
@@ -6449,6 +7608,10 @@ fn group_key(
         .ability
         .map(flatten_targets_in_chain)
         .unwrap_or_default();
+    let target_currency = crate::game::derived_views::stack_entry_target_currency(state, entry)
+        .into_iter()
+        .map(|(_, current)| current)
+        .collect();
     let selected_mode_labels = effective_ability
         .ability
         .map(|ability| ability.selected_mode_labels.clone())
@@ -6462,11 +7625,14 @@ fn group_key(
         | StackEntryKind::CombatDamage { .. } => None,
     };
     StackGroupKey {
+        // Use the row's seat for both spells and abilities.
+        controller: stack_display_controller(state, entry),
         source_name,
         tag,
         description: description.map(str::to_owned),
         selected_mode_labels,
         targets,
+        target_currency,
         paid,
         is_pending: effective_ability.is_pending,
         provenance,
@@ -6913,6 +8079,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7012,6 +8179,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7037,7 +8205,7 @@ mod tests {
         for kind in [
             StackEntryKind::KeywordAction {
                 action: crate::types::ability::KeywordAction::Crew {
-                    vehicle_id: source,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&source]),
                     paid_creature_ids: vec![],
                 },
             },
@@ -7090,6 +8258,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7298,7 +8467,7 @@ mod tests {
         assert_eq!(state.objects[&source].zone, Zone::Graveyard);
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::StackResolved { object_id } if *object_id == source
+            GameEvent::StackResolved { object_id, .. } if *object_id == source
         )));
     }
 
@@ -7354,7 +8523,7 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == source_id))
+                .filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == source_id))
                 .count(),
             1
         );
@@ -7397,6 +8566,45 @@ mod tests {
             PlayerId(0),
         )));
         root.set_cast_occurrence_recursive(Some(occurrence));
+        root.printed_clause = crate::types::display_only::DisplayOnly::new(Some(Box::new(
+            crate::types::ability::PrintedClause {
+                face_name: "Sentinel".into(),
+                producer: crate::types::ability::PrintedProducer::Spell(0),
+                depth: 0,
+                fragment: "private".into(),
+            },
+        )));
+        root.sub_ability.as_mut().unwrap().printed_clause = root.printed_clause.clone();
+        root.else_ability.as_mut().unwrap().printed_clause = root.printed_clause.clone();
+        let mut activated = state.clone();
+        push_copy_to_stack(
+            &mut activated,
+            StackEntry {
+                id: copy_id,
+                source_id,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id,
+                    ability: Box::new(root.clone()),
+                },
+            },
+            None,
+            &mut Vec::new(),
+        );
+        let activation = activated.stack.back().unwrap().ability().unwrap();
+        assert!(activation.printed_clause.is_none());
+        assert!(activation
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
+        assert!(activation
+            .else_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
         let journal_len = state
             .spells_cast_this_turn_by_player
             .get(&PlayerId(0))
@@ -7422,6 +8630,7 @@ mod tests {
 
         fn graph_is_clear(ability: &ResolvedAbility) -> bool {
             ability.cast_occurrence.is_none()
+                && ability.printed_clause.is_none()
                 && ability.sub_ability.as_deref().is_none_or(graph_is_clear)
                 && ability.else_ability.as_deref().is_none_or(graph_is_clear)
         }
@@ -7509,13 +8718,15 @@ mod tests {
 
         assert!(inert_trigger_abilities_eq_ignoring_provenance(
             &a,
-            &same_shape_different_provenance
+            &same_shape_different_provenance,
+            TargetComparison::Exact
         ));
 
         same_shape_different_provenance.distribute = None;
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
             &a,
-            &same_shape_different_provenance
+            &same_shape_different_provenance,
+            TargetComparison::Exact
         ));
     }
 
@@ -7526,13 +8737,17 @@ mod tests {
         let mut second = first.clone();
         second.declares_chosen_group = Some(crate::types::ability::ChosenGroupId(2));
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
-            &first, &second
+            &first,
+            &second,
+            TargetComparison::Exact
         ));
 
         second.declares_chosen_group = first.declares_chosen_group;
         second.reads_chosen_group = Some(crate::types::ability::ChosenGroupId(2));
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
-            &first, &second
+            &first,
+            &second,
+            TargetComparison::Exact
         ));
     }
 
@@ -7599,7 +8814,7 @@ mod tests {
         assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
         assert!(state.players[0].graveyard.contains(&spell));
         assert!(events.iter().any(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == spell)
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell)
         ));
         assert!(
             state.resolving_stack_entry.is_none(),
@@ -7628,6 +8843,7 @@ mod tests {
                     object_id: ObjectId(id),
                     player_id: PlayerId(0),
                     from_zone: Zone::Hand,
+                    linked_exile: Vec::new(),
                 },
                 state,
                 entry_attack: None,
@@ -7749,7 +8965,7 @@ mod tests {
                     .iter()
                     .filter(|event| matches!(
                         event,
-                        GameEvent::StackResolved { object_id } if *object_id == spell
+                        GameEvent::StackResolved { object_id, .. } if *object_id == spell
                     ))
                     .count(),
                 1
@@ -7803,7 +9019,7 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(
                     event,
-                    GameEvent::StackResolved { object_id } if *object_id == spell
+                    GameEvent::StackResolved { object_id, .. } if *object_id == spell
                 ))
                 .count(),
             1
@@ -8072,7 +9288,7 @@ mod tests {
         assert!(state.stack.is_empty());
         assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
         assert!(events.iter().any(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == spell)
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell)
         ));
     }
 
@@ -8193,19 +9409,37 @@ mod tests {
     fn auto_accepted_no_target_slot_ability_is_not_inert() {
         let source_id = ObjectId(100);
         let origin = MayTriggerOrigin::Printed { trigger_index: 0 };
-        for effect in [
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-            Effect::Sacrifice {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                count: QuantityExpr::Fixed { value: 1 }.into(),
-                min_count: 0,
-            },
+        for (effect, timing) in [
+            (
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                TargetChoiceTiming::Stack,
+            ),
+            (
+                Effect::Sacrifice {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    count: QuantityExpr::Fixed { value: 1 }.into(),
+                    min_count: 0,
+                },
+                TargetChoiceTiming::Stack,
+            ),
+            // CR 608.2d + CR 115.10a: a described Resolution-timed turn-face-up
+            // surfaces an extractor filter but declares no stack slot; it is
+            // still always resolvable and must not be classified inert.
+            (
+                Effect::TurnFaceUp {
+                    target: TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::You),
+                    ),
+                },
+                TargetChoiceTiming::Resolution,
+            ),
         ] {
             let mut state = setup();
             let mut ability = ResolvedAbility::new(effect, vec![], source_id, PlayerId(0));
+            ability.target_choice_timing = timing;
             ability.optional = true;
             ability.may_trigger_origin = Some(origin.clone());
             state.set_may_trigger_auto_choice(
@@ -8372,6 +9606,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let description =
             "Whenever this creature deals combat damage to a player, you may destroy target artifact or enchantment that player controls."
@@ -8390,6 +9625,7 @@ mod tests {
                 description: Some(description.clone()),
                 source_name: "Trygon Predator".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8414,6 +9650,7 @@ mod tests {
             description: Some(description),
             may_trigger_origin: Some(MayTriggerOrigin::Printed { trigger_index: 0 }),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -8433,7 +9670,7 @@ mod tests {
         ));
         assert!(events
             .iter()
-            .any(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == entry_id)));
+            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == entry_id)));
     }
 
     #[test]
@@ -8449,6 +9686,8 @@ mod tests {
         let snapshot = {
             let exiled = state.objects.get(&exiled_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: exiled_id,
                 lki: exiled.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -8526,7 +9765,7 @@ mod tests {
             let battle = state.objects.get_mut(&battle_id).unwrap();
             battle.card_types.core_types.push(CoreType::Battle);
             battle.card_types.subtypes.push("Siege".to_string());
-            battle.defense = Some(4);
+            battle.set_defense(Some(4));
             battle.base_defense = Some(4);
         }
 
@@ -8550,7 +9789,7 @@ mod tests {
         assert!(!state.players[0].graveyard.contains(&battle_id));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(4)
@@ -8816,6 +10055,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -9015,8 +10255,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&first_target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         let second_target = create_object(
@@ -9029,8 +10269,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&second_target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         let spell_id = create_object(
@@ -9091,7 +10331,10 @@ mod tests {
         resolve_top(&mut state, &mut events);
 
         assert!(state.players[0].graveyard.contains(&spell_id));
-        assert_eq!(state.objects[&second_target].damage_marked, 2);
+        assert_eq!(
+            state.objects[&second_target].damage_marked(Reader::Outside),
+            2
+        );
         assert!(
             events.iter().any(|event| matches!(
                 event,
@@ -9635,6 +10878,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
 
@@ -9772,8 +11017,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         state.battlefield.push_back(target_id);
 
@@ -9918,6 +11163,7 @@ mod tests {
                     description: Some("landfall copy trigger".to_string()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -9972,6 +11218,7 @@ mod tests {
                     description: Some("Storm".to_string()),
                     source_name: "Grapeshot".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: Some(SyntheticTriggerProvenance::Storm { copy_count }),
                 },
@@ -10005,11 +11252,13 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         ]
         .into_iter()
@@ -10032,6 +11281,7 @@ mod tests {
                     description: Some("put a +1/+1 counter on this creature".to_string()),
                     source_name: "Honored Dreyleader".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10083,6 +11333,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10095,6 +11346,68 @@ mod tests {
             groups.len(),
             2,
             "different-named sources must stay separate"
+        );
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[1].count, 1);
+    }
+
+    /// CR 603.3 + CR 603.3a: each player's trigger goes on the stack as an object
+    /// controlled by the player who controlled its source when it triggered, so
+    /// two players' text-identical triggers are separate stack objects.
+    /// Coalescing them draws one player's card with a ×N badge and the other
+    /// player's trigger has no card, name, or seat marker of its own — the
+    /// display would lose the controller, not just a duplicate.
+    #[test]
+    fn stack_display_groups_distinguish_different_controllers() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let mk_effect = || Effect::Unimplemented {
+            name: "test".to_string(),
+            description: None,
+        };
+        // Two Soul Wardens, one per player: same card name, same trigger text,
+        // no targets, no modes, no paid facts. Only the controller differs.
+        for (index, controller) in [PlayerId(0), PlayerId(1)].into_iter().enumerate() {
+            let source = crate::game::zones::create_object(
+                &mut state,
+                CardId(1),
+                controller,
+                "Soul Warden".to_string(),
+                Zone::Battlefield,
+            );
+            state.stack.push_back(StackEntry {
+                id: ObjectId(20_000 + index as u64),
+                source_id: source,
+                controller,
+                kind: StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ResolvedAbility::new(
+                        mk_effect(),
+                        vec![],
+                        source,
+                        controller,
+                    )),
+                    condition: None,
+                    trigger_event: None,
+                    description: Some(
+                        "Whenever another creature enters, you gain 1 life".to_string(),
+                    ),
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    damage_total: None,
+                    die_result: None,
+                    provenance: None,
+                },
+            });
+        }
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "two players' identical triggers must not coalesce into one card"
         );
         assert_eq!(groups[0].count, 1);
         assert_eq!(groups[1].count, 1);
@@ -10137,6 +11450,7 @@ mod tests {
                 description: Some("target player loses 1 life".to_string()),
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -10328,6 +11642,7 @@ mod tests {
                     description: Some("then target player loses 1 life".to_string()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10347,6 +11662,73 @@ mod tests {
             "chained targets must participate in stack grouping; got {:?}",
             groups
         );
+    }
+
+    /// CR 400.7 + CR 608.2b: two same-source activations naming the same
+    /// storage id coalesce only when the announced incarnation is equally
+    /// current. A stale announcement and a current one sharing a target id
+    /// stay separate so the drawn representative carries the current arrow;
+    /// two current ones (or two stale ones) still coalesce.
+    #[test]
+    fn stack_display_groups_distinguish_target_currency() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let sid = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Pinger".to_string(),
+            Zone::Battlefield,
+        );
+        let target = crate::game::zones::create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let mk_entry = |state: &GameState, id: u64| {
+            let mut ability = ResolvedAbility::new(
+                Effect::NoOp,
+                vec![TargetRef::Object(target)],
+                sid,
+                PlayerId(0),
+            );
+            ability.announce_target_pins(state);
+            StackEntry {
+                id: ObjectId(id),
+                source_id: sid,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: sid,
+                    ability: Box::new(ability),
+                },
+            }
+        };
+
+        let stale = mk_entry(&state, 10_001);
+        state.objects.get_mut(&target).unwrap().bump_incarnation();
+        let current_a = mk_entry(&state, 10_002);
+        let current_b = mk_entry(&state, 10_003);
+        state.stack.push_back(stale);
+        state.stack.push_back(current_a);
+        state.stack.push_back(current_b);
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "mixed target currency must not coalesce; got {groups:?}"
+        );
+        assert_eq!(groups[0].member_ids, vec![ObjectId(10_001)]);
+        assert_eq!(
+            groups[1].member_ids,
+            vec![ObjectId(10_002), ObjectId(10_003)],
+            "equal target currency still coalesces"
+        );
+        assert_eq!(groups[1].count, 2);
     }
 
     /// KeywordAction entries (Equip/Crew/etc.) carry their targets inside
@@ -10513,10 +11895,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&spell_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
 
         let resolved = ResolvedAbility::new(
@@ -10720,13 +12102,14 @@ mod tests {
     // run_post_action_pipeline) — they are runtime tests, not shape tests.
 
     mod batch_resolve {
+        use crate::game::object_reads::Reader;
         // Driver internals under test (the stack module).
         use super::super::{
             batch_run_len, consumed_trigger_event_occurrences, effects,
             fixed_controller_gain_life_run_len, fixed_opponent_effect_run_len,
             priority_checkpoint_is_settled, resolve_next, resolve_next_with_limit,
             resolve_proven_inert_trigger_batch_with_proof_hook, resolve_top, run_member_abilities,
-            self_counter_run_len,
+            self_counter_run_len, MemberWindows, PROOF_SNAPSHOT_STRIDE,
         };
         use crate::game::game_object::ObjectIncarnationRefExt;
         // Test fixtures from the parent `tests` module.
@@ -10802,6 +12185,7 @@ mod tests {
                     description: Some("you may untap Battered Golem".to_string()),
                     source_name: "Battered Golem".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10917,10 +12301,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -10951,7 +12335,7 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&id).unwrap();
                 obj.base_loyalty = Some(loyalty);
-                obj.loyalty = Some(loyalty);
+                obj.set_loyalty(Some(loyalty));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Planeswalker],
@@ -10987,10 +12371,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -11041,10 +12425,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -11132,6 +12516,7 @@ mod tests {
                         description: Some("Landfall".to_string()),
                         source_name: "Scute Swarm".to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -11171,10 +12556,10 @@ mod tests {
             );
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             source
         }
 
@@ -11210,6 +12595,7 @@ mod tests {
                     description: Some("put a +1/+1 counter on this creature".to_string()),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11252,6 +12638,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11298,6 +12685,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11340,6 +12728,7 @@ mod tests {
                     ),
                     source_name: state.objects[&source].name.clone(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -11351,6 +12740,7 @@ mod tests {
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             }
         }
 
@@ -11367,7 +12757,9 @@ mod tests {
             let mut steps = Vec::new();
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 let consumed = resolve_next_committed(state, &mut events);
                 steps.push(consumed);
@@ -11389,7 +12781,9 @@ mod tests {
         fn resolve_to_empty_sequential_with_events(state: &mut GameState) -> Vec<GameEvent> {
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 resolve_top(state, &mut events);
                 triggers::process_triggers(state, &events);
@@ -11442,8 +12836,8 @@ mod tests {
             assert!(batched.stack.is_empty() && sequential.stack.is_empty());
             for id in token_ids(&batched) {
                 let o = &batched.objects[&id];
-                assert_eq!(o.power, Some(1));
-                assert_eq!(o.toughness, Some(1));
+                assert_eq!(o.power(Reader::Outside), Some(1));
+                assert_eq!(o.toughness(Reader::Outside), Some(1));
                 assert!(o.card_types.core_types.contains(&CoreType::Creature));
             }
         }
@@ -11654,11 +13048,142 @@ mod tests {
                     &mut events,
                     2,
                     None,
+                    MemberWindows::SessionLimit,
                     |proof| mutation(proof, entry_id),
                 )
                 .is_none());
                 assert_eq!(state, before, "failed proof must not touch live state");
                 assert!(events.is_empty());
+            }
+        }
+
+        /// CR 603.10a + CR 117.3b: the mill dump after a take, with Blood Artist ("Whenever this
+        /// creature or another creature dies, target player loses 1 life and you gain 1 life.")
+        /// planted and Cauldron of Essence exiled; P0's Fiery Cannonade ("Fiery Cannonade deals 2
+        /// damage to each non-Pirate creature.") kills every creature but Witherbloom and the
+        /// Wight, and each Blood Artist trigger targets P0. Drained one entry per window with no
+        /// session, each classifier call copies at most the run it returns and one entry more.
+        #[test]
+        fn the_inert_classifier_copies_its_run_and_one_entry_more() {
+            use super::super::cannonade_flood::{board, saprolings, TAKE};
+            use crate::game::engine::apply;
+            use crate::types::actions::GameAction;
+            use crate::types::game_state::WaitingFor;
+
+            let mut state = board();
+            let lives = |state: &GameState| -> Vec<i32> {
+                state.players.iter().map(|player| player.life).collect()
+            };
+            let lives_before = lives(&state);
+
+            super::super::INERT_NOOP_COPIES.with(|copies| copies.borrow_mut().clear());
+            let mut deepest = 0;
+            for _ in 0..20_000 {
+                deepest = deepest.max(state.stack.len());
+                match state.waiting_for {
+                    _ if state.stack.is_empty() && deepest > 1 => break,
+                    WaitingFor::Priority { player } => {
+                        let actor = authorized_submitter_for_player(&state, player);
+                        apply(&mut state, actor, GameAction::PassPriority).expect("the pass");
+                    }
+                    WaitingFor::TriggerTargetSelection { player, .. } => {
+                        apply(
+                            &mut state,
+                            player,
+                            GameAction::ChooseTarget {
+                                target: Some(TargetRef::Player(PlayerId(0))),
+                            },
+                        )
+                        .expect("Blood Artist targets P0");
+                    }
+                    ref other => panic!("unexpected prompt {other:?}"),
+                }
+            }
+            assert!(state.stack.is_empty(), "the flood drained");
+            // Every Saproling, Birds of Paradise and Blood Artist died.
+            assert!(deepest >= TAKE as usize + 5, "reach: the flood ({deepest})");
+            assert!(saprolings(&state).is_empty());
+            assert_eq!(
+                lives(&state),
+                lives_before,
+                "each trigger drains and feeds P0"
+            );
+            let copies = super::super::INERT_NOOP_COPIES.with(|copies| copies.take());
+            assert!(copies.len() >= deepest, "reach: one call per resolution");
+            for (copied, run) in copies {
+                assert!(
+                    copied <= run as usize + 1,
+                    "copied {copied} for a run of {run}"
+                );
+            }
+        }
+
+        /// CR 117.5: a refusal at member k commits the k members before it as k one-at-a-time
+        /// resolutions leave them, below the first snapshot and past one.
+        #[test]
+        fn a_refusal_commits_the_members_before_it_from_the_last_snapshot() {
+            let live = {
+                let mut state = setup();
+                let source = add_self_counter_source(&mut state, "Battered Golem");
+                for amount in 1..=50 {
+                    push_declined_noop_trigger(
+                        &mut state,
+                        source,
+                        life_event(PlayerId(amount as u8 % 2), amount),
+                    );
+                }
+                state
+            };
+            for k in [PROOF_SNAPSHOT_STRIDE - 2, PROOF_SNAPSHOT_STRIDE + 5] {
+                let refusing = live.stack[live.stack.len() - 1 - k].id;
+                let refuse = move |state: &mut GameState| {
+                    state
+                        .stack_paid_facts
+                        .insert(refusing, StackPaidSnapshot::default());
+                };
+
+                crate::game::perf_counters::reset();
+                let mut batched = live.clone();
+                let mut batched_events = Vec::new();
+                assert_eq!(
+                    resolve_proven_inert_trigger_batch_with_proof_hook(
+                        &mut batched,
+                        &mut batched_events,
+                        50,
+                        None,
+                        MemberWindows::SessionLimit,
+                        refuse,
+                    ),
+                    Some(k as u32)
+                );
+                assert_eq!(
+                    crate::game::perf_counters::snapshot().stack_batched_entries,
+                    k as u64
+                );
+
+                let mut sequential = live.clone();
+                refuse(&mut sequential);
+                let mut sequential_events = Vec::new();
+                for _ in 0..k {
+                    let start = sequential_events.len();
+                    resolve_top(&mut sequential, &mut sequential_events);
+                    let player = sequential.active_player;
+                    crate::game::engine_priority::run_post_action_pipeline_from(
+                        &mut sequential,
+                        &mut sequential_events,
+                        start,
+                        &crate::types::game_state::WaitingFor::Priority { player },
+                        false,
+                        false,
+                    )
+                    .expect("the checkpoint runs");
+                }
+                // The batch's claim of its members' trigger events is the one carrier it adds.
+                sequential.consumed_before_priority_trigger_events =
+                    batched.consumed_before_priority_trigger_events.clone();
+                assert_eq!(sequential.stack.len(), 50 - k, "reach");
+                assert_eq!(batched_events, sequential_events, "k = {k}");
+                assert_eq!(batched, sequential, "k = {k}");
             }
         }
 
@@ -11686,14 +13211,14 @@ mod tests {
             assert_eq!(state.stack.len(), 1);
             assert_eq!(
                 state.objects[&top_source]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied(),
                 Some(2)
             );
             assert!(
                 !state.objects[&lower_source]
-                    .counters
+                    .counters(Reader::Outside)
                     .contains_key(&CounterType::Plus1Plus1),
                 "different-source trigger below the prefix must remain unresolved"
             );
@@ -11716,6 +13241,7 @@ mod tests {
             state.push_proliferate_frame(PendingProliferateActions {
                 actor: PlayerId(0),
                 source_id: ObjectId(9_501),
+                referent_set: None,
                 remaining: 1,
             });
 
@@ -11747,6 +13273,7 @@ mod tests {
                         crate::types::game_state::PendingLifelinkGain {
                             controller: PlayerId(0),
                             amount: 3,
+                            damage_source: Default::default(),
                         },
                     ]),
                     staged_gains: Vec::new(),
@@ -11756,6 +13283,7 @@ mod tests {
                     prevention_tally: Vec::new(),
                     sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                     replacement: None,
+                    unpreventable_damage_riders: Vec::new(),
                     phase_c_remnant: None,
                 }));
             assert!(
@@ -11810,6 +13338,7 @@ mod tests {
 
             state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id: ObjectId(94),
                 name: "checkpoint token".to_string(),
                 source_id: ObjectId(95),
@@ -11829,7 +13358,7 @@ mod tests {
                 .objects
                 .get_mut(&source)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Minus1Minus1, 1);
 
             push_self_counter_trigger(&mut state, source, life_event(PlayerId(0), 1));
@@ -11927,7 +13456,13 @@ mod tests {
             GameEvent::LifeChanged {
                 player_id: PlayerId(0),
                 amount,
-                new_total: crate::types::events::LifeTotalReading(Some(total)),
+                new_total: crate::types::events::LifeTotalReading(Some(
+                    crate::types::events::ReportedLife {
+                        total,
+                        projection: None,
+                    },
+                )),
+                damage_source: Default::default(),
             }
         }
 
@@ -12005,7 +13540,7 @@ mod tests {
             let totals: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
+                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
                     _ => None,
                 })
                 .collect();
@@ -12274,6 +13809,9 @@ mod tests {
                 counter_type,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));
@@ -12376,6 +13914,7 @@ mod tests {
                         ),
                         source_name: state.objects[&source].name.clone(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -12792,7 +14331,7 @@ mod tests {
                 .iter()
                 .map(|id| {
                     state.objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0)
@@ -12891,7 +14430,7 @@ mod tests {
                 .iter()
                 .map(|id| {
                     state.objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0)
@@ -12955,6 +14494,7 @@ mod tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -13016,6 +14556,7 @@ mod tests {
             let base = TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Insect".to_string(),
                     power: Some(1),
@@ -13037,6 +14578,7 @@ mod tests {
                 source_id: ObjectId(1),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             };
             // Bare spec passes.
             assert!(super::super::effects::token::spec_emits_only_etb_pair(
@@ -13265,6 +14807,7 @@ mod tests {
                         description: Some("Landfall".to_string()),
                         source_name: "Scute Swarm".to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -14330,10 +15873,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -14431,13 +15974,14 @@ mod tests {
             }];
             {
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
-                o.counters.insert(CounterType::Plus1Plus1, 2);
+                o.counters_mut(Reader::Outside)
+                    .insert(CounterType::Plus1Plus1, 2);
                 o.base_static_definitions = Arc::new(vec![sd.clone()]);
                 o.static_definitions = vec![sd].into();
             }
@@ -14492,10 +16036,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -14595,10 +16139,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 creature_ids.push(id);
@@ -14644,7 +16188,11 @@ mod tests {
             flush_layers(&mut base);
             for &id in &creature_ids {
                 let o = base.objects.get(&id).unwrap();
-                assert_eq!(o.power, Some(2), "condition should be off below threshold");
+                assert_eq!(
+                    o.power(Reader::Outside),
+                    Some(2),
+                    "condition should be off below threshold"
+                );
             }
 
             let src = add_scute_source(&mut base);
@@ -14679,7 +16227,7 @@ mod tests {
             for &id in &creature_ids {
                 let o = normal.objects.get(&id).unwrap();
                 assert_eq!(
-                    o.power,
+                    o.power(Reader::Outside),
                     Some(3),
                     "pre-existing creature must be buffed after the condition flips on"
                 );
@@ -14772,10 +16320,10 @@ mod tests {
             );
             {
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![];
@@ -14858,10 +16406,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -14955,10 +16503,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -15067,10 +16615,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![];
@@ -15158,7 +16706,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .filter(|o| o.name.starts_with("WashBear"))
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .collect();
                 pts.sort();
                 pts
@@ -15205,10 +16753,10 @@ mod tests {
             );
             {
                 let o = state.objects.get_mut(&bear).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -15311,7 +16859,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .find(|o| o.name == "GateBear")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .unwrap()
             };
             assert_eq!(
@@ -15344,10 +16892,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -15437,7 +16985,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .find(|o| o.name == "TheftBear0")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .unwrap()
             };
             assert_eq!(
@@ -15470,10 +17018,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_card_types.subtypes = vec!["Bear".to_string()];
@@ -15526,10 +17074,10 @@ mod tests {
                 );
                 {
                     let o = s.objects.get_mut(&id).unwrap();
-                    o.base_power = Some(1);
-                    o.base_toughness = Some(1);
-                    o.power = Some(1);
-                    o.toughness = Some(1);
+                    o.set_copiable_base_power(Some(1));
+                    o.set_copiable_base_toughness(Some(1));
+                    o.set_power(Some(1));
+                    o.set_toughness(Some(1));
                     o.base_card_types.core_types = vec![CoreType::Creature];
                     o.card_types.core_types = vec![CoreType::Creature];
                     o.base_card_types.subtypes = vec!["Insect".to_string()];
@@ -15587,10 +17135,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -15652,10 +17200,10 @@ mod tests {
                     generic: 0,
                 };
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -15729,10 +17277,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -15829,10 +17377,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -15979,10 +17527,10 @@ mod tests {
                 Zone::Battlefield,
             );
             let o = state.objects.get_mut(&id).unwrap();
-            o.base_power = Some(2);
-            o.base_toughness = Some(2);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_copiable_base_power(Some(2));
+            o.set_copiable_base_toughness(Some(2));
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.base_card_types.core_types = vec![CoreType::Creature];
             o.card_types.core_types = vec![CoreType::Creature];
             o.base_color.clone_from(&colors);
@@ -15998,7 +17546,7 @@ mod tests {
                 .iter()
                 .filter_map(|id| state.objects.get(id))
                 .filter(|o| o.name.starts_with(prefix))
-                .map(|o| (o.power, o.toughness))
+                .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                 .collect();
             pts.sort();
             pts
@@ -16013,7 +17561,7 @@ mod tests {
                 .iter()
                 .filter_map(|id| state.objects.get(id))
                 .filter(|o| o.base_name.starts_with(prefix))
-                .map(|o| (o.power, o.toughness))
+                .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                 .collect();
             pts.sort();
             pts
@@ -16250,8 +17798,11 @@ mod tests {
                     .battlefield
                     .iter()
                     .filter_map(|id| s.objects.get(id))
-                    .filter(|o| o.base_power == Some(2) && o.base_toughness == Some(2))
-                    .map(|o| (o.power, o.toughness))
+                    .filter(|o| {
+                        o.copiable_base_power(Reader::Outside) == Some(2)
+                            && o.copiable_base_toughness(Reader::Outside) == Some(2)
+                    })
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .collect();
                 pts.sort();
                 pts
@@ -16419,8 +17970,8 @@ mod tests {
                 s.battlefield
                     .iter()
                     .filter_map(|id| s.objects.get(id))
-                    .find(|o| o.base_power == Some(2))
-                    .map(|o| (o.power, o.toughness))
+                    .find(|o| o.copiable_base_power(Reader::Outside) == Some(2))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .expect("pre-existing Doppelganger on battlefield")
             };
             assert_eq!(
@@ -16650,7 +18201,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| s.objects.get(id))
                     .find(|o| o.name == "Insect")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .expect("entrant on battlefield")
             };
             // Non-vacuity: the P/T writer genuinely reaches the entrant, and the
@@ -17307,9 +18858,14 @@ mod tests {
             for &id in a.battlefield.iter() {
                 let oa = a.objects.get(&id).expect("a object");
                 let ob = b.objects.get(&id).expect("b object");
-                assert_eq!(oa.power, ob.power, "{label}: power mismatch for {id:?}");
                 assert_eq!(
-                    oa.toughness, ob.toughness,
+                    oa.power(Reader::Outside),
+                    ob.power(Reader::Outside),
+                    "{label}: power mismatch for {id:?}"
+                );
+                assert_eq!(
+                    oa.toughness(Reader::Outside),
+                    ob.toughness(Reader::Outside),
                     "{label}: toughness mismatch for {id:?}"
                 );
                 assert_eq!(
@@ -17511,6 +19067,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         state.stack.push_back(StackEntry {
             id: source,
@@ -17524,6 +19081,7 @@ mod tests {
                 description: None,
                 source_name: "Ancient Bronze Dragon".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: Some(11),
                 provenance: None,
             },
@@ -17594,8 +19152,13 @@ mod tests {
         let obj = &state.objects[&spell_id];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Loyalty).copied(), Some(6));
-        assert_eq!(obj.loyalty, Some(6));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
+            Some(6)
+        );
+        assert_eq!(obj.loyalty(Reader::Outside), Some(6));
     }
 
     /// CR 310.4b + CR 712.14a: The same cast-transformed stack path must use the
@@ -17645,8 +19208,13 @@ mod tests {
         let obj = &state.objects[&spell_id];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(5));
-        assert_eq!(obj.defense, Some(5));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Defense)
+                .copied(),
+            Some(5)
+        );
+        assert_eq!(obj.defense(Reader::Outside), Some(5));
     }
 
     /// **§6 R26 — `resolve_top`'s BEHAVIOUR IS UNCHANGED ACROSS THE
@@ -17689,7 +19257,9 @@ mod tests {
         let resolved_once = |events: &[GameEvent], id: ObjectId| {
             events
                 .iter()
-                .filter(|e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == id))
+                .filter(
+                    |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == id),
+                )
                 .count()
         };
 
@@ -17781,6 +19351,7 @@ mod tests {
                     description: None,
                     source_name: "Conditional Trigger".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -17825,7 +19396,7 @@ mod tests {
                 let obj = state.objects.get_mut(&spell_id).unwrap();
                 obj.card_types.core_types.push(CoreType::Planeswalker);
                 obj.printed_loyalty = Some(crate::types::card::PrintedLoyalty::X);
-                obj.loyalty = None;
+                obj.set_loyalty(None);
             }
             if let Some(x_value) = snapshot_x {
                 state.stack_paid_facts.insert(
@@ -17864,7 +19435,7 @@ mod tests {
             );
             assert_eq!(
                 state.objects[&spell_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0),
@@ -17913,12 +19484,15 @@ mod tests {
     fn the_shared_resolution_scope_binder_reaches_every_baseline_binding_shape() {
         let event_a = GameEvent::StackResolved {
             object_id: ObjectId(9001),
+            outcome: StackResolutionOutcome::Resolved,
         };
         let event_b = GameEvent::StackResolved {
             object_id: ObjectId(9002),
+            outcome: StackResolutionOutcome::Resolved,
         };
         let sentinel = GameEvent::StackResolved {
             object_id: ObjectId(9999),
+            outcome: StackResolutionOutcome::Resolved,
         };
 
         // Every row starts from a distinguishable sentinel scope, so a row that
@@ -17943,6 +19517,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 None,
@@ -17969,6 +19544,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -17996,6 +19572,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: None,
                     subject_match_count: Some(2),
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(vec![event_b.clone(), event_a.clone()]),
@@ -18046,6 +19623,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -18077,6 +19655,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(4),
+                    damage_total: None,
                     die_result: Some(6),
                 }),
                 None,
@@ -18106,6 +19685,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: Some(3),
+                    damage_total: None,
                     die_result: Some(20),
                     provenance: None,
                 },
@@ -18126,6 +19706,7 @@ mod tests {
                     trigger_definition: None,
                     trigger_event: Some(&event_a),
                     subject_match_count: Some(3),
+                    damage_total: None,
                     die_result: Some(20),
                 }),
                 Some(vec![event_a.clone(), event_b.clone()]),
@@ -18188,6 +19769,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -18426,6 +20008,96 @@ mod tests {
             "flashback must be exiled exactly once — RIP must not double-apply on a stack→exile move"
         );
     }
+    #[test]
+    fn stale_kavu_construction_removes_only_its_proven_targetless_entry() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        // CR 117.1a + CR 702.8a: Kavu is cast above the lower instant.
+        let leyline = s.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, &db);
+        let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+        let kavu = s.add_real_card(P0, "Flametongue Kavu", Zone::Hand, &db);
+        let angel = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, &db);
+        let mut pool: Vec<_> = (0..4)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect();
+        pool.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+        s.with_mana_pool(P0, pool);
+        let mut r = s.build();
+        r.cast(lower).commit();
+        r.cast(kavu).commit();
+        r.act(crate::types::actions::GameAction::PassPriority)
+            .unwrap();
+        let placed = r
+            .act(crate::types::actions::GameAction::PassPriority)
+            .unwrap();
+        assert!(matches!(
+            placed.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        let entry = r.state().pending_trigger_entry.unwrap();
+        assert_eq!(r.state().stack.back().unwrap().id, entry);
+        assert_eq!(
+            r.state().pending_trigger_firing,
+            r.state().stack_trigger_firings.get(&entry).copied()
+        );
+        let mut departures = Vec::new();
+        for object in [angel, kavu, leyline] {
+            move_to_zone(r.state_mut(), object, Zone::Graveyard, &mut departures);
+        }
+        assert!(r.state().battlefield.is_empty());
+        assert!(top_pending_trigger_has_no_legal_required_targets(
+            r.state_mut(),
+            entry
+        ));
+        let mut events = Vec::new();
+        assert_eq!(resolve_top(r.state_mut(), &mut events), 1);
+        assert_eq!(
+            events,
+            [GameEvent::StackResolved {
+                object_id: entry,
+                outcome: StackResolutionOutcome::NoLegalTarget
+            }]
+        );
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack.back().unwrap().id, lower);
+        assert!(
+            r.state().pending_trigger_entry.is_none() && r.state().pending_trigger_firing.is_none()
+        );
+        assert!(r.state().pending_trigger_event_batch.is_empty());
+        assert!(!r.state().stack_trigger_firings.contains_key(&entry));
+    }
+
+    #[test]
+    fn unresolved_target_quantity_is_not_proof_of_absence() {
+        use crate::types::ability::{MultiTargetSpec, QuantityRef};
+        let state = setup();
+        let mut ability = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                damage_source: None,
+                excess: None,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        }));
+        assert!(super::super::ability_utils::build_trigger_target_slots(&state, &ability).is_err());
+        assert!(!has_no_legal_required_stack_targets(&state, &ability));
+        ability.chosen_x = Some(0);
+        assert!(!has_no_legal_required_stack_targets(&state, &ability));
+        ability.chosen_x = Some(1);
+        assert!(has_no_legal_required_stack_targets(&state, &ability));
+    }
 }
 
 #[cfg(test)]
@@ -18468,6 +20140,7 @@ mod stack_bound_reveal_release_tests {
                 description: None,
                 source_name: "Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -18501,18 +20174,20 @@ mod stack_bound_reveal_release_tests {
 
         // A cursor that does not name the top entry consumes without popping.
         state.pending_trigger_entry = Some(ObjectId(99_999));
-        pop_uncommitted_pending_trigger_entry(
+        let removed = pop_uncommitted_pending_trigger_entry(
             &mut state,
             crate::game::lifecycle::DelayedTerminalDisposition::NoLegalChoice,
         );
+        assert!(removed.is_none());
         assert!(state.holds_stack_bound_reveal(card), "no pop, no release");
 
         state.pending_trigger_entry = Some(entry);
         state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
-        pop_uncommitted_pending_trigger_entry(
+        let removed = pop_uncommitted_pending_trigger_entry(
             &mut state,
             crate::game::lifecycle::DelayedTerminalDisposition::NoLegalChoice,
         );
+        assert_eq!(removed.map(|removed| removed.entry.id), Some(entry));
         assert!(state.stack.is_empty(), "reach guard: popped");
         assert!(!state.holds_stack_bound_reveal(card));
         assert!(state.stack_bound_reveals.is_empty());
@@ -18569,5 +20244,245 @@ mod stack_bound_reveal_release_tests {
             "the drain releases it"
         );
         assert!(state.stack_bound_reveals.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stack_entry_edit_tests {
+    use super::{
+        apply_resolved_stack_entry_edit, apply_resolved_stack_entry_finalize,
+        apply_resolved_stack_removal, edit_stack_entry, push_to_stack,
+    };
+    use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
+    use crate::types::game_state::{AbilityUsageKey, GameState, StackEntry, StackEntryKind};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+    use crate::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditReplayInvariantError,
+        ResolvedStackEntryFinalizeCommand, ResolvedStackEntryFinalizeReplayInvariantError,
+        ResolvedStackRemovalCommand, ResolvedStackRemovalReplayInvariantError,
+    };
+
+    fn gain_life_entry(source: ObjectId) -> StackEntry {
+        StackEntry {
+            id: ObjectId(60),
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    vec![],
+                    source,
+                    PlayerId(0),
+                )),
+            },
+        }
+    }
+
+    fn usage_key(source: ObjectId) -> AbilityUsageKey {
+        AbilityUsageKey {
+            source,
+            provenance: None,
+            description: None,
+            fingerprint: "f".to_string(),
+            grant_chain: Vec::new(),
+        }
+    }
+
+    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips lands, is journaled
+    /// once, is refused a second application, and its journal reloads.
+    #[test]
+    fn an_edit_partial_eq_skips_lands_and_reloads() {
+        let mut state = GameState::new_two_player(7);
+        let source = ObjectId(50);
+        let entry = gain_life_entry(source);
+        push_to_stack(&mut state, entry.clone(), &mut Vec::new());
+        let before = state.resolved_rules_journal.entries().len();
+        let key = usage_key(source);
+        edit_stack_entry(&mut state, entry.id, |entry| {
+            entry.ability_mut().unwrap().announced_usage_key = Some(Box::new(key.clone()));
+        });
+        let live = state.stack.back().unwrap().ability().unwrap();
+        assert_eq!(live.announced_usage_key.as_deref(), Some(&key));
+        assert_eq!(live, entry.ability().unwrap(), "PartialEq skips the key");
+        let edits = state
+            .resolved_rules_journal
+            .entries_since(before)
+            .iter()
+            .filter(|journaled| {
+                matches!(
+                    journaled.command,
+                    Some(ResolvedRulesCommand::StackEntryEdit(_))
+                )
+            })
+            .count();
+        assert_eq!(edits, 1);
+        let command = match state
+            .resolved_rules_journal
+            .entries()
+            .last()
+            .and_then(|journaled| journaled.command.clone())
+        {
+            Some(ResolvedRulesCommand::StackEntryEdit(command)) => *command,
+            other => panic!("the edit is the last journaled command, not {other:?}"),
+        };
+        assert!(matches!(
+            apply_resolved_stack_entry_edit(&mut state, &command),
+            Err(ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(_))
+        ));
+
+        let wire = serde_json::to_value(&state.resolved_rules_journal).unwrap();
+        serde_json::from_value::<ResolvedRulesJournal>(wire).expect("the edit reloads");
+    }
+
+    /// The finalize and removal appliers refuse a recorded predecessor that differs from the live
+    /// entry only in a field `ResolvedAbility`'s `PartialEq` skips.
+    #[test]
+    fn finalize_and_removal_refuse_an_entry_partial_eq_calls_equal() {
+        let mut state = GameState::new_two_player(7);
+        let source = ObjectId(50);
+        let recorded = gain_life_entry(source);
+        let mut live = recorded.clone();
+        live.ability_mut().unwrap().announced_usage_key = Some(Box::new(usage_key(source)));
+        assert_eq!(live, recorded, "PartialEq skips the key");
+        push_to_stack(&mut state, live.clone(), &mut Vec::new());
+        let cause = state.current_or_begin_rules_execution_node();
+
+        let finalize = ResolvedStackEntryFinalizeCommand {
+            object: live.id,
+            entry_position: 0,
+            expected_old_kind: Box::new(recorded.kind.clone()),
+            resulting_kind: Box::new(recorded.kind.clone()),
+            expected_old_paid_facts: None,
+            resulting_paid_facts: None,
+            expected_old_cast_occurrence: None,
+            resulting_cast_occurrence: None,
+            resulting_cycling_occurrence: None,
+            interrupted_actors: Vec::new(),
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(&mut state, &finalize),
+            Err(ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(0))
+        );
+
+        let removal = ResolvedStackRemovalCommand {
+            entry: Box::new(recorded),
+            index: 0,
+            resulting_depth: 0,
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state, &removal),
+            Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch)
+        );
+        assert_eq!(state.stack.len(), 1, "a refused removal leaves the entry");
+    }
+}
+
+/// The Cannonade flood board, shared by the stack classifier and zone-change latch rows.
+#[cfg(test)]
+pub(crate) mod cannonade_flood {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::loop_check::ShortcutResponse;
+    use crate::game::engine::apply;
+    use crate::game::scenario::GameRunner;
+    use crate::types::actions::GameAction;
+    use crate::types::game_state::{GameState, WaitingFor};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+    use crate::types::zones::Zone;
+
+    pub(crate) const TAKE: u32 = 20;
+
+    pub(crate) fn saprolings(state: &GameState) -> Vec<ObjectId> {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id].name == "Saproling")
+            .collect()
+    }
+
+    pub(crate) fn plant(state: &mut GameState, name: &str, zone: Zone) -> ObjectId {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} in the card data"));
+        let id = crate::game::deck_loading::create_object_from_card_face(state, face, PlayerId(0));
+        // allow-raw-zone: test board setup takes a freshly created card out of its library, not a gameplay zone event.
+        crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
+        // allow-raw-zone: test board setup places the created card in its starting zone, not a gameplay zone event.
+        crate::game::zones::add_to_zone(state, id, zone, PlayerId(0));
+        // allow-raw-zone: keeps the planted object's zone field in step with its container.
+        state.objects.get_mut(&id).expect("planted").zone = zone;
+        id
+    }
+
+    /// The mill dump after a take of `TAKE`, with Cauldron of Essence exiled, Blood Artist planted
+    /// and Fiery Cannonade cast: `TAKE` + 3 Saprolings wait for its 2 damage.
+    pub(crate) fn board() -> GameState {
+        let mut state = crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump();
+        for _ in 0..8 {
+            if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+                break;
+            }
+            let fodder = saprolings(&state)
+                .into_iter()
+                .filter(|id| !state.objects[id].tapped)
+                .max_by_key(|id| id.0)
+                .expect("an untapped Saproling");
+            state = GameRunner::from_state(state)
+                .cast(ObjectId(70))
+                .accept_optional()
+                .convoke_with(&[fodder])
+                .commit()
+                .resolve()
+                .state()
+                .clone();
+        }
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(TAKE),
+                template: None,
+            },
+        )
+        .expect("the declaration is accepted");
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+            apply(
+                &mut state,
+                player,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            )
+            .expect("the response is accepted");
+        }
+        let cauldron = state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == "Cauldron of Essence")
+            .expect("Cauldron");
+        // allow-raw-zone: test board setup removes Cauldron of Essence before the cast, not a gameplay zone event.
+        crate::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
+        plant(&mut state, "Blood Artist", Zone::Battlefield);
+        let cannonade = plant(&mut state, "Fiery Cannonade", Zone::Hand);
+        let state = GameRunner::from_state(state)
+            .cast(cannonade)
+            .commit()
+            .state()
+            .clone();
+        assert_eq!(
+            saprolings(&state).len(),
+            TAKE as usize + 3,
+            "reach: the take"
+        );
+        state
     }
 }

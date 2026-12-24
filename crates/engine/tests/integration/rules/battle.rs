@@ -13,6 +13,7 @@
 
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 use crate::support::shared_card_db;
 
@@ -21,12 +22,14 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::stack;
 use engine::types::ability::{
-    ChoiceType, ChosenAttribute, Effect, ReplacementMode, ResolvedAbility, TargetFilter, TargetRef,
+    ChoiceType, ChosenAttribute, ContinuousModification, CopiableValues, Effect, ReplacementMode,
+    ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{ReplacementChoiceKind, StackEntry, StackEntryKind};
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::identifiers::ObjectIncarnationRef;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::proposed_event::EtbTapState;
 use engine::types::replacements::ReplacementEvent;
 
@@ -42,13 +45,14 @@ fn make_into_siege(
     obj.card_types.core_types.push(CoreType::Battle);
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.defense = Some(printed_defense);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(printed_defense));
     obj.base_defense = Some(printed_defense);
-    obj.counters.insert(CounterType::Defense, printed_defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, printed_defense);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
 }
@@ -73,8 +77,13 @@ fn prime_siege(
 fn battle_has_defense_equal_to_counters() {
     let (runner, battle) = prime_siege(P0, P1, "Test Siege", 4);
     let obj = &runner.state().objects[&battle];
-    assert_eq!(obj.defense, Some(4));
-    assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(4));
+    assert_eq!(obj.defense(Reader::Outside), Some(4));
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Defense)
+            .copied(),
+        Some(4)
+    );
 }
 
 /// CR 310.12b + CR 712.14a: Accepting a Siege victory cast during trigger
@@ -210,6 +219,7 @@ fn push_own_trigger(runner: &mut GameRunner, source: ObjectId, controller: Playe
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -724,7 +734,7 @@ struct SiegeCombat {
 
 fn defense(runner: &GameRunner, battle: ObjectId) -> u32 {
     runner.state().objects[&battle]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Defense)
         .copied()
         .unwrap_or(0)
@@ -803,10 +813,18 @@ fn defeat_siege_with_attackers(
         }
     }
 
-    // Reach guards: `name` really is a Siege with defense counters and a back
-    // face to transform into.
+    drive_siege_defeat(runner, battle, &attacker_ids)
+}
+
+fn drive_siege_defeat(
+    mut runner: GameRunner,
+    battle: ObjectId,
+    attacker_ids: &[ObjectId],
+) -> SiegeCombat {
+    // Reach guards: this is a Siege with defense counters and a back face.
     {
         let obj = &runner.state().objects[&battle];
+        let name = &obj.name;
         assert!(
             obj.card_types.core_types.contains(&CoreType::Battle),
             "{name} must be a Battle"
@@ -816,7 +834,7 @@ fn defeat_siege_with_attackers(
             "{name} must be a Siege"
         );
         assert!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied()
                 .unwrap_or(0)
@@ -1133,8 +1151,8 @@ fn siege_defeated_in_combat_enters_transformed_invasion_of_ikoria() {
         assert_eq!(obj.name, "Zilortha, Apex of Ikoria");
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert!(!obj.card_types.core_types.contains(&CoreType::Battle));
-        assert_eq!(obj.power, Some(8));
-        assert_eq!(obj.toughness, Some(8));
+        assert_eq!(obj.power(Reader::Outside), Some(8));
+        assert_eq!(obj.toughness(Reader::Outside), Some(8));
         assert_eq!(obj.controller, P0);
     }
 
@@ -1274,7 +1292,12 @@ fn siege_entering_untransformed_still_chooses_protector() {
         let obj = &runner.state().objects[&battle];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(!obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(6));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Defense)
+                .copied(),
+            Some(6)
+        );
     }
     assert_eq!(runner.state().objects[&battle].protector(), Some(P1));
 }
@@ -1365,9 +1388,203 @@ fn siege_victory_cast_offers_back_face_copy_replacement_invasion_of_amonkhet() {
 
     let obj = &runner2.state().objects[&battle2];
     assert_eq!(obj.name, "Graveyard Bear");
-    assert_eq!(obj.power, Some(4));
-    assert_eq!(obj.toughness, Some(4));
+    assert_eq!(obj.power(Reader::Outside), Some(4));
+    assert_eq!(obj.toughness(Reader::Outside), Some(4));
     assert!(!runner2.state().liminal_entries.contains_key(&battle2));
+}
+
+fn lazotep_convert_copying_snapping_voidcraw() -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let battle = scenario.add_real_card(P0, "Invasion of Amonkhet", Zone::Battlefield, db);
+    let attacker = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let decoy = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let donor = scenario.add_real_card(P1, "Snapping Voidcraw", Zone::Graveyard, db);
+    let SiegeCombat {
+        mut runner, events, ..
+    } = drive_siege_defeat(scenario.build(), battle, &[attacker]);
+    assert_eq!(defense(&runner, battle), 0);
+    assert!(!defense_removals(&events, battle).is_empty());
+    assert_eq!(siege_triggers_on_stack(&runner, battle), 1);
+
+    // CR 310.12b + CR 614.12: The victory trigger casts the back face.
+    // The offered entry replacement must belong to Lazotep Convert.
+    let definition = runner.state().objects[&battle]
+        .back_face
+        .as_ref()
+        .expect("the Siege has a back face")
+        .replacement_definitions
+        .get(0)
+        .expect("Lazotep Convert has an entry replacement");
+    let copy_description = definition
+        .description
+        .clone()
+        .expect("entry replacement description");
+    let cast_events = resolve_victory(&mut runner, battle, true);
+    assert!(cast_events.iter().any(|event| matches!(
+        event, GameEvent::SpellCast { object_id, controller: P0, .. } if *object_id == battle
+    )));
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0's Lazotep Convert entry replacement: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].source_id, battle);
+    assert_eq!(candidates[0].description, copy_description);
+    assert_eq!(candidates[1].description, "Decline");
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accept Lazotep Convert's copy replacement");
+
+    let WaitingFor::CopyTargetChoice {
+        player: P0,
+        source_id,
+        valid_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0's graveyard creature choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*source_id, battle);
+    assert_eq!(valid_targets.len(), 2);
+    assert!(valid_targets.contains(&donor));
+    assert!(valid_targets.contains(&decoy));
+    assert!(runner.state().graveyard_of(P1).contains(&donor));
+    assert!(runner.state().graveyard_of(P0).contains(&decoy));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donor)),
+        })
+        .expect("choose the offered Snapping Voidcraw in the opponent's graveyard");
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().graveyard_of(P1).contains(&donor));
+    let original = &runner.state().objects[&donor];
+    let copy = &runner.state().objects[&battle];
+    let snapshot = lazotep_copy_values(&runner, battle);
+
+    // CR 707.2 + CR 707.9b: the selected card supplies the unmodified
+    // characteristics. The copy exception sets 4/4 and adds Zombie.
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert_eq!(copy.controller, P0);
+    for name in [&copy.name, &snapshot.name] {
+        assert_eq!(name, "Snapping Voidcraw");
+    }
+    let printed_cost = ManaCost::Cost {
+        generic: 1,
+        shards: vec![ManaCostShard::Green, ManaCostShard::Blue],
+    };
+    assert_eq!(original.mana_cost, printed_cost);
+    assert_eq!(copy.mana_cost, printed_cost);
+    assert_eq!(snapshot.mana_cost, printed_cost);
+    for (power, toughness, types, abilities) in [
+        (
+            copy.power(Reader::Outside),
+            copy.toughness(Reader::Outside),
+            &copy.card_types,
+            copy.abilities.as_slice(),
+        ),
+        (
+            snapshot.power,
+            snapshot.toughness,
+            &snapshot.card_types,
+            snapshot.abilities.as_slice(),
+        ),
+    ] {
+        assert_eq!((power, toughness), (Some(4), Some(4)));
+        assert_eq!(types.core_types, [CoreType::Creature]);
+        let mut subtypes = types.subtypes.clone();
+        subtypes.sort_unstable();
+        assert_eq!(subtypes, ["Eldrazi", "Turtle", "Zombie"]);
+        assert_eq!(abilities.len(), 2);
+        for (copied, printed) in abilities.iter().zip(original.abilities.iter()) {
+            assert_eq!(copied.effect, printed.effect);
+            assert_eq!(copied.cost, printed.cost);
+        }
+    }
+    (runner, battle, donor)
+}
+
+fn lazotep_copy_values(runner: &GameRunner, battle: ObjectId) -> &CopiableValues {
+    let state = runner.state();
+    let recipient = &state.objects[&battle];
+    let copy = recipient
+        .layer1_copy_effect
+        .expect("the chosen copy supplies layer 1");
+    let effect = state
+        .transient_continuous_effects
+        .iter()
+        .find(|effect| effect.id == copy.continuous_effect_id)
+        .expect("find the effect that supplies the copy's live values");
+    assert_eq!(
+        effect.affected_recipient,
+        Some(ObjectIncarnationRef::of(battle, recipient.incarnation)),
+    );
+    let ContinuousModification::CopyValues { values, .. } =
+        &effect.modifications[copy.modification_index]
+    else {
+        panic!("layer 1 must bind a CopyValues snapshot");
+    };
+    values
+}
+
+fn is_devoid_cda(definition: &StaticDefinition) -> bool {
+    definition.characteristic_defining
+        && definition.modifications.as_slice()
+            == [ContinuousModification::SetColor { colors: vec![] }]
+}
+
+// CR 702.114a + CR 707.9d: Providing a color excludes both Devoid and the
+// definition that would make the copied permanent colorless.
+#[test]
+fn lazotep_convert_does_not_copy_snapping_voidcraw_devoid() {
+    let (runner, battle, donor) = lazotep_convert_copying_snapping_voidcraw();
+    let donor = &runner.state().objects[&donor];
+    let copy = &runner.state().objects[&battle];
+    let values = lazotep_copy_values(&runner, battle);
+    assert!(donor.has_keyword(&Keyword::Devoid));
+    assert!(donor.static_definitions.iter_all().any(is_devoid_cda));
+    assert!(
+        !values.keywords.contains(&Keyword::Devoid),
+        "the stored Lazotep Convert copy must not retain Devoid",
+    );
+    assert!(!copy.has_keyword(&Keyword::Devoid));
+    assert!(!values.static_definitions.iter().any(is_devoid_cda));
+    assert!(!copy.static_definitions.iter_all().any(is_devoid_cda));
+}
+
+// CR 202.2c + CR 707.9b/d: Without the Devoid CDA the copied cost provides
+// green and blue. The copy's exception adds black to those colors.
+#[test]
+fn lazotep_convert_adds_black_to_snapping_voidcraw_mana_cost_colors() {
+    let (runner, battle, donor) = lazotep_convert_copying_snapping_voidcraw();
+    assert!(runner.state().objects[&donor].color.is_empty());
+    let mut live = runner.state().objects[&battle].color.clone();
+    let mut copiable = lazotep_copy_values(&runner, battle).color.clone();
+    live.sort_unstable();
+    copiable.sort_unstable();
+    let mut expected = [ManaColor::Black, ManaColor::Green, ManaColor::Blue];
+    expected.sort_unstable();
+    assert_eq!(
+        (live.as_slice(), copiable.as_slice()),
+        (expected.as_slice(), expected.as_slice())
+    );
 }
 
 /// (CR 614.12 + CR 614.1d + CR 616.1f): another source's entry replacement

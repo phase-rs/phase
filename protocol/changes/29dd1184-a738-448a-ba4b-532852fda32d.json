@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Triggers gain play_origin_qualifier (\"plays a card exiled with ~\"); an older peer ignores it and fires Prowl/Voltaic Visionary-style PlayCard triggers unqualified, so mixed-version games would disagree on trigger outcomes"
+}

@@ -5,14 +5,18 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
-use engine::types::card_printing::DeckPrinting;
+use engine::types::card_printing::{DeckPrinting, DeckSection};
 use engine::types::player::PlayerId;
 
 use crate::pack_source::PackSource;
 use crate::pick_pass;
 use crate::shared_stack;
 use crate::types::*;
-use crate::validation::{validate_companion_eligibility, validate_limited_deck, LimitedDeckError};
+use crate::validation::{
+    companion_has_drafted_copy_outside_deck, drafted_copies_outside_deck,
+    validate_companion_eligibility, validate_limited_deck_with_companion_ownership,
+    LimitedDeckError,
+};
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
 use engine::game::deck_validation::{draft_set_concessions_for, DraftSetConcessions};
@@ -57,6 +61,113 @@ impl DraftSession {
             | DraftStatus::MatchInProgress
             | DraftStatus::Complete
             | DraftStatus::Abandoned => false,
+        }
+    }
+
+    /// Whether this session takes a `StartDraft` now: only from its lobby.
+    /// Single authority for `apply_start_draft`, `start_fifo` and every host
+    /// reading that asks whether a start is still possible.
+    pub fn start_draft_admission(&self) -> Result<(), DraftError> {
+        if self.status != DraftStatus::Lobby {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "StartDraft".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether this session takes `ReportMatchResult { match_id, winner_seat }`
+    /// now, answering the index of the pairing it would record. Single
+    /// authority for `apply_report_match_result` and for every host offer of a
+    /// result: the reducer asks this first and keeps only the mutation.
+    pub fn match_result_admission(
+        &self,
+        match_id: &str,
+        winner_seat: Option<u8>,
+    ) -> Result<usize, DraftError> {
+        if !matches!(
+            self.status,
+            DraftStatus::MatchInProgress | DraftStatus::RoundComplete
+        ) {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "ReportMatchResult".to_string(),
+            });
+        }
+        let pairing_idx = self
+            .pairings
+            .iter()
+            .position(|p| p.match_id == match_id)
+            .ok_or_else(|| DraftError::PairingNotFound {
+                match_id: match_id.to_string(),
+            })?;
+        if self.pairings[pairing_idx].round != self.current_round {
+            return Err(DraftError::PairingNotInCurrentRound {
+                match_id: match_id.to_string(),
+                current_round: self.current_round,
+            });
+        }
+        if self.config.tournament_format == TournamentFormat::SingleElimination
+            && winner_seat.is_none()
+        {
+            return Err(DraftError::MatchWinnerRequired {
+                match_id: match_id.to_string(),
+            });
+        }
+        if let Some(winner) = winner_seat {
+            let pod_size = self.seats.len() as u8;
+            if winner >= pod_size {
+                return Err(DraftError::SeatOutOfRange {
+                    seat: winner,
+                    pod_size,
+                });
+            }
+            if !self.pairings[pairing_idx]
+                .players
+                .contains(&seat_player_id(self, winner))
+            {
+                return Err(DraftError::SeatNotInPairing {
+                    seat: winner,
+                    match_id: match_id.to_string(),
+                });
+            }
+        }
+        Ok(pairing_idx)
+    }
+
+    /// Whether this session takes `AdvanceRound` now, answering the round the
+    /// next pairings would open. Single authority for `apply_advance_round` and
+    /// for the host's Advance offer.
+    pub fn advance_round_admission(&self) -> Result<u8, DraftError> {
+        if self.status != DraftStatus::RoundComplete {
+            return Err(DraftError::InvalidTransition {
+                from: self.status,
+                action: "AdvanceRound".to_string(),
+            });
+        }
+        Ok(self.next_pairing_round())
+    }
+
+    /// Whether this session takes `ReplaceSeatWithBot { seat }` now. Single
+    /// authority for `apply_replace_seat_with_bot`; a host server adds its own
+    /// rules after it.
+    pub fn replace_seat_admission(&self, seat: u8) -> Result<(), DraftError> {
+        let pod_size = self.seats.len() as u8;
+        if seat >= pod_size {
+            return Err(DraftError::SeatOutOfRange { seat, pod_size });
+        }
+        Ok(())
+    }
+
+    /// The time a FIFO session's next operation would observe at `now_ms`:
+    /// never before the last time its core observed, through core's own clamp
+    /// (the one `apply_at` applies). A legacy session has no core clock, so it
+    /// has no reading.
+    pub fn clock_reading(&self, now_ms: u64) -> Result<Option<u64>, DraftError> {
+        match self.config.flow {
+            DraftFlow::FifoAsync => crate::clock::clamped_now(self, now_ms).map(Some),
+            DraftFlow::LegacyBarrier => Ok(None),
         }
     }
 
@@ -144,6 +255,81 @@ impl DraftSession {
             return usize::from(self.config.pack_count) * usize::from(self.config.cards_per_pack);
         }
         self.pack_sizes.iter().copied().map(usize::from).sum()
+    }
+
+    /// The most selections a run of bot seats can apply from this state, plus
+    /// one: the stop every bot loop keeps. Read from the core session alone and
+    /// DERIVED from the state rather than chosen, so it tracks the real board
+    /// instead of a magic constant. Each loop computes it once at entry and
+    /// fails loudly when its run passes it; from a legal state no run does.
+    ///
+    /// **Shared stack.** With `U` undrafted cards (main stack plus every pile)
+    /// and `n` piles, the bound is `U * (n + 1) + 1`. The proof, read off
+    /// `shared_stack::apply_shared_stack_decision`:
+    ///
+    /// * `Phi = U * (n + 1) + (n - c)` is a non-negative integer (`c <= n - 1`,
+    ///   so `n - c >= 1`) and STRICTLY DECREASES on every applied decision. A
+    ///   `Take` or a final-pile `Decline` drops `U` by at least 1, costing at
+    ///   least `n + 1`, while `(n - c)` can rise by at most `n - 1`; a non-final
+    ///   `Decline` leaves `U` alone and drops `(n - c)` by exactly 1. So a run
+    ///   terminates.
+    /// * The bound is unreachable, by a tighter per-turn count: a turn's cursor
+    ///   starts at 0 and advances by exactly 1 per non-final `Decline`, which
+    ///   requires `cursor + 1 < n`, so a turn holds at most `n - 1` non-final
+    ///   declines plus exactly one turn-ender -- **at most `n` decisions per
+    ///   turn**. Every turn-ender drops `U` by at least 1 and the session leaves
+    ///   `Drafting` the instant `U` reaches 0, so there are at most `U` turns.
+    ///   Therefore `applied <= U * n < U * (n + 1) + 1`, with slack `U + 1`.
+    ///
+    /// MEASURED, for scale: a 2-seat 90-card pod gives `U = 90`, `n = 3`, a
+    /// bound of 361, a theoretical ceiling of 270 and 74-77 actual decisions; a
+    /// 4-seat pod's longest consecutive bot run was 9 decisions against a bound
+    /// of 720. A shared-stack session with no stack state answers 1: there is
+    /// nothing to drive.
+    ///
+    /// **Pick-and-pass and all-at-once.** Every card in a held pack (the legacy
+    /// `current_pack`), a queued pack (each FIFO seat's queue) or an unopened
+    /// pack, plus one. Each bot application drafts at least one card and returns
+    /// none to a pack, because a bot spends no draft-effect card (a card such as
+    /// Cogwork Librarian is what would return one); opening a round moves cards
+    /// from unopened packs into queues or held packs without adding any. So a
+    /// run makes at most as many applications as there are undrafted cards.
+    pub fn bot_run_bound(&self) -> usize {
+        match self.kind.procedure().distribution {
+            PackDistribution::SharedStackPiles { .. } => {
+                self.shared_stack.as_ref().map_or(1, |state| {
+                    let undrafted =
+                        state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
+                    undrafted
+                        .saturating_mul(state.piles.len() + 1)
+                        .saturating_add(1)
+                })
+            }
+            PackDistribution::PickAndPass | PackDistribution::AllAtOnce => {
+                let held: usize = self
+                    .current_pack
+                    .iter()
+                    .flatten()
+                    .map(|pack| pack.0.len())
+                    .sum();
+                let queued: usize = self.fifo.as_ref().map_or(0, |fifo| {
+                    fifo.seats
+                        .iter()
+                        .flat_map(|seat| &seat.queue)
+                        .map(|queued| queued.pack.0.len())
+                        .sum()
+                });
+                let unopened: usize = self
+                    .packs_by_seat
+                    .iter()
+                    .flatten()
+                    .map(|pack| pack.0.len())
+                    .sum();
+                held.saturating_add(queued)
+                    .saturating_add(unopened)
+                    .saturating_add(1)
+            }
+        }
     }
 
     /// Booster sizes for every pack of the session, in pack order. Derived so
@@ -475,7 +661,16 @@ fn apply_existing(
             commanders,
             companion,
             printings,
-        } => apply_submit_deck(session, seat, main_deck, commanders, companion, printings),
+            copy_selection,
+        } => apply_submit_deck(
+            session,
+            seat,
+            main_deck,
+            commanders,
+            companion,
+            printings,
+            copy_selection,
+        ),
         DraftAction::GeneratePairings => apply_generate_pairings(session),
         DraftAction::ReportMatchResult {
             match_id,
@@ -1133,12 +1328,7 @@ fn start_fifo(
     source: Option<&dyn PackSource>,
     now_ms: u64,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::Lobby {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "StartDraft".into(),
-        });
-    }
+    session.start_draft_admission()?;
     validate_fifo_config(
         &session.config,
         session.seats.len(),
@@ -2170,62 +2360,12 @@ fn apply_report_match_result(
     match_id: String,
     winner_seat: Option<u8>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if !matches!(
-        session.status,
-        DraftStatus::MatchInProgress | DraftStatus::RoundComplete
-    ) {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "ReportMatchResult".to_string(),
-        });
-    }
-
-    // Find and update the pairing
-    let pairing_idx = session
-        .pairings
-        .iter()
-        .position(|p| p.match_id == match_id)
-        .ok_or_else(|| DraftError::PairingNotFound {
-            match_id: match_id.clone(),
-        })?;
-
-    let pairing_round = session.pairings[pairing_idx].round;
-    if pairing_round != session.current_round {
-        return Err(DraftError::PairingNotInCurrentRound {
-            match_id,
-            current_round: session.current_round,
-        });
-    }
-
-    if session.config.tournament_format == TournamentFormat::SingleElimination
-        && winner_seat.is_none()
-    {
-        return Err(DraftError::MatchWinnerRequired { match_id });
-    }
+    let pairing_idx = session.match_result_admission(&match_id, winner_seat)?;
 
     let players = session.pairings[pairing_idx].players;
     let previous_status = session.pairings[pairing_idx].status;
     let previous_winner = session.pairings[pairing_idx].result_winner(&session.match_records);
-    let winner_pid = match winner_seat {
-        Some(winner) => {
-            let pod_size = session.seats.len() as u8;
-            if winner >= pod_size {
-                return Err(DraftError::SeatOutOfRange {
-                    seat: winner,
-                    pod_size,
-                });
-            }
-            let pid = seat_player_id(session, winner);
-            if !players.contains(&pid) {
-                return Err(DraftError::SeatNotInPairing {
-                    seat: winner,
-                    match_id,
-                });
-            }
-            Some(pid)
-        }
-        None => None,
-    };
+    let winner_pid = winner_seat.map(|winner| seat_player_id(session, winner));
 
     if previous_status == PairingStatus::Complete {
         undo_match_record_result(&mut session.match_records, players, previous_winner);
@@ -2280,14 +2420,7 @@ fn apply_report_match_result(
 }
 
 fn apply_advance_round(session: &mut DraftSession) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::RoundComplete {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "AdvanceRound".to_string(),
-        });
-    }
-
-    let new_round = session.next_pairing_round();
+    let new_round = session.advance_round_admission()?;
     session.status = DraftStatus::Pairing;
 
     Ok(vec![DraftDelta::RoundAdvanced { new_round }])
@@ -2298,10 +2431,7 @@ fn apply_replace_seat_with_bot(
     seat: u8,
     name: Option<String>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    let pod_size = session.seats.len() as u8;
-    if seat >= pod_size {
-        return Err(DraftError::SeatOutOfRange { seat, pod_size });
-    }
+    session.replace_seat_admission(seat)?;
 
     // NO distribution dispatch here, deliberately. A shared-stack pod admits a
     // bot seat exactly as every other distribution does: the seat is driven by
@@ -2313,7 +2443,13 @@ fn apply_replace_seat_with_bot(
         name: name.unwrap_or_else(|| format!("Seat {}", seat + 1)),
     };
 
-    Ok(vec![DraftDelta::SeatReplacedWithBot { seat }])
+    let mut deltas = vec![DraftDelta::SeatReplacedWithBot { seat }];
+    // A bot seat submits no deck, so replacing the last human yet to submit
+    // completes deckbuilding exactly as that human's own submission would.
+    if session.status == DraftStatus::Deckbuilding {
+        complete_deckbuilding_if_every_human_submitted(session, &mut deltas);
+    }
+    Ok(deltas)
 }
 
 /// Mark a human seat as connected or disconnected. The new flag becomes the
@@ -2355,12 +2491,7 @@ fn apply_start_draft(
     session: &mut DraftSession,
     pack_source: Option<&dyn PackSource>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
-    if session.status != DraftStatus::Lobby {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "StartDraft".to_string(),
-        });
-    }
+    session.start_draft_admission()?;
 
     let seat_count = session.seats.len() as u8;
     let procedure = session.kind.procedure();
@@ -2677,21 +2808,94 @@ pub fn check_submission_companion(
     })
 }
 
-fn apply_submit_deck(
-    session: &mut DraftSession,
+/// Project physical copies in selection order, coalescing only adjacent equal
+/// annotations within each name's stream.
+pub fn project_main_printings<'a>(
+    copies: impl IntoIterator<Item = &'a DraftCardInstance>,
+) -> Vec<DeckPrinting> {
+    let mut rows: Vec<DeckPrinting> = Vec::new();
+    let mut last_by_name = HashMap::new();
+    for card in copies {
+        let name = card.name.as_str();
+        let Some(printing) = &card.printing else {
+            last_by_name.remove(name);
+            continue;
+        };
+        if let Some(&index) = last_by_name.get(name) {
+            let row: &mut DeckPrinting = &mut rows[index];
+            if row.printing == *printing {
+                row.count += 1;
+                continue;
+            }
+        }
+        last_by_name.insert(name, rows.len());
+        rows.push(DeckPrinting {
+            section: DeckSection::MainDeck,
+            name: name.to_owned(),
+            count: 1,
+            printing: printing.clone(),
+        });
+    }
+    rows
+}
+
+fn bind_main_deck_copies<'a>(
+    pool: &'a [DraftCardInstance],
+    addable_cards: &DeckAddableCards,
+    main_deck: &[String],
+    selection: &[Option<String>],
+) -> Result<Vec<Option<&'a DraftCardInstance>>, DraftError> {
+    let invalid = |reason: &str| DraftError::InvalidConfiguration {
+        reason: reason.to_owned(),
+    };
+    validate_copy_selection_bounds(selection, MAX_LOCAL_DECK_COPY_SELECTION).map_err(invalid)?;
+    if selection.len() != main_deck.len() {
+        return Err(invalid("copy selection must cover every main-deck slot"));
+    }
+
+    let mut available: HashMap<_, _> = pool
+        .iter()
+        .map(|card| (card.instance_id.as_str(), card))
+        .collect();
+    let mut copies = Vec::with_capacity(selection.len());
+    for (name, slot) in main_deck.iter().zip(selection) {
+        match slot {
+            Some(id) => {
+                let card = available.remove(id.as_str()).ok_or_else(|| {
+                    invalid("selected copy is missing from the seat's pool or was already used")
+                })?;
+                if card.name != *name {
+                    return Err(invalid("selected copy does not match its main-deck name"));
+                }
+                copies.push(Some(card));
+            }
+            None if addable_cards.is_addable(name) => copies.push(None),
+            None => return Err(invalid("virtual copy is not an addable card")),
+        }
+    }
+    Ok(copies)
+}
+
+impl From<&DraftCardInstance> for AcceptedPhysicalCopy {
+    fn from(card: &DraftCardInstance) -> Self {
+        Self {
+            instance_id: card.instance_id.clone(),
+            name: card.name.clone(),
+            printing: card.printing.clone(),
+        }
+    }
+}
+
+/// Prepare a deck against its seat's pool without changing pod state.
+pub fn prepare_deck_submission(
+    session: &DraftSession,
     seat: u8,
     main_deck: Vec<String>,
     commanders: Vec<String>,
     companion: Option<String>,
-    printings: Vec<DeckPrinting>,
-) -> Result<Vec<DraftDelta>, DraftError> {
-    if !session.deck_submission_open() {
-        return Err(DraftError::InvalidTransition {
-            from: session.status,
-            action: "SubmitDeck".to_string(),
-        });
-    }
-
+    mut printings: Vec<DeckPrinting>,
+    copy_selection: Option<Vec<Option<String>>>,
+) -> Result<DraftDeckSubmission, DraftError> {
     let pod_size = session.seats.len() as u8;
     if seat >= pod_size {
         return Err(DraftError::SeatOutOfRange { seat, pod_size });
@@ -2712,17 +2916,43 @@ fn apply_submit_deck(
         });
     }
 
-    // Collect pool card names for validation
-    let pool_names: Vec<String> = session.pools[seat as usize]
-        .iter()
-        .map(|c| c.name.clone())
-        .collect();
+    let pool = &session.pools[seat as usize];
+    let pool_names: Vec<_> = pool.iter().map(|card| card.name.clone()).collect();
+    let copies = copy_selection
+        .as_deref()
+        .map(|selection| {
+            if session.kind.procedure().commanders_required > 0 {
+                return Err(DraftError::InvalidConfiguration {
+                    reason: "explicit copy selection is unavailable in Commander Draft".into(),
+                });
+            }
+            bind_main_deck_copies(pool, &session.config.addable_cards, &main_deck, selection)
+        })
+        .transpose()?;
+
+    // CR 100.4b + CR 702.139a: copies outside the bound main deck form the
+    // sideboard and supply the physical companion designation. The same
+    // partition authority the workspace's deck registration reads.
+    let sideboard = copies.as_ref().map(|slots| {
+        drafted_copies_outside_deck(
+            pool,
+            slots.iter().flatten().map(|card| card.instance_id.as_str()),
+        )
+    });
+    let companion_index = companion
+        .as_deref()
+        .zip(sideboard.as_ref())
+        .and_then(|(name, cards)| cards.iter().position(|card| card.name == name));
+    let unowned_companion = companion.as_deref().filter(|&name| !match &sideboard {
+        Some(_) => companion_index.is_some(),
+        None => companion_has_drafted_copy_outside_deck(&pool_names, &main_deck, name),
+    });
 
     // CR 903.13e: the grant is latched from what the draft contained, never
     // re-derived from what the pool happens to hold.
     let concessions = session_concessions(session);
 
-    if let Err(errors) = validate_limited_deck(
+    if let Err(errors) = validate_limited_deck_with_companion_ownership(
         &main_deck,
         &pool_names,
         &session.config.addable_cards,
@@ -2734,30 +2964,97 @@ fn apply_submit_deck(
         // assumed -- `0` for every kind whose decks are not Commander decks
         // (the four CR 905.1a kinds and `Winston`), `1` for CommanderDraft.
         usize::from(session.kind.procedure().commanders_required),
-        companion.as_deref(),
+        unowned_companion,
     ) {
         return Err(DraftError::ValidationFailed { errors });
     }
 
-    // Find the PlayerId for this seat
+    // Fresh draft submissions carry owner art only.
+    for row in &mut printings {
+        row.printing.finish = None;
+    }
+
+    let main_printings = copies
+        .as_ref()
+        .map(|slots| project_main_printings(slots.iter().flatten().copied()));
+    if let Some(canonical) = &main_printings {
+        let mut remaining = HashMap::<&str, u32>::new();
+        for name in &main_deck {
+            *remaining.entry(name).or_default() += 1;
+        }
+        for row in canonical {
+            *remaining.entry(&row.name).or_default() -= row.count;
+        }
+        printings.retain_mut(|row| {
+            if row.section == DeckSection::MainDeck {
+                let count = remaining.get_mut(row.name.as_str());
+                let Some(count) = count else {
+                    return false;
+                };
+                row.count = row.count.min(*count);
+                *count -= row.count;
+            }
+            row.count > 0
+        });
+    }
+
+    let accepted_copy_partition =
+        copies
+            .zip(sideboard)
+            .map(|(slots, sideboard)| AcceptedCopyPartition {
+                main_slots: slots
+                    .into_iter()
+                    .map(|slot| slot.map(AcceptedPhysicalCopy::from))
+                    .collect(),
+                sideboard: sideboard
+                    .into_iter()
+                    .map(AcceptedPhysicalCopy::from)
+                    .collect(),
+                companion_index,
+            });
+    Ok(DraftDeckSubmission {
+        seat,
+        main_deck,
+        // CR 903.3: snapshotted, not re-derived. A later pool change
+        // must never silently re-designate this seat's commander(s).
+        commanders,
+        companion,
+        printings,
+        main_printings,
+        accepted_copy_partition,
+    })
+}
+
+fn apply_submit_deck(
+    session: &mut DraftSession,
+    seat: u8,
+    main_deck: Vec<String>,
+    commanders: Vec<String>,
+    companion: Option<String>,
+    printings: Vec<DeckPrinting>,
+    copy_selection: Option<Vec<Option<String>>>,
+) -> Result<Vec<DraftDelta>, DraftError> {
+    if !session.deck_submission_open() {
+        return Err(DraftError::InvalidTransition {
+            from: session.status,
+            action: "SubmitDeck".to_string(),
+        });
+    }
+
+    let submission = prepare_deck_submission(
+        session,
+        seat,
+        main_deck,
+        commanders,
+        companion,
+        printings,
+        copy_selection,
+    )?;
     let player_id = match &session.seats[seat as usize] {
         DraftSeat::Human { player_id, .. } => *player_id,
         DraftSeat::Bot { .. } => PlayerId(seat),
     };
-
-    session.submitted_decks.insert(
-        player_id,
-        DraftDeckSubmission {
-            seat,
-            main_deck,
-            // CR 903.3: snapshotted, not re-derived. A later pool change
-            // must never silently re-designate this seat's commander(s).
-            commanders,
-            companion,
-            // Replace names and owner choices together, including empty clearing.
-            printings,
-        },
-    );
+    session.submitted_decks.insert(player_id, submission);
 
     let mut deltas = vec![DraftDelta::DeckSubmitted { seat }];
 
@@ -2768,6 +3065,18 @@ fn apply_submit_deck(
         return Ok(deltas);
     }
 
+    complete_deckbuilding_if_every_human_submitted(session, &mut deltas);
+    Ok(deltas)
+}
+
+/// Deckbuilding completes once every human seat has submitted a deck: the
+/// pod moves on by its procedure's post-draft play, recorded in `deltas`.
+/// Read by the last submission and by the replacement of the last human yet
+/// to submit; called only in `Deckbuilding`.
+fn complete_deckbuilding_if_every_human_submitted(
+    session: &mut DraftSession,
+    deltas: &mut Vec<DraftDelta>,
+) {
     // Check if all human seats have submitted
     let human_count = session
         .seats
@@ -2804,8 +3113,6 @@ fn apply_submit_deck(
             status: next_status,
         });
     }
-
-    Ok(deltas)
 }
 
 #[cfg(test)]
@@ -2822,6 +3129,43 @@ mod tests {
     use engine::game::deck_validation::draft_set_concessions;
 
     #[test]
+    fn submit_deck_keeps_printing_art_and_strips_finish() {
+        use engine::types::card_printing::{CardPrinting, DeckSection};
+
+        let (mut session, _) = test_session(2);
+        session.status = DraftStatus::Deckbuilding;
+        let art = CardPrinting::owner("m21", "260");
+        let mut printing = art.clone();
+        printing.finish = Some(serde_json::json!("etched"));
+
+        let deltas = apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: vec!["Plains".into(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                copy_selection: None,
+                printings: vec![DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Plains".into(),
+                    count: 2,
+                    printing,
+                }],
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let rows = &session.submitted_decks[&PlayerId(0)].printings;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].printing.set_code, art.set_code);
+        assert_eq!(rows[0].printing.collector_number, art.collector_number);
+        assert_eq!(rows[0].printing.finish, None);
+    }
+
+    #[test]
     fn submitted_printings_replace_atomically_and_clear_on_empty_resubmission() {
         use engine::types::card_printing::{CardPrinting, DeckSection};
         let (mut session, _) = test_session(2);
@@ -2831,6 +3175,7 @@ mod tests {
             main_deck: vec![name.into(); 40],
             commanders: Vec::new(),
             companion: None,
+            copy_selection: None,
             printings: set
                 .into_iter()
                 .map(|set| DeckPrinting {
@@ -2867,7 +3212,9 @@ mod tests {
                     main_deck,
                     commanders,
                     companion: None,
-                    printings
+                    printings,
+                    main_printings: None,
+                    accepted_copy_partition: None,
                 },
                 "accepted resubmission replaces names and printings, including empty clearing"
             );
@@ -3034,6 +3381,7 @@ mod tests {
                         name: format!("Mixed {seat}-{pack_number}-{i}"),
                         set_code: "MIX".to_string(),
                         collector_number: format!("{}", i + 1),
+                        printing: None,
                         rarity: "common".to_string(),
                         colors: Vec::new(),
                         cmc: 0,
@@ -3746,6 +4094,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: "TST".to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -3764,6 +4113,7 @@ mod tests {
                 main_deck,
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3784,6 +4134,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: "TST".to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -3800,6 +4151,7 @@ mod tests {
                 main_deck,
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3845,6 +4197,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: "TST".to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -3863,6 +4216,7 @@ mod tests {
                 main_deck,
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3886,6 +4240,7 @@ mod tests {
                     name: format!("Card {i}"),
                     set_code: "TST".to_string(),
                     collector_number: format!("{i}"),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 0,
@@ -3909,6 +4264,7 @@ mod tests {
                 main_deck: make_deck(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3923,6 +4279,7 @@ mod tests {
                 main_deck: make_deck(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3972,6 +4329,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: "TST".to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -4000,6 +4358,7 @@ mod tests {
                 // unchanged -- only what makes a Commander deck legal is.
                 commanders: vec!["Card 0".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4078,6 +4437,7 @@ mod tests {
                     name: format!("Card {i}"),
                     set_code: "TST".to_string(),
                     collector_number: format!("{i}"),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 0,
@@ -4107,6 +4467,7 @@ mod tests {
                 // unchanged -- only what makes a Commander deck legal is.
                 commanders: vec!["Card 0".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4132,6 +4493,7 @@ mod tests {
                 // unchanged -- only what makes a Commander deck legal is.
                 commanders: vec!["Card 0".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4175,6 +4537,7 @@ mod tests {
                     name: format!("Card {i}"),
                     set_code: "TST".to_string(),
                     collector_number: format!("{i}"),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 0,
@@ -4197,6 +4560,7 @@ mod tests {
                 main_deck: make_deck(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4213,6 +4577,7 @@ mod tests {
                 main_deck: make_deck(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4239,6 +4604,7 @@ mod tests {
                 main_deck: vec![],
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -4259,6 +4625,7 @@ mod tests {
             seat: 0,
             main_deck: vec![name.into(); 40],
             commanders: Vec::new(),
+            copy_selection: None,
             printings: Vec::new(),
             companion: None,
         }
@@ -5892,6 +6259,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: set_code.to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -5926,6 +6294,7 @@ mod tests {
                 main_deck: deck_with(2),
                 commanders: designations.clone(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -5942,6 +6311,7 @@ mod tests {
                 main_deck: deck_with(3),
                 commanders: designations,
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -5969,6 +6339,7 @@ mod tests {
                 main_deck,
                 commanders: vec![filler.card_name.clone()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6001,6 +6372,7 @@ mod tests {
                 main_deck: main_deck.clone(),
                 commanders: over_bound,
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6030,6 +6402,7 @@ mod tests {
                 main_deck,
                 commanders: at_bound,
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6057,6 +6430,7 @@ mod tests {
                 main_deck: main_deck.clone(),
                 commanders: vec!["Card 999".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6080,6 +6454,7 @@ mod tests {
                 main_deck,
                 commanders: vec!["Card 0".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6214,6 +6589,7 @@ mod tests {
                 name: format!("Card {i}"),
                 set_code: "TST".to_string(),
                 collector_number: format!("{i}"),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: Vec::new(),
                 cmc: 0,
@@ -6222,6 +6598,163 @@ mod tests {
             })
             .collect();
         session
+    }
+
+    /// CR 100.4b: the copies outside an accepted exact-copy deck are the copies
+    /// the workspace's registration (export, autosave) reports outside it,
+    /// even when a drafted copy and an added copy share a name: the added
+    /// Forest leaves the drafted twin in the sideboard on both paths.
+    #[test]
+    fn an_accepted_exact_copy_deck_and_its_registration_hold_the_same_sideboard() {
+        use crate::workspace::{
+            resolve_deck_registration, DeckRegistrationRoute, DraftRegistrationCopy,
+            DraftRegistrationRequest, DraftRegistrationSlot,
+        };
+
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        for card in &mut session.pools[0][..2] {
+            card.name = "Forest".to_string();
+        }
+        let ids: Vec<String> = session.pools[0]
+            .iter()
+            .map(|card| card.instance_id.clone())
+            .collect();
+        let drafted = |index: usize| ids[index].clone();
+        // A drafted Forest, an added Forest, then 38 more drafted cards.
+        let mut main_deck = vec!["Forest".to_string(), "Forest".to_string()];
+        main_deck.extend((2..40).map(|index| session.pools[0][index].name.clone()));
+        let mut selection = vec![Some(drafted(0)), None];
+        selection.extend((2..40).map(|index| Some(drafted(index))));
+        let mut slots = vec![
+            DraftRegistrationSlot::Drafted {
+                instance_id: drafted(0),
+            },
+            DraftRegistrationSlot::Added {
+                instance_id: "added-forest".to_string(),
+                name: "Forest".to_string(),
+            },
+        ];
+        slots.extend((2..40).map(|index| DraftRegistrationSlot::Drafted {
+            instance_id: drafted(index),
+        }));
+        let registration = |route| {
+            resolve_deck_registration(&DraftRegistrationRequest {
+                route,
+                pool: session.pools[0]
+                    .iter()
+                    .map(|card| DraftRegistrationCopy {
+                        instance_id: card.instance_id.clone(),
+                        name: card.name.clone(),
+                    })
+                    .collect(),
+                main_deck: slots.clone(),
+            })
+        };
+        let exact = registration(DeckRegistrationRoute::ExactCopies);
+        let by_name = registration(DeckRegistrationRoute::Names);
+
+        apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: main_deck.clone(),
+                commanders: Vec::new(),
+                companion: None,
+                copy_selection: Some(selection),
+                printings: Vec::new(),
+            },
+            None,
+        )
+        .expect("the exact-copy deck submits");
+        let accepted = session.submitted_decks[&PlayerId(0)]
+            .accepted_copy_partition
+            .as_ref()
+            .expect("an exact-copy submission keeps its partition");
+        let accepted_ids: Vec<String> = accepted
+            .sideboard
+            .iter()
+            .map(|copy| copy.instance_id.clone())
+            .collect();
+        let accepted_names: Vec<String> = accepted
+            .sideboard
+            .iter()
+            .map(|copy| copy.name.clone())
+            .collect();
+
+        assert_eq!(accepted_ids, vec![drafted(1), drafted(40), drafted(41)]);
+        assert_eq!(exact.sideboard_instance_ids, accepted_ids);
+        assert_eq!(exact.sideboard, accepted_names);
+        assert_eq!(exact.main_deck, main_deck);
+        // The names route, by contrast, counts the added Forest as the twin.
+        assert_eq!(
+            by_name.sideboard_instance_ids,
+            vec![drafted(40), drafted(41)]
+        );
+    }
+
+    /// CR 712.8a + CR 702.139a: Bala Ged Recovery // Bala Ged Sanctuary (front
+    /// a {2}{G} Sorcery, "Return target card from your graveyard to your
+    /// hand."; back a Land) has only its front face's characteristics in a
+    /// starting deck, whichever face's name a Cube recorded. The builder's
+    /// deck statistics and the submission's companion check read the same
+    /// off-stack authority: with 39 Forests, either spelling is one
+    /// mana-value-3 sorcery, so Gyruda, Doom of Depths ("Your starting deck
+    /// contains only cards with even mana values.") is not an eligible
+    /// companion. Real records from the committed integration card fixture.
+    #[test]
+    fn either_face_name_of_a_double_faced_card_counts_and_admits_as_its_front_face() {
+        use crate::workspace::{
+            analyze_workspace_deck, DraftWorkspaceDeckRequest, DraftWorkspaceVirtualCopy,
+            DraftWorkspaceZone,
+        };
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        let db = engine::database::CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("the committed integration card fixture loads");
+        let session = deckbuilding_session(DraftKind::Premier);
+        let forests = |count: usize| vec!["Forest".to_string(); count];
+        // Control: forty Forests meet Gyruda's condition because each has mana value 0.
+        check_submission_companion(&session, Some(&db), &forests(40), &[], Some(GYRUDA))
+            .expect("an all-land deck admits Gyruda");
+
+        let mut statistics = Vec::new();
+        for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
+            let mut deck = vec![name.to_string()];
+            deck.extend(forests(39));
+            let refused = check_submission_companion(&session, Some(&db), &deck, &[], Some(GYRUDA));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(DraftError::ValidationFailed { errors })
+                        if errors == &[LimitedDeckError::IneligibleCompanion {
+                            name: GYRUDA.to_string(),
+                        }]
+                ),
+                "{name}: {refused:?}"
+            );
+
+            let mut copy = session.pools[0][0].clone();
+            copy.name = name.to_string();
+            let analysis = analyze_workspace_deck(
+                &db,
+                &DraftWorkspaceDeckRequest {
+                    physical_deck: vec![copy],
+                    virtual_deck: (0..39)
+                        .map(|index| DraftWorkspaceVirtualCopy {
+                            instance_id: format!("forest-{index}"),
+                            name: "Forest".to_string(),
+                            zone: DraftWorkspaceZone::Deck,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+            statistics.push(analysis.statistics.expect("every Deck card resolves"));
+        }
+        assert_eq!(statistics[0], statistics[1]);
+        assert_eq!((statistics[0].lands, statistics[0].spells), (39, 1));
+        assert_eq!(statistics[0].curve, [0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(statistics[0].color_pips, [0, 0, 0, 0, 1]);
     }
 
     /// A deck of exactly `min_deck_size` cards drawn from that seeded pool,
@@ -6256,6 +6789,7 @@ mod tests {
                 main_deck: deck.clone(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6283,6 +6817,7 @@ mod tests {
                     main_deck: deck.clone(),
                     commanders: Vec::new(),
                     companion: None,
+                    copy_selection: None,
                     printings: Vec::new(),
                 },
                 None,
@@ -6318,6 +6853,7 @@ mod tests {
                 main_deck: deck.clone(),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6348,6 +6884,7 @@ mod tests {
                 main_deck: deck,
                 commanders: vec!["Card 0".to_string()],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6370,6 +6907,7 @@ mod tests {
                 main_deck: pooled_deck(40),
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6392,6 +6930,7 @@ mod tests {
                     "Card 2".to_string(),
                 ],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -6407,5 +6946,675 @@ mod tests {
             }),
             "{errors:?}"
         );
+    }
+
+    /// A deck of forty basic lands: legal from any pool, since basics are
+    /// addable in any number.
+    fn basic_deck() -> Vec<String> {
+        std::iter::repeat_n("Plains".to_string(), 40).collect()
+    }
+
+    fn replace(seat: u8) -> DraftAction {
+        DraftAction::ReplaceSeatWithBot { seat, name: None }
+    }
+
+    fn completes_deckbuilding(deltas: &[DraftDelta]) -> bool {
+        deltas
+            .iter()
+            .any(|delta| matches!(delta, DraftDelta::TransitionedTo { .. }))
+    }
+
+    /// A bot seat submits no deck, so the replacement of the last human yet
+    /// to submit completes deckbuilding as that human's submission would: by
+    /// the kind's post-draft play, with its transition recorded.
+    #[test]
+    fn replacing_the_last_human_yet_to_submit_completes_deckbuilding() {
+        // Premier: tournament pairings follow. Seat 0 submits through the
+        // reducer; seats 1 and 2 are replaced while seat 3 has yet to submit,
+        // which leaves the pod deckbuilding; seat 3's replacement completes it.
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: basic_deck(),
+                commanders: Vec::new(),
+                companion: None,
+                copy_selection: None,
+                printings: Vec::new(),
+            },
+            None,
+        )
+        .expect("seat 0's deck is legal");
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        for seat in [1, 2] {
+            let deltas = apply(&mut session, replace(seat), None).unwrap();
+            assert!(!completes_deckbuilding(&deltas));
+            assert_eq!(session.status, DraftStatus::Deckbuilding);
+        }
+        let deltas = apply(&mut session, replace(3), None).unwrap();
+        assert_eq!(session.status, DraftStatus::Pairing);
+        assert_eq!(
+            deltas,
+            vec![
+                DraftDelta::SeatReplacedWithBot { seat: 3 },
+                DraftDelta::TransitionedTo {
+                    status: DraftStatus::Pairing
+                },
+            ]
+        );
+
+        // Commander Draft: the pod completes, with no tournament pairings.
+        let mut session = deckbuilding_session(DraftKind::CommanderDraft);
+        session.submitted_decks.insert(
+            PlayerId(0),
+            DraftDeckSubmission {
+                seat: 0,
+                main_deck: Vec::new(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+                main_printings: None,
+                accepted_copy_partition: None,
+            },
+        );
+        for seat in [1, 2] {
+            apply(&mut session, replace(seat), None).unwrap();
+            assert_eq!(session.status, DraftStatus::Deckbuilding);
+        }
+        let deltas = apply(&mut session, replace(3), None).unwrap();
+        assert_eq!(session.status, DraftStatus::Complete);
+        assert!(deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Complete
+        }));
+
+        // Outside deckbuilding a replacement moves nothing, even when every
+        // human left would have submitted.
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        session.status = DraftStatus::Drafting;
+        session.submitted_decks.insert(
+            PlayerId(0),
+            DraftDeckSubmission {
+                seat: 0,
+                main_deck: Vec::new(),
+                commanders: Vec::new(),
+                companion: None,
+                printings: Vec::new(),
+                main_printings: None,
+                accepted_copy_partition: None,
+            },
+        );
+        for seat in [1, 2, 3] {
+            let deltas = apply(&mut session, replace(seat), None).unwrap();
+            assert!(!completes_deckbuilding(&deltas));
+        }
+        assert_eq!(session.status, DraftStatus::Drafting);
+
+        // The FIFO flow reaches the same check through `apply_at`: a two-seat
+        // pod drafted to deckbuilding, seat 0's deck submitted, seat 1
+        // replaced.
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::FifoAsync,
+            clock_policy: crate::types::DraftClockPolicy {
+                pick: crate::types::PickClockPolicy::Off,
+                review_duration_ms: 0,
+            },
+            pod_size: 2,
+            cards_per_pack: 2,
+            pack_count: 1,
+            ..test_session(2).0.config
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "TEST-FIFO".to_string(),
+            crate::types::DraftSessionId("fifo-replace".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        while session.status == DraftStatus::Drafting {
+            let selection = (0..2)
+                .find_map(|seat| crate::pick_pass::legal_auto_selection(&session, seat))
+                .expect("a drafting seat owes a selection");
+            apply_at(&mut session, selection, None, 1000).unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        apply_at(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: basic_deck(),
+                commanders: Vec::new(),
+                companion: None,
+                copy_selection: None,
+                printings: Vec::new(),
+            },
+            None,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        let deltas = apply_at(&mut session, replace(1), None, 1000).unwrap();
+        assert_eq!(session.status, DraftStatus::Pairing);
+        assert!(completes_deckbuilding(&deltas));
+    }
+
+    /// The bot-run bound counts every undrafted card, plus one, on each
+    /// distribution: a legacy pod's held and unopened packs, a FIFO pod's
+    /// queued and unopened packs, a Sealed pod's unopened packs, and a shared
+    /// stack's undrafted cards times its piles plus one. Each value is derived
+    /// from its leg's own seats, boosters and cards.
+    #[test]
+    fn the_bot_run_bound_counts_every_undrafted_card_by_distribution() {
+        // Legacy pick-and-pass: 8 seats x 3 boosters x 14 cards, the first
+        // booster held, then one pick moves one card into a pool.
+        let (mut legacy, source) = test_session(8);
+        apply(&mut legacy, DraftAction::StartDraft, Some(&source)).unwrap();
+        assert_eq!(legacy.current_pack.iter().flatten().count(), 8);
+        assert_eq!(legacy.bot_run_bound(), 8 * 3 * 14 + 1);
+        let picked = legacy.current_pack[0].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        apply(
+            &mut legacy,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![picked],
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(legacy.pools[0].len(), 1);
+        assert_eq!(legacy.bot_run_bound(), 8 * 3 * 14);
+
+        // FIFO pick-and-pass on the same config: the first booster is queued,
+        // never held.
+        let (lobby, source) = test_session(8);
+        let mut config = lobby.config.clone();
+        config.flow = crate::types::DraftFlow::FifoAsync;
+        config.clock_policy = crate::types::DraftClockPolicy {
+            pick: crate::types::PickClockPolicy::Fixed { duration_ms: 1000 },
+            review_duration_ms: 0,
+        };
+        let mut fifo = DraftSession::new_fifo(
+            config,
+            lobby.seats.clone(),
+            "TEST-FIFO".to_string(),
+            DraftSessionId("bound".to_string()),
+        )
+        .unwrap();
+        apply_at(&mut fifo, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        assert!(fifo.current_pack.iter().all(Option::is_none));
+        assert_eq!(
+            fifo.fifo
+                .as_ref()
+                .unwrap()
+                .seats
+                .iter()
+                .filter_map(|seat| seat.queue.front())
+                .count(),
+            8
+        );
+        assert_eq!(fifo.bot_run_bound(), 8 * 3 * 14 + 1);
+
+        // All at once: a started Sealed pod holds every card in its pools. No
+        // legal state holds a Sealed pack after the start, and the bound reads
+        // state alone, so a hand-built lobby with one 14-card unopened pack
+        // reaches the unopened term.
+        let (mut sealed, source) = test_session(2);
+        make_sealed(&mut sealed);
+        let mut sealed_lobby = sealed.clone();
+        apply(&mut sealed, DraftAction::StartDraft, Some(&source)).unwrap();
+        assert!(sealed.pools.iter().all(|pool| !pool.is_empty()));
+        assert_eq!(sealed.bot_run_bound(), 1);
+        let pack = legacy.current_pack[1].clone().unwrap();
+        assert_eq!(pack.0.len(), 14);
+        sealed_lobby.packs_by_seat = vec![vec![pack]];
+        assert_eq!(sealed_lobby.bot_run_bound(), 14 + 1);
+
+        // Shared stack: two seats' 3 boosters of 14 cards, three piles.
+        let winston = winston_started();
+        assert_eq!(winston.shared_stack.as_ref().unwrap().piles.len(), 3);
+        assert_eq!(winston.bot_run_bound(), 2 * 3 * 14 * 4 + 1);
+
+        // A shared-stack session with no stack state yet: nothing to drive.
+        let (mut winston_lobby, _) = test_session(2);
+        winston_lobby.kind = DraftKind::Winston;
+        winston_lobby.config.kind = DraftKind::Winston;
+        assert!(winston_lobby.shared_stack.is_none());
+        assert_eq!(winston_lobby.bot_run_bound(), 1);
+    }
+
+    /// The bot-run bound has one definition: no crate outside draft-core keeps
+    /// a copy of either of its counts. Each copy is a line reading the unopened
+    /// packs, or a line multiplying by the pile count.
+    #[test]
+    fn the_bot_run_bound_has_one_definition() {
+        // Needles assembled with `format!`, as `draft_procedure_is_single_authority`
+        // assembles its own, so no line of this crate matches them contiguously
+        // (the walk skips this crate anyway).
+        let unopened_read = format!(".packs_{}", "by_seat");
+        let pile_count = format!(".piles.{}", "len()");
+        let multiply = format!("saturating_{}", "mul");
+        let caller = format!("bot_run_{}()", "bound");
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("crates/draft-core sits two levels under the workspace root");
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        let mut stack = vec![root.join("crates")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {dir:?}: {e}")) {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| name == "target") {
+                        continue;
+                    }
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+
+        let server = "crates/server-core/src/draft_session.rs";
+        let wasm = "crates/draft-wasm/src/lib.rs";
+        let scheduler = "crates/phase-server/src/main.rs";
+        let mut total_bytes = 0usize;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut callers: HashMap<String, usize> = HashMap::new();
+        let mut unopened_copies: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut pile_copies: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for path in &files {
+            let rel = path
+                .strip_prefix(root)
+                .expect("under the workspace root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("crates/draft-core/") {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            total_bytes += text.len();
+            *callers.entry(rel.clone()).or_default() += text.matches(&caller).count();
+            for (index, line) in text.lines().enumerate() {
+                if line.contains(&unopened_read) {
+                    unopened_copies
+                        .entry(rel.clone())
+                        .or_default()
+                        .push(index + 1);
+                }
+                if line.contains(&pile_count) && line.contains(&multiply) {
+                    pile_copies.entry(rel.clone()).or_default().push(index + 1);
+                }
+            }
+            seen.insert(rel);
+        }
+
+        // Reach guards: the walk read source, saw each caller's file, and each
+        // caller reads the core bound.
+        assert!(
+            total_bytes > 0,
+            "reach-guard: the walk read no source at all"
+        );
+        for file in [server, wasm, scheduler] {
+            assert!(seen.contains(file), "reach-guard: the walk missed {file}");
+        }
+        assert!(
+            callers[scheduler] >= 1,
+            "reach-guard: the server's bot step does not read the core bound"
+        );
+        assert!(
+            callers[wasm] >= 3,
+            "reach-guard: draft-wasm's three bot-loop callers do not all read the core bound"
+        );
+
+        // Each caller's copy fails its own assertion.
+        assert_eq!(
+            unopened_copies.get(server),
+            None,
+            "the server's bot step keeps a copy of the bound"
+        );
+        assert_eq!(
+            pile_copies.get(server),
+            None,
+            "the server's bot step keeps a copy of the bound"
+        );
+        assert_eq!(
+            unopened_copies.get(wasm),
+            None,
+            "draft-wasm's local FIFO batch keeps a copy of the bound"
+        );
+        assert_eq!(
+            pile_copies.get(wasm),
+            None,
+            "draft-wasm's shared-stack turns keep a copy of the bound"
+        );
+        assert!(
+            unopened_copies.is_empty() && pile_copies.is_empty(),
+            "the bot-run bound must be read from DraftSession::bot_run_bound, but a copy \
+             survives at: unopened {unopened_copies:?}, piles {pile_copies:?}"
+        );
+    }
+
+    /// A two-seat FIFO Premier pod drafted to deckbuilding through the real
+    /// reducer, at core time 1000.
+    fn drafted_fifo_pod() -> DraftSession {
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::FifoAsync,
+            clock_policy: crate::types::DraftClockPolicy {
+                pick: crate::types::PickClockPolicy::Off,
+                review_duration_ms: 0,
+            },
+            pod_size: 2,
+            cards_per_pack: 2,
+            pack_count: 1,
+            ..test_session(2).0.config
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "TEST-FIFO".to_string(),
+            crate::types::DraftSessionId("fifo-admission".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+        while session.status == DraftStatus::Drafting {
+            let selection = (0..2)
+                .find_map(|seat| crate::pick_pass::legal_auto_selection(&session, seat))
+                .expect("a drafting seat owes a selection");
+            apply_at(&mut session, selection, None, 1000).unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        session
+    }
+
+    /// Runs `action` through the reducer `session`'s flow uses, on a copy, and
+    /// keeps only whether it was taken: the legacy reducer below its admission
+    /// wrapper (so a status the wrapper refuses still reaches the reducer), and
+    /// the FIFO reducer through `apply_at`.
+    fn reducer_takes(
+        session: &DraftSession,
+        action: DraftAction,
+        source: Option<&dyn PackSource>,
+    ) -> Result<(), DraftError> {
+        let mut probe = session.clone();
+        match session.config.flow {
+            DraftFlow::LegacyBarrier => apply_existing(&mut probe, action, source).map(|_| ()),
+            DraftFlow::FifoAsync => apply_at(&mut probe, action, source, 1000).map(|_| ()),
+        }
+    }
+
+    /// Each match id a result check can name in `session`: every pairing's,
+    /// and one no pairing holds.
+    fn every_match_id(session: &DraftSession) -> Vec<String> {
+        session
+            .pairings
+            .iter()
+            .map(|pairing| pairing.match_id.clone())
+            .chain(std::iter::once("no-such-match".to_string()))
+            .collect()
+    }
+
+    /// Every winner a result can name in `session`: a draw, every seat, and
+    /// one seat out of range.
+    fn every_winner(session: &DraftSession) -> Vec<Option<u8>> {
+        std::iter::once(None)
+            .chain((0..=session.seats.len() as u8).map(Some))
+            .collect()
+    }
+
+    /// Eight legacy seats with round one reported and round two paired, in
+    /// `format`, so a check can name a current and a past round's pairing.
+    fn legacy_pod_in_round_two(format: TournamentFormat) -> DraftSession {
+        let (mut session, _) = test_session(8);
+        session.config.tournament_format = format;
+        session.status = DraftStatus::Deckbuilding;
+        apply(&mut session, DraftAction::GeneratePairings, None).unwrap();
+        for pairing in session.pairings.clone() {
+            apply(
+                &mut session,
+                DraftAction::ReportMatchResult {
+                    match_id: pairing.match_id,
+                    winner_seat: Some(pairing.players[0].0),
+                },
+                None,
+            )
+            .unwrap();
+        }
+        apply(&mut session, DraftAction::AdvanceRound, None).unwrap();
+        apply(&mut session, DraftAction::GeneratePairings, None).unwrap();
+        assert_eq!(session.current_round, 2);
+        session
+    }
+
+    /// The FIFO pod at each status its own reducer reaches after drafting.
+    fn fifo_pods_by_status() -> Vec<DraftSession> {
+        let mut session = drafted_fifo_pod();
+        let mut pods = vec![session.clone()];
+        for seat in 0..2 {
+            apply_at(
+                &mut session,
+                DraftAction::SubmitDeck {
+                    seat,
+                    main_deck: basic_deck(),
+                    commanders: Vec::new(),
+                    companion: None,
+                    copy_selection: None,
+                    printings: Vec::new(),
+                },
+                None,
+                1000,
+            )
+            .unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Pairing);
+        pods.push(session.clone());
+        apply_at(&mut session, DraftAction::GeneratePairings, None, 1000).unwrap();
+        assert_eq!(session.status, DraftStatus::MatchInProgress);
+        pods.push(session.clone());
+        let match_id = session.pairings[0].match_id.clone();
+        apply_at(
+            &mut session,
+            DraftAction::ReportMatchResult {
+                match_id,
+                winner_seat: None,
+            },
+            None,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(session.status, DraftStatus::RoundComplete);
+        pods.push(session);
+        pods
+    }
+
+    /// Every legacy pod a check is asked about: both formats, at every status.
+    fn legacy_pods_by_status() -> Vec<DraftSession> {
+        let mut pods = Vec::new();
+        for format in [TournamentFormat::Swiss, TournamentFormat::SingleElimination] {
+            let round_two = legacy_pod_in_round_two(format);
+            for status in DraftStatus::ALL {
+                let mut pod = round_two.clone();
+                pod.status = status;
+                pods.push(pod);
+            }
+        }
+        pods
+    }
+
+    #[test]
+    fn match_result_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            for match_id in every_match_id(&session) {
+                for winner_seat in every_winner(&session) {
+                    let predicate = session
+                        .match_result_admission(&match_id, winner_seat)
+                        .map(|_| ());
+                    let reducer = reducer_takes(
+                        &session,
+                        DraftAction::ReportMatchResult {
+                            match_id: match_id.clone(),
+                            winner_seat,
+                        },
+                        None,
+                    );
+                    assert_eq!(
+                        predicate, reducer,
+                        "{:?} {:?} {match_id} {winner_seat:?}",
+                        session.config.flow, session.status
+                    );
+                    taken += usize::from(predicate.is_ok());
+                }
+            }
+        }
+        // Reach: results are taken on both flows, and a past round's pairing,
+        // a stranger seat and a Single Elimination draw are refused above.
+        assert!(taken > 0);
+    }
+
+    #[test]
+    fn advance_round_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            let predicate = session.advance_round_admission();
+            let reducer = reducer_takes(&session, DraftAction::AdvanceRound, None);
+            assert_eq!(
+                predicate.clone().map(|_| ()),
+                reducer,
+                "{:?} {:?}",
+                session.config.flow,
+                session.status
+            );
+            if let Ok(round) = predicate {
+                assert_eq!(round, session.current_round + 1);
+                taken += 1;
+            }
+        }
+        assert!(taken >= 2, "a legacy and a FIFO pod advance");
+    }
+
+    #[test]
+    fn replace_seat_admission_is_what_the_reducer_takes() {
+        let mut taken = 0;
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .chain(fifo_pods_by_status())
+        {
+            for seat in 0..=session.seats.len() as u8 {
+                let predicate = session.replace_seat_admission(seat);
+                let reducer = reducer_takes(
+                    &session,
+                    DraftAction::ReplaceSeatWithBot { seat, name: None },
+                    None,
+                );
+                assert_eq!(
+                    predicate, reducer,
+                    "{:?} {:?} seat {seat}",
+                    session.config.flow, session.status
+                );
+                taken += usize::from(predicate.is_ok());
+            }
+        }
+        assert!(taken > 0);
+    }
+
+    #[test]
+    fn start_admission_is_what_both_start_reducers_take() {
+        let (lobby, source) = test_session(2);
+        let fifo_lobby = {
+            let drafted = drafted_fifo_pod();
+            DraftSession::new_fifo(
+                drafted.config.clone(),
+                drafted.seats.clone(),
+                "TEST-FIFO".to_string(),
+                crate::types::DraftSessionId("fifo-start".to_string()),
+            )
+            .unwrap()
+        };
+        let fifo_source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        let mut started = 0;
+        // A started pod's statuses: each is refused before anything is dealt.
+        for session in legacy_pods_by_status()
+            .into_iter()
+            .filter(|pod| pod.status != DraftStatus::Lobby)
+        {
+            let predicate = session.start_draft_admission();
+            let reducer = reducer_takes(&session, DraftAction::StartDraft, Some(&source));
+            assert_eq!(predicate, reducer, "legacy {:?}", session.status);
+        }
+        for (session, source) in [(lobby.clone(), &source), (fifo_lobby, &fifo_source)]
+            .into_iter()
+            .chain(
+                fifo_pods_by_status()
+                    .into_iter()
+                    .map(|pod| (pod, &fifo_source)),
+            )
+        {
+            let predicate = session.start_draft_admission();
+            let reducer = reducer_takes(&session, DraftAction::StartDraft, Some(source));
+            assert_eq!(
+                predicate, reducer,
+                "{:?} {:?}",
+                session.config.flow, session.status
+            );
+            started += usize::from(predicate.is_ok());
+        }
+        assert_eq!(started, 2, "a legacy and a FIFO lobby start");
+    }
+
+    #[test]
+    fn a_clock_reading_is_never_before_the_cores_last_observed_time() {
+        let fifo = drafted_fifo_pod();
+        let last = fifo.fifo.as_ref().unwrap().last_now_ms;
+        assert_eq!(last, 1000);
+        assert_eq!(fifo.clock_reading(last - 5), Ok(Some(last)));
+        assert_eq!(
+            fifo.clock_reading(last - 5),
+            crate::clock::clamped_now(&fifo, last - 5).map(Some)
+        );
+        assert_eq!(fifo.clock_reading(last + 5), Ok(Some(last + 5)));
+        assert_eq!(
+            fifo.clock_reading(last + 5),
+            crate::clock::clamped_now(&fifo, last + 5).map(Some)
+        );
+        assert_eq!(
+            fifo.clock_reading(u64::MAX),
+            Err(DraftError::InvalidClockBounds)
+        );
+        let (legacy, _) = test_session(2);
+        assert_eq!(legacy.clock_reading(last), Ok(None));
     }
 }

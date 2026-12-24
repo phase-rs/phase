@@ -19,6 +19,7 @@ use super::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::identifiers::ObjectId;
@@ -33,7 +34,9 @@ fn recompute(runner: &mut GameRunner) {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.expect("creature power")
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .expect("creature power")
 }
 
 fn has_kw(runner: &GameRunner, id: ObjectId, kw: &Keyword) -> bool {
@@ -93,6 +96,14 @@ fn armed_assailant_equipped_gate_grants_buff_and_menace() {
         .get_mut(&gear)
         .unwrap()
         .attached_to = Some(AttachTarget::Object(assailant));
+    // CR 301.5a: sync the host's `attachments` list, as the attach action does.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&assailant)
+        .unwrap()
+        .attachments
+        .push(gear);
     recompute(&mut runner);
     assert_eq!(
         power(&runner, assailant),
@@ -111,6 +122,13 @@ fn armed_assailant_equipped_gate_grants_buff_and_menace() {
         .get_mut(&gear)
         .unwrap()
         .attached_to = None;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&assailant)
+        .unwrap()
+        .attachments
+        .retain(|id| *id != gear);
     recompute(&mut runner);
     assert_eq!(power(&runner, assailant), base, "detached: base power");
     assert!(
@@ -224,6 +242,14 @@ fn patriot_equipped_anthem_buffs_others_not_self() {
         .get_mut(&gear)
         .unwrap()
         .attached_to = Some(AttachTarget::Object(patriot));
+    // CR 301.5a: sync the host's `attachments` list, as the attach action does.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&patriot)
+        .unwrap()
+        .attachments
+        .push(gear);
     recompute(&mut runner);
     assert_eq!(
         power(&runner, ally),
@@ -243,6 +269,13 @@ fn patriot_equipped_anthem_buffs_others_not_self() {
         .get_mut(&gear)
         .unwrap()
         .attached_to = None;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&patriot)
+        .unwrap()
+        .attachments
+        .retain(|id| *id != gear);
     recompute(&mut runner);
     assert_eq!(
         power(&runner, ally),

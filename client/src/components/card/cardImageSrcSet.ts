@@ -34,6 +34,20 @@ export interface CardImageSrcSetProps {
 const RUNG_INTRINSIC_SIZE = { width: IMAGE_SIZE_WIDTHS.normal, height: 680 } as const;
 
 /**
+ * The attributes of a card image the player summoned and is looking at: the hover and tap preview. It is requested at the
+ * `normal` rung and always shown wider than the `small` one, so it offers no ladder. It is fetched first and decoded with the frame
+ * that shows it: `loading="lazy"` holds even a cached image until layout and an intersection check, so a freshly mounted preview
+ * painted an empty frame on every hover. The intrinsic pair still gives a preview sized only by its maximums the card's ratio
+ * before its image arrives.
+ */
+export const SUMMONED_CARD_IMAGE_PROPS = {
+  ...RUNG_INTRINSIC_SIZE,
+  loading: "eager",
+  decoding: "sync",
+  fetchPriority: "high",
+} as const;
+
+/**
  * Build the two-rung `srcset` ladder for a card image URL, or `undefined` when
  * the URL has no size variants (face-down backs, test mocks, `art_crop`, the
  * `soon.jpg` placeholder). Consumers spread the result directly, so `undefined`
@@ -59,26 +73,23 @@ export function getCardImageSrcSetProps(
   src: string | null | undefined,
   explicitRungs?: ImageRungs,
 ): CardImageSrcSetProps | undefined {
-  if (!src) return undefined;
-  if (explicitRungs?.small && explicitRungs.normal) {
-    return {
-      srcSet:
-        `${explicitRungs.small} ${IMAGE_SIZE_WIDTHS.small}w, `
-        + `${explicitRungs.normal} ${IMAGE_SIZE_WIDTHS.normal}w`,
-      sizes: "auto, 200px",
-      loading: "lazy",
-      ...RUNG_INTRINSIC_SIZE,
-    };
-  }
-  const size = imageUrlSize(src);
-  // `art_crop` is a crop, not a scaled variant — its rungs are different images.
-  if (size === null || size === "art_crop") return undefined;
+  const rungs = cardImageRungs(src, explicitRungs);
+  if (!rungs) return undefined;
   return {
-    srcSet:
-      `${deriveImageUrl(src, "small")} ${IMAGE_SIZE_WIDTHS.small}w, `
-      + `${deriveImageUrl(src, "normal")} ${IMAGE_SIZE_WIDTHS.normal}w`,
+    srcSet: `${rungs.small} ${IMAGE_SIZE_WIDTHS.small}w, ${rungs.normal} ${IMAGE_SIZE_WIDTHS.normal}w`,
     sizes: "auto, 200px",
     loading: "lazy",
     ...RUNG_INTRINSIC_SIZE,
   };
+}
+
+/** The two offered URLs, in the same order used for responsive selection. */
+export function cardImageRungs(src: string | null | undefined, explicitRungs?: ImageRungs): Required<ImageRungs> | undefined {
+  if (!src) return undefined;
+  if (explicitRungs?.small && explicitRungs.normal) {
+    return { small: explicitRungs.small, normal: explicitRungs.normal };
+  }
+  const size = imageUrlSize(src);
+  if (size === null || size === "art_crop") return undefined;
+  return { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") };
 }

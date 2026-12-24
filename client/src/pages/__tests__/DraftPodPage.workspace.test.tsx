@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitForElementToBeRemoved, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,7 @@ const captured = vi.hoisted(() => ({
   builderLayout: null as ResponsiveDraftLayout | null,
   builderShowSuggestions: null as boolean | null,
   previews: [] as Array<{ mode?: string; hoverDelayMs?: number }>,
-  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean } | null,
+  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string } | null,
   presentation: null as PackDisplayPresentation | null,
   packLayout: null as ResponsiveDraftLayout | null,
   phoneToolbarPinned: null as boolean | null,
@@ -176,11 +176,13 @@ vi.mock("../../components/chrome/ShellContext", async (importOriginal) => ({
     captured.topActions = topActions ?? [];
   },
 }));
-vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean }) => {
+vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string }) => {
   captured.menuShell = props;
   return <>{props.children}</>;
 } }));
 vi.mock("../../components/draft/HostControls", () => ({
+  // These pods are P2P: the native host's strip renders nothing for them.
+  NativeHostStrip: () => null,
   HostControls: ({
     draftTopActions,
     endDraftAction,
@@ -226,14 +228,6 @@ vi.mock("../../components/draft/HostControls", () => ({
 vi.mock("../../components/draft/SeatStatusRing", () => ({ SeatStatusRing: () => <div data-testid="seat-status-ring" /> }));
 vi.mock("../../components/draft/PickTimer", () => ({ PickTimer: () => null }));
 vi.mock("../../components/draft/DraftProgress", () => ({ DraftProgress: () => null }));
-vi.mock("../../components/modal/DialogShell", () => ({
-  DialogShell: ({ title, children, onClose }: { title: ReactNode; children: ReactNode; onClose(): void }) => (
-    <div role="dialog" aria-label={String(title)}>
-      {children}
-      <button type="button" onClick={onClose}>Close pod status</button>
-    </div>
-  ),
-}));
 vi.mock("../../components/card/HoverCardPreview", () => ({
   HoverCardPreview: (props: { mode?: string; hoverDelayMs?: number }) => {
     captured.previews.push(props);
@@ -256,7 +250,7 @@ vi.mock("../../components/draft/PackDisplay", () => ({
 vi.mock("../../components/draft/workspace/DraftWorkspace", () => ({
   DraftWorkspace: (props: DraftWorkspaceProps) => {
     captured.workspace = props;
-    return <div data-testid="workspace" />;
+    return <div data-testid="workspace">{props.deckSummary}</div>;
   },
 }));
 vi.mock("../../services/deckCompatibility", () => ({
@@ -270,7 +264,7 @@ vi.mock("../../components/draft/LimitedDeckBuilder", async (importOriginal) => {
   return {
     ...actual,
     LimitedDeckBuilder: (props: {
-      local?: WorkspaceDeckBuilderController;
+      local: WorkspaceDeckBuilderController;
       responsiveLayout?: ResponsiveDraftLayout;
       showSuggestions?: boolean;
     }) => {
@@ -358,8 +352,8 @@ describe("DraftPodPage workspace", () => {
     expect(store.state.submitPick).toHaveBeenCalledWith("copy-a", "sideboard", { column: 4 });
     await captured.pack.autoPickCard();
     expect(store.state.autoPickCard).toHaveBeenCalledWith({
-      "copy-z": { column: 1 },
-      "copy-a": { column: 1 },
+      "copy-z": { column: 5 },
+      "copy-a": { column: 5 },
     });
 
     act(() => { store.state.phase = "deckbuilding"; });
@@ -648,13 +642,40 @@ describe("DraftPodPage workspace", () => {
       </ShellProvider>,
     );
 
-    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, embeddedOverflow: "contain" });
   });
+
+  it("keeps the pod status dialog mounted through its exit animation after closing", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 430 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 932 });
+
+    render(<MemoryRouter><DraftPodPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    act(() => captured.phoneAction?.onClick());
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(dialog).toBeInTheDocument();
+
+    const closeButton = within(dialog).getByRole("button", { name: "Close" });
+    fireEvent.click(closeButton);
+
+    // Still in the DOM while it fades (role query would miss it: aria-hidden
+    // retires it from the accessibility tree the instant the exit starts).
+    expect(dialog).toBeInTheDocument();
+    const overlay = dialog.closest('[aria-hidden="true"]');
+    expect(overlay).toHaveAttribute("inert");
+    expect(overlay).toHaveClass("pointer-events-none");
+    await waitForElementToBeRemoved(dialog);
+  });
+
+  // Escape-during-exit is covered component-level, with a real onClose
+  // call-count assertion, in DialogShell.escape.test.tsx (PR #12123 F4) —
+  // listener add/remove counts here couldn't tell a correct cleanup from a
+  // wrong one.
 
   it.each([
     ["phone-portrait", 430, 932, "h-[calc(100dvh_-_11rem)]"],
     ["phone-landscape", 924, 412, "h-[calc(100dvh_-_4rem)]"],
-  ] as const)("uses_quick_draft_phone_contracts_on_%s", (responsiveLayout, width, height, heightClass) => {
+  ] as const)("uses_quick_draft_phone_contracts_on_%s", async (responsiveLayout, width, height, heightClass) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
 
@@ -683,10 +704,10 @@ describe("DraftPodPage workspace", () => {
     expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
 
     act(() => captured.phoneAction?.onClick());
-    expect(screen.getByRole("dialog", { name: "Pod Draft in Progress" })).toBeInTheDocument();
-    expect(screen.getByTestId("seat-status-ring")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close pod status" }));
-    expect(screen.queryByRole("dialog", { name: "Pod Draft in Progress" })).not.toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(within(dialog).getByTestId("seat-status-ring")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitForElementToBeRemoved(dialog);
 
     act(() => captured.workspace?.onMobileWorkspaceOpenChange?.(true));
     expect(captured.phoneToolbarPinned).toBe(false);
@@ -708,7 +729,7 @@ describe("DraftPodPage workspace", () => {
   it.each([
     ["tablet-portrait", 768, 1024, true],
     ["tablet-landscape", 1024, 768, true],
-  ] as const)("uses_the_correct_host_controls_presentation_on_%s", (responsiveLayout, width, height, useCompactHostControls) => {
+  ] as const)("uses_the_correct_host_controls_presentation_on_%s", async (responsiveLayout, width, height, useCompactHostControls) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
 
@@ -737,9 +758,10 @@ describe("DraftPodPage workspace", () => {
     }
 
     act(() => captured.phoneAction?.onClick());
-    expect(screen.getByRole("dialog", { name: "Pod Draft in Progress" })).toBeInTheDocument();
-    expect(screen.getByTestId("seat-status-ring")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close pod status" }));
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(within(dialog).getByTestId("seat-status-ring")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitForElementToBeRemoved(dialog);
 
     act(() => { store.state.role = "guest"; });
     rendered.rerender(<MemoryRouter><DraftPodPage /></MemoryRouter>);
@@ -797,6 +819,26 @@ describe("DraftPodPage workspace", () => {
     expect(captured.floatingActions.map(({ id }) => id)).toEqual(["end-draft"]);
     expect(captured.floatingEndAction).toBe(captured.hostEndActions[captured.hostEndActions.length - 1]);
     expect(screen.getByTestId("host-controls-floating")).toBeInTheDocument();
+  });
+
+  it("moves the host action into shell chrome during embedded desktop deckbuilding", () => {
+    store.state.phase = "deckbuilding";
+    const { container } = render(
+      <ShellProvider value>
+        <MemoryRouter><DraftPodPage /></MemoryRouter>
+      </ShellProvider>,
+    );
+
+    expect(captured.shellMode).toBe("desktop-deckbuilding");
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, embeddedOverflow: "grow" });
+    expect(container.querySelector(".menu-scene")).toHaveClass("overflow-y-auto");
+    // The scrolling scene's column grows with the builder instead of holding the scene's height.
+    const column = container.querySelector(".menu-scene > .flex.w-full.flex-col")!;
+    expect(column).toHaveClass("flex-1");
+    expect(column).not.toHaveClass("h-full");
+    expect(column).not.toHaveClass("min-h-0");
+    expect(captured.topActions.map(({ id }) => id)).toEqual(["end-draft"]);
+    expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
   });
 
   it("latches two compact end actions from one act before React rerenders", async () => {

@@ -24,6 +24,7 @@ use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::PhaseOutCause;
 use engine::game::layers::flush_layers;
 use engine::game::mana_abilities::can_activate_mana_ability_now;
+use engine::game::object_reads::Reader;
 use engine::game::phasing::phase_out_object;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, ManaProduction};
@@ -998,8 +999,7 @@ fn phased_out_forest_anchors_no_chain_through_the_orchard() {
                 matches!(
                     &*ability.effect,
                     Effect::Mana {
-                        produced: ManaProduction::AnyTypeProduceableBy { .. }
-                            | ManaProduction::OpponentLandColors { .. },
+                        produced: ManaProduction::AnyProduceableBy { .. },
                         ..
                     }
                 )
@@ -1255,7 +1255,7 @@ fn sacrificed_gemstone_caverns_reads_its_luck_counter() {
     let mut runner = scenario.build();
     assert_eq!(
         runner.state().objects[&caverns]
-            .counters
+            .counters(Reader::Outside)
             .get(&luck)
             .copied(),
         Some(1),
@@ -1308,7 +1308,9 @@ fn sacrificed_bottomless_vault_with_no_counters_adds_black() {
         .id();
     let mut runner = scenario.build();
     assert!(
-        runner.state().objects[&vault].counters.is_empty(),
+        runner.state().objects[&vault]
+            .counters(Reader::Outside)
+            .is_empty(),
         "reach-guard: the Vault has no storage counters"
     );
 

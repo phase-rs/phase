@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
+
+import { FocusScope } from "../ui/FocusScope";
 
 interface DisconnectChoiceDialogProps {
   isOpen: boolean;
@@ -32,7 +34,10 @@ interface DisconnectChoiceDialogProps {
  * defaults to WAITING — it dismisses WITHOUT conceding, never auto-eliminating
  * a dropped player. The host can still explicitly choose "Continue without
  * them" while the dialog is up. The parent unmounts (sets `isOpen=false`)
- * when the player reconnects, dismissing the dialog naturally.
+ * when the player reconnects, dismissing the dialog naturally. Focus moves in
+ * and stays in the dialog while it is open, starting on "Pause and wait";
+ * Escape or a backdrop click dismisses it the way expiry does, waiting
+ * without conceding.
  */
 export function DisconnectChoiceDialog({
   isOpen,
@@ -42,7 +47,12 @@ export function DisconnectChoiceDialog({
   onContinueWithout,
   onDismiss,
 }: DisconnectChoiceDialogProps) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "common"]);
+  const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const pauseRef = useRef<HTMLButtonElement>(null);
+  const title = t("disconnectDialog.title", { name: playerLabel });
   const [secondsRemaining, setSecondsRemaining] = useState(
     Math.ceil(gracePeriodMs / 1000),
   );
@@ -67,56 +77,79 @@ export function DisconnectChoiceDialog({
   }, [isOpen, secondsRemaining, onDismiss]);
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <motion.div
-            className="absolute inset-0 bg-black/70"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          />
-          <motion.div
-            className="relative z-10 w-96 rounded-xl bg-gray-900 p-6 text-center shadow-2xl ring-1 ring-gray-700"
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.9 }}
-            transition={{ type: "spring", stiffness: 300, damping: 25 }}
-          >
-            <h2 className="mb-2 text-xl font-bold text-white">
-              {t("disconnectDialog.title", { name: playerLabel })}
-            </h2>
-            <p className="mb-6 text-sm text-gray-400">
-              <Trans
-                t={t}
-                i18nKey="disconnectDialog.reconnecting"
-                values={{ seconds: secondsRemaining }}
-                components={{ seconds: <span className="font-mono text-amber-300" /> }}
+    <FocusScope
+      active={isOpen}
+      containerRef={dialogRef}
+      ownerRef={overlayRef}
+      initialFocusRef={pauseRef}
+      onEscape={onDismiss}
+    >
+      {({ onKeyDown }) => (
+        <AnimatePresence>
+          {isOpen && (
+            <div
+              ref={overlayRef}
+              className="fixed inset-0 z-50 flex items-center justify-center"
+              onKeyDown={onKeyDown}
+            >
+              <motion.button
+                type="button"
+                className="absolute inset-0 bg-black/70"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={onDismiss}
+                aria-label={t("common:actions.closeNamed", { name: title })}
               />
-            </p>
-            <div className="flex justify-center gap-3">
-              <button
-                onClick={() => {
-                  onPauseAndWait();
-                  onDismiss();
-                }}
-                className="rounded-lg bg-gray-700 px-5 py-2 text-sm font-semibold text-gray-200 transition hover:bg-gray-600"
+              <motion.div
+                ref={dialogRef}
+                className="relative z-10 w-96 rounded-xl bg-gray-900 p-6 text-center shadow-2xl ring-1 ring-gray-700"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={titleId}
+                tabIndex={-1}
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                transition={{ type: "spring", stiffness: 300, damping: 25 }}
               >
-                {t("disconnectDialog.pauseAndWait")}
-              </button>
-              <button
-                onClick={() => {
-                  onContinueWithout();
-                  onDismiss();
-                }}
-                className="rounded-lg bg-red-600 px-5 py-2 text-sm font-semibold text-white transition hover:bg-red-500"
-              >
-                {t("disconnectDialog.continueWithout")}
-              </button>
+                <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
+                  {title}
+                </h2>
+                <p className="mb-6 text-sm text-gray-400">
+                  <Trans
+                    t={t}
+                    i18nKey="disconnectDialog.reconnecting"
+                    values={{ seconds: secondsRemaining }}
+                    components={{ seconds: <span className="font-mono text-amber-300" /> }}
+                  />
+                </p>
+                <div className="flex justify-center gap-3">
+                  <button
+                    ref={pauseRef}
+                    onClick={() => {
+                      onPauseAndWait();
+                      onDismiss();
+                    }}
+                    className="rounded-lg bg-gray-700 px-5 py-2 text-sm font-semibold text-gray-200 transition hover:bg-gray-600"
+                  >
+                    {t("disconnectDialog.pauseAndWait")}
+                  </button>
+                  <button
+                    onClick={() => {
+                      onContinueWithout();
+                      onDismiss();
+                    }}
+                    className="rounded-lg bg-red-600 px-5 py-2 text-sm font-semibold text-white transition hover:bg-red-500"
+                  >
+                    {t("disconnectDialog.continueWithout")}
+                  </button>
+                </div>
+              </motion.div>
             </div>
-          </motion.div>
-        </div>
+          )}
+        </AnimatePresence>
       )}
-    </AnimatePresence>
+    </FocusScope>
   );
 }

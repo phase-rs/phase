@@ -45,6 +45,7 @@ import {
   setPoolGroupIncluded,
 } from "../../../services/randomPoolSelection";
 import { evaluateDeckCompatibilityBatch } from "../../../services/deckCompatibility";
+import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
 import { setCachedFeed } from "../../../services/feedPersistence";
 import { loadPreconDeckMap, useDecks } from "../../../hooks/useDecks";
 import type { DeckMap } from "../../../hooks/useDecks";
@@ -73,7 +74,8 @@ vi.mock("../../../hooks/useSetSymbols", () => ({
   useSetSymbol,
 }));
 
-vi.mock("../../../services/deckCompatibility", () => ({
+vi.mock("../../../services/deckCompatibility", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/deckCompatibility")>(),
   evaluateDeckCompatibilityBatch: vi.fn(),
 }));
 
@@ -201,8 +203,8 @@ describe("MyDecks", () => {
     const commanderTile = (await screen.findByText("Commander Bracket")).closest<HTMLElement>("[role='button']");
     expect(standardTile).not.toBeNull();
     expect(commanderTile).not.toBeNull();
-    expect(within(standardTile!).queryByLabelText("Declared bracket: B3 Upgraded")).not.toBeInTheDocument();
-    expect(within(commanderTile!).getByLabelText("Declared bracket: B3 Upgraded")).toBeInTheDocument();
+    expect(within(standardTile!).queryByLabelText("Declared bracket: B3 Clash")).not.toBeInTheDocument();
+    expect(within(commanderTile!).getByLabelText("Declared bracket: B3 Clash")).toBeInTheDocument();
   });
 
   it("estimates an untagged Commander deck with its own combo answer", async () => {
@@ -434,6 +436,68 @@ describe("MyDecks", () => {
     expect(screen.queryByText("CMD")).not.toBeInTheDocument();
     expect(await screen.findByText("BO3", { selector: "span" })).toBeInTheDocument();
     expect(await screen.findByText("Unknown 1")).toBeInTheDocument();
+  });
+
+  it("describes an unsupported card with the engine's gap clause and handler in the coverage tooltip", async () => {
+    saveDeck("Coverage Deck", {
+      main: [{ name: "Arcane Adaptation", count: 2 }, { name: "Island", count: 58 }],
+      sideboard: [],
+    });
+
+    const fullResult: DeckCompatibilityResult = {
+      standard: { compatible: true, reasons: [] },
+      commander: { compatible: false, reasons: [] },
+      bo3_ready: false,
+      unknown_cards: [],
+      selected_format_compatible: true,
+      selected_format_reasons: [],
+      color_identity: ["U"],
+      color_distribution: [],
+      coverage: {
+        total_unique: 2,
+        supported_unique: 1,
+        unsupported_cards: [{
+          name: "Arcane Adaptation",
+          gaps: ["Replacement:as_enters_projection"],
+          copies: 2,
+          gap_details: [{
+            handler: "Replacement:as_enters_projection",
+            source_text: "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
+          }],
+        }],
+      },
+    };
+    // The component requests a summary first (a cold summary carries no
+    // coverage) and only then runs the full scan, which delivers each result
+    // through onResult as well as the batch return.
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks, options) => {
+      const name = decks[0]?.name ?? "Coverage Deck";
+      if (options?.summaryOnly) {
+        const summary: DeckCompatibilityResult = { ...fullResult };
+        delete summary.coverage;
+        return { [name]: summary };
+      }
+      options?.onResult?.(name, fullResult);
+      return { [name]: fullResult };
+    });
+
+    render(
+      <MyDecks
+        mode="select"
+        selectedFormat="Standard"
+        activeDeckName="Coverage Deck"
+        onSelectDeck={vi.fn()}
+        onConfirmSelection={vi.fn()}
+      />,
+    );
+
+    const tooltip = (await screen.findByTitle(/Unsupported \(1 unique, 2 copies\)/)).getAttribute("title") ?? "";
+    expect(tooltip).toContain(
+      "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
+    );
+    expect(tooltip).toContain("[Replacement:as_enters_projection]");
+    expect(tooltip).toContain("2x Arcane Adaptation");
+    expect(tooltip).toContain("2 copies");
   });
 
   it("uses supported game formats as deck filters without offering BO3 as a format", async () => {
@@ -1092,6 +1156,7 @@ describe("MyDecks", () => {
     expect(await screen.findByText("Basics Only (BAS)")).toBeInTheDocument();
     expect(useCardImage).toHaveBeenCalledWith("", {
       size: "art_crop",
+      scryfallId: undefined,
       sourcePrinting: undefined,
     });
     expect(useCardImage).not.toHaveBeenCalledWith("Saved Fallback", expect.anything());
@@ -1488,8 +1553,8 @@ describe("MyDecks", () => {
         />,
       );
 
-      await screen.findByText("Bracket Two");
       await screen.findByText("Bracket Five");
+      expect(screen.queryByText("Bracket Two")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Your random pool 1 of 2.*0 playable/ })).toBeInTheDocument();
       // Both the tree warning and the seat-adjacent banner fire: the lone
       // bracket-2 pick cannot survive the cEDH bracket-5 draw base.
@@ -1502,18 +1567,440 @@ describe("MyDecks", () => {
       expect(screen.getByRole("checkbox", { name: "Bracket Two" })).toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
 
-      // … and searching narrows only the tiles: the deferred pool still
-      // resolves from the full legal catalog, so the warning to the real
-      // bracket-5 base is retained instead of collapsing onto the subset.
-      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket Two");
-      expect(screen.getByRole("button", { name: "Bracket Two 99 cards" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Bracket Five 99 cards" })).not.toBeInTheDocument();
+      // Searching a single matching deck still leaves the deferred pool on
+      // the full legal catalog, so the warning to the real bracket-5 base is
+      // retained.
+      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket Five");
+      expect(screen.getByRole("button", { name: "Bracket Five 99 cards" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Bracket Two 99 cards" })).not.toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Your random pool 1 of 2.*0 playable/ })).toBeInTheDocument();
       expect(screen.getAllByText(/None of the 1 selected/)).toHaveLength(2);
     } finally {
       act(() => {
         usePreferencesStore.setState(restore);
+      });
+    }
+  });
+
+  it("filters the deck grid and legal precons by the selected bracket filter", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("Optimized Deck", { main: [{ name: "Swamp", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("CEDH Deck", { main: [{ name: "Mountain", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander", bracket: 5 } as ParsedDeck);
+    saveDeck("Estimated cEDH", { main: [{ name: "Plains", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("Untagged Deck", { main: [{ name: "Forest", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CorePrecon: {
+        code: "COR",
+        name: "Core Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+      OptimizedPrecon: {
+        code: "OPT",
+        name: "Optimized Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Swamp", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+      CEDHPrecon: {
+        code: "CED",
+        name: "CEDH Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Mountain", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    const corePrecon = legalCandidate("Core Precon (COR)", 2);
+    const optimizedPrecon = legalCandidate("Optimized Precon (OPT)", 4);
+    const cedhPrecon = legalCandidate("CEDH Precon (CED)", 5);
+    const estimatedCedh = {
+      ...legalCandidate("Estimated cEDH", 5),
+      declaredBracket: null,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [
+              legalCandidate("Core Deck", 2),
+              legalCandidate("Optimized Deck", 4),
+              legalCandidate("CEDH Deck", 5),
+              estimatedCedh,
+              legalCandidate("Untagged Deck", null),
+              { ...corePrecon, id: "precon:CorePrecon" },
+              { ...optimizedPrecon, id: "precon:OptimizedPrecon" },
+              { ...cedhPrecon, id: "precon:CEDHPrecon" },
+            ],
+            allCandidates: [],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await screen.findByText("Optimized Deck");
+      await screen.findByText("CEDH Deck");
+      await screen.findByText("Estimated cEDH");
+      await screen.findByText("Untagged Deck");
+      await screen.findByText("Core Precon (COR)");
+      await screen.findByText("Optimized Precon (OPT)");
+      await screen.findByText("CEDH Precon (CED)");
+
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2]);
+      expect(screen.getByText("Core Deck")).toBeInTheDocument();
+      expect(screen.getByText("Core Precon (COR)")).toBeInTheDocument();
+      expect(screen.queryByText("Optimized Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Precon (OPT)")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Precon (CED)")).not.toBeInTheDocument();
+
+      // Multiple selected brackets show the union, still excluding untagged decks.
+      await userEvent.click(screen.getByRole("button", { name: /^4 / }));
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2, 4]);
+      expect(screen.getByText("Core Deck")).toBeInTheDocument();
+      expect(screen.getByText("Optimized Deck")).toBeInTheDocument();
+      expect(screen.getByText("Core Precon (COR)")).toBeInTheDocument();
+      expect(screen.getByText("Optimized Precon (OPT)")).toBeInTheDocument();
+      expect(screen.queryByText("CEDH Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Precon (CED)")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+      await userEvent.click(screen.getByRole("button", { name: /^4 / }));
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([]);
+      expect(await screen.findByText("Untagged Deck")).toBeInTheDocument();
+      expect(await screen.findByText("Optimized Precon (OPT)")).toBeInTheDocument();
+
+      // cEDH wins over a stale manual bracket selection and follows the
+      // declared tag, not an estimate, matching the random-pool authority.
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+      act(() => {
+        usePreferencesStore.setState({ cedhMode: true });
+      });
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2]);
+      expect(screen.getByText("CEDH Deck")).toBeInTheDocument();
+      expect(screen.getByText("CEDH Precon (CED)")).toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Precon (COR)")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Precon (OPT)")).not.toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("keeps Random selection and bracket controls available when the bracket filter hides every tile", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CorePrecon: {
+        code: "COR",
+        name: "Core Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    const corePrecon = { ...legalCandidate("Core Precon (COR)", 2), id: "precon:CorePrecon" };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCandidate("Core Deck", 2), corePrecon],
+            allCandidates: [legalCandidate("Core Deck", 2), corePrecon],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await screen.findByText("Core Precon (COR)");
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+
+      expect(screen.queryByText("Core Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Precon (COR)")).not.toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Random Deck" })).toBeEnabled();
+
+      await userEvent.click(screen.getByRole("button", { name: "Random Deck" }));
+      expect(onSelectDeck).toHaveBeenCalledWith(RANDOM_DECK_SELECTION);
+
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+      expect(await screen.findByText("Core Deck")).toBeInTheDocument();
+      expect(await screen.findByText("Core Precon (COR)")).toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("keeps a freshly picked precon visible under its prior bracket and declared tag", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CedhPrecon_CED: {
+        code: "CED",
+        name: "Cedh Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    const precon: AiDeckCandidate = {
+      ...preconCandidate("CedhPrecon_CED", "Cedh Precon (CED)"),
+      source: { type: "precon", deckId: "CedhPrecon_CED", code: "CED" },
+      bracket: 5,
+      declaredBracket: 5,
+    };
+    const savedCopy: AiDeckCandidate = {
+      ...legalCandidate("[Pre-built] Cedh Precon (CED)", null),
+      bracket: 2,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [2], cedhMode: true });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      const renderDecks = (candidates: AiDeckCandidate[]) => (
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{ candidates, allCandidates: candidates }}
+        />
+      );
+      const { rerender } = render(renderDecks([precon]));
+
+      expect(await screen.findByText("Cedh Precon (CED)")).toBeInTheDocument();
+      await userEvent.click(screen.getByText("Cedh Precon (CED)"));
+      await waitFor(() => expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] Cedh Precon (CED)"));
+      // The refreshed catalog carries the saved copy's own (lower) estimate
+      // without its declared tag; the precon's declared bracket must win.
+      rerender(renderDecks([precon, savedCopy]));
+      expect(screen.getByText("Cedh Precon (CED)")).toBeInTheDocument();
+
+      // The preserved precon bracket also keeps it visible under a manual filter.
+      act(() => {
+        usePreferencesStore.setState({ aiBracketFilter: [5], cedhMode: false });
+      });
+      expect(screen.getByText("Cedh Precon (CED)")).toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("hides illegal precons from a filtered cEDH grid while keeping legal ones pickable", async () => {
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    // Stands in for a legal bracket 5 precon by being in the legal catalog
+    // below. The real list also has Mana Crypt, and no bundled one is legal.
+    const legalCedu: AiDeckCandidate = {
+      ...preconCandidate("BundledCedh_InallaThoracle_Demo", "cEDH Demo - Inalla Thoracle Combo (BCDI)"),
+      source: { type: "precon", deckId: "BundledCedh_InallaThoracle_Demo", code: "BCDI" },
+      bracket: 5,
+      declaredBracket: 5,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: true });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCedu],
+            allCandidates: [legalCedu],
+          }}
+        />,
+      );
+
+      expect(await screen.findByText("cEDH Demo - Inalla Thoracle Combo (BCDI)")).toBeInTheDocument();
+      // Present in the raw bundled catalog (bracket 5) but absent from the legal
+      // catalog because Mana Crypt is banned in Commander.
+      expect(screen.queryByText("cEDH Demo - Heliod Combo (BCDH)")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByText("cEDH Demo - Inalla Thoracle Combo (BCDI)"));
+      await waitFor(() =>
+        expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] cEDH Demo - Inalla Thoracle Combo (BCDI)"),
+      );
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it.each(["bundled", "saved"])("keeps the set of a %s precon selected when a bracket with no matches is toggled on and off", async (kind) => {
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    let setPrecon: AiDeckCandidate;
+    if (kind === "saved") {
+      saveDeck("[Pre-built] Set Precon (SET)", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+      vi.mocked(loadPreconDeckMap).mockResolvedValue({});
+      setPrecon = legalCandidate("[Pre-built] Set Precon (SET)", 2);
+    } else {
+      vi.mocked(loadPreconDeckMap).mockResolvedValue({
+        SetPrecon: {
+          code: "SET",
+          name: "Set Precon",
+          type: "Commander Deck",
+          coveragePct: 100,
+          mainBoard: [{ name: "Island", count: 99 }],
+          sideBoard: [],
+          commander: [{ name: "Test Commander", count: 1 }],
+        },
+      });
+      setPrecon = { ...preconCandidate("SetPrecon", "Set Precon (SET)"), bracket: 2 };
+    }
+    const prefs = usePreferencesStore.getState();
+    const restore = { aiBracketFilter: prefs.aiBracketFilter, cedhMode: prefs.cedhMode };
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{ candidates: [setPrecon], allCandidates: [setPrecon] }}
+        />,
+      );
+
+      await screen.findByText("Set Precon (SET)");
+      await userEvent.click(screen.getByRole("button", { name: "Deck source" }));
+      await userEvent.click(screen.getByRole("option", { name: "Precons" }));
+      await userEvent.click(screen.getByRole("button", { name: "Precon set" }));
+      await userEvent.click(screen.getByRole("option", { name: "SET" }));
+
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+      expect(screen.queryByText("Set Precon (SET)")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+
+      expect(await screen.findByText("Set Precon (SET)")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Precon set" })).toHaveTextContent("SET");
+    } finally {
+      act(() => {
+        usePreferencesStore.setState(restore);
+      });
+    }
+  });
+
+  it("keeps the random-pool tree mounted and focused when a no-match bracket empties the grid", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCandidate("Core Deck", 2)],
+            allCandidates: [legalCandidate("Core Deck", 2)],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await userEvent.click(screen.getByRole("button", { name: /Your random pool/ }));
+      await userEvent.click(screen.getByRole("button", { name: /Unfiled/ }));
+      const bracketButton = screen.getByRole("button", { name: /^1 / });
+      bracketButton.focus();
+
+      await userEvent.keyboard(" ");
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([1]);
+      expect(document.activeElement).toBe(bracketButton);
+      expect(screen.getByRole("checkbox", { name: "Core Deck" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Core Deck 99 cards" })).not.toBeInTheDocument();
+
+      await userEvent.keyboard(" ");
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([]);
+      expect(document.activeElement).toBe(bracketButton);
+      expect(await screen.findByText("Core Deck", { selector: "p" })).toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
       });
     }
   });
@@ -1773,6 +2260,7 @@ describe("MyDecks", () => {
     expect(await screen.findByText("Printed Deck")).toBeInTheDocument();
     expect(useCardImage).toHaveBeenCalledWith("Opt", {
       size: "art_crop",
+      scryfallId: undefined,
       sourcePrinting: { setCode: "DAR", collectorNumber: "60" },
     });
     const image = container.querySelector('img[src="visual-pack://installed/deck-art"]');

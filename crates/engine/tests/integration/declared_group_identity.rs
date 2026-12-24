@@ -2,6 +2,7 @@
 //! delayed trigger's install (CR 608.2c, CR 115.1a, CR 603.7a). Three seats: caster P0,
 //! declared players P1 / P2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ChosenGroupId, Comparator,
@@ -211,7 +212,7 @@ impl Announced {
                 (
                     name.clone(),
                     self.runner.state().objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -536,8 +537,8 @@ fn seed_records(state: &mut GameState) {
             subtypes: vec![],
             supertypes: vec![],
             keywords: vec![],
-            power: Some(2),
-            toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
             colors: vec![],
             mana_value: 0,
             controller: P1,
@@ -1069,24 +1070,39 @@ fn d1_object_effects_reach_only_the_groups_players_objects() {
     }
 }
 
-/// D1c: a quantity over G's player's creatures counts that player's creatures.
+/// D1c: with two declared players, a quantity reads the group it names.
+/// Kicked Inscription of Abundance is the nearest printed analogue, with
+/// multiple targets and a where-X population read. It declares one player
+/// target, and no printed card combines this quantity shape with two.
 #[test]
 fn d1c_quantity_filter_reads_the_groups_player() {
-    let draw = Effect::Draw {
-        count: QuantityExpr::Ref {
-            qty: QuantityRef::ObjectCount {
-                filter: TargetFilter::Typed(creature_of(G)),
+    let [(first, _), (second, _)] = two_groups();
+    let read = |group| {
+        def(Effect::Draw {
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(creature_of(group)),
+                },
             },
-        },
-        target: TargetFilter::Controller,
+            target: TargetFilter::Controller,
+        })
     };
-    assert_out(
-        &payload_run(def(draw), After::Nothing, After::Nothing),
-        &[20, 20, 20],
-        &[1, 2, 2],
-        &[true, true],
-        1,
-    );
+    for (reader, expected_draws) in [(first, 2), (second, 1)] {
+        let root = then(
+            declaring(pick_player(), first),
+            then(declaring(pick_player(), second), read(reader)),
+        );
+        let out = run(
+            root,
+            &[Pick::Player(P1), Pick::Player(P2)],
+            &[],
+            After::ExtraCreature,
+            After::Nothing,
+        );
+        assert_eq!(out.prompts, 2);
+        assert_eq!(out.probe_zone, Zone::Graveyard);
+        assert_eq!(out.hand[0], expected_draws);
+    }
 }
 
 /// D1b: a mass-population target controlled by G destroys only G's player's creatures.
@@ -2044,6 +2060,7 @@ fn damage_dealt(comparator: Comparator, n: i32) -> AbilityCondition {
             group_by: None,
             damage_kind: engine::types::ability::DamageKindFilter::Any,
             channel: engine::types::ability::DamageChannel::Total,
+            window: engine::types::ability::TurnWindow::ThisTurn,
         },
         comparator,
         n,

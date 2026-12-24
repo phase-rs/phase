@@ -334,6 +334,52 @@ describe("DeckStack", () => {
     }
   });
 
+  it("moves the foil copy of a shared printing by its accessible label", () => {
+    const witness = { count: 1, name: "Eternal Witness", sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+    const foil = { ...witness, finishIntent: "foil" as const };
+    const onMoveCard = vi.fn();
+    render(
+      <DeckStack deck={{ main: [witness, foil], sideboard: [] }}
+        commanders={[]} cardDataCache={new Map()} onAddCard={vi.fn()}
+        canAddCard={() => true} onRemoveCard={vi.fn()} onMoveCard={onMoveCard}
+        onRemoveCommander={vi.fn()} groupMode="type" />,
+    );
+    expect(screen.getByText("CMM 286")).toBeVisible();
+    expect(screen.getByText("CMM 286 · Foil")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^move one Eternal Witness \(CMM 286 · Foil\)/i }));
+    expect(onMoveCard).toHaveBeenCalledWith(expect.objectContaining(foil), "main");
+  });
+
+  it("offers finish for the clicked sideboard printing and leaves the commander art-only", async () => {
+    const name = "Eternal Witness";
+    const sideboard = { name, count: 2, sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+    vi.spyOn(scryfall, "resolveOracleIdSync").mockReturnValue("30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c");
+    vi.spyOn(scryfall, "hasAlternatePrintingsSync").mockReturnValue(true);
+    vi.spyOn(scryfall, "getCardPrintings").mockResolvedValue([{
+      id: "39704000-65d3-4d39-849e-a3b617376bbc", set: "cmm", set_name: "Commander Masters",
+      collector_number: "286", games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"],
+      released_at: "2023-08-04", border_color: "black", frame_effects: [], full_art: false, faces: [],
+    }]);
+    const onChangePrinting = vi.fn();
+    render(<DeckStack
+      deck={{ main: [], sideboard: [sideboard] }} commanders={[name]}
+      cardDataCache={new Map([[name, makeCard(name, "Creature", 3)]])}
+      onAddCard={vi.fn()} canAddCard={() => true} onRemoveCard={vi.fn()} onMoveCard={vi.fn()}
+      onRemoveCommander={vi.fn()} onChangePrinting={onChangePrinting} groupMode="type"
+    />);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: `Remove ${name} as commander` }));
+    expect(screen.getByRole("menuitem", { name: "Choose Art…" })).toBeVisible();
+    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    fireEvent.contextMenu(getTileByRemoveTitle(name));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Foil" }));
+    expect(onChangePrinting).toHaveBeenCalledWith(
+      { entry: expect.objectContaining(sideboard), section: "sideboard" }, "foil",
+    );
+  });
+
   it("returns focus to the durable deck surface after the art picker closes", async () => {
     vi.spyOn(scryfall, "resolveOracleIdSync").mockReturnValue("oracle-1");
     vi.spyOn(scryfall, "hasAlternatePrintingsSync").mockReturnValue(true);

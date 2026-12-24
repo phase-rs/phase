@@ -80,6 +80,10 @@ fn apply_to_permanent_text(obj: &mut GameObject, substitution: &TextSubstitution
     for keyword in obj.keywords.iter_mut() {
         occurrences += substitution.rewrite_in_place(keyword);
     }
+    // Provenance follows the rewritten instances without counting more words.
+    obj.rewrite_keyword_origins(|keyword| {
+        substitution.rewrite_in_place(keyword);
+    });
 
     // CR 205.3i + CR 612.1: a land-type word on the type line is text too.
     if let TextSubstitution::BasicLandType { from, .. } = substitution {
@@ -257,7 +261,9 @@ fn rewrite_resolved_ability(
         targets: _,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role: _, // printed identity is fixed across text changes
         declares_return_result: _,
+        instruction_card_type: _, // card types are outside the text-change axes
         reads_return_result: _,
         source_id: _,
         cast_occurrence: _,
@@ -287,6 +293,8 @@ fn rewrite_resolved_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        printed_clause: _,
+        accepted_counter_placement: _,
         optional_for: _,
         target_choice_timing: _,
         description: _,

@@ -45,6 +45,7 @@
 //! landfall ability." The R-F rows drive the population of its
 //! leaves-the-battlefield return (CR 607.2a + CR 603.10a).
 
+use engine::game::object_reads::Reader;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns::start_next_turn;
@@ -195,7 +196,10 @@ fn drive_until(runner: &mut GameRunner, targets: &[ObjectId], stop: impl Fn(&Gam
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 /// R1, CR 607.2a: on a later turn the per-turn ledger is empty, but the 4/4 is
@@ -346,6 +350,7 @@ fn dreadnought_condition_and_x_read_the_linked_card_on_a_later_turn() {
         exiled_id: giant,
         source_id: dreadnought,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     to_controllers_next_turn(&mut runner, dreadnought);
     assert_eq!(linked_pile(runner.state(), dreadnought), vec![giant]);

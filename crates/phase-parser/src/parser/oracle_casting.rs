@@ -2,28 +2,33 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until};
-use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
+use nom::combinator::{all_consuming, map, opt, peek, recognize, rest, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, separated_pair, terminated};
 use nom::Parser;
 
 use super::oracle_classifier::lower_starts_with;
 use super::oracle_cost::{
-    parse_blight_operand, parse_gerund_cost, parse_oracle_cost, BlightOperand,
+    parse_blight_operand, parse_gerund_cost, parse_minimum_sacrifice_quantifier, parse_oracle_cost,
+    parse_ranged_sacrifice_filter, BlightOperand,
 };
 use super::oracle_modal::{
     label_names_rules_term, split_short_label_prefix, FLAVOR_WORD_COST_LABEL_MAX_WORDS,
 };
 use super::oracle_nom::condition::parse_you_cast_another_spell_filter_this_turn;
 use super::oracle_nom::primitives as nom_primitives;
+use super::oracle_nom::target::CostChannel;
 use super::oracle_quantity::parse_toughness_cap;
 use super::oracle_saga::is_saga_chapter;
 use super::oracle_util::{parse_mana_symbols, parse_ordinal, TextPair};
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, BlightCount, CastingRestriction, Comparator, CountScope,
-    ParsedCondition, QuantityExpr, QuantityRef, SpellCastingOption, TargetFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin,
+    AdditionalCostPaymentMeasure, AdditionalCostPaymentSource, BlightCount, CastingRestriction,
+    Comparator, CopyRetargetPermission, CostObjectCount, CountScope, Effect, ParsedCondition,
+    QuantityExpr, QuantityRef, SacrificeCost, SacrificeRequirement, SpellCastingOption,
+    TargetFilter, TriggerCondition, TriggerDefinition,
 };
 use crate::types::mana::ManaColor;
 
@@ -50,7 +55,7 @@ pub fn additional_cost_line_text(line: &str) -> Option<&str> {
     // CR 207.2c + CR 207.2d: only an ability word or flavor word is read past. A label that
     // names a rules term, or a Saga chapter (CR 714.2b), keeps the line on its own route.
     (lower_starts_with(&rest.to_lowercase(), THIS_SPELL_ADDITIONAL_COST_PREFIX)
-        && !is_saga_chapter(&line.to_lowercase())
+        && !is_saga_chapter(line)
         && !label_names_rules_term(&label.to_lowercase()))
     .then_some(rest)
 }
@@ -71,12 +76,98 @@ pub(crate) fn split_additional_cost_trailing_spell_reduction<'a>(
     (line[..activation_len].trim(), Some(reduction_text))
 }
 
+/// Split a post-payment trigger from its spell additional cost.
+pub(super) fn split_additional_cost_when_you_do<'a>(
+    line: &'a str,
+    lower: &str,
+) -> (&'a str, Option<&'a str>) {
+    let Some(((), trigger)) = nom_on_lower(line, lower, |input| {
+        value(
+            (),
+            (
+                tag(THIS_SPELL_ADDITIONAL_COST_PREFIX),
+                tag("you may sacrifice "),
+                parse_minimum_sacrifice_quantifier,
+                take_until(". "),
+                tag(". "),
+                peek(tag("when you do, ")),
+            ),
+        )
+        .parse(input)
+    }) else {
+        return (line, None);
+    };
+    let cost_len = line.len() - ". ".len() - trigger.len();
+    (line[..cost_len].trim(), Some(trigger))
+}
+
+/// CR 601.2i: publish the linked copy trigger when the spell becomes cast.
+pub(super) fn parse_additional_cost_copy_trigger(
+    tail: &str,
+    cost: &SacrificeCost,
+    ordinal: u32,
+) -> Option<TriggerDefinition> {
+    if !matches!(
+        cost.requirement,
+        SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::AtLeast { .. }
+        }
+    ) {
+        return None;
+    }
+    let ((), operand) = nom_on_lower(tail, &tail.to_ascii_lowercase(), |input| {
+        value((), tag("when you do, copy this spell for each ")).parse(input)
+    })?;
+    let suffix = " sacrificed this way.";
+    let (filter_len, _) = nom_on_lower(operand, &operand.to_ascii_lowercase(), |input| {
+        all_consuming(terminated(map(take_until(suffix), str::len), tag(suffix))).parse(input)
+    })?;
+    if parse_ranged_sacrifice_filter(&operand[..filter_len]).as_ref() != Some(&cost.target) {
+        return None;
+    }
+
+    let mut execute = AbilityDefinition::new(
+        AbilityKind::Spell,
+        // CR 707.10: copies inherit the original spell's targets.
+        Effect::CopySpell {
+            target: TargetFilter::SelfRef,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: Vec::new(),
+            starting_loyalty_from_casualty_sacrifice: false,
+        },
+    );
+    let origin = AdditionalCostOrigin::Printed;
+    execute.repeat_for = Some(QuantityExpr::Ref {
+        qty: QuantityRef::AdditionalCostPaymentCountFor {
+            origin,
+            origin_ordinal: Some(ordinal),
+            measure: AdditionalCostPaymentMeasure::ObjectsPaid,
+        },
+    });
+    Some(
+        TriggerDefinition::new(crate::types::triggers::TriggerMode::SpellCast)
+            .valid_card(TargetFilter::SelfRef)
+            .trigger_zones(vec![crate::types::zones::Zone::Stack])
+            .condition(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::NonKicker,
+                origin: Some(origin),
+                origin_ordinal: Some(ordinal),
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            })
+            .execute(execute)
+            .description(tail.to_string()),
+    )
+}
+
 /// Parse "As an additional cost to cast this spell, ..." into an `AdditionalCost`.
 ///
 /// Recognized patterns:
 /// - "you may blight N" → `Optional(Blight { count: N })`
 /// - "blight N or pay {M}" → `Choice([Blight { count: N }, Mana { cost: M }])`
-/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost`
+/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost_in`
 ///   for each leg
 /// - "X and Y" → `Required(Composite[X, Y])`
 /// - Anything no arm can read → an honest `Unimplemented` cost (`Optional` for a
@@ -128,7 +219,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // " or " separates the two legs of ONE behold action — not two independent
     // alternative costs. It must be recognized as a whole BEFORE the general
     // "X or Y" split below would fragment it into a spurious `Choice`.
-    let behold = super::oracle_cost::parse_single_cost(body_raw);
+    let behold =
+        super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if matches!(behold, AbilityCost::Behold { .. }) {
         return Some(AdditionalCost::Required(behold));
     }
@@ -146,7 +238,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // damage clause references a chosen object no cost ever produces. Surface an
     // honest unimplemented cost so coverage stays red. Scoped to exactly this
     // prefix shape so ordinary "X or Y" alternative costs are unaffected.
-    if is_choose_behold_prefix(body_lower) {
+    if is_spelled_out_behold_prefix(body_lower) {
         return Some(AdditionalCost::Required(AbilityCost::Unimplemented {
             description: body_raw.to_string(),
         }));
@@ -155,10 +247,29 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // "you may [cost]" → Optional wrapping
     if let Ok((opt_lower, _)) = tag::<_, _, OracleError<'_>>("you may ").parse(body_lower) {
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
-        let cost = super::oracle_cost::parse_single_cost(opt_raw);
-        if !matches!(cost, AbilityCost::Unimplemented { .. }) {
+        let cost =
+            super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
+        if is_spelled_out_behold_prefix(opt_lower) && !matches!(cost, AbilityCost::Behold { .. }) {
+            return Some(AdditionalCost::Optional {
+                cost: AbilityCost::Unimplemented {
+                    description: opt_raw.to_string(),
+                },
+                printed_additional_cost_ordinal: None,
+                repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+            });
+        }
+        if !matches!(cost, AbilityCost::Unimplemented { .. })
+            || (names_this_spell
+                && preceded(
+                    tag::<_, _, OracleError<'_>>("sacrifice "),
+                    parse_minimum_sacrifice_quantifier,
+                )
+                .parse(opt_lower)
+                .is_ok())
+        {
             return Some(AdditionalCost::Optional {
                 cost,
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             });
         }
@@ -168,7 +279,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // is read from the case-preserving body so mana symbols keep their case, and
     // a trailing reminder sentence is tolerated exactly as before: the mana-leg
     // authority (`parse_mana_symbols`) reads the symbols it is given. Nom owns
-    // the split; `parse_single_cost` stays the authority for the other leg.
+    // the split; `parse_single_cost_in` on `SpellAdditionalCost` stays the
+    // authority for the other leg.
     if let Ok((_, (left_lower, right_lower))) = all_consuming(separated_pair(
         take_until::<_, _, OracleError<'_>>(" or pay "),
         tag(" or pay "),
@@ -178,7 +290,10 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     {
         let right_raw = &body_raw[body_raw.len() - right_lower.len()..];
         if let Some((mana_cost, _)) = parse_mana_symbols(right_raw.trim()) {
-            let cost_a = super::oracle_cost::parse_single_cost(left_lower.trim());
+            let cost_a = super::oracle_cost::parse_single_cost_in(
+                left_lower.trim(),
+                CostChannel::SpellAdditionalCost,
+            );
             if !matches!(cost_a, AbilityCost::Unimplemented { .. }) {
                 return Some(AdditionalCost::Choice(vec![
                     cost_a,
@@ -189,19 +304,22 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     }
 
     // General alternative-cost choice: an Oxford-comma list ("A, B, or C") or a
-    // two-way "A or B". Nom owns the list grammar; `parse_single_cost` stays the
-    // authority for each leg's cost.
+    // two-way "A or B". Nom owns the list grammar; `parse_single_cost_in` on
+    // `SpellAdditionalCost` stays the authority for each leg's cost.
     if let Some(costs) = parse_additional_cost_alternatives(body_raw) {
         return Some(AdditionalCost::Choice(costs));
     }
 
-    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom(body_lower) {
+    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom_in(
+        body_lower,
+        CostChannel::SpellAdditionalCost,
+    ) {
         return Some(AdditionalCost::Required(cost));
     }
 
     // Mandatory single cost: "sacrifice a creature", "discard a card", "pay 3 life", etc.
-    // Delegates to parse_single_cost which handles all standard cost patterns.
-    let cost = super::oracle_cost::parse_single_cost(body_raw);
+    // Delegates to parse_single_cost_in which handles all standard cost patterns.
+    let cost = super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if !matches!(cost, AbilityCost::Unimplemented { .. }) {
         return Some(AdditionalCost::Required(cost));
     }
@@ -235,6 +353,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         return Some(if optional {
             AdditionalCost::Optional {
                 cost: unreadable,
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             }
         } else {
@@ -265,13 +384,17 @@ fn parse_blight_x(input: &str) -> OracleResult<'_, BlightOperand> {
 ///   the alternative boundary, leftmost first, and the first split whose two
 ///   sides are both readable costs wins.
 ///
-/// Each leg is read by `parse_single_cost`, the cost authority; a list with any
-/// unreadable leg declines rather than emitting a partial choice.
+/// Each leg is read by `parse_single_cost_in` on `SpellAdditionalCost`, the cost
+/// authority; a list with any unreadable leg declines rather than emitting a
+/// partial choice.
 fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     fn read_all(legs: &[&str]) -> Option<Vec<AbilityCost>> {
         legs.iter()
             .map(|leg| {
-                let cost = super::oracle_cost::parse_single_cost(leg.trim());
+                let cost = super::oracle_cost::parse_single_cost_in(
+                    leg.trim(),
+                    CostChannel::SpellAdditionalCost,
+                );
                 (!matches!(cost, AbilityCost::Unimplemented { .. })).then_some(cost)
             })
             .collect()
@@ -316,8 +439,8 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     None
 }
 
-/// CR 701.4a: Detect the *opening* of a spelled-out choose-behold cost —
-/// "choose a/an <type> you control or " — on an already-lowercase body slice.
+/// CR 701.4a: Detect the opening of a spelled-out Behold disjunction in
+/// either leg order on an already-lowercase body slice.
 ///
 /// `parse_choose_or_reveal_behold_cost` (oracle_cost.rs) recognizes the FULL
 /// shape "choose a/an <type> you control or reveal a/an <type> card from your
@@ -326,17 +449,25 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
 /// Encounter's "a warped creature card you own in exile"), the line is
 /// unambiguously a choose-behold cost the engine cannot model. This guard lets
 /// the caller surface an honest unimplemented cost instead of misparsing the
-/// fragment. The bare `take_until` for the type phrase keeps the prefix as
-/// narrow as possible — any line lacking " you control or " falls through.
-fn is_choose_behold_prefix(body_lower: &str) -> bool {
-    fn parse(i: &str) -> nom::IResult<&str, (), OracleError<'_>> {
-        let (i, _) = tag("choose ").parse(i)?;
-        let (i, _) = alt((tag("a "), tag("an "))).parse(i)?;
-        let (i, _) = take_until(" you control or ").parse(i)?;
-        let (i, _) = tag(" you control or ").parse(i)?;
-        Ok((i, ()))
-    }
-    parse(body_lower).is_ok()
+/// fragment. The guard anchors the first leg to its zone qualifier and the
+/// alternative boundary so it leaves standalone reveal and choose costs alone.
+fn is_spelled_out_behold_prefix(body_lower: &str) -> bool {
+    alt((
+        recognize((
+            tag::<_, _, OracleError<'_>>("choose "),
+            alt((tag("a "), tag("an "))),
+            take_until(" you control or "),
+            tag(" you control or "),
+        )),
+        recognize((
+            tag("reveal "),
+            alt((tag("a "), tag("an "))),
+            take_until(" card from your hand or choose "),
+            tag(" card from your hand or choose "),
+        )),
+    ))
+    .parse(body_lower)
+    .is_ok()
 }
 
 /// A conditional payment to cast this spell replaces its mana cost (CR 118.9).
@@ -1663,6 +1794,7 @@ Trample";
                     cost: AbilityCost::Blight {
                         count: BlightCount::Fixed(count),
                     },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 }),
                 "blight {count}"
@@ -1686,6 +1818,7 @@ Trample";
                         action: BeholdCostAction::ChooseOrReveal,
                         ..
                     },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) => {
                 assert!(filter
@@ -1782,6 +1915,25 @@ Trample";
             }
             other => panic!("Expected Required(Behold creature ChooseOrReveal), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn additional_cost_instead_declines_mismatched_reveal_or_choose() {
+        // Synthetic: every printed choose-or-reveal cost names the same quality in
+        // both legs (nearest: Dragon's Fire). A mismatched Goblin leg tests that
+        // the grammar rejects different filters instead of dropping one leg.
+        let raw = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Goblin you control.";
+        let cost = parse_additional_cost_line(&raw.to_ascii_lowercase(), raw);
+        assert!(
+            matches!(
+                cost,
+                Some(AdditionalCost::Optional {
+                    cost: AbilityCost::Unimplemented { .. },
+                    ..
+                })
+            ),
+            "{cost:?}"
+        );
     }
 
     /// CR 701.4a + CR 601.2b/f (coverage honesty): a choose-behold cost whose
@@ -2114,6 +2266,32 @@ Trample";
     }
 
     #[test]
+    fn parse_additional_cost_exile_x_typed_creature_cards_from_graveyard() {
+        let lower =
+            "as an additional cost to cast this spell, exile x creature cards from your graveyard.";
+        let raw =
+            "As an additional cost to cast this spell, exile X creature cards from your graveyard.";
+        match parse_additional_cost_line(lower, raw) {
+            Some(AdditionalCost::Required(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            })) => {
+                assert_eq!(count, crate::types::ability::EXILE_COST_X);
+                assert_eq!(zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the creature restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected Required(Exile X creature cards), got {other:?}"),
+        }
+    }
+
+    #[test]
     fn parse_additional_cost_optional_sacrifice() {
         let lower = "as an additional cost to cast this spell, you may sacrifice an artifact.";
         let raw = "As an additional cost to cast this spell, you may sacrifice an artifact.";
@@ -2121,6 +2299,7 @@ Trample";
         match result {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Sacrifice(ref sac),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) if sac.requirement.fixed_count() == Some(1) => {}
             other => panic!("Expected Optional(Sacrifice), got {:?}", other),
@@ -2137,9 +2316,59 @@ Trample";
         match result {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Sacrifice(ref sac),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
-            }) if sac.requirement.fixed_count() == Some(u32::MAX) => {}
+            }) if sac.requirement == SacrificeRequirement::Variable => {}
             other => panic!("Expected Optional(Sacrifice any number), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_additional_cost_optional_exile_any_number_from_hand() {
+        // March of Otherworldly Light, verbatim: the "any number" quantity
+        // lowers to the typed exile sentinel instead of the EffectCost
+        // fallback, so card data records the quantity the Oracle text prints.
+        let raw = "As an additional cost to cast this spell, you may exile any number of white cards from your hand.";
+        let lower = raw.to_lowercase();
+        match parse_additional_cost_line(&lower, raw) {
+            Some(AdditionalCost::Optional {
+                cost:
+                    AbilityCost::Exile {
+                        count,
+                        zone,
+                        filter,
+                    },
+                printed_additional_cost_ordinal: None,
+                repeatability: AdditionalCostRepeatability::Once,
+            }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
+                assert_eq!(zone, Some(crate::types::zones::Zone::Hand));
+                assert!(filter.is_some());
+            }
+            other => panic!("Expected Optional(Exile any number), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_additional_cost_optional_exile_any_number_from_graveyard() {
+        // Gorex, the Tombshell, verbatim: the graveyard sibling of the March
+        // shape lowers to the same sentinel with its own zone and filter.
+        let raw = "As an additional cost to cast this spell, you may exile any number of creature cards from your graveyard.";
+        let lower = raw.to_lowercase();
+        match parse_additional_cost_line(&lower, raw) {
+            Some(AdditionalCost::Optional {
+                cost:
+                    AbilityCost::Exile {
+                        count,
+                        zone,
+                        filter,
+                    },
+                printed_additional_cost_ordinal: None,
+                repeatability: AdditionalCostRepeatability::Once,
+            }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
+                assert_eq!(zone, Some(crate::types::zones::Zone::Graveyard));
+                assert!(filter.is_some());
+            }
+            other => panic!("Expected Optional(Exile any number), got {:?}", other),
         }
     }
 
@@ -2651,6 +2880,7 @@ Trample";
                     Some(AbilityCost::TapCreatures {
                         ref requirement,
                         ref filter,
+                        ..
                     }),
                 condition: None,
             } => {
@@ -3580,6 +3810,7 @@ Trample";
         match parse_additional_cost_line(lower, raw) {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Unimplemented { description },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             }) => {
                 assert_eq!(
@@ -3699,6 +3930,154 @@ Trample";
                     },
                 ],
             }))
+        );
+    }
+}
+
+#[cfg(test)]
+mod ranged_additional_cost_tests {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::oracle_diagnostic::OracleDiagnostic;
+
+    #[test]
+    fn spell_ranged_sacrifice_keeps_an_unrecognized_follow_up_unsupported() {
+        // Plumb the Forbidden supplies the printed ranged sacrifice. Its own
+        // follow-up binds, so an invented follow-up tests that an unrecognized
+        // action stays visible as a diagnostic.
+        let follow_up = "When you do, reveal the top card of your library.";
+        let raw = format!(
+            "As an additional cost to cast this spell, you may sacrifice one or more creatures. {follow_up}"
+        );
+        let lower = raw.to_lowercase();
+        assert!(matches!(
+            parse_additional_cost_line(&lower, &raw),
+            Some(AdditionalCost::Optional {
+                cost: AbilityCost::Unimplemented { .. },
+                ..
+            })
+        ));
+
+        let parsed = parse_oracle_text(&raw, "Test", &[], &["Instant".to_string()], &[]);
+        let Some(AdditionalCost::Optional {
+            cost: AbilityCost::Sacrifice(cost),
+            ..
+        }) = parsed.additional_cost
+        else {
+            panic!("expected optional sacrifice");
+        };
+        assert_eq!(
+            cost.requirement,
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::at_least(1)
+            }
+        );
+        assert!(parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, description, .. }
+                if detector == "AdditionalCostFollowUp"
+                    && description == follow_up
+        )));
+        assert!(parsed.triggers.is_empty());
+    }
+
+    #[test]
+    fn spell_ranged_sacrifice_copy_follow_up_requires_the_same_filter_and_full_sentence() {
+        // Plumb the Forbidden has a matching creature filter and ends the
+        // copy instruction at the sentence boundary. These altered tails
+        // isolate rejection of a mismatched filter and unconsumed text.
+        for tail in [
+            "When you do, copy this spell for each artifact sacrificed this way.",
+            "When you do, copy this spell for each creature sacrificed this way. Draw a card.",
+        ] {
+            let raw = format!(
+                "As an additional cost to cast this spell, you may sacrifice one or more creatures. {tail}"
+            );
+            let parsed = parse_oracle_text(&raw, "Test", &[], &["Instant".to_string()], &[]);
+            assert!(matches!(
+                parsed.additional_cost,
+                Some(AdditionalCost::Optional {
+                    cost: AbilityCost::Sacrifice(_),
+                    printed_additional_cost_ordinal: None,
+                    ..
+                })
+            ));
+            assert!(parsed.triggers.is_empty());
+            assert!(parsed.parse_warnings.iter().any(|warning| matches!(
+                warning,
+                OracleDiagnostic::SwallowedClause { detector, description, .. }
+                    if detector == "AdditionalCostFollowUp" && description == tail
+            )));
+        }
+    }
+
+    #[test]
+    fn spell_ranged_sacrifice_links_only_a_bound_follow_up() {
+        // Plumb the Forbidden is the printed analogue and binds its copy
+        // action. An altered tail keeps the operand and quantity to test that
+        // changing only the action prevents creation of a linked cost key.
+        let cost =
+            "As an additional cost to cast this spell, you may sacrifice one or more creatures.";
+        let printed = "When you do, copy this spell for each creature sacrificed this way.";
+        let unsupported = "When you do, draw a card for each creature sacrificed this way.";
+        for (tail, expected_ordinal) in [(printed, Some(0)), (unsupported, None)] {
+            let raw = format!("{cost} {tail}\nYou draw a card and lose 1 life.");
+            let parsed = parse_oracle_text(
+                &raw,
+                "Plumb the Forbidden",
+                &[],
+                &["Instant".to_string()],
+                &[],
+            );
+            let Some(AdditionalCost::Optional {
+                cost: AbilityCost::Sacrifice(_),
+                printed_additional_cost_ordinal,
+                ..
+            }) = &parsed.additional_cost
+            else {
+                panic!("expected the optional sacrifice declaration");
+            };
+            assert_eq!(*printed_additional_cost_ordinal, expected_ordinal);
+            let declaration = serde_json::to_value(&parsed.additional_cost).unwrap();
+            assert_eq!(
+                declaration["data"]
+                    .get("printed_additional_cost_ordinal")
+                    .and_then(serde_json::Value::as_u64),
+                expected_ordinal.map(u64::from),
+            );
+            assert_eq!(
+                parsed.triggers.len(),
+                usize::from(expected_ordinal.is_some())
+            );
+            assert_eq!(
+                parsed.parse_warnings.iter().any(|warning| matches!(
+                    warning,
+                    OracleDiagnostic::SwallowedClause { detector, description, .. }
+                        if detector == "AdditionalCostFollowUp" && description == tail
+                )),
+                expected_ordinal.is_none(),
+            );
+        }
+    }
+
+    #[test]
+    fn radiant_lotus_retains_its_legacy_activation_sacrifice_parse() {
+        let raw = "{T}, Sacrifice one or more artifacts: Choose a color. Target player adds three mana of the chosen color for each artifact sacrificed this way. (Activate only as an instant.)";
+        let parsed = parse_oracle_text(raw, "Radiant Lotus", &[], &["Artifact".to_string()], &[]);
+        assert!(parsed.additional_cost.is_none());
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one activated ability");
+        };
+        let Some(AbilityCost::Composite { costs }) = ability.cost.as_ref() else {
+            panic!("expected composite activation cost");
+        };
+        let [AbilityCost::Tap, AbilityCost::Sacrifice(cost)] = costs.as_slice() else {
+            panic!("expected tap and sacrifice legs");
+        };
+        assert_eq!(cost.requirement, SacrificeRequirement::count(1));
+        assert_eq!(
+            cost.target,
+            TargetFilter::Typed(crate::types::ability::TypedFilter::default())
         );
     }
 }

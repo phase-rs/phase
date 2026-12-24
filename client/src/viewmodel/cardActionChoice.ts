@@ -5,6 +5,7 @@ import type {
   ObjectId,
   WaitingFor,
 } from "../adapter/types.ts";
+import { usePreferencesStore } from "../stores/preferencesStore.ts";
 
 /**
  * Look up the legal actions whose `source_object()` is `objectId`.
@@ -39,6 +40,28 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
 }
 
 /**
+ * CR 702.66a: the engine-published actions that exile a graveyard card to pay
+ * for a spell with delve. The single authority for whether a graveyard offers
+ * delve payment: the pile's glow, the zone viewer's clickable cards and the
+ * viewer staying open all read it.
+ *
+ * Reads the actions, not `convoke_mode`: a spell that also has convoke (Unmake
+ * the Graves cast with Teval, Arbiter of Virtue) is paid for in `Convoke` mode
+ * with its delve actions still published. Only permanents are tapped for
+ * convoke (CR 702.51a), so this action on a graveyard card is always delve.
+ */
+export function delveActionsForObject(
+  waitingFor: WaitingFor | null | undefined,
+  legalActionsByObject: Record<string, ObjectAction[]> | undefined,
+  object: GameObject,
+): ObjectAction[] {
+  if (waitingFor?.type !== "ManaPayment" || object.zone !== "Graveyard") return [];
+  return collectObjectActions(legalActionsByObject, object.id).filter(
+    (action) => action.type === "TapForConvoke",
+  );
+}
+
+/**
  * An action with meaningful one-shot consequences that must NOT be
  * auto-dispatched on a single tap — the player must confirm via the choice
  * modal even when it is the only legal action.
@@ -53,16 +76,52 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
  * because casting the copy unprepares the permanent, so a lone prepared action
  * needs an explicit "Cast <spell>" affordance instead of a silent click.
  *
+ * CR 702.143a + CR 116.2h: Foretell is a special action that pays {2} and
+ * exiles the card from hand face down. It is gated by action type, like
+ * `CastPreparedCopy`, so a lone Foretell (printed cost unaffordable, or a
+ * sorcery-speed card while the stack is non-empty) asks before exiling the
+ * card. The engine still owns its legality and cost.
+ *
  * Benign repeatable abilities ({T}: Scry 1, pingers, mana dorks) have
- * `consumes_source === false` and continue to auto-dispatch on a single tap.
+ * `consumes_source === false` and, with `confirmActivations` off, continue to
+ * auto-dispatch on a single tap.
+ *
+ * The `confirmActivations` gameplay preference additionally gates a lone
+ * non-mana `ActivateAbility` (including loyalty) or `ActivateNinjutsu` behind
+ * the same chooser. Ninjutsu and commander ninjutsu each name an attacker
+ * to return; the chooser lets the player confirm before paying that cost.
+ * CR 605.1a mana abilities are exempt. Read the preference at decision time
+ * via `getState()`, since callers dispatch from click handlers.
+ *
+ * Crew, Station and Saddle keep their existing engine creature-choice prompts.
+ * Printed Equip uses `ActivateAbility`, so it is confirmed when the preference
+ * is on; the engine may still select its sole legal target after confirmation.
+ *
+ * For `ActivateAbility`, the preference requires a published ability entry
+ * at `ability_index` (`ability != null`), not that the entry carry a
+ * `description` string — some published abilities serialize without one, and
+ * the entry's existence is the contract. An `ActivateAbility` whose
+ * `ability_index` is past `object.abilities` is runtime-granted (e.g. the plot
+ * special action on the top of the library, CR 702.170f): the engine publishes
+ * no entry, kind, or description for it, so the client cannot justify a
+ * confirm row and keeps the pre-feature auto-dispatch. Kind and cost are never
+ * inferred client-side.
  */
 export function requiresConfirmation(
   action: GameAction,
   object: GameObject | undefined,
 ): boolean {
   if (action.type === "CastPreparedCopy") return true;
+  if (action.type === "Foretell") return true;
+  if (action.type === "ActivateNinjutsu") return usePreferencesStore.getState().confirmActivations;
   if (action.type !== "ActivateAbility") return false;
-  return object?.abilities?.[action.data.ability_index]?.consumes_source === true;
+  const ability = object?.abilities?.[action.data.ability_index];
+  if (ability?.consumes_source === true) return true;
+  return (
+    ability != null
+    && usePreferencesStore.getState().confirmActivations
+    && !isManaObjectAction(action, object)
+  );
 }
 
 /**
@@ -117,9 +176,9 @@ export function playOrCastActionsForObject(
 }
 
 /**
- * The actions a zone surface (library pile, zone viewer, hand-fan graveyard /
- * exile wings) offers for a card: every engine-reported action except mana
- * payments (CR 605.1a), which the delve/convoke flow handles instead.
+ * The actions offered by zone piles and hand-fan graveyard/exile wings.
+ * These surfaces exclude mana actions (CR 605.1a); the zone viewer can
+ * surface them directly from the engine bucket.
  *
  * Engine authority — includes the play-or-cast family and activated abilities
  * that function from the card's zone, such as Unearth / Scavenge / Encore from
@@ -199,6 +258,15 @@ export function deriveActivationAffordances(
       // CR 118.12a: Disjunctive unless-cost — same input enablement as
       // UnlessPayment (player chooses among sub-costs).
       || (waitingFor.type === "UnlessPaymentChooseCost" && canActForWaitingState)
+      // CR 605.3a + CR 608.2d: an optional "you may pay {cost}" offer (Extort,
+      // Mentor of the Meek) lets the payer build their pool before answering.
+      // Mana abilities function while a spell or ability is resolving. The
+      // engine only exposes mana actions here when the offer's single
+      // Effect::PayCost "may" actually pays mana, so this arm is unconditional;
+      // a manaless may — and the deferred ResolutionOptionalPaymentChoice /
+      // repeated-payment sibling shapes — surface no mana actions and the ring
+      // stays empty.
+      || (waitingFor.type === "OptionalEffectChoice" && canActForWaitingState)
     );
 
   if (waitingFor?.type === "Priority" && canActForWaitingState) {

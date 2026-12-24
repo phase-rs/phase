@@ -5,6 +5,7 @@
 use engine::analysis::resource::loop_states_equal_modulo_resources;
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -178,8 +179,14 @@ fn zero_power_fighters_still_fought() {
     let mut b = board((0, 2), (0, 2), &[]);
     prey_upon(&mut b);
 
-    assert_eq!(b.runner.state().objects[&b.mine].damage_marked, 0);
-    assert_eq!(b.runner.state().objects[&b.theirs].damage_marked, 0);
+    assert_eq!(
+        b.runner.state().objects[&b.mine].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        b.runner.state().objects[&b.theirs].damage_marked(Reader::Outside),
+        0
+    );
     assert_allowed(&mut b);
 }
 
@@ -201,7 +208,7 @@ fn a_fight_with_an_illegal_target_records_nothing() {
     assert_eq!(state.objects[&b.prey].zone, Zone::Graveyard);
     assert_eq!(state.objects[&b.theirs].zone, Zone::Graveyard);
     assert_on_battlefield_under_p0(&b.runner, b.mine);
-    assert_eq!(state.objects[&b.mine].damage_marked, 0);
+    assert_eq!(state.objects[&b.mine].damage_marked(Reader::Outside), 0);
     assert!(state.creatures_fought_this_turn.is_empty());
     assert_refused(&mut b);
 }
@@ -260,9 +267,11 @@ fn an_ineligible_fighter_records_nothing() {
 
     r.cast(kogla).commit();
     for _ in 0..10 {
-        if r.state().objects[&kogla].zone == Zone::Battlefield && !r.state().stack.is_empty() {
-            break;
-        }
+        // CR 115.6 + CR 601.2c: "fights up to one target creature" is a min-0
+        // declaration. With exactly one legal opposing creature the controller
+        // must still be offered the zero-or-one choice, so the trigger pauses
+        // on `TriggerTargetSelection` while its half-built entry is already on
+        // the stack. Answer the prompt BEFORE testing for that entry.
         if matches!(
             r.state().waiting_for,
             WaitingFor::TriggerTargetSelection { .. }
@@ -272,6 +281,9 @@ fn an_ineligible_fighter_records_nothing() {
             })
             .expect("Kogla's trigger targets their creature");
             continue;
+        }
+        if r.state().objects[&kogla].zone == Zone::Battlefield && !r.state().stack.is_empty() {
+            break;
         }
         r.act(GameAction::PassPriority).expect("priority passes");
     }
@@ -293,7 +305,7 @@ fn an_ineligible_fighter_records_nothing() {
     assert_on_battlefield_under_p0(&r, kogla);
     assert!(state.objects[&kogla].is_phased_out());
     assert_eq!(state.objects[&theirs].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&theirs].damage_marked, 0);
+    assert_eq!(state.objects[&theirs].damage_marked(Reader::Outside), 0);
     assert!(state.stack.is_empty());
 }
 

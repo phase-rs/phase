@@ -12,7 +12,7 @@ use nom::Parser;
 
 use super::error::{OracleError, OracleResult};
 use crate::parser::oracle_ir::ast::AnaphorNumber;
-use crate::types::ability::{AggregateFunction, ObjectProperty, PtValue};
+use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
 use crate::types::keywords::KeywordKind;
@@ -807,6 +807,17 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
     )))
 }
 
+/// CR 702.43a: keyword names whose keyword defines a triggered ability that
+/// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
+/// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
+/// names in that grammar are listed (one today: Modular). The caller
+/// supplies the trailing word boundary (" triggered ability …"), as
+/// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
+/// sibling) does.
+pub(crate) fn parse_triggered_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
+    value(AbilityTag::Modular, tag("modular")).parse(input)
+}
+
 /// Parse an alt-cost keyword name (lowercase Oracle text) into its `KeywordKind`
 /// discriminant. Used by rider parsers that refer to a named alt-cost keyword
 /// (e.g., "using its blitz ability", "using their sneak abilities"). Extend the
@@ -998,9 +1009,10 @@ pub fn peek_clause_terminator(input: &str) -> OracleResult<'_, ()> {
 /// first successful match.  This is the generic primitive behind all
 /// `scan_for_*` helpers.
 ///
-/// The combinator is tried at the start of `text`, then at each position
-/// after a space.  Returns `Some(value)` on the first match, `None` if
-/// no word boundary produces a match.
+/// The combinator is tried at the start of `text`, then after each word break
+/// (whitespace or punctuation, but not a hyphen or apostrophe, so a hyphenated
+/// or possessive word stays whole). Returns `Some(value)` on the first match,
+/// `None` if no word boundary produces a match.
 ///
 /// # Example
 /// ```ignore
@@ -1011,26 +1023,39 @@ pub fn peek_clause_terminator(input: &str) -> OracleResult<'_, ()> {
 /// });
 /// assert_eq!(found, Some("dies"));
 /// ```
+/// Whether `c` separates words for a word-boundary scan. A space, a line
+/// break, or punctuation does; a hyphen or apostrophe stays inside its word,
+/// so "non-combat" and "you're" are never split into scan candidates. A tab
+/// is not a boundary: the scanner's positions are the spaces and line breaks
+/// of Oracle text, so an indented fragment never reads as a new word start.
+fn is_word_break(c: char) -> bool {
+    if c.is_whitespace() {
+        return matches!(c, ' ' | '\n' | '\r');
+    }
+    !c.is_alphanumeric() && c != '-' && c != '\'' && c != '\u{2019}'
+}
+
+fn word_boundary_candidates(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.char_indices()
+        .filter(move |&(i, _)| i == 0 || text[..i].chars().next_back().is_some_and(is_word_break))
+        .map(move |(i, _)| (i, &text[i..]))
+}
+
 pub fn scan_at_word_boundaries<'a, O, F>(text: &'a str, mut combinator: F) -> Option<O>
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        if let Ok((_, val)) = combinator(remaining) {
+    for (_, candidate) in word_boundary_candidates(text) {
+        if let Ok((_, val)) = combinator(candidate) {
             return Some(val);
         }
-        remaining = remaining
-            .find(' ')
-            .map_or("", |i| remaining[i + 1..].trim_start());
     }
     None
 }
 
-/// Like [`scan_at_word_boundaries`] but returns the first successful match's
-/// byte offset and remaining input. Callers that need to split the original
-/// text around the match should use this instead of duplicating the cursor
-/// traversal locally.
+/// Like [`scan_at_word_boundaries`] but returns the **first** successful match,
+/// together with the byte offset where that match began. The offset indexes
+/// `text`, so `&text[..offset]` is the text before the match.
 pub fn scan_at_word_boundaries_with_offset<'a, O, F>(
     text: &'a str,
     mut combinator: F,
@@ -1038,24 +1063,17 @@ pub fn scan_at_word_boundaries_with_offset<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    let mut offset = 0;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             return Some((offset, val, rest));
-        }
-        if let Some(rel) = remaining.find(' ') {
-            offset += rel + 1;
-            remaining = remaining[rel + 1..].trim_start();
-        } else {
-            break;
         }
     }
     None
 }
 
 /// Like [`scan_at_word_boundaries`] but returns the **last** successful match,
-/// together with the byte offset where that match began.
+/// together with the byte offset where that match began. As with
+/// [`scan_at_word_boundaries_with_offset`], the offset indexes `text`.
 pub fn scan_last_at_word_boundaries_with_offset<'a, O, F>(
     text: &'a str,
     mut combinator: F,
@@ -1063,25 +1081,18 @@ pub fn scan_last_at_word_boundaries_with_offset<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    let mut offset = 0;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             last = Some((offset, val, rest));
-        }
-        if let Some(rel) = remaining.find(' ') {
-            offset += rel + 1;
-            remaining = remaining[rel + 1..].trim_start();
-        } else {
-            break;
         }
     }
     last
 }
 
 /// Like [`scan_last_at_word_boundaries_with_offset`] but only retains matches
-/// whose offset passes `accept_offset`.
+/// whose offset passes `accept_offset`. The offset indexes `text`, so an
+/// `accept_offset` predicate sees original-text positions.
 pub fn scan_last_valid_at_word_boundaries_with_offset<'a, O, F, P>(
     text: &'a str,
     mut combinator: F,
@@ -1091,20 +1102,12 @@ where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
     P: FnMut(usize) -> bool,
 {
-    let mut remaining = text;
-    let mut offset = 0;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             if accept_offset(offset) {
                 last = Some((offset, val, rest));
             }
-        }
-        if let Some(rel) = remaining.find(' ') {
-            offset += rel + 1;
-            remaining = remaining[rel + 1..].trim_start();
-        } else {
-            break;
         }
     }
     last
@@ -1121,15 +1124,11 @@ pub fn scan_last_at_word_boundaries<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (_, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             last = Some((val, rest));
         }
-        remaining = remaining
-            .find(' ')
-            .map_or("", |i| remaining[i + 1..].trim_start());
     }
     last
 }
@@ -1164,7 +1163,7 @@ where
 /// `enters_modified_if_is_only_if_marker`,
 /// `cast_this_way_alt_cost_is_only_if_marker`,
 /// `strip_represented_replacement_instead_sentences`,
-/// `strip_cr_implicit_if_phrases` and `strip_represented_tiered_pairs_from_line`
+/// `strip_represented_search_guard_sentences` and `strip_represented_tiered_pairs_from_line`
 /// (`rg "split\('\.'\)" crates/phase-parser/src/parser/swallow_check.rs` enumerates
 /// them). They are the known remaining drift surface, NOT a claim of delegation;
 /// converting one is a behavior-affecting change (a newline directly after a
@@ -1434,11 +1433,21 @@ pub fn split_once_on<'a>(
     Ok(("", (before, after)))
 }
 
+/// The closing conjunction of a templated Oracle list: "or" or "and/or", with or
+/// without the Oxford comma. Not a CR construct.
+pub fn parse_or_list_closer(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((tag(", and/or "), tag(" and/or "), tag(", or "), tag(" or "))),
+    )
+    .parse(input)
+}
+
 /// Templated Oracle list grammar, not a CR construct: a single leg, a two-leg
 /// "X or Y", or an Oxford-comma list "X, Y, ..., or Z" (the comma before the
 /// closing "or" is optional). Each leg is parsed by `leg`.
 ///
-/// A list is closed only by an "or" leg, so an unclosed comma run ("a Demon,
+/// A list is closed only by an "or" or "and/or" leg, so an unclosed comma run ("a Demon,
 /// Zombies you control ...") is not read as a list: the result rolls back to
 /// the legs up to the last closing leg, or to the first leg, and the remainder
 /// starts at that point (the following ", " is left for the caller).
@@ -1450,14 +1459,8 @@ where
         let (mut rest, first) = leg(input)?;
         let mut legs = vec![first];
         let mut closed = (1usize, rest);
-        while let Ok((after_separator, closes)) = alt((
-            value(
-                true,
-                alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or "))),
-            ),
-            value(false, tag(", ")),
-        ))
-        .parse(rest)
+        while let Ok((after_separator, closes)) =
+            alt((value(true, parse_or_list_closer), value(false, tag(", ")))).parse(rest)
         {
             let Ok((after_leg, next)) = leg(after_separator) else {
                 break;
@@ -1530,6 +1533,25 @@ mod tests {
     use super::*;
     use crate::types::mana::ManaColor;
     use nom::bytes::complete::tag;
+
+    /// CR 702.43a: the triggered-keyword tag combinator recognises exactly the
+    /// keywords a printed card names in "a <keyword> triggered ability would …"
+    /// (Modular, Zabaz, the Glimmerwasp) and leaves the trailing word boundary
+    /// to the caller. Activated-keyword tags (Boast) and triggered keywords no
+    /// printed card names in that grammar (Backup, Evolve) are rejected.
+    #[test]
+    fn parse_triggered_ability_tag_accepts_only_printed_triggered_keywords() {
+        assert_eq!(
+            parse_triggered_ability_tag("modular triggered"),
+            Ok((" triggered", AbilityTag::Modular))
+        );
+        for rejected in ["boast", "backup", "evolve"] {
+            assert!(
+                parse_triggered_ability_tag(rejected).is_err(),
+                "{rejected} must not parse as a triggered-keyword tag"
+            );
+        }
+    }
 
     /// The total wrapper keeps `parse_period_sentence`'s contract (terminal '.'
     /// kept, leading whitespace excluded) and adds exactly one thing: the
@@ -1903,6 +1925,59 @@ mod tests {
             },
         );
         assert!(result.is_none());
+    }
+
+    /// A scanner offset is a byte index into the ORIGINAL text, because callers
+    /// slice `&text[..offset]` around the match. The space run the cursor folds
+    /// away must therefore be accounted for, not just the one space it stepped
+    /// over — otherwise a two-space gap leaves the offset short.
+    #[test]
+    fn test_scan_at_word_boundaries_with_offset_indexes_the_original_text() {
+        // Single-space result, preserved: the offset is the first byte of the
+        // matched word.
+        let text = "the creature dies";
+        let (offset, _, rest) = scan_at_word_boundaries_with_offset(text, |i| {
+            tag::<_, _, OracleError<'_>>("dies").parse(i)
+        })
+        .expect("`dies` is a word-boundary match");
+        assert_eq!(offset, 13);
+        assert_eq!(rest, "");
+
+        // Multi-space gap: the offset lands on `b`, not inside the gap.
+        let text = "a  b";
+        let (offset, _, rest) = scan_at_word_boundaries_with_offset(text, |i| {
+            nom::combinator::value((), tag::<_, _, OracleError<'_>>("b")).parse(i)
+        })
+        .expect("`b` is a word-boundary match");
+        assert_eq!(
+            offset, 3,
+            "the offset must index `text`, not the trimmed view"
+        );
+        assert_eq!(&text[..offset], "a  ");
+        assert_eq!(&text[offset..], "b");
+        assert_eq!(rest, "");
+    }
+
+    /// The last-match scanners share one cursor traversal, so a multi-space gap
+    /// must not leave either of their offsets short either.
+    #[test]
+    fn test_scan_last_at_word_boundaries_with_offset_indexes_the_original_text() {
+        let text = "if a  if b";
+        let found = scan_last_at_word_boundaries_with_offset(text, |i| {
+            tag::<_, _, OracleError<'_>>("if ").parse(i)
+        })
+        .expect("two word-boundary matches");
+        assert_eq!(found.0, 6, "the second `if ` starts at byte 6 in `text`");
+        assert_eq!(&text[found.0..], "if b");
+
+        let valid = scan_last_valid_at_word_boundaries_with_offset(
+            text,
+            |i| tag::<_, _, OracleError<'_>>("if ").parse(i),
+            |_| true,
+        )
+        .expect("both matches are accepted");
+        assert_eq!(valid.0, 6);
+        assert_eq!(&text[valid.0..], "if b");
     }
 
     #[test]
@@ -2580,6 +2655,15 @@ mod tests {
             Ok((", 4 tokens", vec![1, 2, 3]))
         );
         assert!(list("tokens").is_err());
+    }
+
+    /// An "and/or" leg closes the list the same way an "or" leg does, with or
+    /// without the Oxford comma.
+    #[test]
+    fn or_closed_list_closes_on_and_or() {
+        let mut list = parse_or_closed_list(parse_number);
+        assert_eq!(list("1, 2, and/or 3"), Ok(("", vec![1, 2, 3])));
+        assert_eq!(list("1 and/or 2 tokens"), Ok((" tokens", vec![1, 2])));
     }
 
     /// Everything that is not a signed nonzero digit count stays declined: `[0]`

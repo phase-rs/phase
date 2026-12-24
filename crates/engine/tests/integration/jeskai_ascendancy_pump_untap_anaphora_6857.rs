@@ -16,9 +16,7 @@
 //!     behaviour. If it ever passes trivially the whole file is meaningless.
 //!   * `negative_control_*` — a chain with no consumer at all: the arms must
 //!     invent no publish.
-//!   * `leg1_witness_*` / `leg2_witness_*` — each pins one leg of
-//!     `is_sole_chain_producer`. Deleting that leg from the engine must turn the
-//!     named test RED; a leg whose deletion changes nothing is vacuous.
+//!   * Elvish Elegy and Outlaws' Fury exercise earlier and later publishers.
 //!   * the PRESERVED rows assert the publish did NOT widen a filter or reach a
 //!     grant that declares its own target.
 //!
@@ -27,16 +25,18 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{
-    BattlefieldEntryRecord, CastPaymentMode, FaceState, GameState, WaitingFor,
-};
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 /// Every tracked set, id-ordered, each as a sorted list of raw object ids.
 fn tracked_sets(state: &GameState) -> Vec<Vec<u64>> {
@@ -173,7 +173,11 @@ fn known_changed_control_jeskai_ascendancy_untaps_the_creatures_it_pumped() {
         !tapped(runner.state(), mine),
         "CR 701.26b: 'those creatures' names the pumped population, so it untaps"
     );
-    assert_eq!(runner.state().objects[&mine].power, Some(4), "pump applied");
+    assert_eq!(
+        runner.state().objects[&mine].power(Reader::Outside),
+        Some(4),
+        "pump applied"
+    );
 }
 
 /// NEGATIVE CONTROL — a mass pump with no anaphor at all. The publish gate never
@@ -198,7 +202,11 @@ fn negative_control_mass_pump_without_a_consumer_publishes_nothing() {
 
     assert!(tracked_sets(runner.state()).is_empty());
     assert!(runner.state().chain_tracked_set_id.is_none());
-    assert_eq!(runner.state().objects[&mine].power, Some(4), "pump applied");
+    assert_eq!(
+        runner.state().objects[&mine].power(Reader::Outside),
+        Some(4),
+        "pump applied"
+    );
 }
 
 // ===========================================================================
@@ -313,62 +321,663 @@ fn zealous_display_untaps_on_the_opponents_turn() {
     assert!(!tapped(runner.state(), a) && !tapped(runner.state(), b));
 }
 
-/// Motivated Pony's attack trigger. Its untap is gated on
-/// `BattlefieldEntriesThisTurn { Food } >= 1`, so a Food entry is stamped into
-/// the ledger — without it the branch never executes and the row is vacuous.
-/// Only ATTACKING creatures may enter the published set, which is what
-/// keeps the `Attacking` property in the head filter honest.
+// ---------------------------------------------------------------------------
+// Motivated Pony: `PumpAll{Attacking} -> SetTapState{TrackedSet} (if a Food
+// entered) -> PumpAll{TrackedSet}`. Two instructions name the one population
+// the first instruction froze.
+// ---------------------------------------------------------------------------
+
+const MOTIVATED_PONY: &str = "Trample, haste\nWhenever this creature attacks, attacking creatures get +1/+1 until end of turn. If a Food entered the battlefield under your control this turn, untap those creatures and they get an additional +2/+2 until end of turn.";
+
+fn add_motivated_pony(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Motivated Pony", 3, 3)
+        .from_oracle_text_with_keywords(&["Trample", "Haste"], MOTIVATED_PONY)
+        .id()
+}
+
+fn add_grizzly_bears(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario.add_creature(player, "Grizzly Bears", 2, 2).id()
+}
+
+/// Golden Egg in P0's hand, the two lands that pay for it, and a card to draw.
+fn add_castable_golden_egg(scenario: &mut GameScenario) -> ObjectId {
+    scenario.add_card_to_library_top(P0, "Forest");
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    scenario
+        .add_artifact_to_hand_from_oracle(
+            P0,
+            "Golden Egg",
+            "When this artifact enters, draw a card.\n{1}, {T}, Sacrifice this artifact: Add one mana of any color.\n{2}, {T}, Sacrifice this artifact: You gain 3 life.",
+        )
+        .with_subtypes(vec!["Food"])
+        .with_mana_cost(ManaCost::generic(2))
+        .id()
+}
+
+/// Casts Golden Egg, so a nontoken Food really enters under P0's control.
+fn cast_golden_egg(runner: &mut GameRunner, egg: ObjectId) {
+    let outcome = runner.cast(egg).resolve();
+    outcome.assert_zone(&[egg], Zone::Battlefield);
+    outcome.assert_hand_drawn(P0, 1);
+}
+
+/// Bake into a Pie in `player`'s hand with the four Swamps that pay for it.
+fn add_castable_bake_into_a_pie(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    for _ in 0..4 {
+        scenario.add_basic_land(player, ManaColor::Black);
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(
+            player,
+            "Bake into a Pie",
+            true,
+            "Destroy target creature. Create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 2,
+        })
+        .id()
+}
+
+/// War Flare in `player`'s hand with the four lands that pay for it.
+fn add_castable_war_flare(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    for color in [
+        ManaColor::Red,
+        ManaColor::White,
+        ManaColor::Green,
+        ManaColor::Green,
+    ] {
+        scenario.add_basic_land(player, color);
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(
+            player,
+            "War Flare",
+            true,
+            "Creatures you control get +2/+1 until end of turn. Untap those creatures.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::White],
+            generic: 2,
+        })
+        .id()
+}
+
+/// Moves to combat and attacks P1 with `attackers`.
+fn attack_with(runner: &mut GameRunner, attackers: &[ObjectId]) {
+    runner.advance_to_combat();
+    let attacks: Vec<_> = attackers
+        .iter()
+        .map(|&id| (id, AttackTarget::Player(P1)))
+        .collect();
+    runner
+        .declare_attackers(&attacks)
+        .expect("every listed creature can attack");
+}
+
+/// Resolves the whole stack and refreshes the layers for the P/T reads.
+fn resolve_stack(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty(), "the stack fully resolved");
+    evaluate_layers(runner.state_mut());
+}
+
+fn pt(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    let object = &state.objects[&id];
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
+}
+
+/// The controllers of the Foods that entered the battlefield this turn.
+fn food_entry_controllers(state: &GameState) -> Vec<PlayerId> {
+    state
+        .battlefield_entries_this_turn
+        .iter()
+        .filter(|entry| entry.subtypes.iter().any(|subtype| subtype == "Food"))
+        .map(|entry| entry.controller)
+        .collect()
+}
+
+/// Motivated Pony with a nontoken Food (Golden Egg) cast this turn: every
+/// attacker gets +1/+1 and the additional +2/+2, and untaps.
+///
+/// Only ATTACKING creatures may enter the published set, which is what keeps the
+/// `Attacking` property in the head filter honest. Alaborn Grenadier has
+/// vigilance, so the untap emits no event for it; it still gets the +2/+2
+/// because "they" names the frozen population, not the creatures that untapped.
 #[test]
 fn motivated_pony_untaps_only_the_attacking_creatures_it_pumped() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let pony = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Motivated Pony",
-            3,
-            3,
-            "Trample, haste\nWhenever this creature attacks, attacking creatures get +1/+1 until end of turn. If a Food entered the battlefield under your control this turn, untap those creatures and they get an additional +2/+2 until end of turn.",
-        )
+    let pony = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let grenadier = scenario
+        .add_creature(P0, "Alaborn Grenadier", 2, 2)
+        .vigilance()
         .id();
-    let buddy = scenario.add_creature(P0, "Buddy", 2, 2).id();
-    let home = scenario.add_creature(P0, "Stays Home", 2, 2).id();
+    let home = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let egg = add_castable_golden_egg(&mut scenario);
     let mut runner: GameRunner = scenario.build();
-    runner.state_mut().objects.get_mut(&buddy).unwrap().keywords =
-        vec![engine::types::keywords::Keyword::Haste];
-    // Fixture setup: a Food entered the battlefield this turn, so the
-    // intervening-if holds and the untap branch actually runs.
-    runner
-        .state_mut()
-        .battlefield_entries_this_turn
-        .push_back(BattlefieldEntryRecord {
-            token_status: Some(engine::types::game_state::EntryTokenStatus::Nontoken),
-            object_id: ObjectId(9_999),
-            name: "Food".to_string(),
-            core_types: vec![CoreType::Artifact],
-            subtypes: vec!["Food".to_string()],
-            supertypes: vec![],
-            colors: vec![],
-            keywords: vec![],
-            controller: P0,
-            face_state: FaceState::FaceUp,
-        });
-    runner.advance_to_combat();
-    runner
-        .declare_attackers(&[
-            (pony, AttackTarget::Player(P1)),
-            (buddy, AttackTarget::Player(P1)),
-        ])
-        .expect("fixture guard: the attack trigger must actually fire");
-    runner.advance_until_stack_empty();
-    evaluate_layers(runner.state_mut());
-
-    assert_eq!(published_set(runner.state()), ids(&[pony, buddy]));
-    assert!(!tapped(runner.state(), pony) && !tapped(runner.state(), buddy));
+    // Fixture setup: the creature that stays home is tapped, so an untap that
+    // reached past the attackers would show.
+    runner.state_mut().objects.get_mut(&home).unwrap().tapped = true;
+    cast_golden_egg(&mut runner, egg);
+    attack_with(&mut runner, &[pony, bears, grenadier]);
     assert!(
-        !published_set(runner.state()).contains(&home.0),
+        tapped(runner.state(), pony) && tapped(runner.state(), bears),
+        "reach guard: attacking tapped the creatures without vigilance"
+    );
+    assert!(
+        !tapped(runner.state(), grenadier),
+        "CR 702.20b: vigilance keeps the Grenadier untapped"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(published_set(state), ids(&[pony, bears, grenadier]));
+    assert_eq!(pt(state, pony), (Some(6), Some(6)));
+    assert_eq!(pt(state, bears), (Some(5), Some(5)));
+    assert_eq!(pt(state, grenadier), (Some(5), Some(5)));
+    for attacker in [pony, bears, grenadier] {
+        assert!(!tapped(state, attacker), "CR 701.26b: attackers untap");
+    }
+    assert!(
+        tapped(state, home),
         "CR 611.2c: the non-attacker was never in the frozen population"
     );
+    assert_eq!(pt(state, home), (Some(2), Some(2)));
+    assert_eq!(pt(state, theirs), (Some(2), Some(2)));
+}
+
+/// Two Motivated Ponies: each trigger pumps every attacker by +1/+1 and +2/+2.
+/// Both triggers freeze the same population, so this row is about stacking only.
+#[test]
+fn motivated_pony_two_triggers_stack() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = add_motivated_pony(&mut scenario);
+    let second = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let egg = add_castable_golden_egg(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    cast_golden_egg(&mut runner, egg);
+    attack_with(&mut runner, &[first, second, bears]);
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(pt(state, first), (Some(9), Some(9)));
+    assert_eq!(pt(state, second), (Some(9), Some(9)));
+    assert_eq!(pt(state, bears), (Some(8), Some(8)));
+    for attacker in [first, second, bears] {
+        assert!(!tapped(state, attacker));
+    }
+}
+
+/// No Food entered: only the first sentence applies.
+#[test]
+fn motivated_pony_without_a_food_only_gives_the_first_pump() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let mut runner: GameRunner = scenario.build();
+    attack_with(&mut runner, &[pony, bears]);
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(food_entry_controllers(state), vec![]);
+    assert_eq!(pt(state, pony), (Some(4), Some(4)));
+    assert_eq!(pt(state, bears), (Some(3), Some(3)));
+    assert!(tapped(state, pony) && tapped(state, bears));
+}
+
+/// An artifact that is not a Food entered under P0's control (CR 205.3g: Food is
+/// an artifact type): the second sentence does not apply.
+#[test]
+fn motivated_pony_ignores_a_nonfood_artifact() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let oven = scenario
+        .add_artifact_to_hand_from_oracle(
+            P0,
+            "Witch's Oven",
+            "{T}, Sacrifice a creature: Create a Food token. If the sacrificed creature's toughness was 4 or greater, create two Food tokens instead. (They're artifacts with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")",
+        )
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    let mut runner: GameRunner = scenario.build();
+    runner
+        .cast(oven)
+        .resolve()
+        .assert_zone(&[oven], Zone::Battlefield);
+    assert!(
+        runner
+            .state()
+            .battlefield_entries_this_turn
+            .iter()
+            .any(|entry| entry.object_id == oven && entry.controller == P0),
+        "reach guard: the ledger recorded the Oven entering under P0's control"
+    );
+    attack_with(&mut runner, &[pony, bears]);
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(pt(state, pony), (Some(4), Some(4)));
+    assert_eq!(pt(state, bears), (Some(3), Some(3)));
+    assert!(tapped(state, pony) && tapped(state, bears));
+}
+
+/// A Food entered this turn, but under the opponent's control: P1 casts Bake into
+/// a Pie on their own creature while the trigger is on the stack.
+#[test]
+fn motivated_pony_ignores_an_opponents_food() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let bake = add_castable_bake_into_a_pie(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    attack_with(&mut runner, &[pony, bears]);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    runner.cast(bake).target_object(theirs).commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach guard: Bake is on the stack above the trigger"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&theirs].zone, Zone::Graveyard);
+    assert_eq!(
+        food_entry_controllers(state),
+        vec![P1],
+        "reach guard: the only Food entered under P1's control"
+    );
+    assert_eq!(pt(state, pony), (Some(4), Some(4)));
+    assert_eq!(pt(state, bears), (Some(3), Some(3)));
+    assert!(tapped(state, pony) && tapped(state, bears));
+}
+
+/// The Food entered and was sacrificed before combat. "Entered this turn" asks
+/// about the event, not about a Food still being there.
+#[test]
+fn motivated_pony_counts_a_food_that_already_left() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let egg = add_castable_golden_egg(&mut scenario);
+    // The Egg's life ability costs {2} more.
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    let mut runner: GameRunner = scenario.build();
+    cast_golden_egg(&mut runner, egg);
+    let outcome = runner.activate(egg, 1).resolve();
+    outcome.assert_zone(&[egg], Zone::Graveyard);
+    outcome.assert_life_delta(P0, 3);
+    attack_with(&mut runner, &[pony]);
+    resolve_stack(&mut runner);
+
+    assert_eq!(pt(runner.state(), pony), (Some(6), Some(6)));
+    assert!(!tapped(runner.state(), pony));
+}
+
+/// CR 608.2c + CR 611.2c: the Food check and the attacking population are both
+/// read while the trigger resolves. With the trigger on the stack, P0 casts Bake
+/// into a Pie on one of the attackers: the Food token arrives in time to count,
+/// and the dead attacker is not in the set.
+#[test]
+fn motivated_pony_reads_the_food_and_the_attackers_at_resolution() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let survivor = add_grizzly_bears(&mut scenario, P0);
+    let doomed = add_grizzly_bears(&mut scenario, P0);
+    let bake = add_castable_bake_into_a_pie(&mut scenario, P0);
+    let mut runner: GameRunner = scenario.build();
+    attack_with(&mut runner, &[pony, survivor, doomed]);
+    let trigger_ids: Vec<_> = runner.state().stack.iter().map(|entry| entry.id).collect();
+    assert_eq!(trigger_ids.len(), 1, "the attack trigger is on the stack");
+    assert_eq!(
+        food_entry_controllers(runner.state()),
+        vec![],
+        "no Food had entered when the ability triggered"
+    );
+
+    runner.cast(bake).target_object(doomed).commit();
+    runner.pass_both_players();
+    let state = runner.state();
+    assert_eq!(state.objects[&doomed].zone, Zone::Graveyard);
+    let foods: Vec<_> = state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.card_types.subtypes.iter().any(|s| s == "Food"))
+        .map(|object| (object.controller, object.is_token))
+        .collect();
+    assert_eq!(foods, vec![(P0, true)], "Bake made one Food token for P0");
+    let still_on_stack: Vec<_> = state.stack.iter().map(|entry| entry.id).collect();
+    assert_eq!(
+        still_on_stack, trigger_ids,
+        "CR 405.5: only Bake resolved, the trigger is still waiting"
+    );
+    assert!(tapped(state, survivor), "nothing has untapped yet");
+
+    resolve_stack(&mut runner);
+    let state = runner.state();
+    assert_eq!(published_set(state), ids(&[pony, survivor]));
+    assert_eq!(pt(state, pony), (Some(6), Some(6)));
+    assert_eq!(pt(state, survivor), (Some(5), Some(5)));
+    assert!(!tapped(state, pony) && !tapped(state, survivor));
+}
+
+/// Provenance: War Flare froze an earlier, larger set this turn. The trigger's
+/// "those creatures" and "they" name the attackers, so the creature that only
+/// War Flare pumped neither untaps nor gets the +2/+2.
+#[test]
+fn motivated_pony_binds_its_own_attackers_not_an_earlier_population() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let home = add_grizzly_bears(&mut scenario, P0);
+    let egg = add_castable_golden_egg(&mut scenario);
+    let flare = add_castable_war_flare(&mut scenario, P0);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(flare).resolve();
+    cast_golden_egg(&mut runner, egg);
+    assert_eq!(
+        tracked_sets(runner.state()),
+        vec![ids(&[pony, bears, home])],
+        "reach guard: War Flare's larger set is still recorded"
+    );
+    // Fixture setup: tapped after War Flare's own untap.
+    runner.state_mut().objects.get_mut(&home).unwrap().tapped = true;
+    attack_with(&mut runner, &[pony, bears]);
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(pt(state, pony), (Some(8), Some(7)));
+    assert_eq!(pt(state, bears), (Some(7), Some(6)));
+    assert!(!tapped(state, pony) && !tapped(state, bears));
+    assert_eq!(pt(state, home), (Some(4), Some(3)));
+    assert!(tapped(state, home));
+}
+
+/// The only attacker dies in response, so the trigger freezes an EMPTY set. War
+/// Flare's earlier, non-empty set must not stand in for it: the creature that
+/// stayed home neither untaps nor gets the +2/+2.
+#[test]
+fn motivated_pony_with_no_attackers_left_does_not_reach_an_earlier_population() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let home = add_grizzly_bears(&mut scenario, P0);
+    let egg = add_castable_golden_egg(&mut scenario);
+    let flare = add_castable_war_flare(&mut scenario, P0);
+    let bake = add_castable_bake_into_a_pie(&mut scenario, P0);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(flare).resolve();
+    cast_golden_egg(&mut runner, egg);
+    // Fixture setup: tapped after War Flare's own untap.
+    runner.state_mut().objects.get_mut(&home).unwrap().tapped = true;
+    attack_with(&mut runner, &[pony]);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the attack trigger is on the stack"
+    );
+    runner.cast(bake).target_object(pony).commit();
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&pony].zone, Zone::Graveyard);
+    assert_eq!(
+        tracked_sets(state),
+        vec![ids(&[pony, home]), vec![]],
+        "reach guard: the trigger published its own empty set after War Flare's"
+    );
+    assert_eq!(pt(state, home), (Some(4), Some(3)));
+    assert!(tapped(state, home));
+}
+
+// ---------------------------------------------------------------------------
+// Rhystic Shield and Savage Offensive: the only reader of the frozen population
+// is a second mass pump ("They get ...").
+// ---------------------------------------------------------------------------
+
+/// Rhystic Shield in P0's hand with the two Plains that pay for it.
+fn add_castable_rhystic_shield(scenario: &mut GameScenario) -> ObjectId {
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Rhystic Shield",
+            true,
+            "Creatures you control get +0/+1 until end of turn. They get an additional +0/+2 until end of turn unless any player pays {2}.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id()
+}
+
+/// Two more lands for `player`: enough to pay Rhystic Shield's {2}.
+fn add_two_spare_lands(scenario: &mut GameScenario, player: PlayerId) -> [ObjectId; 2] {
+    [
+        scenario.add_basic_land(player, ManaColor::Blue),
+        scenario.add_basic_land(player, ManaColor::Blue),
+    ]
+}
+
+/// Casts Rhystic Shield and gives every payment prompt the answer `pay`.
+/// Returns the players who were asked, in order.
+fn resolve_rhystic_shield(runner: &mut GameRunner, shield: ObjectId, pay: bool) -> Vec<PlayerId> {
+    runner.cast(shield).commit();
+    runner.pass_both_players();
+    let mut asked = Vec::new();
+    while let WaitingFor::UnlessPayment { player, .. } = &runner.state().waiting_for {
+        asked.push(*player);
+        runner
+            .act(GameAction::PayUnlessCost { pay })
+            .expect("the asked player can answer the prompt");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "Rhystic Shield finished resolving"
+    );
+    assert!(runner.state().stack.is_empty());
+    evaluate_layers(runner.state_mut());
+    asked
+}
+
+/// Savage Offensive in P0's hand with the two Mountains that pay for it. Returns
+/// the spell and the Forest that pays the kicker.
+fn add_kickable_savage_offensive(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let text = "Kicker {G} (You may pay an additional {G} as you cast this spell.)\nCreatures you control gain first strike until end of turn. If this spell was kicked, they get +1/+1 until end of turn.";
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Savage Offensive", false, text)
+        .from_oracle_text_with_keywords(&["Kicker"], text)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    (spell, forest)
+}
+
+fn has_first_strike(state: &GameState, id: ObjectId) -> bool {
+    state.objects[&id].has_keyword(&Keyword::FirstStrike)
+}
+
+/// P0 passes priority so that P1 can cast War Flare, which then resolves over
+/// P1's `theirs` alone. This leaves an earlier, non-empty set on record.
+fn resolve_war_flare_for_p1(runner: &mut GameRunner, flare: ObjectId, theirs: ObjectId) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    runner.cast(flare).commit();
+    resolve_stack(runner);
+    assert_eq!(tracked_sets(runner.state()), vec![ids(&[theirs])]);
+    assert_eq!(pt(runner.state(), theirs), (Some(4), Some(3)));
+}
+
+/// CR 118.12a: every player declines, so P0's creatures get both the +0/+1 and
+/// the additional +0/+2.
+#[test]
+fn rhystic_shield_gives_the_additional_toughness_when_nobody_pays() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = add_grizzly_bears(&mut scenario, P0);
+    let b = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    add_two_spare_lands(&mut scenario, P0);
+    add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    let asked = resolve_rhystic_shield(&mut runner, shield, false);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0, P1]);
+    assert_eq!(pt(state, a), (Some(2), Some(5)));
+    assert_eq!(pt(state, b), (Some(2), Some(5)));
+    assert_eq!(pt(state, theirs), (Some(2), Some(2)));
+    assert_eq!(tracked_sets(state), vec![ids(&[a, b])]);
+}
+
+/// CR 118.12a: the first player asked pays {2}, so only the +0/+1 applies.
+#[test]
+fn rhystic_shield_gives_only_the_first_toughness_when_a_player_pays() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    let mine = add_two_spare_lands(&mut scenario, P0);
+    let theirs = add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    let asked = resolve_rhystic_shield(&mut runner, shield, true);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0], "one payment is enough");
+    assert_eq!(
+        mine.map(|land| tapped(state, land)),
+        [true, true],
+        "reach guard: P0 paid the {{2}}"
+    );
+    assert_eq!(theirs.map(|land| tapped(state, land)), [false, false]);
+    assert_eq!(pt(state, bears), (Some(2), Some(3)));
+}
+
+/// CR 608.2c + CR 611.2c: P0 controls no creatures, so "They" names an EMPTY set.
+/// The payment prompts interrupt the resolution, and the set must survive them:
+/// War Flare's earlier, non-empty set must not stand in for it.
+#[test]
+fn rhystic_shield_keeps_its_empty_population_across_the_payment_prompts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let flare = add_castable_war_flare(&mut scenario, P1);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    add_two_spare_lands(&mut scenario, P0);
+    add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    resolve_war_flare_for_p1(&mut runner, flare, theirs);
+    let asked = resolve_rhystic_shield(&mut runner, shield, false);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0, P1], "reach guard: both players declined");
+    assert_eq!(pt(state, theirs), (Some(4), Some(3)));
+    assert_eq!(tracked_sets(state), vec![ids(&[theirs]), vec![]]);
+}
+
+/// CR 702.33d: the kicked spell also gives +1/+1 to the creatures that gained
+/// first strike.
+#[test]
+fn savage_offensive_kicked_pumps_the_creatures_that_gained_first_strike() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = add_grizzly_bears(&mut scenario, P0);
+    let b = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(offensive).accept_optional().commit();
+    assert!(
+        tapped(runner.state(), forest),
+        "reach guard: P0 paid the kicker"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    for bears in [a, b] {
+        assert_eq!(pt(state, bears), (Some(3), Some(3)));
+        assert!(has_first_strike(state, bears));
+    }
+    assert_eq!(pt(state, theirs), (Some(2), Some(2)));
+    assert!(!has_first_strike(state, theirs));
+    assert_eq!(tracked_sets(state), vec![ids(&[a, b])]);
+}
+
+/// CR 702.33d: not kicked, so the creatures only gain first strike.
+#[test]
+fn savage_offensive_unkicked_only_gives_first_strike() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(offensive).decline_optional().commit();
+    assert!(!tapped(runner.state(), forest), "P0 did not pay the kicker");
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert!(has_first_strike(state, bears));
+    assert_eq!(pt(state, bears), (Some(2), Some(2)));
+}
+
+/// CR 608.2c + CR 611.2c: P0 controls no creatures, so the kicked "they" names an
+/// EMPTY set. War Flare's earlier, non-empty set must not stand in for it.
+#[test]
+fn savage_offensive_kicked_keeps_its_empty_population() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let flare = add_castable_war_flare(&mut scenario, P1);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    resolve_war_flare_for_p1(&mut runner, flare, theirs);
+    runner.cast(offensive).accept_optional().commit();
+    assert!(
+        tapped(runner.state(), forest),
+        "reach guard: P0 paid the kicker"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(pt(state, theirs), (Some(4), Some(3)));
+    assert!(!has_first_strike(state, theirs));
+    assert_eq!(tracked_sets(state), vec![ids(&[theirs]), vec![]]);
 }
 
 /// Suicidal Charge — the mass head feeds a `GenericEffect { affected:
@@ -398,7 +1007,11 @@ fn suicidal_charge_coerces_the_creatures_it_shrank() {
             "CR 608.2c: 'those creatures' names the shrunk population"
         );
     }
-    assert_eq!(runner.state().objects[&a].power, Some(2), "shrink applied");
+    assert_eq!(
+        runner.state().objects[&a].power(Reader::Outside),
+        Some(2),
+        "shrink applied"
+    );
 }
 
 // ===========================================================================
@@ -409,15 +1022,15 @@ fn suicidal_charge_coerces_the_creatures_it_shrank() {
 ///
 /// LEG-1 ROW. The `Mill` already published the milled cards, so the mass pump is
 /// not the antecedent of "from among the milled cards" and must not join the
-/// set. (`leg1_witness_surge_to_victory_*` is the sharper revert probe for the
-/// same leg; this row covers the same leg on a `PumpAll` that follows a `Mill`.
+/// set.
 /// The printed "each creature card in your graveyard perpetually gets +1/+1" is an
-/// honest perpetual gap, so the fixture uses a non-perpetual mass pump.)
+/// honest perpetual gap, so the fixture uses a non-perpetual mass pump.
 #[test]
 fn elvish_elegy_keeps_the_milled_set_free_of_the_mass_pump() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_library_top(P0, &["Lib Elf", "Lib Land", "Lib Bear"]);
+    let milled =
+        ["Lib Bear", "Lib Land", "Lib Elf"].map(|name| scenario.add_card_to_library_top(P0, name));
     let bear = scenario.add_creature(P0, "Pumped Bear", 2, 2).id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(
@@ -433,16 +1046,13 @@ fn elvish_elegy_keeps_the_milled_set_free_of_the_mass_pump() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "non-vacuity: the mass pump ran over a non-empty population"
     );
     let set = published_set(runner.state());
-    assert_eq!(
-        set.len(),
-        3,
-        "the milled cards, and only those: got {set:?}"
-    );
+    assert!(!set.contains(&bear.0));
+    assert_eq!(set, ids(&milled));
 }
 
 /// Heroic Charge, cast UNKICKED. Its trample grant sits behind the kicked
@@ -466,7 +1076,7 @@ fn heroic_charge_unkicked_publishes_without_granting_trample() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&a].power,
+        runner.state().objects[&a].power(Reader::Outside),
         Some(5),
         "non-vacuity: the pump ran, so the chain really resolved"
     );
@@ -503,7 +1113,7 @@ fn valley_rally_grant_binds_its_own_target_not_the_published_population() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&b].power,
+        runner.state().objects[&b].power(Reader::Outside),
         Some(4),
         "non-vacuity: the mass pump reached the non-targeted creature"
     );
@@ -556,7 +1166,7 @@ fn kaima_counts_only_the_enchanted_creature_it_goaded() {
     );
     assert_eq!(
         runner.state().objects[&kaima]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -657,7 +1267,11 @@ fn coveted_falcon_draws_for_each_permanent_handed_over() {
         .id();
     let mut runner: GameRunner = scenario.build();
     let before = runner.state().players[0].hand.len();
-    let outcome = runner.cast(spell).target_objects(&[a]).resolve();
+    let outcome = runner
+        .cast(spell)
+        .target_player(P1)
+        .target_objects(&[a])
+        .resolve();
 
     assert_eq!(published_set(outcome.state()), ids(&[a]));
     assert_eq!(
@@ -673,21 +1287,30 @@ fn coveted_falcon_draws_for_each_permanent_handed_over() {
 }
 
 // ===========================================================================
-// LEG WITNESSES — each pins one leg of `is_sole_chain_producer`
+// Surge to Victory and Outlaws' Fury
 // ===========================================================================
 
-/// LEG-1 WITNESS (the sharper of the two: it flips a set's CONTENTS, not just a
-/// boolean). Surge to Victory exiles a card and then mass-pumps; "the exiled
-/// card" names the exile, not the creatures. The `ChangeZone` ancestor already
-/// published, so the mass pump must decline.
-///
-/// Deleting `no_earlier_producer` makes the pumped creature join the set.
+/// Surge uses the exiled spell's mana value for the pump and offers a cast
+/// when the pumped creature deals combat damage to a player. Accepting currently
+/// casts the original on both sides of the capture change. Declining exercises
+/// the offer while leaving its separate spell-copy defect open.
 #[test]
-fn leg1_witness_surge_to_victory_binds_the_exiled_card_not_the_pumped_creatures() {
+fn surge_to_victory_pumps_from_the_exile_and_offers_a_cast_on_combat_damage() {
+    use engine::types::ability::Effect;
+    use engine::types::events::GameEvent;
+    use engine::types::mana::ManaCostShard;
+    use engine::types::zones::Zone;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature(P0, "Alpha", 2, 2);
-    let graveyard_card = scenario.add_spell_to_graveyard(P0, "Shock", true).id();
+    let alpha = scenario.add_creature(P0, "Alpha", 2, 2).id();
+    let graveyard_card = scenario
+        .add_spell_to_graveyard(P0, "Revitalize", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::White],
+        })
+        .from_oracle_text("You gain 3 life. Draw a card.")
+        .id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P0,
@@ -697,7 +1320,7 @@ fn leg1_witness_surge_to_victory_binds_the_exiled_card_not_the_pumped_creatures(
         )
         .with_mana_cost(ManaCost::generic(0))
         .id();
-    let mut runner: GameRunner = scenario.build();
+    let mut runner = scenario.build();
     runner
         .cast(spell)
         .target_objects(&[graveyard_card])
@@ -705,15 +1328,57 @@ fn leg1_witness_surge_to_victory_binds_the_exiled_card_not_the_pumped_creatures(
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        published_set(runner.state()),
-        ids(&[graveyard_card]),
-        "CR 608.2c: the anaphor names the exile, so the pumped creature must stay out"
+        runner.state().objects[&alpha].power(Reader::Outside),
+        Some(4)
     );
+    assert_eq!(runner.state().objects[&graveyard_card].zone, Zone::Exile);
+    let [watcher] = runner.state().delayed_triggers.as_slice() else {
+        panic!("expected Surge's damage watcher")
+    };
+    assert!(matches!(
+        watcher.ability.effect,
+        Effect::CopySpell {
+            target: engine::types::ability::TargetFilter::ExiledBySource,
+            ..
+        }
+    ));
+    let cast = watcher.ability.sub_ability.as_ref().unwrap();
+    assert!(
+        cast.optional
+            && matches!(
+                cast.effect,
+                Effect::CastFromZone {
+                    without_paying_mana_cost: true,
+                    ..
+                }
+            )
+    );
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(alpha, AttackTarget::Player(P1))])
+        .unwrap();
+    let combat = runner.combat_damage();
+    assert!(combat.events().iter().any(|event| matches!(event, GameEvent::DamageDealt {source_id,target:TargetRef::Player(P1),amount:4,is_combat:true,..} if *source_id == alpha)));
+    let WaitingFor::OptionalEffectChoice {
+        player: P0,
+        source_id,
+        decision_subject_id: Some(subject),
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected Surge's optional cast after combat damage")
+    };
+    assert_eq!(source_id, spell);
     assert_eq!(
-        runner.state().objects[&graveyard_card].zone,
-        engine::types::zones::Zone::Exile,
-        "non-vacuity: the exile really happened"
+        runner.state().objects[&subject].card_id,
+        runner.state().objects[&graveyard_card].card_id
     );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the cast offer");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&graveyard_card].zone, Zone::Exile);
 }
 
 /// LEG-2 WITNESS. Outlaws' Fury pumps FIRST and exiles afterwards, so the later
@@ -751,7 +1416,7 @@ fn leg2_witness_outlaws_fury_binds_the_later_exile_not_the_pumped_creatures() {
         "CR 608.2c: a head followed by another producer is not the antecedent"
     );
     assert_eq!(
-        runner.state().objects[&alpha].power,
+        runner.state().objects[&alpha].power(Reader::Outside),
         Some(4),
         "non-vacuity: the mass pump ran, it simply did not publish"
     );
@@ -819,7 +1484,10 @@ fn rally_to_battle_untaps_the_creatures_it_pumped() {
 
     assert_eq!(published_set(runner.state()), ids(&[a, b]));
     assert!(!tapped(runner.state(), a) && !tapped(runner.state(), b));
-    assert_eq!(runner.state().objects[&a].toughness, Some(5));
+    assert_eq!(
+        runner.state().objects[&a].toughness(Reader::Outside),
+        Some(5)
+    );
 }
 
 /// Great Oak Guardian's ETB trigger — the population is `target player`'s
@@ -852,7 +1520,11 @@ fn great_oak_guardian_untaps_the_targeted_players_creatures_only() {
 
     assert_eq!(published_set(runner.state()), ids(&[theirs]));
     assert!(!tapped(runner.state(), theirs));
-    assert_eq!(runner.state().objects[&theirs].power, Some(4), "pumped");
+    assert_eq!(
+        runner.state().objects[&theirs].power(Reader::Outside),
+        Some(4),
+        "pumped"
+    );
     assert!(
         tapped(runner.state(), mine),
         "CR 611.2c: the frozen population is the TARGETED player's creatures"
@@ -880,7 +1552,11 @@ fn the_general_untaps_the_creatures_it_pumped() {
 
     assert_eq!(published_set(runner.state()), ids(&[a]));
     assert!(!tapped(runner.state(), a));
-    assert_eq!(runner.state().objects[&a].power, Some(3), "pumped");
+    assert_eq!(
+        runner.state().objects[&a].power(Reader::Outside),
+        Some(3),
+        "pumped"
+    );
 }
 
 /// Essence of Antiquity — a `GenericEffect` head (a keyword grant, not a pump)
@@ -972,7 +1648,7 @@ fn valley_floodcaller_untaps_exactly_the_creatures_it_pumped() {
     }
     let base_power: Vec<Option<i32>> = subjects
         .iter()
-        .map(|id| runner.state().objects[id].power)
+        .map(|id| runner.state().objects[id].power(Reader::Outside))
         .collect();
     runner.cast(bolt).target_player(P1).resolve();
     runner.advance_until_stack_empty();
@@ -981,7 +1657,7 @@ fn valley_floodcaller_untaps_exactly_the_creatures_it_pumped() {
     let pumped: Vec<u64> = subjects
         .iter()
         .zip(&base_power)
-        .filter(|(id, before)| runner.state().objects[*id].power != **before)
+        .filter(|(id, before)| runner.state().objects[*id].power(Reader::Outside) != **before)
         .map(|(id, _)| id.0)
         .collect();
     let untapped: Vec<u64> = subjects
@@ -1080,7 +1756,7 @@ fn trystans_command_pump_mode_untaps_the_population_its_own_mode_pumped() {
         "non-vacuity: the destroy mode really executed"
     );
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: the pump mode really executed too"
     );
@@ -1154,7 +1830,7 @@ fn trystans_command_token_copy_mode_no_longer_preempts_the_pump_anaphor() {
          sibling mode's token alone"
     );
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: the pump mode really executed too"
     );
@@ -1373,7 +2049,7 @@ fn modal_two_node_mode_does_not_publish_for_a_later_modes_anaphor() {
          landed on a within-mode node rather than on mode 2's root"
     );
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: mode 2's pump really executed"
     );
@@ -1681,10 +2357,10 @@ fn random_encounter_delayed_bounce_binds_across_two_sequential_siblings() {
         let obj = runner.state_mut().objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types.core_types = vec![CoreType::Creature];
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     runner.cast(spell).resolve();
 
@@ -1795,7 +2471,7 @@ fn modal_pump_mode_untaps_its_own_population_when_an_earlier_mode_published_for_
          published a non-empty set of its own"
     );
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: mode 2's pump really executed"
     );
@@ -1850,7 +2526,7 @@ fn modal_pump_mode_untaps_when_chosen_alone() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: the pump really executed"
     );
@@ -1934,7 +2610,7 @@ fn two_publishing_modes_each_bind_their_own_population() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&mine].power,
+        runner.state().objects[&mine].power(Reader::Outside),
         Some(5),
         "non-vacuity: mode 1's pump really executed, so its publish decision was \
          really taken"

@@ -1,5 +1,6 @@
+import { CardFoilClockProvider } from "./components/animation/cardVfx/CardFoilOverlay.tsx";
 import { lazy, StrictMode, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
-import { BrowserRouter, Routes, Route, useSearchParams } from "react-router";
+import { BrowserRouter, Routes, Route, Outlet, useSearchParams } from "react-router";
 
 import { AppShell } from "./components/chrome/AppShell";
 import { AppToast } from "./components/chrome/AppToast";
@@ -46,6 +47,10 @@ const TournamentPage = lazy(() => import("./pages/TournamentPage").then((m) => (
 function DevStrict({ children }: { children: ReactNode }) {
   if (!import.meta.env.DEV) return children;
   return <StrictMode>{children}</StrictMode>;
+}
+
+function GamePresentationLayout() {
+  return <CardFoilClockProvider><Outlet /></CardFoilClockProvider>;
 }
 
 function GameRouteElement() {
@@ -147,8 +152,10 @@ function AppContent() {
             <Route path="/draft-pod" element={<DraftPodPage />} />
             <Route path="/draft-spectator" element={<DraftSpectatorPage />} />
           </Route>
-          <Route path="/game/:id" element={<GameRouteElement />} />
-          <Route path="/replay" element={<ReplayPage />} />
+          <Route element={<GamePresentationLayout />}>
+            <Route path="/game/:id" element={<GameRouteElement />} />
+            <Route path="/replay" element={<ReplayPage />} />
+          </Route>
           <Route path="/open-desktop" element={<OpenDesktopPage />} />
         </Routes>
       </Suspense>

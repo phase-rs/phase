@@ -8,6 +8,7 @@ import type {
   SerializedAbility,
   SerializedAbilityCost,
   TapOneDisplay,
+  TapStateChangeDto,
   UnlessDrawCostView,
 } from "../adapter/types.ts";
 import i18n from "../i18n";
@@ -38,6 +39,14 @@ export const SHARD_ABBREVIATION: Record<string, string> = {
   PhyrexianRedWhite: "R/W/P", PhyrexianRedGreen: "R/G/P",
   PhyrexianGreenWhite: "G/W/P", PhyrexianGreenBlue: "G/U/P",
 };
+
+/** Check wire fields before formatting a price, including an explicit zero. */
+export function isDisplayableManaCost(value: unknown): value is Extract<ManaCost, { type: "Cost" }> {
+  const cost = value as ManaCost | undefined;
+  return cost?.type === "Cost" && Number.isInteger(cost.generic) && cost.generic >= 0 && cost.generic <= 0xffff_ffff
+    && Array.isArray(cost.shards) && cost.shards.every((s) =>
+      typeof s === "string" && Object.hasOwn(SHARD_ABBREVIATION, s));
+}
 
 /** Convert a ManaCost to display-ready shard abbreviations (e.g., ["2", "U", "U"]). */
 export function manaCostToShards(cost: ManaCost): string[] {
@@ -111,14 +120,22 @@ type QuantityExpr =
   | { type: "Offset"; inner: QuantityExpr; offset: number }
   | { type: "Multiply"; factor: number; inner: QuantityExpr };
 
+// A raw-count cost's `count`: a QuantityExpr, a legacy raw number, or an
+// engine-interpreted exile-cost tag (`"X"` / `"any-number"` from
+// `exile_cost_count` in phase-ast). The engine owns the cardinality
+// meaning; this only localizes. The narrowed literal union (not `string`)
+// keeps mistyped payloads failing loudly.
+type CostCount = QuantityExpr | number | "X" | "any-number";
+
 type SerializedCost = {
   type: string;
   amount?: QuantityExpr | number;
-  count?: QuantityExpr | number;
+  count?: CostCount;
   costs?: SerializedCost[];
   cost?: { type: string; shards?: string[]; generic?: number };
   filter?: { type: string; type_filters?: unknown[] } | null;
   tap_display?: TapOneDisplay;
+  direction?: TapStateChangeDto;
   zone?: string | null;
   effect?: {
     type: string;
@@ -196,10 +213,24 @@ function formatFilteredCard(filter: SerializedCost["filter"], plural: boolean): 
   );
 }
 
-export function formatTapOneCost(display: TapOneDisplay | undefined): string {
-  return display?.type === "ControlledSubtype"
-    ? i18n.t("game:optionalCost.replicate.tapSubtype", { subtype: display.subtype })
-    : i18n.t("game:optionalCost.replicate.tapCreature");
+export function formatTapOneCost(
+  display: TapOneDisplay | undefined,
+  direction?: TapStateChangeDto,
+): string {
+  const untap = direction?.type === "Untap";
+  if (display?.type === "ControlledSubtype") {
+    return i18n.t(
+      untap
+        ? "game:optionalCost.replicate.untapSubtype"
+        : "game:optionalCost.replicate.tapSubtype",
+      { subtype: display.subtype },
+    );
+  }
+  return i18n.t(
+    untap
+      ? "game:optionalCost.replicate.untapCreature"
+      : "game:optionalCost.replicate.tapCreature",
+  );
 }
 
 export function formatEnergyCost(amount: SerializedCost["amount"]): string {
@@ -216,10 +247,17 @@ function formatZone(zone: string | null | undefined): string {
   }
 }
 
-/** Render a QuantityExpr (or legacy raw number) for display in cost labels. */
-function formatQuantity(q: QuantityExpr | number | undefined, fallback = 1): string {
+/** Render a cost count (QuantityExpr, legacy raw number, or engine tag) for display in cost labels. */
+function formatQuantity(q: CostCount | undefined, fallback = 1): string {
   if (q == null) return String(fallback);
   if (typeof q === "number") return String(q);
+  // Engine-interpreted exile-cost tags: the engine owns the cardinality,
+  // so "any-number" localizes while "X" passes through verbatim.
+  if (typeof q === "string") {
+    return q === "any-number"
+      ? i18n.t("game:resolutionOptionalPayment.cost.countAnyNumber")
+      : q;
+  }
   switch (q.type) {
     case "Fixed":
       return String(q.value);
@@ -262,6 +300,8 @@ function formatQuantityRef(ref: { type: string; [key: string]: unknown }): strin
     case "LifeAboveStarting": return "life above your starting total";
     case "LifeLost":
       return ref.window === "LastTurn" ? "life you lost last turn" : "life you lost this turn";
+    case "LifeGained":
+      return ref.basis === "TriggeringEvent" ? "life you gained" : "life you gained this turn";
     case "LifeGainedThisTurn": return "life you gained this turn";
     case "OpponentLifeLostThisTurn": return "life an opponent lost this turn";
     // Source-object references
@@ -320,10 +360,12 @@ function formatQuantityRef(ref: { type: string; [key: string]: unknown }): strin
   }
 }
 
-/** Numeric quantity check that works against either QuantityExpr or a raw number. */
-function quantityIsPlural(q: QuantityExpr | number | undefined): boolean {
+/** Plural check over a cost count (QuantityExpr, raw number, or engine tag). */
+function quantityIsPlural(q: CostCount | undefined): boolean {
   if (q == null) return false;
   if (typeof q === "number") return q > 1;
+  // Engine-interpreted tags ("X", "any-number") always take the plural noun.
+  if (typeof q === "string") return true;
   return q.type === "Fixed" ? q.value > 1 : true;
 }
 
@@ -412,7 +454,9 @@ export function formatKnownCost(cost: SerializedCost): string | null {
     case "PayLife": return `Pay ${formatQuantity(cost.amount, 1)} life`;
     case "PayEnergy": return formatEnergyCost(cost.amount);
     case "TapCreatures":
-      return cost.tap_display ? formatTapOneCost(cost.tap_display) : null;
+      return cost.tap_display
+        ? formatTapOneCost(cost.tap_display, cost.direction)
+        : null;
     case "Sacrifice": return "Sacrifice";
     case "Discard": {
       const label = formatQuantity(cost.count, 1);
@@ -774,6 +818,19 @@ export function additionalCostChoices(
 ): { title: string; options: AdditionalCostOption[] } {
   switch (cost.type) {
     case "Optional": {
+      const operand = cost.data?.cost;
+      if (!operand || typeof operand.type !== "string"
+        || (operand.type === "Mana" && !isDisplayableManaCost(operand.cost))) {
+        // Older saves can still be waiting for an unpayable replicate cost.
+        // Preserve the engine's decline index without formatting a mana price.
+        const restoredReplicate = origin === "Replicate" && operand?.type === "Mana"
+          && typeof operand.cost === "object" && operand.cost !== null
+          && "type" in operand.cost && operand.cost.type === "NoCost";
+        return {
+          title: i18n.t("game:cardChoice.discard.reason.additionalCost"),
+          options: restoredReplicate ? [{ id: "1", label: i18n.t("game:optionalCost.replicate.decline") }] : [],
+        };
+      }
       if (origin === "Replicate" && cost.data.cost.type !== "Mana") {
         return {
           title: timesKicked > 0
@@ -826,7 +883,8 @@ export function additionalCostChoices(
     }
     case "Kicker": {
       const first = cost.data.costs[0];
-      const label = first ? formatAbilityCost(first) : "kicker";
+      const label = first && (first.type !== "Mana" || isDisplayableManaCost(first.cost))
+        ? formatAbilityCost(first) : "kicker";
       if (timesKicked > 0) {
         // CR 702.33c/d: repeatable multikicker re-prompt — the spell has
         // already been kicked `timesKicked` times.

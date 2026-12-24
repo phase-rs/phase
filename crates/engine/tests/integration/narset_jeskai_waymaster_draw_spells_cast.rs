@@ -37,6 +37,7 @@ use crate::support::shared_card_db as load_db;
 /// Minimal blue instant cast-record for the per-turn tally.
 fn spell_record(name: &str) -> SpellCastRecord {
     SpellCastRecord {
+        linked_exile: Vec::new(),
         name: name.to_string(),
         core_types: vec![engine::types::card_type::CoreType::Instant],
         supertypes: Vec::new(),

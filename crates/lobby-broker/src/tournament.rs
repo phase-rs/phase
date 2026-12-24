@@ -786,6 +786,31 @@ pub struct HostedMatch {
     pub generation: u32,
 }
 
+/// A pairing the server layer may spawn a game for right now: hosted-eligible,
+/// every seat's deck submitted, and no outcome yet. The core owns this
+/// readiness judgement ([`TournamentManager::hostable_pairings`]) and hands the
+/// server exactly the seats and decks it needs, so `game_code` and `GameState`
+/// never cross into this core. The decks are cloned out (owned) so the server
+/// can resolve and seat them without holding a borrow across a later
+/// [`TournamentManager::begin_hosting`] `&mut` call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostablePairing {
+    pub pairing_id: PairingId,
+    /// One entry per seat, in `TournamentPairing::players` order — so seat `i`
+    /// is `pairing.players[i]`, the same ordering the game-over handoff maps a
+    /// game `PlayerId` back through.
+    pub seats: Vec<HostableSeat>,
+}
+
+/// One seat of a [`HostablePairing`]: the entrant's key, their display name, and
+/// the deck they submitted for hosted play.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostableSeat {
+    pub player_key: String,
+    pub display_name: String,
+    pub deck: DeckData,
+}
+
 /// Which bracket shape the same [`TournamentManager`] runs for a tournament.
 /// `SingleElimination` covers MTR Appendix E's 4-8 player case — the whole
 /// contiguous range, byes included, not only the power-of-two counts (see
@@ -1281,6 +1306,28 @@ impl TournamentMeta {
         for player in &mut self.players {
             player.deck = None;
         }
+    }
+
+    /// Whether `pairing` is still being played on a server-hosted table: the
+    /// event is running, the pairing is hosted, and it has no outcome yet. This
+    /// is the single authority for which hosted pairings the server layer may
+    /// advertise a live game for or deliver a seat in. A pairing settled by a
+    /// drop's forfeit, by a server report, or frozen by a terminal event is not
+    /// live, whatever game the server layer still holds for it.
+    pub fn is_live_hosted(&self, pairing: &TournamentPairing) -> bool {
+        !self.status.is_terminal()
+            && pairing.outcome.is_none()
+            && self.hosted.contains_key(&pairing.id)
+    }
+
+    /// The live hosted pairing ([`Self::is_live_hosted`]) that seats
+    /// `player_key`, if any. At most one exists: round advancement refuses to
+    /// pass an unresolved pairing ([`Self::first_unresolved_pairing`]), and a
+    /// round seats each entrant once.
+    pub fn live_hosted_pairing(&self, player_key: &str) -> Option<&TournamentPairing> {
+        self.pairings
+            .iter()
+            .find(|pairing| pairing.seats(player_key) && self.is_live_hosted(pairing))
     }
 
     pub fn report_gate(&self, pairing: &TournamentPairing) -> ReportGate {
@@ -2868,6 +2915,58 @@ impl TournamentManager {
         Ok(())
     }
 
+    /// The pairings the server layer may spawn a game for right now: for a
+    /// running (non-terminal) tournament, every pending pairing that is both
+    /// [`TournamentMeta::is_hosted_eligible`] and
+    /// [`TournamentMeta::pairing_decks_submitted`], with each seat's submitted
+    /// deck cloned out. Empty for an unknown or terminal tournament.
+    ///
+    /// This is the single authority for hosting readiness — the server never
+    /// re-derives "is this pairing ready" from raw pairing/player state; it asks
+    /// here and acts. Idempotency (a pairing already spawned) is the server's own
+    /// concern (its `active_matches` map), orthogonal to this readiness gate.
+    pub fn hostable_pairings(&self, code: &str) -> Vec<HostablePairing> {
+        let Some(meta) = self.tournaments.get(code) else {
+            return Vec::new();
+        };
+        if meta.status.is_terminal() {
+            return Vec::new();
+        }
+        meta.pairings
+            .iter()
+            .filter(|pairing| {
+                pairing.outcome.is_none()
+                    && meta.is_hosted_eligible(pairing)
+                    && meta.pairing_decks_submitted(pairing)
+            })
+            .map(|pairing| HostablePairing {
+                pairing_id: pairing.id,
+                seats: pairing
+                    .players
+                    .iter()
+                    .map(|key| {
+                        // `pairing_decks_submitted` above guarantees every seat's
+                        // player is registered with `deck.is_some()`, so this
+                        // lookup cannot miss.
+                        let player = meta
+                            .players
+                            .iter()
+                            .find(|p| &p.player_key == key)
+                            .expect("pairing_decks_submitted guarantees a registered player");
+                        HostableSeat {
+                            player_key: key.clone(),
+                            display_name: player.display_name.clone(),
+                            deck: player
+                                .deck
+                                .clone()
+                                .expect("pairing_decks_submitted guarantees a submitted deck"),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// Marks `pairing_id` as server-hosted and returns its new host generation,
     /// bumping the generation on a re-host. Refuses a pairing that is not
     /// [`TournamentMeta::is_hosted_eligible`] (wrong bracket/arity/match-type, or
@@ -2931,8 +3030,40 @@ impl TournamentManager {
             .get(&pairing_id)
             .map_or(1, |h| h.generation.saturating_add(1));
         meta.hosted.insert(pairing_id, HostedMatch { generation });
-        meta.last_activity_at = now;
+        // Only a pairing's first table is activity when it opens. Any table
+        // counts again once an entrant sits down at it
+        // ([`Self::note_hosted_play`]), so tables nobody sits at cannot keep
+        // an otherwise idle event from being abandoned.
+        if generation == 1 {
+            meta.last_activity_at = now;
+        }
         Ok(generation)
+    }
+
+    /// An entrant has sat down at hosted pairing `pairing_id`'s table: that is
+    /// play in the event, so its inactivity clock restarts. Opening a later
+    /// table does not count ([`Self::begin_hosting`]), so only a table someone
+    /// sits at keeps an event from being abandoned. A pairing that is not live
+    /// on a hosted table ([`TournamentMeta::is_live_hosted`]) is left alone.
+    /// True when the clock was restarted.
+    pub fn note_hosted_play(
+        &mut self,
+        code: &str,
+        pairing_id: PairingId,
+        env: &impl BrokerEnv,
+    ) -> bool {
+        let now = env.now_ms() / 1000;
+        let Some(meta) = self.tournaments.get_mut(code) else {
+            return false;
+        };
+        if !meta
+            .pairing(pairing_id)
+            .is_some_and(|pairing| meta.is_live_hosted(pairing))
+        {
+            return false;
+        }
+        meta.last_activity_at = meta.last_activity_at.max(now);
+        true
     }
 
     /// The current host generation for `pairing_id`, or `None` if it is not
@@ -4096,6 +4227,78 @@ mod tests {
         assert_eq!(meta.report_gate(&reported), ReportGate::Hosted);
     }
 
+    /// Only an unresolved hosted pairing of a running event is live. After
+    /// both round-one opponents drop, their forfeited hosted pairings stop
+    /// being live, and each survivor's live pairing is the round-two one.
+    #[test]
+    fn live_hosted_pairing_is_the_unresolved_hosted_pairing_only() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(4, 2, &env);
+        let round_one = mgr.generate_pairings("T", &env).expect("round 1");
+        for id in &round_one {
+            mgr.begin_hosting("T", *id, &env).expect("host round 1");
+        }
+        let meta = mgr.get("T").expect("t");
+        let survivors: Vec<String> = round_one
+            .iter()
+            .map(|id| meta.pairing(*id).expect("p").players[0].clone())
+            .collect();
+        let dropped: Vec<String> = round_one
+            .iter()
+            .map(|id| meta.pairing(*id).expect("p").players[1].clone())
+            .collect();
+        for (survivor, id) in survivors.iter().zip(&round_one) {
+            assert_eq!(meta.live_hosted_pairing(survivor).map(|p| p.id), Some(*id));
+        }
+
+        for key in &dropped {
+            mgr.drop_player("T", key, &env).expect("drop");
+        }
+        let meta = mgr.get("T").expect("t");
+        for id in &round_one {
+            let pairing = meta.pairing(*id).expect("p");
+            assert!(matches!(
+                pairing.outcome,
+                Some(PairingOutcome::Forfeit { .. })
+            ));
+            assert!(!meta.is_live_hosted(pairing), "a forfeit is settled");
+        }
+        assert_eq!(meta.live_hosted_pairing(&survivors[0]), None);
+
+        let round_two = mgr.generate_pairings("T", &env).expect("round 2");
+        assert_eq!(round_two.len(), 1);
+        let meta = mgr.get("T").expect("t");
+        assert_eq!(
+            meta.live_hosted_pairing(&survivors[0]),
+            None,
+            "an unhosted pairing is not live"
+        );
+        mgr.begin_hosting("T", round_two[0], &env)
+            .expect("host round 2");
+        let meta = mgr.get("T").expect("t");
+        for survivor in &survivors {
+            assert_eq!(
+                meta.live_hosted_pairing(survivor).map(|p| p.id),
+                Some(round_two[0])
+            );
+        }
+        for key in &dropped {
+            assert_eq!(meta.live_hosted_pairing(key), None);
+        }
+    }
+
+    /// A terminal event has no live hosted pairing, even one left unresolved.
+    #[test]
+    fn a_terminal_event_has_no_live_hosted_pairing() {
+        let mut meta = meta_in(TournamentStatus::InProgress);
+        let pairing = meta.pairings[0].clone();
+        meta.hosted
+            .insert(pairing.id, HostedMatch { generation: 1 });
+        assert!(meta.is_live_hosted(&pairing));
+        meta.status = TournamentStatus::Completed;
+        assert!(!meta.is_live_hosted(&pairing));
+    }
+
     /// A client `ReportMatchResult` is refused on a hosted pairing (CWE-863:
     /// hiding the report button is not an authorization control); only the
     /// server's `report_result_system` may write it, and a re-report is the
@@ -4143,6 +4346,78 @@ mod tests {
         assert_eq!(mgr.begin_hosting("T", id, &env).expect("rehost"), 2);
         assert_eq!(mgr.begin_hosting("T", id, &env).expect("rehost"), 3);
         assert_eq!(mgr.hosting_generation("T", id), Some(3));
+    }
+
+    /// A pairing's first table is event activity; a re-host is not, so tables
+    /// entrants never finish cannot keep an idle event from being abandoned.
+    #[test]
+    fn only_a_first_host_is_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(2, 2, &env);
+        mgr.generate_pairings("T", &env).expect("round 1");
+        let id = mgr.get("T").expect("t").pairings[0].id;
+
+        env.advance_secs(60);
+        mgr.begin_hosting("T", id, &env).expect("host");
+        let hosted = mgr.get("T").expect("t").last_activity_at;
+        assert_eq!(hosted, env.now_ms() / 1000);
+
+        env.advance_secs(60);
+        mgr.begin_hosting("T", id, &env).expect("rehost");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, hosted);
+    }
+
+    /// An entrant at a hosted pairing's table restarts a running event's
+    /// inactivity clock; an unhosted pairing or a finished event does not.
+    #[test]
+    fn play_at_a_hosted_table_is_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(2, 2, &env);
+        mgr.generate_pairings("T", &env).expect("round 1");
+        let id = mgr.get("T").expect("t").pairings[0].id;
+        let before = mgr.get("T").expect("t").last_activity_at;
+
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", id, &env), "not hosted");
+        assert!(!mgr.note_hosted_play("U", id, &env), "no such event");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, before);
+
+        mgr.begin_hosting("T", id, &env).expect("host");
+        env.advance_secs(60);
+        assert!(mgr.note_hosted_play("T", id, &env));
+        assert_eq!(
+            mgr.get("T").expect("t").last_activity_at,
+            env.now_ms() / 1000
+        );
+
+        env.advance_secs(IN_PROGRESS_ABANDON_SECS + 1);
+        mgr.check_expired(&env);
+        let abandoned = mgr.get("T").expect("t").last_activity_at;
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", id, &env), "a finished event");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, abandoned);
+    }
+
+    /// An entrant still at the table of a pairing their opponent's drop
+    /// settled is not play: the running event keeps the drop's activity time.
+    #[test]
+    fn play_at_a_settled_pairings_table_is_not_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(4, 2, &env);
+        let round_one = mgr.generate_pairings("T", &env).expect("round 1");
+        let (settled, open) = (round_one[0], round_one[1]);
+        for id in [settled, open] {
+            mgr.begin_hosting("T", id, &env).expect("host");
+        }
+        let meta = mgr.get("T").expect("t");
+        let dropped = meta.pairing(settled).expect("p").players[1].clone();
+        mgr.drop_player("T", &dropped, &env).expect("drop");
+        let at_drop = mgr.get("T").expect("t").last_activity_at;
+
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", settled, &env));
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, at_drop);
+        assert!(mgr.note_hosted_play("T", open, &env), "the other pairing");
     }
 
     /// Server provenance is permanent: once a hosted pairing has a server-written
@@ -4565,6 +4840,53 @@ mod tests {
             .find(|p| p.player_key == key(0))
             .expect("player");
         assert_eq!(player.deck, Some(deck_of("Island")));
+    }
+
+    /// `hostable_pairings` yields a pairing only once every seat's deck is in,
+    /// hands back each seat's deck in `players` order, and drops the pairing once
+    /// it has an outcome (nothing to spawn).
+    #[test]
+    fn hostable_pairings_gate_on_readiness_and_outcome() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(2, 2, &env);
+        mgr.generate_pairings("T", &env).expect("round 1");
+        let pairing = mgr.get("T").expect("t").pairings[0].clone();
+
+        // No decks yet -> nothing hostable.
+        assert!(mgr.hostable_pairings("T").is_empty());
+
+        mgr.submit_deck("T", &pairing.players[0], deck_of("Island"), &env)
+            .expect("submit seat 0");
+        // Only one seat ready -> still nothing hostable.
+        assert!(mgr.hostable_pairings("T").is_empty());
+
+        mgr.submit_deck("T", &pairing.players[1], deck_of("Forest"), &env)
+            .expect("submit seat 1");
+        let hostable = mgr.hostable_pairings("T");
+        assert_eq!(hostable.len(), 1);
+        assert_eq!(hostable[0].pairing_id, pairing.id);
+        // Seats come back in `players` order with each seat's own deck.
+        assert_eq!(hostable[0].seats[0].player_key, pairing.players[0]);
+        assert_eq!(hostable[0].seats[0].deck, deck_of("Island"));
+        assert_eq!(hostable[0].seats[1].player_key, pairing.players[1]);
+        assert_eq!(hostable[0].seats[1].deck, deck_of("Forest"));
+
+        // Once the pairing has an outcome, it is no longer hostable.
+        mgr.begin_hosting("T", pairing.id, &env).expect("host");
+        mgr.report_result_system(
+            "T",
+            pairing.id,
+            PodOutcome::Decisive {
+                winner: pairing.players[0].clone(),
+                game_wins: HashMap::from([
+                    (pairing.players[0].clone(), 2),
+                    (pairing.players[1].clone(), 1),
+                ]),
+            },
+            &env,
+        )
+        .expect("system report");
+        assert!(mgr.hostable_pairings("T").is_empty());
     }
 
     /// `submit_deck` refuses an unregistered player and a terminal tournament.

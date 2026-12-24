@@ -1,23 +1,27 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useTranslation } from "react-i18next";
+import { CardBackFallback } from "../card/CardBackFallback.tsx";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
-import { useCardBackImage, useCardImage } from "../../hooks/useCardImage.ts";
+import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
-import { CARD_BACK_URL } from "../../services/scryfall.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import type { GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
 import { getOpponentIds, resolveFocusedOpponent } from "../../viewmodel/gameStateView.ts";
 import {
-  OPPONENT_CARD_SCALE,
+  OPPONENT_HAND_COUNT_BADGE_CLASS,
   OPPONENT_HAND_VERTICAL_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
+  opponentHandFanSizingStyle,
+  OPPONENT_CARD_TURN,
+  opponentHandShowsCount,
 } from "./handFanPresentation.ts";
 
 interface OpponentHandProps {
@@ -63,12 +67,12 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
 
   return (
     <div
+      data-opponent-hand={opponentId}
       className={`flex items-start justify-center overflow-visible ${isSplitLayout ? "px-1 pb-0" : "px-4 pb-1"} ${minHeightClass}`}
       style={
         {
           perspective: "800px",
-          "--opponent-hand-card-w": `calc(var(--card-w) * ${OPPONENT_CARD_SCALE})`,
-          "--opponent-hand-card-h": `calc(var(--card-h) * ${OPPONENT_CARD_SCALE})`,
+          ...opponentHandFanSizingStyle(),
         } as React.CSSProperties
       }
     >
@@ -94,8 +98,8 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
           );
         })}
       </AnimatePresence>
-      {cardCount > 5 && (
-        <span className="ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs font-medium text-gray-300">
+      {opponentHandShowsCount(cardCount) && (
+        <span className={OPPONENT_HAND_COUNT_BADGE_CLASS}>
           {cardCount}
         </span>
       )}
@@ -114,7 +118,7 @@ interface OpponentHandCardProps {
 }
 
 function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card }: OpponentHandCardProps) {
-  const flightHidden = useFlightVeil(id);
+  const flightHidden = useFlightVeil(id, "hand");
 
   return (
     <motion.div
@@ -123,11 +127,12 @@ function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card 
       exit={{ opacity: 0, y: -60 }}
       transition={{ delay: index * 0.03, duration: 0.25 }}
       style={{ marginLeft, zIndex: index, visibility: flightHidden ? "hidden" : undefined }}
+      className="relative"
       data-opponent-hand-card={id}
       data-hand-rotation={rotation}
       data-hand-arc={arcOffset}
     >
-      <OpponentCardThumbnail cardId={id} card={card} />
+      <OpponentCardThumbnail cardId={id} card={card} foilHidden={flightHidden} />
     </motion.div>
   );
 }
@@ -135,28 +140,17 @@ function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card 
 const cardStyle = {
   width: "var(--opponent-hand-card-w)",
   height: "var(--opponent-hand-card-h)",
-  transform: "rotate(180deg)",
+  transform: OPPONENT_CARD_TURN,
 } as const;
 
 /** Renders a single opponent hand card — face or back, same sizing either way. */
-function HiddenOpponentCardThumbnail() {
-  const { t } = useTranslation("game");
-  const { src, advanceFailedSource } = useCardBackImage();
-
-  return (
-    <img
-      src={src ?? CARD_BACK_URL}
-      alt={t("hand.cardBack")}
-      className="rounded-lg border border-gray-600 shadow-md object-cover"
-      style={cardStyle}
-      draggable={false}
-      onError={() => src && advanceFailedSource?.(src)}
-    />
-  );
+function HiddenOpponentCardThumbnail({ cardId }: { cardId: ObjectId }) {
+  const sleeve = useObjectBack(cardId);
+  return <CardBackFallback sleeve={sleeve} className="rounded-lg border border-gray-600 shadow-md" style={cardStyle} />;
 }
 
-function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card: GameObject }) {
-  const { src, rungs, advanceFailedSource } = useCardImage(card.name, {
+function VisibleOpponentCardThumbnail({ cardId, card, foilHidden }: { cardId: ObjectId; card: GameObject; foilHidden: boolean }) {
+  const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(card.name, {
     size: "small",
     oracleId: card.printed_ref?.oracle_id,
     faceName: card.printed_ref?.face_name,
@@ -168,7 +162,10 @@ function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card
 
   if (src) {
     return (
-      <img
+      <CardFoilImage
+        ownerFace={ownerFace}
+        foilHidden={foilHidden}
+        foilObjectId={cardId}
         src={src}
         {...getCardImageSrcSetProps(src, rungs)}
         alt={card.name}
@@ -200,8 +197,8 @@ function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card
 }
 
 /** Renders a single opponent hand card — face or back, same sizing either way. */
-function OpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card: GameObject | null }) {
+function OpponentCardThumbnail({ cardId, card, foilHidden }: { cardId: ObjectId; card: GameObject | null; foilHidden: boolean }) {
   return card
-    ? <VisibleOpponentCardThumbnail cardId={cardId} card={card} />
-    : <HiddenOpponentCardThumbnail />;
+    ? <VisibleOpponentCardThumbnail cardId={cardId} card={card} foilHidden={foilHidden} />
+    : <HiddenOpponentCardThumbnail cardId={cardId} />;
 }

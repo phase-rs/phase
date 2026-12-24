@@ -1,4 +1,5 @@
-use crate::game::effects::life::{apply_life_gain, apply_life_loss};
+use crate::game::effects::life::{apply_life_difference, life_total_difference};
+use crate::game::object_reads::Reader;
 use crate::game::static_abilities::{player_has_cant_gain_life, player_has_cant_lose_life};
 use crate::types::ability::{
     ContinuousModification, Duration, Effect, EffectError, EffectKind, PtStat, ResolvedAbility,
@@ -53,8 +54,8 @@ pub fn resolve(
         return Ok(());
     };
     let stat_value = match stat {
-        PtStat::Power => source.power,
-        PtStat::Toughness => source.toughness,
+        PtStat::Power => source.power(Reader::Ability),
+        PtStat::Toughness => source.toughness(Reader::Ability),
         PtStat::TotalPowerToughness => {
             return Err(EffectError::InvalidParam(
                 "total power and toughness is not exchangeable as a single stat".to_string(),
@@ -71,6 +72,8 @@ pub fn resolve(
         return Ok(());
     };
 
+    // Computes from the member's own stored field (CR 810.9a calls for the
+    // team's total).
     let old_life = state
         .players
         .iter()
@@ -97,18 +100,8 @@ pub fn resolve(
 
     // CR 701.12g: the player gains or loses the difference to reach the stat's
     // previous value (a gain/loss, not a set). Compute it BEFORE the stat side
-    // is written: a difference the engine cannot represent must fail the whole
-    // exchange with no partial mutation (the open ingress window records it;
-    // the action boundary then rejects and restores).
-    let Some(diff) = super::life::life_total_difference(
-        state,
-        player_id,
-        stat_value,
-        old_life,
-        "exchange life total with stat",
-    ) else {
-        return Ok(());
-    };
+    // is written.
+    let diff = life_total_difference(stat_value, i64::from(old_life));
 
     // CR 613.4b: Set the source's exchanged stat to the player's previous life
     // total via an indefinite (Duration::Permanent) layer-7b continuous effect.
@@ -134,13 +127,7 @@ pub fn resolve(
 
     // CR 701.12g + CR 119.7/CR 119.8: the helpers re-check the life-change
     // prohibitions and route through the replacement pipeline.
-    let deferred = match diff.signum() {
-        1 => apply_life_gain(state, player_id, diff as u32, events).err(),
-        // `unsigned_abs`: the difference may be `i32::MIN`.
-        -1 => apply_life_loss(state, player_id, diff.unsigned_abs(), events).err(),
-        _ => None,
-    };
-    if deferred.is_some() {
+    if apply_life_difference(state, player_id, diff, events).is_err() {
         // CR 614.7: a competing replacement required a player choice; the helper
         // installed the WaitingFor and the resume path completes resolution.
         return Ok(());
@@ -181,8 +168,8 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -226,7 +213,14 @@ mod tests {
                     .contains(&ContinuousModification::SetToughness { value: 25 })
         }));
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&source).unwrap().toughness, Some(25));
+        assert_eq!(
+            state
+                .objects
+                .get(&source)
+                .unwrap()
+                .toughness(Reader::Outside),
+            Some(25)
+        );
     }
 
     /// CR 701.12a: "your life total" form exchanges the controller's life with
@@ -251,7 +245,14 @@ mod tests {
 
         assert_eq!(state.players[0].life, 13);
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&source).unwrap().toughness, Some(4));
+        assert_eq!(
+            state
+                .objects
+                .get(&source)
+                .unwrap()
+                .toughness(Reader::Outside),
+            Some(4)
+        );
     }
 
     /// CR 701.12a + CR 119.7: All-or-nothing. If the player can't gain life and

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * U13b — the plural pick channel. Every test here drives the real host seam
@@ -380,19 +386,61 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     refusalFence: ({ persist }) => expect(persist).not.toHaveBeenCalled(),
   },
   {
-    site: "applyPick: all-picked post-round host getViewForSeat",
+    site: "applyPick: step seed host getViewForSeat",
     producer: "getViewForSeat",
-    firstContinuation: "draftComplete/timer decision after round completion",
-    leadingResults: [censusView()], // the preceding broadcast host read
+    firstContinuation: "the pick's engine reduction",
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => true);
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
+    },
+    invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
+      acknowledge: false, emit: false, persist: false, resolveBots: false,
+    }),
+    legacyReach: ({ producer, privateHost }) => {
+      expect(producer).toHaveBeenCalledTimes(3); // seed, round-step read, direct return
+      expect(privateHost.adapter.submitPickForSeat).toHaveBeenCalledOnce();
+    },
+    refusalFence: ({ persist, privateHost }) => {
+      expect(persist).not.toHaveBeenCalled();
+      expect(privateHost.adapter.submitPickForSeat).not.toHaveBeenCalled();
+      expect(privateHost.picksThisRound.has(0)).toBe(false);
+    },
+  },
+  {
+    site: "applyPick: round-step host getViewForSeat",
+    producer: "getViewForSeat",
+    firstContinuation: "round completion",
+    leadingResults: [censusView("Drafting")], // the seed read
+    setup: ({ privateHost }) => {
+      privateHost.draftStarted = true;
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
+    },
+    invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
+      acknowledge: false, emit: false, persist: false, resolveBots: false,
+    }),
+    legacyReach: ({ emit }) => {
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "roundComplete" }));
+    },
+    refusalFence: ({ persist, emit }) => {
+      expect(persist).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "roundComplete" }));
+    },
+  },
+  {
+    site: "applyPick: post-round host getViewForSeat",
+    producer: "getViewForSeat",
+    firstContinuation: "draftComplete/timer decision after round completion",
+    // The seed read, the round-step read, and the preceding broadcast host read.
+    leadingResults: [censusView("Drafting"), censusView(), censusView()],
+    setup: ({ privateHost }) => {
+      privateHost.draftStarted = true;
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
     },
     invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
       acknowledge: false, emit: false, persist: false, resolveBots: false,
     }),
     legacyReach: ({ producer, emit }) => {
-      expect(producer).toHaveBeenCalledTimes(3); // broadcast, post-round, direct return
+      expect(producer).toHaveBeenCalledTimes(5); // seed, step, broadcast, post-round, direct return
       expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "draftComplete" }));
     },
     refusalFence: ({ persist, emit }) => {
@@ -404,23 +452,23 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     site: "applyPick: final direct host getViewForSeat return",
     producer: "getViewForSeat",
     firstContinuation: "host pick return value",
+    leadingResults: [censusView(), censusView()], // the seed and round-step reads
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => false);
     },
     invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
       acknowledge: false, emit: false, persist: false, resolveBots: false,
     }),
-    legacyReach: ({ producer }) => expect(producer).toHaveBeenCalledOnce(),
+    legacyReach: ({ producer }) => expect(producer).toHaveBeenCalledTimes(3),
     refusalFence: ({ persist }) => expect(persist).not.toHaveBeenCalled(),
   },
   {
     site: "applyPick: final non-host getViewForSeat return",
     producer: "getViewForSeat",
     firstContinuation: "guest pick's public host-view return",
+    leadingResults: [censusView(), censusView()], // the seed and round-step reads
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => false);
     },
     invoke: async (fixture) => {
       fixture.returnValue = await invokeHostOperation(fixture.privateHost, "applyPick", 2, ["card-1"], {
@@ -429,7 +477,7 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
       return fixture.returnValue;
     },
     legacyReach: ({ producer, returnValue }) => {
-      expect(producer).toHaveBeenCalledOnce();
+      expect(producer).toHaveBeenCalledTimes(3);
       expect(returnValue).toEqual(censusView());
     },
     refusalFence: ({ persist, returnValue }) => {
@@ -723,7 +771,7 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     },
     refusalFence: ({ privateHost, producer, persist }) => {
       expect(producer).toHaveBeenCalledTimes(2);
-      expect(persist).toHaveBeenCalledTimes(2);
+      expect(persist).toHaveBeenCalledOnce();
       expect(privateHost.guestSessions.has(2)).toBe(false);
       expect((Reflect.get(privateHost, "disconnectedSeats") as Map<number, unknown>).has(2)).toBe(true);
       // The raw result is reported by the real closed-session recovery catch;
@@ -774,9 +822,9 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     },
     refusalFence: (fixture) => {
       const { persist } = fixture;
-      // The rejected provisional engine update rolls back through the durable
-      // reconnect record, but must never acknowledge the rejected session.
-      expect(persist).toHaveBeenCalledOnce();
+      // The rejected provisional engine update fails compensation too, so the
+      // host blocks without saving diverged state or acknowledging the seat.
+      expect(persist).not.toHaveBeenCalled();
       expect(reconnectSessionFor(fixture).send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_reconnect_ack" }));
     },
   },
@@ -822,10 +870,10 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     }, "token-2"),
     legacyReach: ({ producer }) => expect(producer).toHaveBeenCalledTimes(2),
     refusalFence: ({ persist }) => {
-      // The compatible provisional reconnect is already durable; a rejected
-      // compensation still persists the restored grace record twice, but it
-      // never reaches a reconnect acknowledgement.
-      expect(persist).toHaveBeenCalledTimes(2);
+      // The compatible provisional reconnect persisted once; when compensation
+      // is refused, the host blocks without issuing a second save over
+      // diverged engine state.
+      expect(persist).toHaveBeenCalledOnce();
     },
   },
   {
@@ -859,12 +907,11 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     },
     refusalFence: (fixture) => {
       const session = reconnectSessionFor(fixture);
-      // The refused rollback goes directly to the outer recovery path. It
-      // must not execute the expired-window rejection that follows the raw
-      // return; the catch still closes the failed reconnect and persists its
-      // own rollback record.
+      // The refused rollback goes directly to the outer recovery path, blocks
+      // without issuing a second save over diverged engine state, and never
+      // sends the expired-window rejection.
       expect(fixture.producer).toHaveBeenCalledTimes(3);
-      expect(fixture.persist).toHaveBeenCalledTimes(2);
+      expect(fixture.persist).toHaveBeenCalledOnce();
       expect(session.send).not.toHaveBeenCalledWith(expect.objectContaining({
         type: "draft_reconnect_rejected", kind: "NoReconnectWindow",
       }));
@@ -899,11 +946,10 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     refusalFence: (fixture) => {
       const session = reconnectSessionFor(fixture);
       expect(fixture.producer).toHaveBeenCalledTimes(2);
-      // This best-effort branch deliberately continues after an admission
-      // failure, so its discriminating proof is that the exact catch-return
-      // still entered the real admission seam before close/persistence.
+      // When the catch rollback fails admission, the host blocks without
+      // issuing a second save over diverged engine state.
       expect(fixture.admit).toHaveBeenCalledTimes(2);
-      expect(fixture.persist).toHaveBeenCalledTimes(2);
+      expect(fixture.persist).toHaveBeenCalledOnce();
       expect(session.close).toHaveBeenCalledWith("Reconnect failed");
       expect(session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_reconnect_ack" }));
     },
@@ -1157,7 +1203,8 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     refusalFence: ({ producer, emit, privateHost }) => {
       expect(producer).toHaveBeenCalledTimes(4);
       expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draftComplete" }));
-      expect(privateHost.guestSessions.get(2)?.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_error" }));
+      expect(privateHost.guestSessions.get(2)?.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_pick_ack" }));
+      expect(privateHost.guestSessions.get(2)?.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_error" }));
     },
   },
   {
@@ -1655,4 +1702,74 @@ describe("P2P plural pick channel", () => {
     await expect(privateHost.submitHostDeck(["Island"], [])).rejects.toBeDefined();
     expect(unrelatedPeer.send).not.toHaveBeenCalled();
   });
+
+  it.each(["startPickTimer", "startSideboardTimer", "startPlayDrawTimer"] as const)(
+    "rejects replaced %s callbacks and queued expiry but runs the current one",
+    async (starter) => {
+      const callbacks: Array<() => void> = [];
+      const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation(((cb: () => void) => {
+        callbacks.push(cb);
+        return callbacks.length as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval);
+      const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {});
+      try {
+        const host = newHost();
+        const privateHost = host as unknown as {
+          startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+          startSideboardTimer: (matchId: string, durationOverride?: number) => void;
+          startPlayDrawTimer: (matchId: string, durationOverride?: number) => void;
+          autoPickAllPending: ReturnType<typeof vi.fn>;
+          autoSubmitSideboards: ReturnType<typeof vi.fn>;
+          autoChoosePlayDraw: ReturnType<typeof vi.fn>;
+          enqueueAuthoritativeMutation: <T>(op: () => Promise<T>) => Promise<T>;
+          mutationQueue: Promise<void>;
+        };
+        privateHost.autoPickAllPending = vi.fn(async () => {});
+        privateHost.autoSubmitSideboards = vi.fn(async () => {});
+        privateHost.autoChoosePlayDraw = vi.fn(async () => {});
+
+        const start = (label: string) => {
+          if (starter === "startPickTimer") privateHost.startPickTimer(0, 0);
+          else if (starter === "startSideboardTimer") privateHost.startSideboardTimer(label, 0);
+          else privateHost.startPlayDrawTimer(label, 0);
+        };
+
+        start("first");
+        start("second");
+        const gate = deferred<void>();
+        const blocker = privateHost.enqueueAuthoritativeMutation(() => gate.promise);
+
+        // Callback 2 queues its expiry mutation behind `blocker`.
+        callbacks[1]();
+        // Starting timer 3 supersedes timer 2 before `blocker` releases.
+        start("third");
+        // Stale callback 1 must be ignored immediately.
+        callbacks[0]();
+
+        gate.resolve();
+        await blocker;
+        await privateHost.mutationQueue;
+
+        const targetFn = starter === "startPickTimer"
+          ? privateHost.autoPickAllPending
+          : starter === "startSideboardTimer"
+            ? privateHost.autoSubmitSideboards
+            : privateHost.autoChoosePlayDraw;
+        expect(targetFn).not.toHaveBeenCalled();
+
+        // Current callback 3 runs its expiry cleanly.
+        callbacks[2]();
+        await privateHost.mutationQueue;
+        if (starter === "startPickTimer") {
+          expect(targetFn).toHaveBeenCalledOnce();
+        } else {
+          expect(targetFn).toHaveBeenCalledExactlyOnceWith("third");
+        }
+        await host.dispose();
+      } finally {
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+      }
+    },
+  );
 });

@@ -52,12 +52,15 @@ fn publishes_event(effect: &Effect, verb: ThisWayVerb) -> bool {
 /// moves at most one object: a fixed count of one, or a move whose own target
 /// names one object. A target handed over by an earlier instruction (an
 /// inherited parent target, "them", the cards exiled with this) carries no
-/// cardinality the parser can prove at this boundary, so it fails closed.
+/// cardinality the parser can prove at this boundary, so it fails closed. An
+/// instruction iterated over players ("each player exiles a card") moves one
+/// object per player, so it is a population too.
 fn producer_moves_at_most_one(producer: &ClauseIr) -> bool {
     let one = |count: &QuantityExpr| matches!(count, QuantityExpr::Fixed { value: 1 });
     let single_instruction = producer.multi_target.is_none()
         && producer.parsed.multi_target.is_none()
-        && producer.repeat_for.is_none();
+        && producer.repeat_for.is_none()
+        && producer.player_scope.is_none();
     single_instruction
         && match &producer.parsed.effect {
             Effect::Discard { count, .. } | Effect::ExileTop { count, .. } => one(count),
@@ -97,6 +100,7 @@ fn target_names_one_object(target: &TargetFilter) -> bool {
         | TargetFilter::CostPaidObject
         | TargetFilter::ExiledBySource
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ControllerAndControlledPermanents { .. } => false,
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
@@ -146,7 +150,7 @@ fn target_names_one_object(target: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -173,10 +177,10 @@ fn grants_play_permission(effect: &Effect) -> bool {
 /// * `zone_change_reflexive_event_source` — the instruction whose ledger the
 ///   gate reads (the nearest preceding instruction, skipping a play
 ///   permission) is not one that performs the head's zone change on every
-///   resolution path; or it iterates over players ("each player exiles a
-///   card"), which would create one reflexive per player.
+///   resolution path.
 /// * `zone_change_reflexive_occurrence` — the head counts one occurrence ("a
-///   card") but the producer can move several (CR 603.12a).
+///   card") but the producer can move several, or the producer iterates over
+///   players (CR 603.12a).
 /// * `zone_change_reflexive_scoped_body` — the body iterates over players
 ///   ("each opponent sacrifices that many"); such a body resolves inside the
 ///   creating resolution instead of as its own stack object.
@@ -185,6 +189,11 @@ fn grants_play_permission(effect: &Effect) -> bool {
 ///   target, or a fight's subject) while no earlier instruction announced a
 ///   target for it to inherit or while the body itself says "target"; or a
 ///   copy with no copy source.
+///
+/// A player-iterating producer ("each player exiles a card from their
+/// graveyard") is supported for a one-or-more head: the runtime detaches the
+/// gated reflexive and creates it once, after every player's move, against the
+/// clause's aggregate ledger (CR 608.2f + CR 603.12).
 pub(super) fn unsupported_zone_change_reflexive(
     condition: Option<&AbilityCondition>,
     head: Option<ThisWayHead>,
@@ -209,7 +218,7 @@ pub(super) fn unsupported_zone_change_reflexive(
     let (Some(producer), Some(head)) = (producer, head) else {
         return Some("zone_change_reflexive_event_source");
     };
-    if producer.player_scope.is_some() || !publishes_event(&producer.parsed.effect, head.verb) {
+    if !publishes_event(&producer.parsed.effect, head.verb) {
         return Some("zone_change_reflexive_event_source");
     }
     if head.occurrence == ThisWayOccurrence::Single && !producer_moves_at_most_one(producer) {

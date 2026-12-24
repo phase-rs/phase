@@ -252,20 +252,41 @@ describe("ArtCropCard", () => {
     expect(img!.getAttribute("src")).toBe("https://example.invalid/back.png");
   });
 
-  it("still pulses while art is genuinely resolving", () => {
-    // The companion to the case above: an in-flight lookup must NOT jump
-    // straight to the name tile, or every card flashes text before its art.
-    mockUseCardImage.mockReturnValue({
-      src: null,
-      isLoading: true,
-      isRotated: false,
-      isFlip: false,
+  it("shows the frame, power and toughness, and the card's name while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    expect(screen.getByText("/")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Kuruk, the Mastodon" })).toHaveTextContent("Kuruk, the Mastodon");
+  });
+
+  it("keeps the name tile under the art until the art paints, hidden from assistive tech", () => {
+    mockUseCardImage.mockReturnValue({ src: "art.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    const image = screen.getByAltText("Kuruk, the Mastodon");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("img", { name: "Kuruk, the Mastodon" })).toEqual([image]);
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    useGameStore.setState({
+      gameState: {
+        objects: { 101: { ...transformedPermanent(), face_down: true, face_down_cause: "Morph" } },
+      } as never,
     });
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
 
-    const { container } = render(<ArtCropCard objectId={101} />);
+    render(<ArtCropCard objectId={101} />);
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
-    expect(screen.queryByRole("img")).toBeNull();
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
   });
 
   // #11008: a reload of the same card elsewhere re-resolves this tile too. The
@@ -607,4 +628,41 @@ describe("ArtCropCard", () => {
 
     expect(screen.getByText("2")).toBeInTheDocument();
   });
+});
+
+it("applies the foil only to the completed owner crop and clears when the back conceals it", () => {
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/art_crop/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const object: GameObject = {
+    ...transformedPermanent(), transformed: false, back_face: null, name: "Eternal Witness",
+    printed_ref: { oracle_id: oracleId, face_name: "Eternal Witness" }, printing,
+  };
+  const project = (card: GameObject) => useGameStore.setState({ gameState: { objects: { [card.id]: card } } as never });
+  project(object);
+  mockUseCardImage.mockImplementation((name, options) => name && options?.ownerPrinting ? {
+    src, isLoading: false, isRotated: false, isFlip: false,
+    ownerFace: { printing, oracleId, printingId, faceIndex: 0, generation: "crop", source: { kind: "remote", src } },
+  } : { src: null, isLoading: false, isRotated: false, isFlip: false });
+  try {
+    const { container } = render(<ArtCropCard objectId={object.id} />);
+    const node = screen.getByAltText("Eternal Witness");
+    expect(node).toHaveAttribute("src", src);
+    expect(node).not.toHaveAttribute("srcset");
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    Object.defineProperties(node, {
+      decode: { value: undefined },
+      currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 360 },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    act(() => project({ ...object, face_down: true, printing: null, printed_ref: null }));
+    expect(node).not.toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    cleanup();
+    mockUseCardImage.mockReset();
+  }
 });

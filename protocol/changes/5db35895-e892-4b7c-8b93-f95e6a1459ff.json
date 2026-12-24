@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add GameEvent::CounterAdded.instruction_lead and persist current resolved instruction identity for counter-kind lists; an older peer folds counter placements of different instructions into one trigger"
+}

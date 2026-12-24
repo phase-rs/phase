@@ -1,3 +1,4 @@
+import { readDeckSleeve, type DeckSleeveRecord } from "../services/sleeves.ts";
 import { DRAFT_KINDS } from "../adapter/draftKinds";
 import {
   isCommanderBracket,
@@ -7,7 +8,7 @@ import {
   type CommanderBracket,
 } from "../types/bracket";
 import type { FeedSubscription } from "../types/feed";
-import { repairParsedDeck, type ParsedDeck } from "../services/deckParser";
+import { isCommanderEntryArray, repairParsedDeck, type ParsedDeck } from "../services/deckParser";
 import { projectSavedDeckSpecialSlots } from "../services/savedDeckProjection";
 import {
   savedDeckTxnGate,
@@ -124,6 +125,7 @@ export const DRAFT_WORKSPACE_PREFERENCES_KEY = "phase-draft-workspace-preference
  * profile replacement, defeating the guard it exists to provide.
  */
 export const PROFILE_REPLACEMENT_KEY = "phase-profile-replacement";
+export const PROFILE_REPLACED_EVENT = "phase:profile-replaced";
 
 /** Current profile-replacement generation (see {@link PROFILE_REPLACEMENT_KEY}). */
 export function profileReplacementGeneration(): number {
@@ -165,6 +167,7 @@ export function isUserOwnedStorageKey(key: string): boolean {
 
 export interface DeckMeta {
   addedAt: number;
+  sleeve?: DeckSleeveRecord;
   lastPlayedAt?: number;
   /** Id of the folder this deck lives in. Absent ⇒ "Unfiled". */
   folderId?: string;
@@ -201,7 +204,13 @@ function notifyDecksChanged(): void {
 function loadMetadataStore(): Record<string, DeckMeta> {
   try {
     const raw = localStorage.getItem(DECK_METADATA_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, DeckMeta>) : {};
+    const store = raw ? (JSON.parse(raw) as Record<string, DeckMeta>) : {};
+    for (const meta of Object.values(store)) {
+      const sleeve = readDeckSleeve(meta?.sleeve);
+      if (meta && sleeve) meta.sleeve = sleeve;
+      else if (meta) delete meta.sleeve;
+    }
+    return store;
   } catch {
     return {};
   }
@@ -228,6 +237,14 @@ export function stampDeckMeta(txn: SavedDeckTxn, deckName: string, addedAt?: num
     saveMetadataStore(txn, store);
   }
   clearDeckAutosaveMarker(txn, deckName);
+}
+
+export function setDeckSleeve(txn: SavedDeckTxn, deckName: string, sleeve: DeckSleeveRecord): void {
+  const store = loadMetadataStore();
+  const entry = store[deckName] ?? { addedAt: sleeve.updatedAt };
+  store[deckName] = { ...entry, sleeve };
+  saveMetadataStore(txn, store);
+  notifyDecksChanged();
 }
 
 /** Update the lastPlayedAt timestamp for a deck. Call when starting a game. */
@@ -498,6 +515,7 @@ export function saveBuilderDeck(
   claimsEditor: () => boolean,
   nextName: string,
   data: string,
+  sleeveEdit?: DeckSleeveRecord | (() => DeckSleeveRecord | undefined),
 ): Promise<SavedDeckSnapshot> {
   return withSavedDeckLibrary(async (txn) => {
     const live = savedDeckRef.current;
@@ -519,6 +537,8 @@ export function saveBuilderDeck(
     const pause = savedDeckTxnGate("builder-save-after-data-write");
     if (pause) await pause;
     stampDeckMeta(txn, nextName);
+    const sleeve = typeof sleeveEdit === "function" ? sleeveEdit() : sleeveEdit;
+    if (sleeve) setDeckSleeve(txn, nextName, sleeve);
     if (claimsEditor()) savedDeckRef.current = saved;
     return saved;
   });
@@ -610,6 +630,7 @@ export function loadSavedDeck(deckName: string): ParsedDeck | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as ParsedDeck & Record<string, unknown>;
+    if (parsed.commander != null && !isCommanderEntryArray(parsed.commander)) return null;
     return projectSavedDeckSpecialSlots(parsed, repairParsedDeck(parsed));
   } catch {
     return null;

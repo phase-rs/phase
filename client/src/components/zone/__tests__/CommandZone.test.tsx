@@ -8,6 +8,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -77,6 +78,12 @@ const B = "22222222-2222-4222-8222-222222222222";
 const V = "33333333-3333-4333-8333-333333333333";
 const printingA: CardPrinting = { set_code: "own", collector_number: "1" };
 const printingB: CardPrinting = { set_code: "own", collector_number: "2" };
+const garruk = {
+  name: "Garruk, Cursed Huntsman",
+  id: "abef512f-8f1d-4257-b16f-c0eed58670ec",
+  oracle: "e0cef79c-ad47-4cbc-9d73-a913e487ccb7",
+  crop: "https://cards.scryfall.io/art_crop/front/a/b/abef512f-8f1d-4257-b16f-c0eed58670ec.jpg?1783932597",
+};
 let admitCatalog: () => void;
 
 beforeAll(async () => {
@@ -91,19 +98,32 @@ beforeAll(async () => {
   })) };
   catalog[OTHER_ORACLE] = [{ ...catalog[ORACLE][0], id: B,
     faces: [{ normal: `/${B}.jpg`, art_crop: `/${B}-crop.jpg` }] }];
-  const gate = new Promise<Response>((resolve) => {
-    admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
+  catalog[garruk.oracle] = [{ ...catalog[ORACLE][0], id: garruk.id,
+    set: "eld", set_name: "Throne of Eldraine", collector_number: "191", faces: [{ art_crop: garruk.crop }] }];
+  const garrukEntry = { ...entry, oracle_id: garruk.oracle, name: garruk.name, face_names: [garruk.name.toLowerCase()],
+    faces: [{ art_crop: garruk.crop }] };
+  const gate = new Promise<void>((resolve) => {
+    admitCatalog = () => resolve();
   });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? gate : new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
-        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }))));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const printings = printingsFixtureResponse(catalog, String(input));
+    if (printings) {
+      await gate;
+      return printings;
+    }
+    return new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
+      [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE }, [garruk.oracle]: garrukEntry }));
+  }));
   for (const id of [A, B, V]) {
     installed.set(encodeCandidateKey("english_printing", [id, 0, "art_crop", "art_crop"]), [{
       packId: packId("complete"), assetKey: assetKey("asset:v1:exact_printing:QQ"),
       catalogRoot: catalogRoot("a".repeat(64)), url: `/${id}-crop.jpg`, media: "image/jpeg",
     }]);
   }
+  installed.set(encodeCandidateKey("english_printing", [garruk.id, 0, "art_crop", "art_crop"]), [{
+    packId: packId("complete"), assetKey: assetKey("asset:v1:exact_printing:QQ"),
+    catalogRoot: catalogRoot("a".repeat(64)), url: garruk.crop, media: "image/jpeg",
+  }]);
   await loadScryfallData();
 });
 
@@ -278,6 +298,28 @@ describe("CommandZone emblem chip activation gate", () => {
       actions: [EMBLEM_ABILITY_0, EMBLEM_ABILITY_1],
     });
     expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("rings the emblem chip exactly while its chooser is open", () => {
+    seed({
+      abilities: [
+        { description: "{X}: Create a token.", effect: { type: "CreateToken" } },
+        { description: "{2}: Draw a card.", effect: { type: "Draw" } },
+      ],
+      legalActionsByObject: { [String(EMBLEM_ID)]: [EMBLEM_ABILITY_0, EMBLEM_ABILITY_1] },
+    });
+    const chip = screen.getByTestId("emblem-card");
+    const ring = () => chip.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(chip);
+    expect(ring()).toHaveClass(
+      "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]",
+      "pointer-events-none",
+    );
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 });
 
@@ -631,5 +673,115 @@ describe("CommandZone owner-printing groups", () => {
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
       type: "ActivateAbility", data: { source_id: 701, ability_index: 0 },
     });
+  });
+});
+
+it("partitions identical Garruk emblems by finish and waits for the finished source crop", async () => {
+  admitCatalog();
+  const sourcePrinting: CardPrinting = { set_code: "eld", collector_number: "191" };
+  const emblems = [
+    { ...sourcePrinting, resolved_finish: { foil: "standard" } as const },
+    { ...sourcePrinting, resolved_finish: "nonfoil" as const },
+    sourcePrinting,
+  ].map((printing, index) => ({
+    ...makeEmblem({ id: 760 + index }),
+    static_definitions: [{ description: "Creatures you control get +3/+3 and have trample." }],
+    emblem_source: {
+      name: garruk.name, printed_ref: { oracle_id: garruk.oracle, face_name: garruk.name }, printing,
+    },
+  }));
+  const gameState = buildGameState({
+    players: buildPlayers([0, 1]), objects: buildObjectMap(...emblems), command_zone: emblems.map(({ id }) => id),
+  });
+  useGameStore.setState({ gameMode: "local", gameState, legalActionsByObject: {} });
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  try {
+    render(<CommandZone playerId={0} />);
+    const chips = screen.getAllByTestId("emblem-card");
+    expect(chips.map((chip) => chip.dataset.groupedIds)).toEqual(["760", "761 762"]);
+    const images = () => chips.map((chip) => chip.querySelector("img"));
+    await waitFor(() => images().forEach((node) => expect(node).toHaveAttribute("src", garruk.crop)));
+    const [marked, normal] = images() as HTMLImageElement[];
+    const load = async (node: HTMLImageElement) => {
+      Object.defineProperties(node, {
+        currentSrc: { value: garruk.crop }, complete: { value: true },
+        naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 360, configurable: true },
+      });
+      await act(async () => { fireEvent.load(node); });
+    };
+    await load(normal);
+    expect(document.querySelector("[data-card-foil]")).toBeNull();
+    await load(marked);
+    expect(marked.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    expect(normal.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(marked, { naturalWidth: { value: 0 }, naturalHeight: { value: 0 } });
+    fireEvent.error(marked);
+    expect(document.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    cleanup();
+    vi.mocked(HTMLImageElement.prototype.decode).mockRestore();
+  }
+});
+
+describe("CommandZone activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes the real Momir format emblem with confirmation %s", (confirmActivations) => {
+    // Matches deck_loading::momir_emblem_ability, not an invented planeswalker emblem.
+    const emblem = makeEmblem({ abilities: [{
+      kind: "Activated", activation_zone: "Command",
+      activation_restrictions: [{ type: "AsSorcery" }, { type: "OnlyOnceEachTurn" }],
+      cost: { type: "Composite", costs: [
+        { type: "Mana", cost: { type: "Cost", shards: ["X"], generic: 0 } },
+        {
+          type: "Discard", count: { type: "Fixed", value: 1 }, filter: null,
+          selection: "Chosen", self_scope: "FromHand",
+        },
+      ] },
+      effect: {
+        type: "CreateTokenCopyFromPool", owner: { type: "Controller" }, type_filter: { type: "Any" },
+        mv: "EQ", mv_bound: { type: "Ref", qty: { type: "Variable", name: "X" } },
+        selection: "Random", count: { type: "Fixed", value: 1 }, tapped: false, enters_attacking: false,
+      },
+      description: "{X}, Discard a card: Create a token that's a copy of a creature card with mana value X chosen at random. Activate only as a sorcery and only once each turn.",
+    }] });
+    emblem.emblem_source = { name: "Momir Vig, Simic Visionary" };
+    const card = buildGameObject({
+      id: 702, zone: "Hand", name: "Grizzly Bears",
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+      power: 2, toughness: 2, base_power: 2, base_toughness: 2,
+      color: ["Green"], base_color: ["Green"],
+    });
+    const gameState = makeState(emblem, buildPriorityWaitingFor());
+    gameState.objects[card.id] = card;
+    gameState.players[0].hand = [card.id];
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [EMBLEM_ABILITY_0], legalActionsByObject: { [emblem.id]: [EMBLEM_ABILITY_0] },
+    });
+    useUiStore.setState({ pendingAbilityChoice: null });
+    usePreferencesStore.setState({ confirmActivations });
+    render(<CommandZone playerId={0} />);
+    fireEvent.click(screen.getByTestId("emblem-card"));
+
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+        objectId: emblem.id, actions: [EMBLEM_ABILITY_0],
+      });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(EMBLEM_ABILITY_0);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
   });
 });

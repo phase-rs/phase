@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add StaticMode::DrawsDuringEachOtherPlayersDrawStep (older peers decode it as StaticMode::Other and silently lose Teferi's emblem draw ability, CR 114.4) and WaitingFor::ChooseDrawStepOrder / GameAction::ChooseDrawStepPlayer / GameState::pending_draw_step_teams for shared-team draw-step ordering (CR 121.2d + CR 805.6a). Full-game and P2P wire surfaces move in lockstep; lobby messages are unchanged."
+}

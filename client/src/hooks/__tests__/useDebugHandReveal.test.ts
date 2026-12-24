@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../adapter/types.ts";
+import { claimEngine, currentEngineClaim } from "../../stores/engineRecoveryGate.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory.ts";
 import {
@@ -114,5 +115,38 @@ describe("useDebugHandReveal", () => {
 
     await waitFor(() => expect(aiCard()?.name).toBe("AI Secret Card"));
     expect(engine.setDebugHandReveal).toHaveBeenLastCalledWith(true);
+  });
+
+  it("publishes nothing when the engine changed hands while the request ran", async () => {
+    let finish!: () => void;
+    engine.setDebugHandReveal.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderHook(() => useDebugHandReveal(true));
+    await waitFor(() => expect(engine.setDebugHandReveal).toHaveBeenCalledOnce());
+    vi.mocked(engine.adapter.getSnapshot).mockClear();
+
+    // A checkpoint restore keeps the adapter and the generation.
+    claimEngine();
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(engine.adapter.getSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("publishes nothing while a recovery restores a save", async () => {
+    let finish!: () => void;
+    engine.setDebugHandReveal.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderHook(() => useDebugHandReveal(true));
+    await waitFor(() => expect(engine.setDebugHandReveal).toHaveBeenCalledOnce());
+
+    useGameStore.setState((s) => ({
+      engineRecoverySession: s.gameSessionGeneration,
+      engineRecoveryClaim: currentEngineClaim(),
+    }));
+    vi.mocked(engine.adapter.getSnapshot).mockClear();
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    useGameStore.setState({ engineRecoverySession: null, engineRecoveryClaim: null });
+
+    expect(engine.adapter.getSnapshot).not.toHaveBeenCalled();
   });
 });

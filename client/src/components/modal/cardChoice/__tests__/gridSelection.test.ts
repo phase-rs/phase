@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { GameObject, ManaCost, ObjectId } from "../../../../adapter/types.ts";
 import { buildGameObjectWithCoreTypes } from "../../../../test/factories/gameObjectFactory.ts";
 import {
@@ -7,7 +8,16 @@ import {
   filterCards,
   applyBulk,
   rangeAdd,
+  organizeCards,
 } from "../gridSelection.ts";
+import { useCardOrganizer } from "../useCardOrganizer.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
+
+afterEach(() => {
+  cleanup();
+  useGameStore.setState({ gameState: null });
+});
 
 const cost = (generic: number): ManaCost => ({ type: "Cost", shards: [], generic } as ManaCost);
 
@@ -35,16 +45,18 @@ const objects: Record<ObjectId, GameObject> = {
   4: obj(4, "Bear", ["Creature"], 2, ["Green"]),
 };
 const all: ObjectId[] = [1, 2, 3, 4];
+// As the engine publishes them: Island (mana value 0) has no entry.
+const manaValues = { 1: 3, 3: 1, 4: 2 };
 
 describe("orderCards", () => {
   it("sorts by name A->Z", () => {
-    expect(orderCards(all, objects, "name")).toEqual([3, 4, 2, 1]);
+    expect(orderCards(all, objects, "name", manaValues)).toEqual([3, 4, 2, 1]);
   });
   it("sorts by ascending cmc, stable on ties", () => {
-    expect(orderCards(all, objects, "cmc")).toEqual([2, 3, 4, 1]);
+    expect(orderCards(all, objects, "cmc", manaValues)).toEqual([2, 3, 4, 1]);
   });
   it("returns input order for 'none'", () => {
-    expect(orderCards(all, objects, "none")).toEqual([1, 2, 3, 4]);
+    expect(orderCards(all, objects, "none", manaValues)).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -136,5 +148,63 @@ describe("rangeAdd", () => {
   });
   it("returns the existing value unchanged for an empty list", () => {
     expect(rangeAdd([], 0, 5, new Set([1]), 10)).toEqual(new Set([1]));
+  });
+});
+
+describe("shared display ordering", () => {
+  it("filters, queries, sorts and groups without changing the source order", () => {
+    const cards = [4, 2, 1, 3];
+    expect(organizeCards(cards, objects, {
+      filter: "playable",
+      playableIds: new Set([1, 2, 3]),
+      query: " al ",
+      sort: "name",
+      group: "type",
+      manaValues,
+    })).toEqual({
+      filtered: [2, 1, 3],
+      matched: [1, 3],
+      ordered: [3, 1],
+      groups: [
+        { key: "Instant", ids: [3] },
+        { key: "Creature", ids: [1] },
+      ],
+    });
+    expect(cards).toEqual([4, 2, 1, 3]);
+  });
+
+  it("sorts by the engine's mana values, so a split card counts both halves", () => {
+    // Fire // Ice: the object's own cost is Fire's {1}{R}, below Zealot's 3.
+    const withSplit = { ...objects, 5: obj(5, "Fire", ["Instant"], 2, ["Red"]) };
+    useGameStore.setState({
+      gameState: buildGameState({ derived: { mana_values: { ...manaValues, 5: 4 } } }),
+    });
+    const cards = [5, 1];
+    const { result } = renderHook(() => useCardOrganizer({ cards, objects: withSplit }));
+    act(() => result.current.setSort("cmc"));
+    expect(result.current.ordered).toEqual([1, 5]);
+  });
+
+  it("updates the hook's display axes while keeping the source list intact", () => {
+    const playableIds = new Set([1, 3, 4]);
+    const { result } = renderHook(() => useCardOrganizer({
+      cards: all,
+      objects,
+      playableIds,
+    }));
+    act(() => {
+      result.current.setFilter("playable");
+      result.current.setQuery("al");
+      result.current.setSort("name");
+      result.current.setGroup("type");
+    });
+    expect(result.current.filtered).toEqual([1, 3, 4]);
+    expect(result.current.matched).toEqual([1, 3]);
+    expect(result.current.ordered).toEqual([3, 1]);
+    expect(result.current.groups).toEqual([
+      { key: "Instant", ids: [3] },
+      { key: "Creature", ids: [1] },
+    ]);
+    expect(all).toEqual([1, 2, 3, 4]);
   });
 });

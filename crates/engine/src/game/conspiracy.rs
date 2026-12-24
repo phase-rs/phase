@@ -106,18 +106,18 @@ pub fn apply_face_down_conspiracy_characteristics(obj: &mut GameObject) {
     obj.base_keywords = Vec::new();
     obj.abilities = Arc::new(Vec::new());
     obj.base_abilities = Arc::new(Vec::new());
-    obj.trigger_definitions = Default::default();
-    obj.base_trigger_definitions = Arc::new(Vec::new());
+    obj.clear_trigger_base_definitions();
     obj.replacement_definitions = Default::default();
     obj.base_replacement_definitions = Arc::new(Vec::new());
     obj.static_definitions = Default::default();
+    obj.static_grant_timestamps.clear();
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
     obj.base_color = Vec::new();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     obj.printed_ref = None;
     obj.base_printed_ref = None;
     // CR 315.5b: the face-down conspiracy has no printed identity, so it forgets the
@@ -319,8 +319,10 @@ pub fn is_face_down_conspiracy_candidate(obj: &GameObject, player: PlayerId) -> 
 
 /// CR 702.106e: Reveal to all players every face-down conspiracy card `player`
 /// controls in the command zone. Called by the player-leaves-game authority
-/// before CR 800.4a removes the objects, and for every player when the game
-/// ends ([`reveal_face_down_conspiracies_at_game_end`]).
+/// before CR 800.4a removes the objects in a multiplayer game, and for every
+/// player when the game ends ([`reveal_face_down_conspiracies_at_game_end`]).
+/// A departure that ends a two-player game runs no CR 800.4a step (CR 800.1),
+/// so the leaver's conspiracies are revealed by the end-of-game reveal alone.
 ///
 /// This is a reveal (CR 701.20a), not the CR 702.106c special action: the
 /// conspiracies stay face down and never begin functioning, and the secret

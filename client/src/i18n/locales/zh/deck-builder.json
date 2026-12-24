@@ -39,7 +39,7 @@
       "explain": {
         "cardRule": "B{{tier}} 最多允许 {{allowed}}；此套牌有 {{observed}}。",
         "cardRuleNone": "B{{tier}} 不允许；此套牌有 {{observed}}。",
-        "comboStandalone": "B1 和 B2 不允许刻意构建的二卡无限组合技。",
+        "comboStandalone": "B1–B3 不允许能造成循环、锁定或获胜的二卡组合技。",
         "comboEarly": "B3 仅允许后期才能凑齐的二卡组合技（超过 {{ceiling}} 点法术力）。",
         "ownerAnswer": "phase 无法核实此回答，将直接采用你的说法。可在上方的组合技问题中修改。"
       },
@@ -74,6 +74,7 @@
     "unavailable": "此版本不提供分级估算。",
     "axis": {
       "gameChangers": "改变局势牌",
+      "permanentFastMana": "永久物快速法术力",
       "massLandDenial": "大规模地牌破坏",
       "extraTurns": "额外回合",
       "efficientTutors": "高效搜寻"
@@ -102,6 +103,9 @@
     "unrated": "未评级"
   },
   "card": {
+    "finishFoil": "闪卡",
+    "finishEtched": "蚀刻闪卡",
+    "finishSurge": "波纹闪卡",
     "addOne": "添加一张{{name}}",
     "alternateArtRightClick": "有可用的异画插画——右键点击以选择",
     "alternateArtTap": "有可用的异画插画——点按以选择",
@@ -116,7 +120,9 @@
     "unsupportedExpand_one": "{{count}}个不受支持的机制；展开详情",
     "unsupportedExpand_other": "{{count}}个不受支持的机制；展开详情",
     "unsupportedTitle_one": "{{count}}个不受支持的机制——点击展开",
-    "unsupportedTitle_other": "{{count}}个不受支持的机制——点击展开"
+    "unsupportedTitle_other": "{{count}}个不受支持的机制——点击展开",
+    "unsupportedReasonsHeading": "这张牌不受支持的原因",
+    "parseItemUnsupported": "不受支持"
   },
   "commanderPanel": {
     "cardCount": "{{count}}/{{expected}}张牌",
@@ -144,6 +150,10 @@
       "setAsSignatureSpell": "设为标志性咒语："
     },
     "singletonViolations": "违反单张限制：{{cards}}"
+  },
+  "finish": {
+    "label": "表面工艺",
+    "normal": "普通"
   },
   "contextMenu": {
     "chooseArt": "选择插画…",
@@ -259,6 +269,15 @@
     "loadSaved": "加载已保存的版本",
     "saveMine": "保存我的版本",
     "title": "套牌已在别处更改"
+  },
+  "supplementary": {
+    "title": "辅助套牌",
+    "section": "分区",
+    "attraction_deck": "景点",
+    "contraption_deck": "机巧",
+    "sticker_sheets": "贴纸页",
+    "chooseEntry": "选择条目",
+    "add": "添加"
   },
   "search": {
     "addSet": "添加",
@@ -401,14 +420,10 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "二卡无限组合技",
-    "question": "是否有意使用二卡无限组合技？",
+    "ariaLabel": "能造成循环、锁定或获胜的二卡组合技",
+    "question": "是否有意使用能造成循环、锁定或获胜的二卡组合技？",
     "undeclared": "未回答",
     "noneIntended": "无意使用",
-    "intended": "有意使用",
-    "windowAriaLabel": "何时可以组装？",
-    "windowUnstated": "未说明",
-    "windowEarly": "游戏前期",
-    "windowLate": "仅限游戏后期"
+    "intended": "有意使用"
   }
 }

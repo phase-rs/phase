@@ -106,8 +106,8 @@ expression: "&lowered"
         "lhs": {
           "type": "Ref",
           "qty": {
-            "type": "LifeGainedThisTurn",
-            "player": {
+            "type": "LifeGained",
+            "basis": {
               "type": "Controller"
             }
           }

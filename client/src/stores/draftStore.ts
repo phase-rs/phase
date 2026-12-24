@@ -11,6 +11,7 @@ import {
   draftViewPresentation,
   draftViewPrompt,
   draftViewSessionId,
+  fetchDraftCardDatabase,
   sameDraftPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
@@ -45,31 +46,33 @@ import type { LlmDraftOutcome, LlmProfile } from "../services/llm/types";
 import { draftProfile, useLlmStore } from "./llmStore";
 import { exactAddedIds, poolMultiplicity } from "./draftPickAcknowledgement";
 import {
-  MAX_MATERIALIZED_VIRTUAL_BASICS,
   migrateLegacyWorkspace,
   normalizeVirtualBasicCount,
 } from "../components/draft/workspace/workspaceMigration";
 import {
+  addWorkspaceAddition,
   appendWorkspaceInstanceToResolvedDestination,
+  applyWorkspaceSuggestion,
   createDraftWorkspaceState,
-  makeInteractiveVirtualBasicInstanceId,
+  DEFAULT_PHYSICAL_DRAFT_ZONE,
   placeArrivingPoolCards,
-  reconcileWorkspaceState,
+  projectWorkspaceRegistration,
+  reconcileDraftWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
 } from "../components/draft/workspace/workspacePlacement";
 import { getArrivingCardBoardPreferences } from "../components/draft/workspace/workspacePreferences";
 import {
-  addVirtualBasic,
   projectDeckNames,
   projectWorkspaceMainDeck,
-  projectWorkspacePartition,
+  projectWorkspaceSubmission,
   removeVirtualBasic,
 } from "../components/draft/workspace/workspaceProjection";
 import type {
   DraftCardPlacement,
   DraftWorkspaceState,
   DraftZone,
+  WorkspaceEditBaseline,
 } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
@@ -84,8 +87,10 @@ import {
   publishStagedDraftMatch,
   recordDraftMatchResult,
   resolveDraftRunOpponentSeat,
-  saveDraftRun,
   runLimits,
+  sameAcceptedPrintings,
+  saveDraftRun,
+  validMainPrintings,
   type ActiveQuickDraftMeta,
   type DraftMatchPayload,
   type DraftMatchResult,
@@ -95,7 +100,7 @@ import {
 import { usePreferencesStore } from "./preferencesStore";
 import { useGameStore } from "./gameStore";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import type { GameFormat, MatchType } from "../adapter/types";
+import type { DeckPrinting, GameFormat, MatchType } from "../adapter/types";
 
 export type DraftPhase = "setup" | "drafting" | "opening" | "deckbuilding" | "launching" | "playing" | "complete";
 export type DraftResumeOutcome =
@@ -170,7 +175,7 @@ export type PendingDraftPickIntent =
       destination: DraftPickDestination;
       placementHint?: DraftPickPlacementHint;
     }
-  | { kind: "auto-pick"; destination: "deck" };
+  | { kind: "auto-pick"; destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE };
 
 interface DraftStoreState {
   draftId: string | null;
@@ -230,11 +235,12 @@ interface DraftStoreActions {
     destination?: DraftPickDestination,
     placementHint?: DraftPickPlacementHint,
   ): Promise<DraftPickOutcome>;
-  autoPickCard(destination?: "deck", placementHints?: DraftAutoPickPlacementHints): Promise<DraftPickOutcome>;
-  setWorkspaceState(next: DraftWorkspaceState): void;
+  autoPickCard(destination?: typeof DEFAULT_PHYSICAL_DRAFT_ZONE, placementHints?: DraftAutoPickPlacementHints): Promise<DraftPickOutcome>;
+  setWorkspaceState(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): boolean;
   setWorkspacePlacement(instanceId: string, placement: DraftCardPlacement): void;
   selectCard(cardInstanceId: string | null): void;
-  addBasicLand(name: string): void;
+  /** Add one authorized copy; `false` when the store or the engine refused it. */
+  addBasicLand(name: string, stack?: Pick<DraftCardPlacement, "row" | "column">): boolean;
   removeBasicLand(name: string): void;
   autoSuggestDeck(): Promise<void>;
   autoSuggestLands(): Promise<void>;
@@ -535,30 +541,14 @@ type WorkspaceInstallOperation =
  * Ids this operation resolves a placement for ITSELF, which the arriving pass
  * must leave alone.
  *
- * A `sideboard` destination, because the pass is deck-only: the card still
- * carries reconcile's `"deck"` default when the pass runs, so the pass would
- * stamp a deck-geometry column that `applyDestination` then carries into the
- * sideboard, to be clamped by `normalizeWorkspaceForBoardGeometry` to that
- * zone's last column once it overflows the narrower sideboard.
- *
- * A `placementHint`, because `applyDestination` falls back per FIELD:
- * `placementHint?.row ?? placement.row`. `DraftPickPlacementHint.row` is
- * optional, and `useDraftWorkspaceDrag` omits it whenever the drop hit a column
- * but no row band. On a two-row board the pass would then decide that card's
- * row through the engine classification, where the hint path has always fallen
- * back to reconcile's default — a drag-behaviour change this change has no
- * business making. That card's own COLUMN is unaffected either way, since a
- * hint always wins there — `row` is the whole of what this arm protects.
- *
- * `acknowledged-auto-pick` installs to `"deck"` unconditionally below, so only
- * its hint can exclude it.
+ * Explicit destinations and hints own their geometry, including omitted rows.
  */
 function operationResolvesOwnPlacement(operation: WorkspaceInstallOperation): readonly string[] {
   switch (operation.kind) {
     case "state":
       return [];
     case "acknowledged-pick":
-      return operation.placementHint !== undefined || operation.destination !== "deck"
+      return operation.placementHint !== undefined || operation.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
         ? operation.placeInstanceIds
         : [];
     case "acknowledged-auto-pick":
@@ -588,23 +578,11 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
   // placement call.
   const arriving = unplacedPoolIds(operation.baseWorkspace, operation.authoritativeView.pool)
     .filter((instanceId) => !ownPlacement.includes(instanceId));
-  // Sorted placement for cards that reach the pool with no hint resolved for
-  // them: the `kind: "state"` installs `startLocalDraft` and `resumeDraft` make,
-  // plus the hint-less deck picks `PackDisplay.request` dispatches through
-  // `pickCard`, `pickCardStep` and `pickCardWithDraftEffect`. Without this they
-  // stack in the board's first column whatever the sort says.
-  // BEFORE the switch, and the order is load-bearing — do not move this below
-  // it. For a multi-id hint-less DECK pick (`pickCardWithDraftEffect` from
-  // `PackDisplay.request`) both calls write the same two ids' placements: this
-  // pass appends them in POOL order, `applyDestination` appends them in REQUEST
-  // order and re-appends an id it finds already placed (`if (!placement)
-  // continue` is its only skip). Whichever runs last decides the stack order.
-  // Pinned by `appends_a_hint_less_deck_draft_effect_pick_in_request_order`,
-  // which was the single placement failure of a full `npx vitest run` with this
-  // call moved below the switch — it failed there on `second.order`, expecting
-  // 0 and getting 1, the pool-order result.
+  // The engine's repair (CR 903.13e) applies with structural reconciliation.
+  const reconciled = reconcileDraftWorkspace(operation.baseWorkspace, operation.authoritativeView);
+  // Sort hint-less Pool arrivals before applying the request's exact copy order.
   let workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(operation.baseWorkspace, operation.authoritativeView.pool),
+    reconciled.workspace,
     arriving,
     operation.authoritativeView.pool,
     operation.authoritativeView.pool_groups,
@@ -628,7 +606,7 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
           workspace,
           operation.authoritativeView.pool,
           [instanceId],
-          "deck",
+          DEFAULT_PHYSICAL_DRAFT_ZONE,
           operation.placementHints?.[instanceId],
         );
       }
@@ -652,12 +630,9 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
       ? { interactionGeneration: nextInteractionGeneration(), interactionGenerationCause: promptMoveCause(operation) }
       : {}),
   });
-  if (operation.persistence === "schedule") schedulePersistence(0);
-}
-
-async function prepareCardDatabase(): Promise<string> {
-  const response = await fetch(__CARD_DATA_URL__);
-  return response.text();
+  // A restored snapshot the engine repaired is persisted even on the skip path,
+  // so the next restore starts from the repaired workspace.
+  if (operation.persistence === "schedule" || reconciled.repairedIds.length > 0) schedulePersistence(0);
 }
 
 /**
@@ -684,7 +659,7 @@ async function startLocalDraft(input: {
     if (lifecycle !== lifecycleGeneration) return;
     await inspectActiveQuickDraftLifecycle("consume");
     if (lifecycle !== lifecycleGeneration) return;
-    const database = await prepareCardDatabase();
+    const database = await fetchDraftCardDatabase();
     const adapter = new DraftAdapter();
     // A FIFO start tells its constructor the drafting the player's LLM
     // settings ask for, read before the lease as a resume reads it.
@@ -785,7 +760,7 @@ type PickRequest =
     }
   | {
       readonly kind: "auto-pick";
-      readonly destination: "deck";
+      readonly destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE;
       readonly placementHints?: DraftAutoPickPlacementHints;
     };
 
@@ -842,7 +817,7 @@ function validPickRequest(request: PickRequest): boolean {
         && new Set(request.instanceIds).size === request.instanceIds.length;
     }
     case "auto-pick":
-      return request.destination === "deck" && validAutoPickPlacementHints(request.placementHints);
+      return request.destination === DEFAULT_PHYSICAL_DRAFT_ZONE && validAutoPickPlacementHints(request.placementHints);
   }
 }
 
@@ -921,7 +896,7 @@ function pendingIntentFor(request: PickRequest): PendingDraftPickIntent {
         placementHint: request.placementHint,
       };
     case "auto-pick":
-      return { kind: "auto-pick", destination: "deck" };
+      return { kind: "auto-pick", destination: DEFAULT_PHYSICAL_DRAFT_ZONE };
   }
 }
 
@@ -1467,33 +1442,6 @@ async function performPickOnce(request: PickRequest): Promise<DraftPickOutcome> 
   }
 }
 
-function replaceDeckVirtualBasics(
-  workspace: DraftWorkspaceState,
-  pool: DraftPlayerView["pool"],
-  counts: Readonly<Record<string, unknown>>,
-  removeSideboard: boolean,
-  preserveCustom: boolean,
-): DraftWorkspaceState {
-  let next = workspace;
-  for (const basic of workspace.virtualBasics) {
-    if (preserveCustom && !BASIC_LAND_NAMES.has(basic.name)) continue;
-    if (removeSideboard || workspace.placements[basic.instanceId]?.zone === "deck") {
-      next = removeVirtualBasic(next, basic.instanceId);
-    }
-  }
-  let remaining = MAX_MATERIALIZED_VIRTUAL_BASICS - next.virtualBasics.length;
-  for (const name of Object.keys(counts).sort()) {
-    const count = Math.min(normalizeVirtualBasicCount(counts[name]), remaining);
-    for (let index = 0; index < count; index += 1) {
-      const instanceId = makeInteractiveVirtualBasicInstanceId(next, pool);
-      next = addVirtualBasic(next, pool, { instanceId, name });
-    }
-    remaining -= count;
-    if (remaining === 0) break;
-  }
-  return next;
-}
-
 function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
@@ -1505,7 +1453,9 @@ function validPersistedStage(run: DraftRunState, draftId: string): boolean {
 }
 
 function validRunAuthority(run: DraftRunState): boolean {
-  return (run.draft_set_codes === undefined || (Array.isArray(run.draft_set_codes)
+  return validMainPrintings(run.playerMainPrintings)
+    && validMainPrintings(run.opponentMainPrintings)
+    && (run.draft_set_codes === undefined || (Array.isArray(run.draft_set_codes)
       && run.draft_set_codes.every((code) => typeof code === "string")))
     && (run.min_deck_size === undefined
       || (Number.isInteger(run.min_deck_size) && run.min_deck_size > 0))
@@ -1560,6 +1510,8 @@ export function isCoherentUnresolvedDraftStage(run: DraftRunState, draftId: stri
     && Array.isArray(stage.opponentDeck)
     && stage.opponentDeck.every((card) => typeof card === "string")
     && arraysEqual(run.opponentDeck, stage.opponentDeck)
+    && validMainPrintings(stage.opponentMainPrintings)
+    && sameAcceptedPrintings(run.opponentMainPrintings, stage.opponentMainPrintings)
     && !run.results.some((entry) => entry.gameId === gameId);
 }
 
@@ -1568,12 +1520,14 @@ function unresolvedStageMatches(
   draftId: string,
   format: DraftRunFormat,
   playerDeck: string[],
+  playerMainPrintings: DeckPrinting[] | undefined,
 ): boolean {
   const stage = run.activeMatch;
   return !!stage
     && isCoherentUnresolvedDraftStage(run, draftId, stage.gameId)
     && run.format === format
-    && arraysEqual(run.playerDeck, playerDeck);
+    && arraysEqual(run.playerDeck, playerDeck)
+    && sameAcceptedPrintings(run.playerMainPrintings, playerMainPrintings);
 }
 
 function draftSetCodes(run: DraftRunState | null, view: DraftPlayerView | null): string[] {
@@ -1695,7 +1649,7 @@ async function selectViableOpponent(
   draftSetCodes: readonly string[],
   selectedMatchType: MatchType,
   fresh: () => boolean,
-): Promise<{ botSeat: number; opponentDeck: string[] }> {
+): Promise<Pick<DraftRunState, "opponentDeck" | "opponentMainPrintings"> & { botSeat: number }> {
   const player = { main_deck: [...playerDeck], sideboard: [], commander: [] };
   let playerAccepted = false;
   let lastOpponentReason = i18n.t("draft:run.startUnavailable");
@@ -1749,7 +1703,7 @@ async function selectViableOpponent(
         continue;
       }
     }
-    return { botSeat, opponentDeck };
+    return { botSeat, opponentDeck, opponentMainPrintings: botDeck.main_printings };
   }
   throw new Error(lastOpponentReason);
 }
@@ -1881,7 +1835,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     }
     if (!saved) return submitted ? installRunOnly() : unavailable(i18n.t("draft:run.resumeUnavailable"));
     try {
-      const database = await prepareCardDatabase();
+      const database = await fetchDraftCardDatabase();
       const adapter = new DraftAdapter();
       // The engine keeps no LLM drafting across installs: the store declares
       // it, which also runs any bot the saved session left waiting.
@@ -1979,14 +1933,14 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     if (id) await cleanupQuickDraftLifecycle(id);
   },
 
-  pickCard: (cardInstanceId, destination = "deck", placementHint) => performPick({
+  pickCard: (cardInstanceId, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "pick",
     instanceId: cardInstanceId,
     destination,
     placementHint,
   }),
 
-  confirmPick: (destination = "deck", placementHint) => {
+  confirmPick: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const selectedCard = get().selectedCard;
     if (!selectedCard) {
       return Promise.resolve({ status: "rejected", reason: "invalid-request" });
@@ -2002,7 +1956,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
   pickCardWithDraftEffect: (
     effectCardInstanceId,
     instanceIds,
-    destination = "deck",
+    destination = DEFAULT_PHYSICAL_DRAFT_ZONE,
     placementHint,
   ) => performPick({
     kind: "draft-effect",
@@ -2012,15 +1966,16 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     placementHint,
   }),
 
-  autoPickCard: (destination = "deck", placementHints) => performPick({
+  autoPickCard: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHints) => performPick({
     kind: "auto-pick",
     destination,
     placementHints,
   }),
 
-  setWorkspaceState: (next) => {
+  setWorkspaceState: (next, baseline) => {
     const state = get();
-    if (workspaceMutationBlocked(state) || !state.view) return;
+    if (baseline && (state.view !== baseline.view || state.workspaceState !== baseline.workspace)) return false;
+    if (workspaceMutationBlocked(state) || !state.view) return false;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
@@ -2028,6 +1983,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       patch: {},
       persistence: "schedule",
     });
+    return true;
   },
 
   setWorkspacePlacement: (instanceId, placement) => {
@@ -2056,18 +2012,20 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     set({ selectedCard });
   },
 
-  addBasicLand: (name) => {
+  addBasicLand: (name, stack) => {
     const state = get();
-    if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return;
-    if (state.workspaceState.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return;
-    const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
+    if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return false;
+    // The engine's capacity, read on the repaired workspace the addition joins.
+    const workspace = addWorkspaceAddition(state.workspaceState, state.view, name, stack);
+    if (workspace === null) return false;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
-      baseWorkspace: addVirtualBasic(state.workspaceState, state.view.pool, { instanceId, name }),
+      baseWorkspace: workspace,
       patch: {},
       persistence: "schedule",
     });
+    return true;
   },
 
   removeBasicLand: (name) => {
@@ -2126,7 +2084,11 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       });
       if (count > 0) remaining.set(card.name, count - 1);
     }
-    workspace = replaceDeckVirtualBasics(workspace, state.view.pool, result.lands, true, false);
+    const suggested = applyWorkspaceSuggestion(workspace, state.view, "FullDeck", result.lands);
+    if (suggested === null) return;
+    // A suggestion that changes nothing installs nothing, so it retires no Undo.
+    if (suggested === state.workspaceState) return;
+    workspace = suggested;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
@@ -2164,10 +2126,12 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       throw error;
     }
     if (!fresh()) return;
+    const workspace = applyWorkspaceSuggestion(state.workspaceState, state.view, "AutoLands", lands);
+    if (workspace === null || workspace === state.workspaceState) return;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
-      baseWorkspace: replaceDeckVirtualBasics(state.workspaceState, state.view.pool, lands, true, true),
+      baseWorkspace: workspace,
       patch: {},
       persistence: "schedule",
     });
@@ -2184,7 +2148,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     }
     const lifecycle = lifecycleGeneration;
     const revision = workspaceRevision;
-    const partition = projectWorkspacePartition(state.workspaceState, state.view.pool);
+    const partition = projectWorkspaceSubmission(state.workspaceState, state.view.pool);
     const fresh = () => isExclusive(token, "submit")
       && lifecycle === lifecycleGeneration && revision === workspaceRevision
       && get().adapter === state.adapter && get().draftId === state.draftId
@@ -2206,7 +2170,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       if (!fresh()) throw new Error("Stale draft deck submission");
       const view = await withDraftEngineOperation((lease) => {
         if (!fresh()) throw new Error("Stale draft deck submission");
-        return lease.quickSession(runtime).submitDeck(partition.mainDeck, commanders, Date.now(), companion);
+        return lease.quickSession(runtime).submitDeck(
+          partition.mainDeck, commanders, Date.now(), companion, partition.mainCopySelection,
+        );
       });
       if (!isExclusive(token, "submit") || lifecycle !== lifecycleGeneration) return;
       retireExclusive(token);
@@ -2219,7 +2185,14 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         },
         persistence: "schedule",
       });
-      void autosaveDraftDeck({ view: state.view, setCode: state.selectedSet, partition, commanders, companion });
+      // CR 100.4b: the saved deck is the registration, as the engine resolves
+      // it for these exact copies (no autosave while it is not prepared).
+      const registration = projectWorkspaceRegistration(state.workspaceState, state.view.pool, "exact-copies");
+      if (registration !== null) {
+        void autosaveDraftDeck({
+          view: state.view, setCode: state.selectedSet, partition: registration, commanders, companion,
+        });
+      }
     } catch (error) {
       retireExclusive(token);
       throw error;
@@ -2263,7 +2236,8 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       && get().draftId === state.draftId && get().adapter === state.adapter
       && get().selectedSet === state.selectedSet && get().phase === "launching"
       && get().runFormat === selectedRunFormat && get().runState === null;
-    const playerDeck = projectDeckNames(state.workspaceState, state.view.pool);
+    const acceptedDeck = state.view.submitted_main_deck;
+    const playerMainPrintings = state.view.submitted_main_printings;
     const legacyFacades = workspaceFacades(state.workspaceState, state.view);
     let durableRun: DraftRunState | null | undefined;
     let publicationStarted = false;
@@ -2274,10 +2248,15 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       durableRun = await loadDraftRun(state.draftId);
       if (!fresh()) throw new Error("Stale draft match launch");
       const codes = draftSetCodes(durableRun, state.view);
+      const playerDeck = acceptedDeck ?? durableRun?.playerDeck
+        ?? projectDeckNames(state.workspaceState, state.view.pool);
       let run: DraftRunState;
       let sessionJson: string | null = null;
       if (durableRun) {
-        if (!unresolvedStageMatches(durableRun, state.draftId, selectedRunFormat, playerDeck)
+        if (!unresolvedStageMatches(
+          durableRun, state.draftId, selectedRunFormat, playerDeck,
+          acceptedDeck === undefined ? durableRun.playerMainPrintings : playerMainPrintings,
+        )
           || durableRun.results.length !== 0) throw new Error(i18n.t("draft:run.startUnavailable"));
         const boosterPackPool = await withDraftEngineOperation(
           (lease) => lease.quickSession(runtime).boosterPackPoolForGame(),
@@ -2294,19 +2273,21 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           };
         });
         sessionJson = prepared.sessionJson;
-        let companion: string | null = null;
-        try {
-          const parsedSession = JSON.parse(prepared.sessionJson) as {
-            submitted_decks?: Record<string, { seat: number; companion?: string | null }>;
-          };
-          const playerSubmitted = Object.values(parsedSession.submitted_decks ?? {}).find(
-            (deck) => deck.seat === 0,
-          );
-          companion = playerSubmitted?.companion ?? null;
-        } catch {
-          companion = null;
+        let companion = state.view.submitted_companion ?? null;
+        if (acceptedDeck === undefined) {
+          try {
+            const parsedSession = JSON.parse(prepared.sessionJson) as {
+              submitted_decks?: Record<string, { seat: number; companion?: string | null }>;
+            };
+            const playerSubmitted = Object.values(parsedSession.submitted_decks ?? {}).find(
+              (deck) => deck.seat === 0,
+            );
+            companion = playerSubmitted?.companion ?? null;
+          } catch {
+            companion = null;
+          }
         }
-        const { botSeat, opponentDeck } = await selectViableOpponent(
+        const { botSeat, opponentDeck, opponentMainPrintings } = await selectViableOpponent(
           runtime, playerDeck, [], state.view, codes, selectedMatchType, fresh,
         );
         if (!fresh()) throw new Error("Stale draft match launch");
@@ -2316,7 +2297,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           booster_pack_pool: prepared.boosterPackPool,
           results: [],
           playerDeck,
+          ...(playerMainPrintings === undefined ? {} : { playerMainPrintings }),
           opponentDeck,
+          opponentMainPrintings,
           companion,
           usedBotSeats: [botSeat],
           lastOpponentSeat: botSeat,
@@ -2329,6 +2312,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
             resultCountAtLaunch: 0,
             botSeat,
             opponentDeck,
+            opponentMainPrintings,
           },
         };
       }
@@ -2462,21 +2446,25 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         throw new Error(i18n.t("draft:run.resumeUnavailable"));
       }
       const codes = draftSetCodes(durableRun, state.view);
-      const playerDeck = runOnly ? durableRun.playerDeck
-        : projectDeckNames(state.workspaceState!, state.view!.pool);
+      const acceptedDeck = runOnly ? undefined : state.view?.submitted_main_deck;
+      const playerDeck = durableRun.playerDeck;
+      if (acceptedDeck !== undefined && (!arraysEqual(playerDeck, acceptedDeck)
+        || !sameAcceptedPrintings(durableRun.playerMainPrintings, state.view?.submitted_main_printings))) {
+        throw new Error(i18n.t("draft:run.startUnavailable"));
+      }
       if (draftRunPhase(durableRun) === "complete") throw new Error(i18n.t("draft:run.runComplete"));
       if (durableRun.format !== selectedRunFormat) throw new Error(i18n.t("draft:run.startUnavailable"));
       let run = durableRun;
       let saveRun = durableRun !== savedRun;
-      if (durableRun.activeMatch) {
-        if (!unresolvedStageMatches(durableRun, state.draftId, selectedRunFormat, playerDeck)) {
-          throw new Error(i18n.t("draft:run.startUnavailable"));
-        }
-      } else {
+      if (!durableRun.activeMatch) {
         const retainedSeat = resolveDraftRunOpponentSeat(durableRun, state.draftId);
         if (runOnly && retainedSeat === undefined) throw new Error(i18n.t("draft:run.resumeUnavailable"));
-        const { botSeat, opponentDeck } = runOnly
-          ? { botSeat: retainedSeat!, opponentDeck: durableRun.opponentDeck }
+        const { botSeat, opponentDeck, opponentMainPrintings } = runOnly
+          ? {
+              botSeat: retainedSeat!,
+              opponentDeck: durableRun.opponentDeck,
+              opponentMainPrintings: durableRun.opponentMainPrintings,
+            }
           : await selectViableOpponent(
               state.runtime!, playerDeck, durableRun.usedBotSeats, state.view!, codes, selectedMatchType, fresh,
             );
@@ -2488,6 +2476,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         run = {
           ...durableRun,
           opponentDeck,
+          opponentMainPrintings,
           lastOpponentSeat: botSeat,
           usedBotSeats,
           activeMatch: {
@@ -2497,6 +2486,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
             resultCountAtLaunch: durableRun.results.length,
             botSeat,
             opponentDeck,
+            opponentMainPrintings,
           },
         };
         saveRun = true;
@@ -2504,7 +2494,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const gameId = run.activeMatch!.gameId;
       const meta = makeMeta({ ...state, runState: run }, "playing", gameId);
       const payload = matchPayload(run);
-      if (durableRun.activeMatch || runOnly || !arraysEqual(run.playerDeck, playerDeck)) {
+      if (durableRun.activeMatch || runOnly) {
         await preflightMatchPayload(
           payload, codes, selectedMatchType, run.min_deck_size ?? state.view?.min_deck_size,
         );

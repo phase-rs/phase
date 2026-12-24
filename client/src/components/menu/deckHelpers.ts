@@ -1,6 +1,6 @@
 import { loadSavedDeck } from "../../constants/storage";
 import { getDeckFeedOrigin, getCachedFeed } from "../../services/feedService";
-import { representativeDeckVisual } from "../../services/deckParser";
+import { commanderNames, representativeDeckVisual } from "../../services/deckParser";
 import type { DeckVisualIdentity, ParsedDeck } from "../../services/deckParser";
 
 export function loadDeck(deckName: string): ParsedDeck | null {
@@ -28,7 +28,7 @@ export function getDeckCardCount(deckName: string): number {
   if (!deck) return 0;
 
   const mainCount = deck.main.reduce((sum, entry) => sum + entry.count, 0);
-  const commanders = deck.commander ?? [];
+  const commanders = commanderNames(deck.commander);
   const representedInMain = commanders.filter((name) =>
     deck.main.some((entry) => entry.name.toLowerCase() === name.toLowerCase()),
   ).length;

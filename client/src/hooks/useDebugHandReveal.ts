@@ -4,6 +4,7 @@ import { supportsDebugHandReveal } from "../adapter/types";
 import type { DebugHandRevealCapability, EngineAdapter } from "../adapter/types";
 import { isBoundGameSessionCurrent } from "../game/dispatch";
 import type { BoundGameSession } from "../game/dispatch";
+import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { useGameStore } from "../stores/gameStore";
 
 /**
@@ -18,7 +19,13 @@ async function applyDebugHandReveal(
   session: BoundGameSession,
   isCurrent: () => boolean,
 ): Promise<void> {
-  const stillBound = () => isCurrent() && isBoundGameSessionCurrent(session);
+  // A restore, an import or a recovery replacing the board while the request
+  // runs: its snapshot belongs to the engine that was taken over.
+  const claim = currentEngineClaim();
+  const stillBound = () => isCurrent()
+    && isBoundGameSessionCurrent(session)
+    && currentEngineClaim() === claim
+    && !isEngineRecovering(useGameStore.getState());
   try {
     await adapter.setDebugHandReveal(enabled);
     if (!stillBound()) return;

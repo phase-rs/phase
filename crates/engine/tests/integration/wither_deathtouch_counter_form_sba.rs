@@ -2,6 +2,7 @@
 //! check is destroyed, whether that damage was marked (CR 120.3e) or dealt as -1/-1 counters
 //! (CR 120.3d), and the record lasts one check; damage prevented to 0 is not dealt (CR 120.8).
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::types::actions::GameAction;
@@ -74,7 +75,7 @@ fn add_mana(runner: &mut GameRunner, player: PlayerId, colored: &[ManaType]) {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -203,7 +204,10 @@ fn deathtouch_damage_prevented_to_zero_does_not_destroy() {
             Zone::Graveyard,
             "combat damage resolved (infect={infect})"
         );
-        assert_eq!(runner.state().objects[&defender].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&defender].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(minus_counters(&runner, defender), 0);
         assert_eq!(
             runner.state().objects[&defender].zone,
@@ -326,7 +330,7 @@ fn losing_indestructible_after_deathtouch_damage_does_not_destroy() {
         let mut runner = p1_attacks_into(scenario, attacker, gargoyle);
         let expected_marked = if deathtouch { 1 } else { 3 };
         assert_eq!(
-            runner.state().objects[&gargoyle].damage_marked,
+            runner.state().objects[&gargoyle].damage_marked(Reader::Outside),
             expected_marked
         );
         assert_eq!(runner.state().objects[&gargoyle].zone, Zone::Battlefield);
@@ -391,8 +395,12 @@ fn damage_prevented_to_zero_raises_no_damage_event() {
 fn paused_check_keeps_deathtouch_record_of_unreached_candidate() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P1, "Kalitas, Traitor of Ghet", 3, 4, KALITAS);
-    scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+    let kalitas = scenario
+        .add_creature_from_oracle(P1, "Kalitas, Traitor of Ghet", 3, 4, KALITAS)
+        .id();
+    let rip = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
     let bears = scenario
         .add_creature_from_oracle(P0, "Grizzly Bears", 2, 2, "")
         .id();
@@ -410,37 +418,81 @@ fn paused_check_keeps_deathtouch_record_of_unreached_candidate() {
         .objects
         .get_mut(&bears)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     for id in [courser, gargoyle] {
         let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-        obj.damage_marked = 1;
+        obj.set_damage_marked(1);
         obj.dealt_deathtouch_damage = true;
     }
 
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ),
-        "got {:?}",
-        runner.state().waiting_for
-    );
+    let WaitingFor::ReplacementDecisionOrder { player, objects } = &runner.state().waiting_for
+    else {
+        panic!("both victims require replacement ordering");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(objects.len(), 2);
+    assert!(objects.contains(&bears) && objects.contains(&courser));
     assert_eq!(runner.state().objects[&courser].zone, Zone::Battlefield);
     assert!(runner.state().objects[&courser].dealt_deathtouch_damage);
     assert!(!runner.state().objects[&gargoyle].dealt_deathtouch_damage);
 
-    for _ in 0..2 {
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ));
-        runner
-            .act(GameAction::ChooseReplacement { index: 0 })
-            .expect("answer the CR 616.1 choice");
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    for subject in [bears, courser] {
+        let WaitingFor::ReplacementChoice {
+            player,
+            kind: engine::types::game_state::ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("missing {subject:?} decision")
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .proposed
+                .affected_object_id(),
+            Some(subject)
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == kalitas));
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == rip)
+            .unwrap();
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
     }
-    check_state_based_actions(runner.state_mut(), &mut events);
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty() =>
+            {
+                break
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("unexpected settlement prompt: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(!runner.state().objects[&gargoyle].dealt_deathtouch_damage);
 
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);

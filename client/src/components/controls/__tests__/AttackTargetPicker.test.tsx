@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
-import { act } from "react";
+import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
 import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -12,8 +12,9 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
+  gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -71,6 +72,20 @@ function renderPicker() {
   return { onConfirm, onCancel };
 }
 
+/** Closes on Cancel, the way ActionButton does, so the unmount cleanup runs. */
+function PickerWithCancel({ openerRef }: { openerRef?: RefObject<HTMLButtonElement | null> }) {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <AttackTargetPicker
+      validTargets={TARGETS}
+      selectedAttackers={ATTACKERS}
+      openerRef={openerRef}
+      onConfirm={vi.fn()}
+      onCancel={() => setOpen(false)}
+    />
+  ) : null;
+}
+
 function enterDistribute() {
   fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
 }
@@ -95,6 +110,98 @@ describe("AttackTargetPicker", () => {
   afterEach(() => {
     cleanup();
     usePreferencesStore.setState(usePreferencesStore.getInitialState());
+  });
+
+  // Its caller sits in the action rail, which a player can drag or resize: a
+  // transformed ancestor would place the `fixed` overlay against the rail.
+  it("mounts on the game board column, outside the rail that renders it", () => {
+    const column = document.body.appendChild(document.createElement("div"));
+    column.setAttribute("data-game-board-column", "");
+    try {
+      const rail = column.appendChild(document.createElement("div"));
+      render(
+        <AttackTargetPicker validTargets={TARGETS} selectedAttackers={ATTACKERS} onConfirm={vi.fn()} onCancel={vi.fn()} />,
+        { container: rail },
+      );
+      const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+      expect(rail.contains(dialog)).toBe(false);
+      expect(column.contains(dialog)).toBe(true);
+    } finally {
+      cleanup();
+      column.remove();
+    }
+  });
+
+  it("takes focus on mount, and Cancel returns it to the opener ref it was never focused on", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+
+      render(<PickerWithCancel openerRef={openerRef} />);
+      expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+      expect(opener).not.toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("leaves focus where the player moved it when Cancel closes the dialog", () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      elsewhere.textContent = "Elsewhere";
+      // A real opener, so there is something that could take focus back.
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = document.body.appendChild(document.createElement("button"));
+      render(<PickerWithCancel openerRef={openerRef} />);
+      elsewhere.focus();
+      expect(elsewhere).toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(elsewhere).toHaveFocus();
+      openerRef.current.remove();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it("Cancel without an opener ref restores nothing", () => {
+    render(<PickerWithCancel />);
+    expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("keeps focus off the opener when the dialog closes on submit", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+      // Focused first, so restoring on every unmount would bring focus back here.
+      opener.focus();
+
+      const onConfirm = vi.fn();
+      const { unmount } = render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={ATTACKERS}
+          openerRef={openerRef}
+          onConfirm={onConfirm}
+          onCancel={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ }));
+      expect(onConfirm).toHaveBeenCalled();
+
+      unmount();
+      expect(opener).not.toHaveFocus();
+    } finally {
+      opener.remove();
+    }
   });
 
   it("keeps Attack All mode working (one click sends every attacker to a target)", () => {
@@ -344,7 +451,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -367,7 +474,7 @@ describe("AttackTargetPicker", () => {
         ...state,
         derived: {
           life_magnitude: { 1: "Unbounded" },
-          unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }),
+          unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }),
         },
       },
     });
@@ -389,7 +496,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Player-2": 3 } }) },
       },
     });
     renderPicker();
@@ -415,7 +522,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 0 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 0, "Player-2": 0 } }) },
       },
     });
     renderPicker();
@@ -427,6 +534,27 @@ describe("AttackTargetPicker", () => {
     expect(attackTotals().getByText("1 attacker · 1 damage")).toBeInTheDocument();
     expect(attackTotals().getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
     expect(screen.queryAllByText(/→/)).toHaveLength(0);
+  });
+
+  it("uses the engine life-loss projection for each assigned target", () => {
+    const preview = {
+      damage: 3,
+      life_loss_by_target: { "Player-1": 0, "Player-2": 3 },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...makeState(),
+        derived: { unblocked_attack_previews: previewsFor(preview) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 3/ }));
+
+    expect(attackTotals().getByText("Opp 2 (Player — 20 life)")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 3 (Player — 20 → 17)")).toBeInTheDocument();
   });
 
   it("totals planeswalker targets without a life projection", () => {
@@ -442,7 +570,7 @@ describe("AttackTargetPicker", () => {
       gameState: {
         ...state,
         objects: { ...state.objects, 201: planeswalker },
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Planeswalker-201": 0 } }) },
       },
     });
     render(
@@ -472,7 +600,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -540,6 +668,48 @@ describe("AttackTargetPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Declare 3 Attackers/ }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith([[101, P1], [102, P2], [103, P2]]);
     expect(useGameStore.getState().gameState).toBe(state);
+  });
+
+  describe("teammate labels", () => {
+    function teamPickerState(derived?: GameState["derived"]) {
+      return buildGameState({
+        players: buildPlayers([0, 1, 2, 3]),
+        seat_order: [0, 1, 2, 3],
+        objects: buildObjectMap(
+          makeCreature(101, "Goblin"),
+          makeCreature(102, "Goblin"),
+          makeCreature(103, "Goblin"),
+        ),
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        ...(derived === undefined ? {} : { derived }),
+      });
+    }
+
+    it("labels an engine-declared non-pair teammate as Ally", () => {
+      // Seat 2 is seat 0's teammate only per the engine projection — seat
+      // arithmetic would call it an opponent.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [2], 2: [0] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Ally \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      // Reach guard: the undeclared pair seat keeps its opponent name.
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name for a derived-absent pair seat", () => {
+      // Pair seat 1 is absent from the projection: opponent name, not Ally.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [], 1: [] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name when derived membership is missing", () => {
+      // Pair seat 1 with no projection at all: absent means no teammates.
+      useGameStore.setState({ gameState: teamPickerState() });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
   });
 });
 
@@ -641,6 +811,99 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
     );
     expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Attack Opp 3 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
+  });
+
+  describe("Horde seats (no life total)", () => {
+    function makeHordeState(librarySize: number, hordeCreatures: number) {
+      const state = makeState();
+      state.players = state.players.map((player) =>
+        player.id === 1
+          ? {
+              ...player,
+              // Frozen starting value — the labels below must never show it.
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: librarySize }, (_, n) => 500 + n),
+            }
+          : player,
+      );
+      if (hordeCreatures > 0) {
+        const creatures = Array.from({ length: hordeCreatures }, (_, i) =>
+          gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(201 + i).build(),
+        );
+        state.objects = { ...state.objects, ...buildObjectMap(...creatures) };
+        state.battlefield = creatures.map((c) => c.id);
+      }
+      return state;
+    }
+
+    it("labels a Horde seat by deck count instead of life", () => {
+      useGameStore.setState({ gameState: makeHordeState(34, 0) });
+      renderPicker();
+
+      expect(
+        screen.getByRole("button", { name: /Attack Opp 2 \(Horde — 34 cards\) with 3 creatures/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the current deck count with no mill projection for a Horde seat", () => {
+      // Mill replacements (Bruvac doubles) apply in the engine pipeline after
+      // the pre-replacement preview this draft reads, so any client-side mill
+      // projection can contradict the engine result. The picker shows the
+      // deck count only — no `N → M`, no mills claim, no Lethal.
+      const state = makeHordeState(3, 2);
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 3 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+      // The engine-previewed damage totals still show beneath the label.
+      expect(attackTotals().getByText("2 attackers · 4 damage")).toBeInTheDocument();
+    });
+
+    it("shows each Horde deck count with no projection in a two-Horde game", () => {
+      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Assigning lethal
+      // damage to seat 1's two-card deck must not produce any mill outcome —
+      // the other deck still holds cards and the side survives.
+      const state = makeHordeState(2, 0);
+      state.players = state.players.map((player) =>
+        player.id === 2
+          ? {
+              ...player,
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: 30 }, (_, n) => 700 + n),
+            }
+          : player,
+      );
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      // Reach guard: the second Horde deck is really in the scenario.
+      expect(screen.getAllByText("Opp 3 (Horde — 30 cards)").length).toBeGreaterThan(0);
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 2 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+    });
   });
 });
 

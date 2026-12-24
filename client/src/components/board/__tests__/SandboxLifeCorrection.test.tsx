@@ -9,7 +9,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
-import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import {
   buildManaPaymentWaitingFor,
   buildFormatConfig,
@@ -18,6 +18,14 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { SandboxLifeCorrection } from "../SandboxLifeCorrection.tsx";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn());
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../game/dispatch.ts")>();
+  // Observed, not replaced: the SetLife row drives the real pipeline.
+  dispatchActionMock.mockImplementation(actual.dispatchAction);
+  return { ...actual, dispatchAction: dispatchActionMock };
+});
 
 interface Harness {
   adapter: EngineAdapter;
@@ -203,41 +211,37 @@ describe("SandboxLifeCorrection", () => {
     }
   });
 
-  it("starts and cleans up overlay and measurement listeners with eligibility", async () => {
+  it("starts and cleans up overlay observation and slot following with eligibility", async () => {
     const harness = makeHarness();
     act(() => useGameStore.setState({ gameState: null }));
     const observerSpy = vi.spyOn(MutationObserver.prototype, "observe");
     const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
-    const addListenerSpy = vi.spyOn(window, "addEventListener");
-    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
+    const frameSpy = vi.spyOn(window, "requestAnimationFrame");
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame");
 
     try {
       render(<SandboxLifeCorrection />);
       expect(observerSpy).not.toHaveBeenCalled();
-      expect(addListenerSpy.mock.calls.some(([type]) => type === "resize" || type === "scroll")).toBe(false);
+      expect(frameSpy).not.toHaveBeenCalled();
 
       act(() => useGameStore.setState({ gameState: harness.initialState }));
       await waitFor(() => {
         expect(observerSpy).toHaveBeenCalled();
-        expect(addListenerSpy.mock.calls.some(([type]) => type === "resize")).toBe(true);
-        expect(addListenerSpy.mock.calls.some(([type]) => type === "scroll")).toBe(true);
+        expect(frameSpy).toHaveBeenCalled();
       });
 
-      const addedMeasurements = addListenerSpy.mock.calls.filter(([type]) => type === "resize" || type === "scroll");
       act(() => {
         useGameStore.setState({ gameState: { ...harness.initialState, debug_mode: false } });
       });
       await waitFor(() => {
         expect(disconnectSpy).toHaveBeenCalled();
-        expect(removeListenerSpy.mock.calls.filter(([type]) => type === "resize" || type === "scroll")).toEqual(
-          expect.arrayContaining(addedMeasurements),
-        );
+        expect(cancelSpy).toHaveBeenCalled();
       });
     } finally {
       observerSpy.mockRestore();
       disconnectSpy.mockRestore();
-      addListenerSpy.mockRestore();
-      removeListenerSpy.mockRestore();
+      frameSpy.mockRestore();
+      cancelSpy.mockRestore();
     }
   });
 
@@ -297,28 +301,20 @@ describe("SandboxLifeCorrection", () => {
     }
   });
 
-  it("keeps the body portal aligned while the draggable HUD transform moves", async () => {
+  it("keeps the body portal on its slot when the slot moves without resizing", async () => {
     makeHarness();
-    const { container } = render(
-      <div data-flex-zone="playerHud">
-        <SandboxLifeCorrection />
-      </div>,
-    );
+    const { container } = render(<SandboxLifeCorrection />);
     const anchor = container.querySelector<HTMLElement>("[data-sandbox-life-correction-anchor]");
-    const flexWidget = container.querySelector<HTMLElement>('[data-flex-zone="playerHud"]');
     expect(anchor).not.toBeNull();
-    expect(flexWidget).not.toBeNull();
 
     let left = 32;
     vi.spyOn(anchor!, "getBoundingClientRect").mockImplementation(() => positionedRect(left, 64));
     const trigger = screen.getByRole("button", { name: "Life correction" });
-    left = 172;
-    await act(async () => {
-      flexWidget!.setAttribute("style", "transform: translate(140px, 0px)");
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await waitFor(() => expect(trigger.style.left).toBe("32px"));
 
-    expect(trigger.style.left).toBe("172px");
+    // Moved with no event, style change or size change to announce it.
+    left = 172;
+    await waitFor(() => expect(trigger.style.left).toBe("172px"));
     expect(trigger.style.top).toBe("64px");
   });
 
@@ -614,9 +610,9 @@ describe("SandboxLifeCorrection", () => {
       ...harness.initialState,
       auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
     };
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     act(() => {
-      useGameStore.setState({ gameState: autoPassState, waitingFor: autoPassState.waiting_for, dispatch });
+      useGameStore.setState({ gameState: autoPassState, waitingFor: autoPassState.waiting_for });
       useUiStore.setState({ selectedCardIds: [10, 20] });
     });
     const user = userEvent.setup();
@@ -647,7 +643,7 @@ describe("SandboxLifeCorrection", () => {
     const harness = makeHarness();
     const waitingFor = buildManaPaymentWaitingFor();
     const paymentState: GameState = { ...harness.initialState, waiting_for: waitingFor };
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const tapAction: GameAction = {
       type: "TapLandForMana",
       data: {
@@ -667,7 +663,6 @@ describe("SandboxLifeCorrection", () => {
       useGameStore.setState({
         gameState: paymentState,
         waitingFor,
-        dispatch,
         manaPaymentShortcutActions: [tapAction],
       });
     });
@@ -686,7 +681,7 @@ describe("SandboxLifeCorrection", () => {
     dialog.focus();
     const stateBeforeShortcut = useGameStore.getState().gameState;
     await user.keyboard("t");
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(harness.adapter.submitAction).not.toHaveBeenCalled();
     expect(useGameStore.getState().gameState).toBe(stateBeforeShortcut);
 
     await user.keyboard("{Escape}");
@@ -699,15 +694,16 @@ describe("SandboxLifeCorrection", () => {
 
     screen.getByRole("button", { name: "Outside control" }).focus();
     await user.keyboard("t");
-    expect(dispatch).toHaveBeenCalledWith(tapAction);
+    await vi.waitFor(() => expect(vi.mocked(harness.adapter.submitAction).mock.calls.map(([action]) => action)).toEqual([tapAction]));
   });
 
   it("does not run Z undo inside the boundary and preserves the global shortcut outside", async () => {
     const harness = makeHarness();
     // The undo's restore is how the shortcut is seen to run.
     const undo = vi.mocked(harness.adapter.restoreState);
-    const history = [{ state: harness.initialState, logSeq: 0 }];
-    act(() => useGameStore.setState({ stateHistory: history }));
+    const context = mockLocalPosition(harness.initialState);
+    const history = [{ state: harness.initialState, scope: context.scope!, logSeq: 0 }];
+    act(() => useGameStore.setState({ stateHistory: history, localPosition: context }));
     const user = userEvent.setup();
     render(
       <>

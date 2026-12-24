@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::analysis::decision_template::{
@@ -8,7 +9,8 @@ use engine::game::derived_views::{derive_filtered_views, ClientGameStateRef};
 use engine::game::engine::apply;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, preview_interaction,
-    preview_interaction_with_rejection, resolve_interaction_response, submit_interaction,
+    preview_interaction_with_rejection, project_amount_assignment_controls,
+    resolve_interaction_response, submit_interaction,
 };
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -49,6 +51,46 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
+
+#[test]
+fn amount_assignment_controls_project_shared_capacity_and_row_limits() {
+    let initial = project_amount_assignment_controls(&[(1, 0), (2, 0)], 0, Some(2));
+    assert_eq!(initial.remaining, Some(2));
+    assert!(initial.confirmable);
+
+    let partial = project_amount_assignment_controls(&[(1, 1), (2, 0)], 0, Some(2));
+    assert_eq!(partial.remaining, Some(1));
+    assert!(!partial.rows[0].can_increment && partial.rows[0].can_decrement);
+    assert!(partial.rows[1].can_increment && !partial.rows[1].can_decrement);
+
+    let full = project_amount_assignment_controls(&[(1, 1), (2, 1)], 0, Some(2));
+    assert_eq!(full.remaining, Some(0));
+    assert!(full.confirmable && full.rows.iter().all(|row| !row.can_increment));
+
+    assert!(!project_amount_assignment_controls(&[(1, 2)], 0, None).confirmable);
+    assert!(!project_amount_assignment_controls(&[(2, 2), (1, 1)], 0, Some(2)).confirmable);
+    assert!(
+        !project_amount_assignment_controls(&[(u32::MAX, u32::MAX), (1, 1)], 0, None).confirmable
+    );
+    let uncapped = project_amount_assignment_controls(&[(1, 1), (2, 1)], 0, None);
+    assert_eq!(uncapped.remaining, None);
+    assert!(uncapped.confirmable && uncapped.rows[1].can_increment);
+}
+
+/// CR 608.2d: a published minimum keeps an under-filled draft editable but not
+/// confirmable ("remove a counter" needs one); a zero minimum confirms at zero.
+#[test]
+fn amount_assignment_controls_require_the_published_minimum() {
+    let empty = project_amount_assignment_controls(&[(1, 0), (1, 0)], 1, Some(1));
+    assert!(!empty.confirmable && !empty.exact_confirmable);
+    assert!(empty.rows.iter().all(|row| row.can_increment));
+
+    let one = project_amount_assignment_controls(&[(1, 1), (1, 0)], 1, Some(1));
+    assert!(one.confirmable && one.exact_confirmable);
+    assert!(one.rows.iter().all(|row| !row.can_increment));
+
+    assert!(project_amount_assignment_controls(&[(1, 0), (1, 0)], 0, Some(1)).confirmable);
+}
 
 fn priority_view(state: &GameState) -> engine::types::interaction::ViewerInteraction {
     viewer_interaction(state, P0)
@@ -298,6 +340,164 @@ fn bottom_card_opportunities_use_and_only_materialize_select_responses() {
         &mulligan_view,
         "mulligan-bottom",
     );
+}
+
+#[test]
+fn oversized_priority_view_still_offers_a_bound_pass() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let island = sc.add_real_card(P1, "Island", Zone::Battlefield, load_db().unwrap());
+    let seed = sc
+        .add_enchantment_from_oracle(
+            P1,
+            "Confiscate",
+            "Enchant permanent\nYou control enchanted permanent.",
+        )
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let mut runner = sc.build();
+    let state = runner.state_mut();
+    attach_and_assert_linked(state, seed, island);
+    bind(state, "oversized-priority");
+    for seat in [P0, P1] {
+        apply(
+            state,
+            seat,
+            GameAction::SetPriorityPassingMode {
+                mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                boundary: None,
+            },
+        )
+        .unwrap();
+    }
+    let mut tip = seed;
+    let mut next_id = next_object_id(state);
+    for _ in 1..150 {
+        tip = clone_attachment_onto(state, seed, tip, &mut next_id);
+    }
+    state.next_object_id = next_id;
+    let view = priority_view(state);
+    assert!(view.can_submit && view.opportunities.is_empty());
+    assert_eq!(
+        view.availability,
+        InteractionAvailability::Unsupported {
+            reason: InteractionReasonCode::PayloadTooLarge,
+        }
+    );
+    let filtered = filter_state_for_viewer(state, P0);
+    let derived = derive_filtered_views(state, &filtered, Some(P0));
+    assert!(derived.pass_destination.is_some());
+    let pass = derived
+        .pass_submission
+        .expect("standalone viewer capability");
+    assert!(submit_interaction(state, P1, pass.clone()).is_err());
+    submit_interaction(state, P0, pass).expect("pass despite the oversized projection");
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+}
+
+#[test]
+fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = load_db().expect("card database");
+    let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+    let ankh = scenario
+        .add_artifact_from_oracle(
+            P1,
+            "Ankh of Mishra",
+            "Whenever a land enters, this artifact deals 2 damage to that land's controller.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    bind(state, "ankh-pass");
+    apply(
+        state,
+        P0,
+        GameAction::SetPriorityPassingMode {
+            // Full control holds the window over the opponent's Ankh trigger. Auto-pass
+            // no longer does (it passes responses to opposing abilities too), and this
+            // test is about what a bound pass is admitted against, not the mode.
+            mode: engine::types::game_state::PriorityPassingMode::FullControl,
+            boundary: None,
+        },
+    )
+    .unwrap();
+    let pass = |state: &GameState| {
+        let view = priority_view(state);
+        let opportunity = &view.opportunities[0];
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("priority offers exact actions");
+        };
+        let choice = choices
+            .iter()
+            .find(|candidate| {
+                candidate.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Action {
+                            code: InteractionActionCode::PassPriority,
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("a manual pass remains legal");
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: choice.id.clone(),
+            },
+        }
+    };
+    assert!(!priority_view(state).auto_pass_recommended);
+    let queued = pass(state);
+    let card_id = state.objects[&island].card_id;
+    apply(
+        state,
+        P0,
+        GameAction::PlayLand {
+            object_id: island,
+            card_id,
+        },
+    )
+    .unwrap();
+    assert_eq!(state.stack.back().unwrap().source_id, ankh);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(!priority_view(state).auto_pass_recommended);
+    let fresh = pass(state);
+    assert!(submit_interaction(state, P0, queued).is_err());
+    let revision = state.state_revision;
+    apply(
+        state,
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![engine::types::phase::PhaseStop {
+                phase: Phase::End,
+                scope: Default::default(),
+            }],
+        },
+    )
+    .unwrap();
+    assert_ne!(state.state_revision, revision);
+    assert_eq!(
+        pass(state),
+        fresh,
+        "the queued pass still answers this Ankh trigger"
+    );
+    let filtered = filter_state_for_viewer(state, P0);
+    assert_eq!(
+        derive_filtered_views(state, &filtered, Some(P0))
+            .pass_submission
+            .as_ref(),
+        Some(&fresh)
+    );
+    assert!(!state.priority_passing_interrupted(P0));
+    assert!(state.priority_passes.is_empty());
+    submit_interaction(state, P0, fresh).expect("the player explicitly passes on the trigger");
+    assert!(!state.priority_passing_interrupted(P0));
+    assert!(state.priority_passes.contains(&P0));
+    assert_eq!(state.stack.back().unwrap().source_id, ankh);
 }
 
 #[test]
@@ -590,8 +790,12 @@ struct GlacianBoard {
 
 /// Glacian on a board where Bonesplitter is attached to a creature and
 /// `plain_artifacts` unattached Spellbooks sit beside it, activated through
-/// production dispatch so the tap-X cost prompt is the live decision.
-fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner, GlacianBoard) {
+/// production dispatch with `x` announced (CR 107.3a + CR 601.2b), so the
+/// exact tap prompt is the live decision.
+fn glacian_board(
+    plain_artifacts: usize,
+    x: u32,
+) -> (engine::game::scenario::GameRunner, GlacianBoard) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let glacian = scenario
@@ -639,7 +843,19 @@ fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner,
             ability_index,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("activating Glacian surfaces its tap-X cost prompt");
+        .expect("activating Glacian asks for X");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseXValue { player: P0, min: 0, max, .. }
+                if max == plain_artifacts as u32 + 1
+        ),
+        "reach guard: X is announced before the tap payment, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseX { value: x })
+        .expect("announcing X surfaces Glacian's exact tap prompt");
     bind(runner.state_mut(), "glacian-tap-x");
 
     (
@@ -656,14 +872,15 @@ fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner,
     )
 }
 
-/// Asserts the live decision is Glacian's tap-X prompt with the given bounds
-/// and that the host creature — not an artifact — is not offered.
+/// Asserts the live decision is Glacian's exact tap prompt for the announced
+/// X and that the host creature — not an artifact — is not offered.
 fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: usize) {
     let WaitingFor::PayCost {
         player,
         kind:
             engine::types::game_state::PayCostKind::TapCreatures {
-                mode: engine::types::ability::TapCreaturesSelectionMode::VariableX,
+                mode: engine::types::ability::TapCreaturesSelectionMode::Fixed,
+                ..
             },
         choices,
         count: published_count,
@@ -679,8 +896,8 @@ fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: u
     assert_eq!(*player, P0);
     assert_eq!(
         (*published_count, *min_count),
-        (count, 0),
-        "CR 107.3a: X ranges from zero to the number of eligible artifacts"
+        (count, count),
+        "CR 601.2h: the announced X is the exact number of artifacts to tap"
     );
     assert!(
         choices.contains(&board.bonesplitter)
@@ -726,15 +943,15 @@ fn chosen_x_on_stack(state: &GameState, source: ObjectId) -> Option<u32> {
         .expect("Glacian's ability is on the stack")
 }
 
-/// "Tap X untapped artifacts" lets the controller choose X (CR 107.3a), so the
-/// cost prompt is a multi-pick decision. An attached Equipment is one of its
+/// "Tap X untapped artifacts" announces X (CR 107.3a), so at X = 2 the cost
+/// prompt is a two-object pick. An attached Equipment is one of its
 /// candidates; clicking it on the host's fan must not submit it as the whole
 /// answer. The engine therefore publishes no fan pick for it, and the
-/// Equipment is still payable alongside the other artifacts the player picks.
+/// Equipment is still payable alongside the other artifact the player picks.
 #[test]
 fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surface() {
-    let (mut runner, board) = glacian_board(2);
-    assert_glacian_tap_x_prompt(runner.state(), &board, 3);
+    let (mut runner, board) = glacian_board(2, 2);
+    assert_glacian_tap_x_prompt(runner.state(), &board, 2);
 
     let view = priority_view(runner.state());
     let opportunity = select_opportunity(&view);
@@ -744,8 +961,8 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
             InteractionOpportunityResponse::Schema {
                 spec: InteractionResponseSpec::Select {
                     constraint: engine::types::interaction::SelectionConstraint::Count {
-                        min: 0,
-                        max: 3
+                        min: 2,
+                        max: 2
                     },
                     ..
                 },
@@ -774,7 +991,7 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     );
     assert!(
         bonesplitter_card.submission.is_none(),
-        "the attached Equipment carries no submission that would finalize X = 1: {:?}",
+        "the attached Equipment carries no submission that would answer a two-object pick: {:?}",
         bonesplitter_card.submission
     );
 
@@ -801,7 +1018,7 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     assert_eq!(
         chosen_x_on_stack(state, board.glacian),
         Some(2),
-        "CR 107.3a: X is the number of artifacts tapped"
+        "CR 107.3a: the announced X rides the ability onto the stack"
     );
 
     runner.resolve_top();
@@ -822,11 +1039,12 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     );
 }
 
-/// When the attached Equipment is the only eligible artifact, the decision
-/// admits a single pick, so the host's fan still answers it in one step.
+/// When the attached Equipment is the only eligible artifact and X = 1, the
+/// decision admits a single pick, so the host's fan still answers it in one
+/// step.
 #[test]
 fn glacian_with_only_the_attached_equipment_eligible_keeps_its_one_step_fan_pick() {
-    let (mut runner, board) = glacian_board(0);
+    let (mut runner, board) = glacian_board(0, 1);
     assert_glacian_tap_x_prompt(runner.state(), &board, 1);
 
     let view = priority_view(runner.state());
@@ -850,7 +1068,7 @@ fn glacian_with_only_the_attached_equipment_eligible_keeps_its_one_step_fan_pick
     assert_eq!(
         chosen_x_on_stack(runner.state(), board.glacian),
         Some(1),
-        "CR 107.3a: X is the number of artifacts tapped"
+        "CR 107.3a: the announced X rides the ability onto the stack"
     );
 }
 
@@ -1928,6 +2146,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
     scenario.add_creature_to_exile(P0, "Zone Opponent Chooser Card", 1, 1);
     let mut runner = scenario.build();
     runner.state_mut().waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
         player: P0,
         candidates: vec![P1, PlayerId(2)],
         ability: Box::new(ResolvedAbility::new(
@@ -2741,7 +2960,7 @@ fn sequential_ward_projection_submits_one_object_and_rotates_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -2812,7 +3031,7 @@ fn aggregate_ward_projects_and_submits_a_multi_object_power_witness() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2856,7 +3075,7 @@ fn aggregate_ward_threshold_zero_still_rejects_an_empty_selection() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![zero],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(0),
         trigger_event: None,
@@ -2898,7 +3117,7 @@ fn aggregate_ward_counts_negative_power_and_keeps_a_valid_positive_sibling() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![positive, negative],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2963,7 +3182,7 @@ fn aggregate_ward_does_not_publish_a_witness_larger_than_the_contract_cap() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents,
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(threshold),
         trigger_event: None,
@@ -3063,7 +3282,7 @@ fn sequential_unless_bounce_projection_submits_one_object_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::UnlessBounceChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
     };
     bind(runner.state_mut(), "bounce-sequential");
@@ -3174,12 +3393,12 @@ fn from_among_counter_cost_projects_and_submits_typed_amount_assignments() {
     )
     .expect("typed per-object/per-counter assignments pay the real cost");
     let remaining = runner.state().objects[&first]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
         + runner.state().objects[&second]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0);
@@ -3435,10 +3654,12 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
                 deliverable_capacity,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..Default::default()
             },
             declaration: None,
@@ -3500,6 +3721,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             // A NARROWED offer, i.e. what a producer that measured a threshold on a real board
@@ -3507,6 +3729,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(9),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3556,10 +3779,12 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
             // No narrowed CR 732.2a bound — `Default` carries the global cap.
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3606,7 +3831,7 @@ fn preview_period_delta() -> engine::analysis::resource::ResourceVector {
     delta.mana[0] = 1;
     delta.mana[1] = 2;
     delta.life.insert(P1, -2);
-    delta.tokens_created = 4;
+    delta.tokens_created.insert(P0, 4);
     delta
 }
 
@@ -3645,23 +3870,24 @@ fn preview_offer_with_points(
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
-            per_cycle: per_cycle.map(|delta| {
-                engine::analysis::resource::PeriodSignature::EveryRepetition(
-                    engine::analysis::resource::PeriodicDelta {
-                        delta,
-                        declarable_victims: Vec::new(),
-                        forced_aims: Vec::new(),
-                        victim_slot,
-                        seat_life_charge: Vec::new(),
-                        cleanup: None,
-                        instructed_mills: None,
-                        growth: Default::default(),
-                        seat_life_charge_growth: Vec::new(),
-                        seat_takes: Vec::new(),
-                        zero_lifetimes: Vec::new(),
-                    },
-                )
+            per_cycle: per_cycle.map(|delta| engine::analysis::resource::PeriodSignature {
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+                period: engine::analysis::resource::PeriodicDelta {
+                    delta,
+                    declarable_victims: Vec::new(),
+                    forced_aims: Vec::new(),
+                    victim_slot,
+                    seat_life_charge: Vec::new(),
+                    cleanup: None,
+                    instructed_mills: None,
+                    growth: Default::default(),
+                    seat_life_charge_growth: Vec::new(),
+                    seat_takes: Vec::new(),
+                    zero_lifetimes: Vec::new(),
+                    ..Default::default()
+                },
             }),
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             iteration_count,
@@ -3673,6 +3899,7 @@ fn preview_offer_with_points(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points,
             ..Default::default()
         },
@@ -4109,6 +4336,12 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
          over this span would be unwritable and therefore vacuous — the pin is the guard"
     );
     assert_eq!(
+        params_of("loop_shortcut_net_change"),
+        "projection: &LoopShortcutProjection, objects: &PeriodObjects, preview: &[InteractionShortcutPreview]",
+        "type-level pin: one repetition's net change is read from the projection, the offer's \
+         period objects and the published preview alone, none of which reaches a `GameState`"
+    );
+    assert_eq!(
         params_of("declared_shortcut_projection"),
         "waiting_for: &WaitingFor",
         "type-level pin: the respond-side decode reads the already-redacted WAITING-FOR state \
@@ -4315,7 +4548,9 @@ fn the_preview_list_and_its_allocation_default_when_absent_and_are_omitted_when_
         points: Vec::new(),
         allow_decline: true,
         preview,
+        outcome: None,
         confirm: engine::types::interaction::ConfirmSemantics::Explicit,
+        period: None,
     };
 
     assert_defaulting_list_carrier(
@@ -4347,6 +4582,105 @@ const R_DRAINED: PlayerId = PlayerId(3);
 
 fn four_seat_state() -> GameState {
     GameState::new(FormatConfig::standard(), 4, 42)
+}
+
+/// CR 732.2a: a signature no producer bounded the count with still states every repetition, so
+/// the offer's preview extrapolates it; one stating a single repetition extrapolates nothing.
+#[test]
+fn an_unbounded_signature_extrapolates_the_offer_preview() {
+    use engine::analysis::resource::SignatureScope;
+    let rescoped = |mut state: GameState, scope: SignatureScope| {
+        let WaitingFor::LoopShortcut {
+            certificate: engine::analysis::loop_check::LoopCertificate { per_cycle, .. },
+            ..
+        } = &mut state.waiting_for
+        else {
+            panic!("no shortcut window: {:?}", state.waiting_for)
+        };
+        let signature = per_cycle.as_mut().expect("the window carries a signature");
+        signature.scope = scope;
+        signature.period.growth.tokens_created.insert(P0, 1);
+        state
+    };
+    let offered = |scope| {
+        shortcut_preview_of(&rescoped(
+            preview_offer(
+                IterationCount::Fixed(5),
+                Some(5),
+                Some(preview_period_delta()),
+            ),
+            scope,
+        ))
+    };
+    let every = offered(SignatureScope::EveryRepetition);
+    assert!(
+        every.iter().any(|element| !element.entries.is_empty()),
+        "{every:?}"
+    );
+    assert_eq!(offered(SignatureScope::Unbounded), every);
+    let one = offered(SignatureScope::OneRepetition);
+    assert!(
+        !one.is_empty() && one.iter().all(|element| element.entries.is_empty()),
+        "{one:?}"
+    );
+}
+
+/// CR 732.2a: a live unbounded offer's signature charges no announced slot, so the responder's
+/// declared element states the proposer's partition and no magnitude, while the offer it came
+/// from states one. Smaug the Impenetrable: "Whenever Smaug is dealt noncombat damage, create
+/// that many Treasure tokens." Mayhem Devil: "Whenever a player sacrifices a permanent, this
+/// creature deals 1 damage to any target."
+#[test]
+fn a_live_unbounded_declaration_reaches_its_responder_as_a_partition_alone() {
+    use crate::loop_period_remade_token_source::{activate, make_treasures, settle, Answers};
+    use engine::analysis::resource::SignatureScope;
+    let db = load_db().expect("the Smaug and Mayhem Devil fixtures");
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let smaug = scenario.add_real_card(P0, "Smaug the Impenetrable", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mayhem Devil", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    make_treasures(&mut state, P0, 1);
+    state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+    let treasure = *(state.battlefield.iter())
+        .find(|id| state.objects[id].name == "Treasure")
+        .expect("P0's Treasure");
+    activate(&mut state, treasure, 0);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
+    };
+    settle(&mut state, &answers);
+
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("the Treasure loop is offered: {:?}", state.waiting_for);
+    };
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the offer's signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert!(signature.period.victim_slot.is_empty());
+
+    let draft = crate::period_confirm_rows::Draft::at(&state, 2, &[]);
+    assert!(
+        (draft.published.iter()).any(|element| !element.entries.is_empty()),
+        "reach: the offer states magnitudes: {:?}",
+        draft.published
+    );
+    let (responder, declared, _) = draft.take();
+    assert_eq!(responder, R_RESPONDER);
+    let declared = declared.expect("the declaration is published");
+    assert_eq!(draft.ids.len(), 1);
+    assert_eq!(
+        (declared.allocation.iter())
+            .map(|part| part.amount)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(declared.entries, Vec::new());
 }
 
 /// One CR 732.2b accept-or-shorten window on `state`, carrying the proposer's declaration.
@@ -4382,12 +4716,16 @@ fn respond_window_on(
                     DecisionKind::LoopChoice,
                 ),
             }),
-            per_cycle: per_cycle.map(engine::analysis::resource::PeriodSignature::EveryRepetition),
+            per_cycle: per_cycle.map(|period| engine::analysis::resource::PeriodSignature {
+                period,
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+            }),
             shortened_by: None,
             published_declaration: None,
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     bind(&mut state, "respond-declared");
@@ -4484,6 +4822,7 @@ fn respond_period(
         seat_life_charge_growth: Vec::new(),
         seat_takes: Vec::new(),
         zero_lifetimes: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -4551,40 +4890,10 @@ fn declared_amounts(element: &InteractionShortcutPreview) -> Vec<u32> {
         .collect()
 }
 
-/// **CR 119.3 — the attribution guard fires on ONE board and on no other.**
-///
-/// `victim_charge` refuses for FOUR reasons; only one of them is about this
-/// call site's narrower seat domain. The guard therefore re-asks that same rule over the period's
-/// own life-map keys and withholds the MAGNITUDES only when the charge it resolves names a seat
-/// the declaration does NOT announce — because folding it without a split would key the whole
-/// drain on the seat the period was measured on, which is the number the responder decides on.
-///
-/// Leg 1b is the same class on a period whose announced charge is DECOUPLED from that seat's own
-/// loss — the shape a sign-mixed period now mints. The reader resolves on it, so the guard is
-/// what withholds it.
-///
-/// # What the guard withholds is the MAGNITUDES, never the partition
-///
-/// Segment lengths are not magnitudes, so the declaration's own partition is published on the
-/// board the guard fires on too — only its entry list is empty there.
-///
-/// # All four legs run in ONE invocation, so each is the others' positive control
-///
-/// Leg 1 is the board the guard exists for; legs 2, 3 and 4 each falsify exactly one conjunct.
-/// Every leg asserts a POSITIVE fact — a published point set, a present element carrying the
-/// declaration's own two distinct segments — so "the projection published nothing" cannot satisfy
-/// any of them.
-///
-/// REVERT-PROBES: delete the guard ⇒ legs 1 and 1b's empty-entries assertions flip (the
-/// responder is handed the whole drain attributed to a seat the declaration never names);
-/// restore the cancel conjunct between the announced charge and the seat's loss ⇒ leg 1b's
-/// assertion flips instead, since the reader would refuse and both sides would fold alike;
-/// delete the `!announced.contains(..)` conjunct ⇒ leg 2 fails; take the charge probe without the
-/// `basis.seats` wrapper ⇒ leg 4 fails; use `basis.charge.is_none()` as the probe ⇒ leg 3 fails
-/// on its first assertion; refuse the whole element on the magnitude leg instead of emptying its
-/// entries ⇒ leg 1's partition assertion fails.
+/// CR 119.3: a responder's declared element states magnitudes only where a `VictimSplit`
+/// attributes the period's charge over the declared allocation, and its partition on every board.
 #[test]
-fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the_declaration() {
+fn a_responders_declared_magnitudes_are_stated_only_where_a_split_resolves() {
     const COUNT: u32 = 6;
     const STARTS: [u32; 2] = [0, 2];
     let slot = preview_slot(ChoicePoint::AnnouncedTarget, 0);
@@ -4711,9 +5020,7 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
          so a producer that re-attributed uniformly fails here"
     );
 
-    // ── LEG 3 — the probe conjunct, over the whole class of remaining refusals. On each board
-    //    the charged seat is unannounced AND `victim_charge` refuses over the period's own keys
-    //    too, so BOTH sides fold the period unsplit and publishing is correct. ──
+    // ── LEG 3 — boards on which no charge resolves over the announced seats. ──
     for (why, period) in [
         (
             "no victim_slot entry for this point's slot",
@@ -4724,18 +5031,6 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             respond_period(&[(P0, -12), (R_DRAINED, -36)], vec![(slot.clone(), 36)]),
         ),
     ] {
-        let expected: Vec<InteractionShortcutPreviewEntry> = period
-            .delta
-            .life
-            .iter()
-            .map(|(seat, amount)| {
-                preview_entry(
-                    InteractionShortcutPreviewFamily::Life,
-                    Some(seat.0),
-                    (*amount * i64::from(COUNT)) as i32,
-                )
-            })
-            .collect();
         let state = respond_window(
             IterationCount::Fixed(COUNT),
             Some(period),
@@ -4746,29 +5041,23 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             )],
         );
         let reply = respond_reply_of(&state);
-        let element = reply.declared.as_ref().unwrap_or_else(|| {
-            panic!("the guard must NOT fire on the board where {why}: both sides refuse alike")
-        });
+        let element = reply
+            .declared
+            .as_ref()
+            .unwrap_or_else(|| panic!("the partition is published on the board where {why}"));
         assert_eq!(
             declared_amounts(element),
             vec![2, 4],
             "the responder still sees the partition on the {why} board"
         );
         assert!(
-            !element.entries.is_empty(),
-            "reach-guard: the {why} board really states magnitudes, so the equality below is \
-             not two empty lists"
-        );
-        assert_eq!(
-            element.entries, expected,
-            "CR 732.2a: with no resolvable charge over its own domain the element folds the \
-             PERIOD's own seat keys, unsplit — which is what the offer's element does on the \
-             identical period ({why})"
+            element.entries.is_empty(),
+            "CR 119.3: no split attributes the period on the {why} board. got {:?}",
+            element.entries
         );
     }
 
-    // ── LEG 4 — the seat-domain conjunct. A declaration announcing OBJECTS has no seat domain
-    //    at all, so nothing narrowed and the offer's own fold is right for it too. ──
+    // ── LEG 4 — a declaration announcing OBJECTS has no seat domain to split over. ──
     let objects = respond_window(
         IterationCount::Fixed(COUNT),
         Some(respond_period(
@@ -4785,32 +5074,27 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
         )],
     );
     let reply = respond_reply_of(&objects);
-    let element = reply.declared.as_ref().expect(
-        "a declaration whose announced subjects are OBJECTS narrows no seat domain, so the \
-         attribution guard has nothing to fire on",
-    );
+    let element = reply
+        .declared
+        .as_ref()
+        .expect("the partition of a declaration announcing objects is published");
     assert!(
         reply.points[0]
             .candidate_ids
             .iter()
             .all(|id| respond_seat_of(&reply, id).is_none()),
         "reach-guard: this board really publishes OBJECT subjects — if either resolved to a \
-         seat, `allocated_seats` would answer `Some` and this leg would be leg 2 again"
+         seat, this leg would be leg 2 again"
     );
     assert_eq!(
         declared_amounts(element),
         vec![2, 4],
         "the partition is still the declaration's own"
     );
-    assert_eq!(
-        element.entries,
-        vec![preview_entry(
-            InteractionShortcutPreviewFamily::Life,
-            Some(R_DRAINED.0),
-            -72
-        )],
-        "CR 732.2a: the period's own seat key, times the declared count — the offer's fold, \
-         reached unchanged"
+    assert!(
+        element.entries.is_empty(),
+        "CR 119.3: no seat split attributes the period over objects. got {:?}",
+        element.entries
     );
 }
 
@@ -6127,6 +6411,7 @@ fn the_respond_side_points_and_declared_default_when_absent_and_are_omitted_when
             points,
             declared,
             allocation_group,
+            outcome: None,
             confirm: engine::types::interaction::ConfirmSemantics::Explicit,
         }
     };
@@ -6978,6 +7263,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -6987,6 +7273,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             // a capacity at the global cap.
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![
                 DecisionPoint {
                     slot: slot(ChoicePoint::AnnouncedTarget),
@@ -7211,6 +7498,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -7218,6 +7506,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             iteration_count: IterationCount::Fixed(2),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![DecisionPoint {
                 slot: slot.clone(),
                 kind: DecisionPointKind::Targets {
@@ -7325,6 +7614,111 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
     );
 }
 
+/// CR 514.1: the cleanup discard is published read-only, and the human ingress states its pin
+/// without a submitted answer.
+#[test]
+fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
+    use engine::analysis::decision_template::PinnedDecision;
+
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P0, "Cleanup Source", 1, 1).id();
+    let mut runner = scenario.build();
+    let incarnation = runner.state().objects[&source].incarnation;
+    let slot = DecisionSlot {
+        source: engine::types::game_state::YieldTarget::ThisObject {
+            source_id: source,
+            incarnation: Some(incarnation),
+            trigger_description: None,
+        },
+        point: ChoicePoint::CleanupDiscard,
+        index: 0,
+    };
+    runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
+        proposer: P0,
+        predicted_winner: Some(P0),
+        certificate: engine::analysis::loop_check::LoopCertificate {
+            unbounded: Vec::new(),
+            rising: Vec::new(),
+            win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
+            win_kind_at: None,
+            mandatory: false,
+            residual_board_delta: engine::analysis::resource::BoardDelta::default(),
+            per_cycle: None,
+            period_objects: Default::default(),
+        },
+        schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(2),
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
+            deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+            points: vec![DecisionPoint {
+                slot: slot.clone(),
+                kind: DecisionPointKind::CleanupDiscard,
+            }],
+            convoke_tappable_count: 0,
+        },
+        declaration: None,
+        counted_take: Default::default(),
+        period: Default::default(),
+    };
+    bind(runner.state_mut(), "cleanup-discard-read-only");
+
+    let view = priority_view(runner.state());
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+    } = &view.opportunities[0].response
+    else {
+        panic!("the loop shortcut offer uses a shortcut schema");
+    };
+    assert_eq!(
+        points
+            .iter()
+            .map(|point| (point.kind, point.read_only, point.candidate_ids.len()))
+            .collect::<Vec<_>>(),
+        vec![(InteractionShortcutPointKind::CleanupDiscard, true, 0)]
+    );
+    assert!(candidates.is_empty());
+
+    let decode = |pins: Vec<InteractionShortcutPin>| {
+        resolve_interaction_response(
+            runner.state(),
+            P0,
+            &InteractionSubmission {
+                interaction_id: view.opportunities[0].interaction_id.clone(),
+                response: InteractionResponse::Shortcut {
+                    decision: InteractionShortcutDecision::AcceptSuggested,
+                    pins,
+                },
+            },
+        )
+    };
+    let GameAction::DeclareShortcut {
+        template: Some(template),
+        ..
+    } = decode(Vec::new()).expect("the read-only point needs no submitted answer")
+    else {
+        panic!("a shortcut acceptance over a published point materializes a template");
+    };
+    assert_eq!(
+        template.decisions,
+        vec![PinnedDecision::CleanupDiscard { slot }]
+    );
+    assert_eq!(
+        decode(vec![InteractionShortcutPin {
+            group: 0,
+            choice_ids: Vec::new(),
+            amounts: Vec::new(),
+        }])
+        .err()
+        .map(|error| error.code),
+        Some(InteractionReasonCode::ConstraintUnsatisfied),
+        "a read-only point refuses a submitted answer"
+    );
+}
+
 #[test]
 fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
     let mut state = GameState::new_two_player(42);
@@ -7332,6 +7726,7 @@ fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
         player: P0,
         results: vec![true, false, true, false],
         keep_count: 2,
+        call: None,
     };
     bind(&mut state, "coin-multi-keep");
     let view = priority_view(&state);
@@ -8002,7 +8397,7 @@ fn tap_land_for_mana_labels_a_granted_flexible_mana_ability() {
 
 #[test]
 fn tap_land_for_mana_labels_an_any_type_produceable_by_land() {
-    // ManaProduction::AnyTypeProduceableBy.
+    // ManaProduction::AnyProduceableBy, types measure.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let pool = scenario
@@ -8025,7 +8420,7 @@ fn tap_land_for_mana_labels_an_any_type_produceable_by_land() {
 
 #[test]
 fn tap_land_for_mana_labels_an_opponent_land_colors_land() {
-    // ManaProduction::OpponentLandColors.
+    // ManaProduction::AnyProduceableBy, colors measure.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let orchard = scenario
@@ -8295,6 +8690,7 @@ fn tap_land_for_mana_labels_a_choice_among_exiled_colors_land() {
             exiled_id: exiled,
             source_id: pit,
             kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
     let labels = projected_land_mana_labels(runner.state_mut(), pit, "pit-of-offerings-label");
@@ -8495,6 +8891,7 @@ fn point_of_published_kind(kind: &DecisionPointKind) -> ChoicePoint {
         DecisionPointKind::UnlessBreak => ChoicePoint::UnlessBreak,
         DecisionPointKind::ManaColor { .. } => ChoicePoint::ManaColor,
         DecisionPointKind::Order { .. } => ChoicePoint::ReplacementOrder,
+        DecisionPointKind::CleanupDiscard => ChoicePoint::CleanupDiscard,
     }
 }
 
@@ -8544,10 +8941,13 @@ fn stage_sequenced_offer(
             unbounded: Vec::new(),
             rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
-            win_kind_at: None,
+            // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
+            // take ends at, as every production mint does.
+            win_kind_at: Some(1_000),
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -8562,6 +8962,7 @@ fn stage_sequenced_offer(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: slots
                 .iter()
                 .cloned()
@@ -11241,6 +11642,7 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     let wire = serde_json::to_string(&carrying).expect("serialize the pending proposal");
@@ -11298,4 +11700,85 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
         "SAME-CALL POSITIVE: that declaration truncated to its head. It is what tells this \
          refusal from the others this ingress can produce. got {truncated:?}"
     );
+}
+
+/// CR 508.1b + CR 115.1: the four-seat Hellkite Charger offer projects its defender point as a
+/// `Defender` point, not a `Targets` one, whose choices name the three seats the Charger may
+/// attack.
+#[test]
+fn a_charger_offers_defender_point_projects_as_a_defender_point() {
+    let db = load_db().expect("card db");
+    let (runner, _) = crate::period_confirm_rows::charger_moraug_offer(4, db);
+    let (_, view) = crate::period_confirm_rows::published_to_p0(runner.state());
+    let opportunity = view
+        .opportunities
+        .iter()
+        .find(|opportunity| {
+            matches!(
+                opportunity.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Shortcut { .. },
+                    ..
+                }
+            )
+        })
+        .expect("a shortcut schema");
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+        ..
+    } = &opportunity.response
+    else {
+        unreachable!("found above");
+    };
+    assert_eq!(
+        points.iter().map(|point| point.kind).collect::<Vec<_>>(),
+        [
+            InteractionShortcutPointKind::MayChoice,
+            InteractionShortcutPointKind::Defender
+        ]
+    );
+    let seats: Vec<Option<u8>> = points[1]
+        .candidate_ids
+        .iter()
+        .map(|id| {
+            candidates
+                .iter()
+                .find(|choice| choice.id == *id)?
+                .surfaces
+                .iter()
+                .find_map(|surface| match surface {
+                    InteractionPresentationSurface::Player { seat, .. } => Some(*seat),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(seats, [Some(1), Some(2), Some(3)]);
+}
+
+#[test]
+fn pre_preference_four_player_capture_does_not_invent_standing_consent() {
+    use crate::loop_shortcut::{gunzip_dump, restore_dump};
+    use engine::types::game_state::PriorityPassingMode;
+    let json = gunzip_dump(include_bytes!(
+        "../fixtures/tenacity_exquisite_blood_4p.json.gz"
+    ));
+    let envelope: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let raw = &envelope["gameState"];
+    assert!(raw.get("priority_passing_modes").is_none());
+    assert!(raw.get("priority_passing_interrupted").is_none());
+    let state = restore_dump(&json);
+    assert_eq!((state.players.len(), state.turn_number), (4, 36));
+    for p in &state.players {
+        assert_eq!(
+            state.priority_passing_mode(p.id),
+            PriorityPassingMode::Standard
+        );
+        assert!(!state.priority_passing_interrupted(p.id));
+        let view = viewer_interaction(&state, p.id);
+        assert!(
+            !view.auto_pass_recommended,
+            "a captured loop choice is not priority"
+        );
+    }
 }

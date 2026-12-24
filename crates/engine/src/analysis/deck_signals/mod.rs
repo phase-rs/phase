@@ -136,6 +136,7 @@ pub fn resolve_bracket_sections<'a>(
         combo_declaration: _,
         // Display-only owner choices (CR 203.1 + CR 206.1); never a bracket input.
         printings: _,
+        sleeve: _,
     } = deck;
     let _ = (
         sideboard,

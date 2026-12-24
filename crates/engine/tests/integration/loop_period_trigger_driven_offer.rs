@@ -12,6 +12,7 @@ use engine::analysis::decision_template::{
 };
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::resource::{loop_detect_cost, reset_loop_detect_cost, LoopDetectCost};
+use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::scenario::{GameRunner, P0};
 use engine::game::NamingCause;
 use engine::types::ability::TargetRef;
@@ -38,6 +39,8 @@ enum Board {
     B,
     /// Board B with Soul's Attendant beside it, whose "may" every drive takes.
     BAttendant,
+    /// Board B with the synthetic Energy Attendant beside it, whose "may" every drive takes.
+    BEnergyAttendant,
 }
 
 const BOARDS: [Board; 2] = [Board::A, Board::B];
@@ -88,44 +91,18 @@ fn start(board: Board) -> Option<Drive> {
 /// each enters trigger at Felidar Guardian and accepts its exile while accepts remain.
 fn start_ordered(board: Board, order: Ordering) -> Option<Drive> {
     match board {
-        Board::A => {
-            let built = crate::abdel_adrian_animate_dead_altar_board::build()?;
-            let mut runner = built.runner;
-            runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-            let returned = runner.state().objects[&built.animate_dead].card_id;
-            cast_animate_dead(&mut runner, built.animate_dead, built.abdel);
-            let mut left = ACCEPTS;
-            Some(Drive {
-                runner,
-                minting: built.abdel,
-                order,
-                policy: Box::new(move |state| {
-                    let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
-                        return None;
-                    };
-                    let exiled = if left > 0 {
-                        left -= 1;
-                        cards
-                            .iter()
-                            .copied()
-                            .filter(|id| {
-                                state
-                                    .objects
-                                    .get(id)
-                                    .is_some_and(|object| object.card_id == returned)
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    Some(GameAction::SelectCards { cards: exiled })
-                }),
-            })
-        }
-        Board::B | Board::BAttendant => {
+        Board::A => Some(board_a_drive(
+            crate::abdel_adrian_animate_dead_altar_board::build()?,
+            order,
+        )),
+        Board::B | Board::BAttendant | Board::BEnergyAttendant => {
             let (built, attendant) = match board {
                 Board::BAttendant => {
-                    let (built, attendant) = build_board_b_with_attendant()?;
+                    let (built, attendant) = build_board_b_with_attendant(Attendant::Souls)?;
+                    (built, Some(attendant))
+                }
+                Board::BEnergyAttendant => {
+                    let (built, attendant) = build_board_b_with_attendant(Attendant::Energy)?;
                     (built, Some(attendant))
                 }
                 _ => (
@@ -169,6 +146,44 @@ fn start_ordered(board: Board, order: Ordering) -> Option<Drive> {
                 }),
             })
         }
+    }
+}
+
+/// Board A cast and ready to drive, answering every ordering prompt with `order`.
+fn board_a_drive(
+    built: crate::abdel_adrian_animate_dead_altar_board::AbdelAnimateAltarBoard,
+    order: Ordering,
+) -> Drive {
+    let mut runner = built.runner;
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let returned = runner.state().objects[&built.animate_dead].card_id;
+    cast_animate_dead(&mut runner, built.animate_dead, built.abdel);
+    let mut left = ACCEPTS;
+    Drive {
+        runner,
+        minting: built.abdel,
+        order,
+        policy: Box::new(move |state| {
+            let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
+                return None;
+            };
+            let exiled = if left > 0 {
+                left -= 1;
+                cards
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .is_some_and(|object| object.card_id == returned)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(GameAction::SelectCards { cards: exiled })
+        }),
     }
 }
 
@@ -287,9 +302,10 @@ impl Drive {
 fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
     let windows = match board {
         Board::A | Board::B => 0,
-        // Animate Dead's leaves trigger, and Felidar Guardian blinking Soul's Attendant for
-        // Preston to copy, each happen once before the period first recurs.
-        Board::BAttendant => 4,
+        // CR 405.5: Animate Dead's leaves trigger and Felidar Guardian blinking the attendant
+        // each happen once before the period first recurs, and the first frame with Preston's
+        // trigger on top names no span because its last resolution sat deeper than that frame.
+        Board::BAttendant | Board::BEnergyAttendant => 3,
     };
     let mut drive = start(board)?;
     let mut applies = drive.drive_to_window();
@@ -313,23 +329,36 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
         top_trigger_source(state)
     );
     match board {
-        // CR 117.3b/c: a span a repeat names is offered at the first priority window after the
-        // repeated resolution, before the minting trigger is back on top.
+        // CR 603.6a + CR 732.2a: Altar of the Brood also triggers for Abdel Adrian's Soldier. The
+        // period is offered at the window where Abdel Adrian's trigger, whose resolution asks the
+        // cycle's optional exile, is back on top, named by that trigger's return to the top.
         Board::A => {
             assert_eq!(
                 engine::game::play_trace_view(state)
                     .and_then(|view| view.offered)
                     .map(|span| span.cause),
-                Some(NamingCause::Repeat),
-                "A: the offered span is the one a repeat named"
+                Some(NamingCause::TriggerTop),
+                "A: the offered span is the one a trigger's return to the top named"
             );
-            assert_ne!(
+            assert_eq!(
                 top_trigger_source(state),
                 Some(drive.minting),
-                "A: the offer stands before the minting trigger's recurrence window"
+                "A: the offer stands at the window where the minting trigger is on top"
+            );
+            // CR 603.6a + CR 701.17a: Altar of the Brood mills each opponent once per permanent
+            // entering, the Soldier included: five entries from twelve cards.
+            assert_eq!(
+                state
+                    .players
+                    .iter()
+                    .skip(1)
+                    .map(|player| player.library.len())
+                    .collect::<Vec<_>>(),
+                [7, 7, 7],
+                "A: each opponent's library at the offer"
             );
         }
-        Board::BAttendant => {}
+        Board::BAttendant | Board::BEnergyAttendant => {}
         Board::B => assert_eq!(
             top_trigger_source(state),
             Some(drive.minting),
@@ -487,10 +516,10 @@ fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
     );
 }
 
-/// CR 117.3b/c + CR 608.1: Board A is offered before its recurrence window, for the period its base
-/// offer performs.
+/// CR 603.6a + CR 608.1 + CR 732.2a: Board A is offered at the window where Abdel Adrian's trigger
+/// is back on top, for the period its base offer performs.
 #[test]
-fn board_a_is_offered_early_for_its_base_period() {
+fn board_a_is_offered_at_abdels_recurrence_for_its_base_period() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };
@@ -618,6 +647,87 @@ fn each_apply_evaluates_the_loop_shortcut_at_most_once() {
     }
 }
 
+/// CR 603.7 + CR 607.2a + CR 400.7 + CR 608.2c: Abdel Adrian enters and leaves each repetition of
+/// Board A, so a repetition installs and fires a delayed trigger, links and releases exiled cards,
+/// captures last known information and publishes the cards it exiled as a tracked set; its slice
+/// re-applied onto its own start frame refuses nothing and rebuilds those carriers as the
+/// repetition left them.
+#[test]
+fn a_board_a_repetition_slice_rebuilds_its_trigger_and_lki_carriers() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
+    use engine::game::period_batch::{apply_slice, PerformEveryRepetition};
+    use engine::types::resolved_commands::{
+        ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
+    };
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    take_repetition_captures();
+    arm_repetition_capture();
+    {
+        let _every = PerformEveryRepetition::enter();
+        drive.take(IterationCount::Fixed(2));
+    }
+    let captures = take_repetition_captures();
+    let capture = captures.first().expect("a captured repetition");
+    let slice = slice_between(&capture.start, &capture.end).expect("one turn");
+    let mut replayed = capture.start.clone();
+    assert_eq!(apply_slice(&mut replayed, &slice), Ok(()));
+    let live = &capture.end;
+    let commands: Vec<_> = slice
+        .entries
+        .iter()
+        .filter_map(|e| e.command.as_ref())
+        .collect();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, ResolvedRulesCommand::DelayedTriggerInstall(_))),
+        "reach: the repetition installs a delayed trigger"
+    );
+    assert!(
+        commands.iter().any(|c| matches!(
+            c,
+            ResolvedRulesCommand::TriggerCollection(command)
+                if matches!(command.collection, ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(_)))
+        )),
+        "reach: the repetition's delayed trigger fires"
+    );
+    assert!(
+        commands.iter().any(|c| matches!(
+            c,
+            ResolvedRulesCommand::LedgerEdit(command)
+                if matches!(command.edit, ResolvedLedgerEdit::TrackedSet { .. })
+        )),
+        "reach: Abdel Adrian's exile publishes the exiled-this-way set"
+    );
+    assert_eq!(replayed.tracked_object_sets, live.tracked_object_sets);
+    assert_eq!(
+        replayed.tracked_set_member_causes,
+        live.tracked_set_member_causes
+    );
+    assert_eq!(
+        replayed.tracked_set_member_origins,
+        live.tracked_set_member_origins
+    );
+    assert_eq!(
+        replayed.tracked_set_participants,
+        live.tracked_set_participants
+    );
+    assert_eq!(replayed.next_tracked_set_id, live.next_tracked_set_id);
+    assert_eq!(replayed.delayed_triggers, live.delayed_triggers);
+    assert_eq!(replayed.linked_exile_lki, live.linked_exile_lki);
+    assert_eq!(replayed.deferred_triggers, live.deferred_triggers);
+    assert_eq!(replayed.lki_cache, live.lki_cache);
+    assert_eq!(replayed.lki_by_incarnation, live.lki_by_incarnation);
+    assert_eq!(replayed.lki_copiable_values, live.lki_copiable_values);
+    assert_eq!(
+        replayed.lki_copiable_values_by_incarnation,
+        live.lki_copiable_values_by_incarnation
+    );
+}
+
 /// Offers `board` and takes it at `n`, metering only the take.
 fn metered_take(board: Board, n: u32) -> GameState {
     let (mut drive, _) = offered(board).expect("the board builds from the card fixture");
@@ -666,9 +776,29 @@ fn trigger_driven_take_history_work_is_flat_per_cycle_b() {
     );
 }
 
-/// Board B with Soul's Attendant on P0's battlefield: "Whenever another creature enters, you may
-/// gain 1 life." Its "may" gains life and never drives the recurrence.
-fn build_board_b_with_attendant() -> Option<(
+/// Synthetic Soul's Attendant analog that gives energy instead of life, so a replayed cycle moves
+/// an energy total the edit authority still checks. No printed card exhibits the shape: the test
+/// needs a "may" that every drive records, as Soul's Attendant's, whose taking moves energy
+/// itself, so the period keeps the same triggers. The nearest printed card is Soul's Attendant
+/// ("Whenever another creature enters, you may gain 1 life."); a printed energy source such as
+/// Sphinx of the Revelation ("Whenever you gain life, you get that many {E} (energy counters).")
+/// would add a trigger to every recorded cycle.
+const ENERGY_ATTENDANT: &str = "Whenever another creature enters, you may get {E}.";
+
+/// The attendant beside Board B.
+#[derive(Debug, Clone, Copy)]
+enum Attendant {
+    /// Soul's Attendant: "Whenever another creature enters, you may gain 1 life."
+    Souls,
+    /// [`ENERGY_ATTENDANT`].
+    Energy,
+}
+
+/// Board B with an attendant on P0's battlefield. Its "may" gains life (Soul's Attendant) or
+/// energy and never drives the recurrence.
+fn build_board_b_with_attendant(
+    kind: Attendant,
+) -> Option<(
     crate::loop_period_trigger_driven_arming::PrestonBoard,
     ObjectId,
 )> {
@@ -683,7 +813,12 @@ fn build_board_b_with_attendant() -> Option<(
     scenario.at_phase(Phase::PreCombatMain);
     let preston = scenario.add_real_card(P0, "Preston, the Vanisher", Zone::Battlefield, db);
     let altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
-    let attendant = scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db);
+    let attendant = match kind {
+        Attendant::Souls => scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db),
+        Attendant::Energy => scenario
+            .add_creature_from_oracle(P0, "Energy Attendant", 1, 1, ENERGY_ATTENDANT)
+            .id(),
+    };
     let felidar = scenario.add_real_card(P0, "Felidar Guardian", Zone::Graveyard, db);
     let animate_dead = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
     for _ in 0..2 {
@@ -717,7 +852,7 @@ fn build_board_b_with_attendant() -> Option<(
 
 /// The offer standing in `state` declared with every published point pinned the way its confirmed
 /// period answered it, except each "may" `flip` names, which is answered the other way.
-fn recorded_declaration(
+pub(crate) fn recorded_declaration(
     state: &GameState,
     flip: impl Fn(&DecisionSlot) -> bool,
 ) -> DecisionTemplate {
@@ -924,14 +1059,16 @@ fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_
     );
 }
 
-/// CR 732.2a/c: a live recorded-period declaration must take the Replay route through the public
-/// Declare/Respond actions. The representable control commits every recorded attendant gain; with
-/// the per-turn gain counter one cycle's gains short of its limit, the first replayed cycle fits and
-/// the next one rejects the final Accept action and restores that action's entire entry state.
+/// CR 732.2a/c: a live recorded-period declaration is taken through the public Declare/Respond
+/// actions. The control commits every recorded attendant gain. With P0's life one cycle's gains
+/// short of `i32::MAX`, the first replayed cycle lands the total on the cap and every later cycle's
+/// gains are held there, yet each cycle comes round and every Accept is accepted: the total ends at
+/// `i32::MAX` and the gained counter moves by every recorded gain (CR 119.3). With the per-turn
+/// gain counter one cycle's gains short of `u32::MAX`, every cycle commits its gains and the
+/// counter saturates. The life seed is applied after the offer is built, so the offer's capacity
+/// was computed at ordinary life.
 #[test]
-fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically() {
-    use engine::game::perf_counters::take_cost_snapshot;
-
+fn public_recorded_period_replay_holds_life_at_the_cap() {
     const COUNT: u32 = 3;
     let (mut control, _) = offered(Board::BAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
@@ -949,11 +1086,15 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
     );
     let recorded = recorded_declaration(&control_offer, |_| false);
     // Soul's Attendant: each "may" the period recorded as taken gains 1 life per repetition.
-    let takes = attendant_answers(&control_offer)
-        .iter()
-        .filter(|(_, take)| *take == MayChoiceOption::Take)
-        .count() as u32;
+    let takes = u32::try_from(
+        attendant_answers(&control_offer)
+            .iter()
+            .filter(|(_, take)| *take == MayChoiceOption::Take)
+            .count(),
+    )
+    .expect("the period's takes fit a u32");
     assert!(takes > 0, "reach guard: the period takes an attendant gain");
+    let gains = takes * COUNT;
     let control_life = control.state().players[0].life;
     let before_control = take_cost_snapshot();
     control.take_declared(IterationCount::Fixed(COUNT), Some(recorded));
@@ -963,8 +1104,8 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
         "reach guard: public DeclareShortcut/RespondToShortcut took a real Replay drive"
     );
     assert_eq!(
-        control.state().players[0].life - control_life,
-        (takes * COUNT) as i32,
+        i64::from(control.state().players[0].life) - i64::from(control_life),
+        i64::from(gains),
         "the representable Replay committed each recorded attendant gain once in each cycle"
     );
     assert!(matches!(
@@ -972,50 +1113,220 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
         WaitingFor::Priority { .. }
     ));
 
-    let (mut hostile, _) = offered(Board::BAttendant)
+    // (row, seed applied after the offer)
+    type Seed = fn(&mut GameState, u32);
+    let rows: [(&str, Seed); 2] = [
+        ("life one cycle below the cap", |state, takes| {
+            state.players[0].life = i32::MAX - i32::try_from(takes).expect("takes fit an i32");
+        }),
+        ("gained counter one cycle below u32::MAX", |state, takes| {
+            state.players[0].life_gained_this_turn = u32::MAX - takes;
+        }),
+    ];
+    for (row, seed) in rows {
+        let (mut hostile, _) = offered(Board::BAttendant)
+            .expect("the real Board B fixture must produce its recorded-period offer");
+        assert!(
+            matches!(
+                &hostile.state().waiting_for,
+                WaitingFor::LoopShortcut {
+                    period,
+                    ..
+                } if !period.is_empty()
+            ),
+            "{row}: reach guard: the case begins from the real Replay offer"
+        );
+        seed(hostile.runner.state_mut(), takes);
+        let life_before = hostile.state().players[0].life;
+        let gained_before = hostile.state().players[0].life_gained_this_turn;
+        let hostile_recorded = recorded_declaration(hostile.state(), |_| false);
+        let before_hostile = take_cost_snapshot();
+        hostile
+            .runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(COUNT),
+                template: Some(hostile_recorded),
+            })
+            .expect("a valid recorded declaration opens the response window");
+        for _ in 0..4 {
+            if !matches!(
+                hostile.state().waiting_for,
+                WaitingFor::RespondToShortcut { .. }
+            ) {
+                break;
+            }
+            hostile
+                .runner
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .unwrap_or_else(|error| {
+                    panic!("{row}: every public Accept is accepted: {error:?}")
+                });
+        }
+        let hostile_drive = take_cost_snapshot().since(before_hostile);
+        assert!(
+            hostile_drive.drive_snapshots > 0,
+            "{row}: reach guard: the public response entered the real Replay drive"
+        );
+        let player = &hostile.state().players[0];
+        let expected_life =
+            i32::try_from((i64::from(life_before) + i64::from(gains)).min(i64::from(i32::MAX)))
+                .expect("the capped total fits an i32");
+        assert_eq!(
+            player.life, expected_life,
+            "{row}: the total moves by every recorded gain up to the cap"
+        );
+        assert_eq!(
+            player.life_gained_this_turn,
+            gained_before.saturating_add(gains),
+            "{row}: the gained counter counts every recorded gain"
+        );
+        assert!(
+            matches!(hostile.state().waiting_for, WaitingFor::Priority { .. }),
+            "{row}: got {}",
+            hostile.state().waiting_for.variant_name()
+        );
+    }
+}
+
+/// The recorded-period Replay with the energy attendant. The control commits every
+/// recorded attendant energy gain once in each cycle. With the energy total three cycles' gains
+/// short of its limit (the exact row), every Accept action is accepted and the total lands exactly
+/// on `u32::MAX`. With the energy total one cycle's gains short before the declaration (the
+/// declaration-refusal row), the second cycle overflows, so the declaration is refused before any
+/// response window opens and performs nothing; the one count that fits is still taken. With the
+/// declaration made while energy leaves room for the count and the energy total set one cycle's
+/// gains short during the response window (the hostile response row), the first replayed cycle fits
+/// exactly and the next one rejects the final Accept action and restores that action's entire entry
+/// state. The exact row's last cycle starts where the hostile rows' first cycles start, so the
+/// hostile rows' rejections are not their first cycle's.
+#[test]
+fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
+    const COUNT: u32 = 3;
+    let (mut control, _) = offered(Board::BEnergyAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
-    let hostile_offer = hostile.state().clone();
+    let control_offer = control.state().clone();
     assert!(
         matches!(
-            &hostile_offer.waiting_for,
+            &control_offer.waiting_for,
             WaitingFor::LoopShortcut {
+                proposer,
                 period,
                 ..
-            } if !period.is_empty()
+            } if *proposer == P0 && !period.is_empty()
         ),
-        "reach guard: hostile case also begins from the real Replay offer"
+        "reach guard: the offer is a nonempty recorded period owned by P0"
     );
-    hostile.runner.state_mut().players[0].life_gained_this_turn = u32::MAX - takes;
-    let hostile_recorded = recorded_declaration(hostile.state(), |_| false);
-    let before_hostile = take_cost_snapshot();
-    hostile
+    let recorded = recorded_declaration(&control_offer, |_| false);
+    // Energy Attendant: each "may" the period recorded as taken gets {E} once per repetition.
+    let takes = u32::try_from(
+        attendant_answers(&control_offer)
+            .iter()
+            .filter(|(_, take)| *take == MayChoiceOption::Take)
+            .count(),
+    )
+    .expect("the period's takes fit a u32");
+    assert!(takes > 0, "reach guard: the period takes an attendant gain");
+    let control_energy = control.state().players[0].energy;
+    let before_control = take_cost_snapshot();
+    control.take_declared(IterationCount::Fixed(COUNT), Some(recorded));
+    let control_drive = take_cost_snapshot().since(before_control);
+    assert!(
+        control_drive.drive_snapshots > 0,
+        "reach guard: public DeclareShortcut/RespondToShortcut took a real Replay drive"
+    );
+    assert_eq!(
+        control.state().players[0].energy - control_energy,
+        takes * COUNT,
+        "the representable Replay committed each recorded attendant energy gain once in each cycle"
+    );
+
+    let (mut exact, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    exact.runner.state_mut().players[0].energy = u32::MAX - takes * COUNT;
+    let exact_recorded = recorded_declaration(exact.state(), |_| false);
+    let before_exact = take_cost_snapshot();
+    exact
         .runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(COUNT),
-            template: Some(hostile_recorded),
+            template: Some(exact_recorded),
         })
         .expect("a valid recorded declaration opens the response window");
-    let mut rejected_after_progress = false;
     for _ in 0..4 {
         if !matches!(
-            hostile.state().waiting_for,
+            exact.state().waiting_for,
             WaitingFor::RespondToShortcut { .. }
         ) {
             break;
         }
-        let entry = hostile.state().clone();
-        match hostile.runner.act(GameAction::RespondToShortcut {
+        exact
+            .runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("every public Accept of the Replay that lands on the limit is accepted");
+    }
+    let exact_drive = take_cost_snapshot().since(before_exact);
+    assert!(
+        exact_drive.drive_snapshots > 0,
+        "reach guard: the public response entered the real Replay drive"
+    );
+    assert!(
+        !matches!(
+            exact.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "the exact landing leaves no response window, got {}",
+        exact.state().waiting_for.variant_name()
+    );
+    assert_eq!(
+        exact.state().players[0].energy,
+        u32::MAX,
+        "a Replay whose last cycle lands exactly on the limit commits every gain"
+    );
+
+    let (mut hostile_response, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    let hostile_response_recorded = recorded_declaration(hostile_response.state(), |_| false);
+    hostile_response
+        .runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(COUNT),
+            template: Some(hostile_response_recorded),
+        })
+        .expect("a valid recorded declaration opens the response window");
+    assert!(
+        matches!(
+            hostile_response.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "reach guard: declaration while energy leaves room opened the response window"
+    );
+    hostile_response.runner.state_mut().players[0].energy = u32::MAX - takes;
+    let before_hostile_response = take_cost_snapshot();
+    let mut rejected_after_progress = false;
+    for _ in 0..4 {
+        if !matches!(
+            hostile_response.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            break;
+        }
+        let entry = hostile_response.state().clone();
+        match hostile_response.runner.act(GameAction::RespondToShortcut {
             response: ShortcutResponse::Accept,
         }) {
             Ok(_) => {}
             Err(engine::game::engine::EngineError::LifeChangeUnrepresentable { player }) => {
-                assert_eq!(player, P0, "the attendant's overflowing gain is rejected");
+                assert_eq!(player, P0, "the attendant's overflowing energy is rejected");
                 assert_eq!(
-                    hostile.state(),
+                    hostile_response.state(),
                     &entry,
                     "the failing public Accept restores its complete entry state, including the response window"
                 );
-                let hostile_drive = take_cost_snapshot().since(before_hostile);
+                let hostile_drive = take_cost_snapshot().since(before_hostile_response);
                 assert!(
                     hostile_drive.drive_snapshots > 0,
                     "reach guard: the public response entered the real Replay drive"
@@ -1023,13 +1334,48 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
                 rejected_after_progress = true;
                 break;
             }
-            Err(error) => panic!("expected typed life-counter rejection, got {error:?}"),
+            Err(error) => panic!("expected typed energy rejection, got {error:?}"),
         }
     }
     assert!(
         rejected_after_progress,
-        "the later-cycle counter overflow must reject after an earlier cycle fit"
+        "the later-cycle energy overflow must reject after an earlier cycle fit"
     );
+
+    let (mut hostile_declaration, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    hostile_declaration.runner.state_mut().players[0].energy = u32::MAX - takes;
+    let hostile_declaration_recorded = recorded_declaration(hostile_declaration.state(), |_| false);
+    let entry = hostile_declaration.state().clone();
+    hostile_declaration
+        .runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(COUNT),
+            template: Some(hostile_declaration_recorded),
+        })
+        .expect("a refused declaration is handed back, not an error");
+    assert!(
+        matches!(
+            hostile_declaration.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "the second cycle's energy overflows, so the declaration is refused before any response \
+         window, got {}",
+        hostile_declaration.state().waiting_for.variant_name()
+    );
+    assert_eq!(
+        hostile_declaration.state().players[0].energy,
+        entry.players[0].energy,
+        "the refused declaration performed nothing"
+    );
+
+    // The count the energy reserve can take is still taken, and lands exactly on the limit.
+    let (mut fits, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    fits.runner.state_mut().players[0].energy = u32::MAX - takes;
+    let fits_recorded = recorded_declaration(fits.state(), |_| false);
+    fits.take_declared(IterationCount::Fixed(1), Some(fits_recorded));
+    assert_eq!(fits.state().players[0].energy, u32::MAX);
 }
 
 /// CR 732.2a + CR 603.5: the recorded offer `drive` stands on states each "may" as fixed. A
@@ -1178,13 +1524,18 @@ fn a_recorded_may_outside_the_recurrence_is_fixed_at_the_interaction_ingress() {
     assert_recorded_mays_are_fixed_at_the_interaction_ingress(drive);
 }
 
-/// Whether `slot` names a choice of Soul's Attendant.
+/// Whether `slot` names a choice of the attendant beside Board B: Soul's Attendant or the
+/// synthetic Energy Attendant ([`ENERGY_ATTENDANT`]).
 fn asked_of_attendant(state: &GameState, slot: &DecisionSlot) -> bool {
     match &slot.source {
-        YieldTarget::ThisObject { source_id, .. } => state
-            .objects
-            .get(source_id)
-            .is_some_and(|object| object.name == "Soul's Attendant"),
+        YieldTarget::ThisObject { source_id, .. } => {
+            state.objects.get(source_id).is_some_and(|object| {
+                matches!(
+                    object.name.as_str(),
+                    "Soul's Attendant" | "Energy Attendant"
+                )
+            })
+        }
         YieldTarget::AllCopies { .. } => false,
     }
 }
@@ -1299,7 +1650,8 @@ const ATTENDANT_ANSWERS: [[MayChoiceOption; 2]; 2] = [
     [MayChoiceOption::Take, MayChoiceOption::Take],
 ];
 
-/// The answer the standing offer's period recorded at each occurrence of Soul's Attendant's "may".
+/// The answer the standing offer's period recorded at each occurrence of the attendant's "may"
+/// ([`asked_of_attendant`]).
 fn attendant_answers(offer: &GameState) -> Vec<(u8, MayChoiceOption)> {
     let WaitingFor::LoopShortcut { period, .. } = &offer.waiting_for else {
         panic!("an offer stands");
@@ -1497,5 +1849,326 @@ fn a_restored_offer_whose_points_share_a_slot_is_not_published() {
                 view.opportunities
             );
         }
+    }
+}
+
+/// The owners of `state`'s saved trigger orders, its persistent templates (CR 603.3b).
+fn saved_order_owners(state: &GameState) -> Vec<engine::types::player::PlayerId> {
+    state
+        .decision_templates
+        .iter()
+        .filter(|template| template.key.is_persistent())
+        .map(|template| template.owner)
+        .collect()
+}
+
+fn clear_saved_orders() -> GameAction {
+    GameAction::SetTriggerOrderTemplate {
+        op: engine::types::actions::TriggerOrderTemplateOp::ClearAll,
+    }
+}
+
+/// CR 603.3b: each of a performed repetition's three ordered batches records its marker's insert
+/// and its removal in the repetition's journal slice, so the slice applied to its start
+/// reproduces its end's templates.
+#[test]
+fn a_saved_order_take_records_its_marker_edits_in_each_repetition() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
+    use engine::game::period_batch::{apply_slice, PerformEveryRepetition};
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    assert_eq!(saved_order_owners(drive.state()), [P0, P0]);
+    take_repetition_captures();
+    arm_repetition_capture();
+    {
+        let _every = PerformEveryRepetition::enter();
+        drive.take(IterationCount::Fixed(3));
+    }
+    let captures = take_repetition_captures();
+    let capture = captures.get(1).expect("a second performed repetition");
+    let slice = slice_between(&capture.start, &capture.end).expect("one turn's slice");
+    let ephemeral = |template: &Option<DecisionTemplate>| {
+        template
+            .as_ref()
+            .map(|template| template.key.is_ephemeral())
+    };
+    let edits: Vec<_> = slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::LedgerEdit(command)) => match &command.edit {
+                ResolvedLedgerEdit::DecisionTemplateKey {
+                    expected_old,
+                    resulting,
+                } => Some((ephemeral(expected_old), ephemeral(resulting))),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits, [(None, Some(true)), (Some(true), None)].repeat(3));
+    assert_eq!(
+        capture.start.decision_templates,
+        capture.end.decision_templates
+    );
+    let mut replayed = capture.start.clone();
+    apply_slice(&mut replayed, &slice).expect("the slice applies to its start");
+    assert_eq!(replayed.decision_templates, capture.end.decision_templates);
+}
+
+/// CR 603.3b + CR 732.2a: P0's saved orders answer each repetition's three batches as the
+/// certificate holds them, so clearing them while the offer is open changes no repetition: the
+/// take of 3 makes a Soldier each repetition and mills each opponent's seven cards, as far as they
+/// go (CR 701.17b). The cleared orders stay cleared after it.
+#[test]
+fn a_cleared_saved_order_still_answers_the_take() {
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    assert!(!saved_order_owners(drive.state()).is_empty());
+    engine::game::engine::apply(drive.runner.state_mut(), P0, clear_saved_orders())
+        .expect("P0 clears its saved orders");
+    assert!(saved_order_owners(drive.state()).is_empty());
+    assert_eq!(token_count(drive.state()), 1);
+    drive.take(IterationCount::Fixed(3));
+    let state = drive.state();
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(token_count(state), 4);
+    assert_eq!(
+        state
+            .players
+            .iter()
+            .skip(1)
+            .map(|player| player.library.len())
+            .collect::<Vec<_>>(),
+        [0, 0, 0]
+    );
+    assert!(saved_order_owners(state).is_empty());
+}
+
+/// CR 603.3b + CR 732.2b: P1 controls no permanent and holds no card, so at place 1 it has no game
+/// choice other than passing, whatever P0 clears of its saved orders while the offer is open (the
+/// certificate answers each repetition's orders): the refusal stands across the clear at no cost,
+/// and a clear made before P1's first Shorten meets the same refusal.
+#[test]
+fn a_cleared_saved_order_keeps_a_refused_shorten() {
+    use crate::loop_shortcut::{names_no_different_choice, with_entries};
+    use engine::game::scenario::P1;
+    let shorten_1 = GameAction::RespondToShortcut {
+        response: ShortcutResponse::Shorten { at_iteration: 1 },
+    };
+    let declared = |drive: &mut Drive| {
+        drive.apply(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: None,
+        });
+        assert!(matches!(
+            drive.state().waiting_for,
+            WaitingFor::RespondToShortcut { player, .. } if player == P1
+        ));
+    };
+
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    declared(&mut drive);
+    let state = drive.runner.state_mut();
+    let (first, cost) = with_entries(|| engine::game::engine::apply(state, P1, shorten_1.clone()));
+    assert!(names_no_different_choice(&first), "{first:?}");
+    assert_eq!(cost, 52);
+    assert_eq!(saved_order_owners(state), [P0, P0]);
+    let revision = state.state_revision;
+    engine::game::engine::apply(state, P0, clear_saved_orders())
+        .expect("P0 clears its saved orders");
+    assert_ne!(state.state_revision, revision);
+    assert!(saved_order_owners(state).is_empty());
+    let (again, cost) = with_entries(|| engine::game::engine::apply(state, P1, shorten_1.clone()));
+    assert!(names_no_different_choice(&again), "{again:?}");
+    assert_eq!(cost, 0);
+    let tokens = token_count(drive.state());
+    while matches!(
+        drive.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ) {
+        drive.apply(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        });
+    }
+    assert!(matches!(
+        drive.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(token_count(drive.state()) > tokens);
+
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    declared(&mut drive);
+    let state = drive.runner.state_mut();
+    engine::game::engine::apply(state, P0, clear_saved_orders())
+        .expect("P0 clears its saved orders");
+    let (first, cost) = with_entries(|| engine::game::engine::apply(state, P1, shorten_1.clone()));
+    assert!(names_no_different_choice(&first), "{first:?}");
+    assert_eq!(cost, 52);
+}
+
+/// CR 603.3b: Altar of the Brood's and Aetherworks Marvel's triggers are put on the stack last, so
+/// they resolve first.
+fn altar_and_marvel_resolve_first(state: &GameState) -> Option<GameAction> {
+    let WaitingFor::OrderTriggers { triggers, .. } = &state.waiting_for else {
+        return None;
+    };
+    let (mut last, mut order): (Vec<usize>, Vec<usize>) = (0..triggers.len()).partition(|&i| {
+        ["Altar of the Brood", "Aetherworks Marvel"]
+            .iter()
+            .any(|name| triggers[i].source_name.starts_with(name))
+    });
+    order.append(&mut last);
+    Some(GameAction::OrderTriggers { order })
+}
+
+/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a + CR 101.2: each repetition Animate Dead ("When
+/// this Aura leaves the battlefield, that creature's controller sacrifices it.") puts Abdel Adrian,
+/// a permanent P0 controls, into P0's graveyard, and Abdel Adrian ("exile any number of other
+/// nonland permanents you control until Abdel Adrian leaves the battlefield. Create a 1/1 white
+/// Soldier creature token for each permanent exiled this way.") exiles Animate Dead and makes one
+/// Soldier. Aetherworks Marvel ("Whenever a permanent you control is put into a graveyard, you get
+/// {E} (an energy counter).") would give P0 one {E} a repetition, which Solemnity ("Players can't
+/// get counters.") stops, so the offer states none. P1's concession while the offer stands takes
+/// Solemnity, which P1 owns, out of the game, which changes the board the offer describes, so the
+/// offer is withdrawn: a take of 5 makes no Soldier and gives no {E}. Five {E} still fit above
+/// P0's `u32::MAX - 5`, and a sixth does not, so 10 and 6 are refused at the declaration. One more
+/// window plays the loop once on the board left, making a Soldier and giving P0 an {E}, and the
+/// loop is offered again for the four {E} left below `u32::MAX`, stating {E} +1 for P0: a take of 4
+/// makes four Soldiers. Without the concession a take of 10 makes ten Soldiers and P0's energy
+/// does not move.
+#[test]
+fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer() {
+    use engine::game::scenario::P1;
+    let offer = || -> Option<Drive> {
+        let built = crate::abdel_adrian_animate_dead_altar_board::build_beside(&[
+            (P0, "Aetherworks Marvel"),
+            (P1, "Solemnity"),
+        ])?;
+        let mut drive = board_a_drive(built, altar_and_marvel_resolve_first);
+        drive.runner.state_mut().players[0].energy = u32::MAX - 5;
+        for _ in 0..BEAT_CAP {
+            if is_offer(drive.state()) {
+                break;
+            }
+            drive.drive_to_window();
+        }
+        let WaitingFor::LoopShortcut { schema, .. } = &drive.state().waiting_for else {
+            panic!("no offer: {}", drive.state().waiting_for.variant_name());
+        };
+        assert_eq!(schema.deliverable_capacity, 1000);
+        assert!(!saved_order_owners(drive.state()).is_empty());
+        Some(drive)
+    };
+    for (concede, count, taken) in [
+        (true, 10, false),
+        (true, 6, false),
+        (true, 5, true),
+        (false, 10, true),
+    ] {
+        let Some(mut drive) = offer() else {
+            return;
+        };
+        let leg = format!("concede={concede} count={count}");
+        let state = drive.runner.state_mut();
+        if concede {
+            engine::game::engine::apply(state, P1, GameAction::Concede { player_id: P1 })
+                .expect("P1 concedes");
+            assert!(is_offer(state), "{leg}");
+        }
+        engine::game::engine::apply(state, P0, clear_saved_orders())
+            .expect("P0 clears its saved orders");
+        assert!(saved_order_owners(state).is_empty(), "{leg}");
+        let soldiers = |state: &GameState| {
+            (state.battlefield.iter())
+                .filter(|id| state.objects[*id].is_token && state.objects[*id].name == "Soldier")
+                .count()
+        };
+        let before = soldiers(drive.state());
+        drive.apply(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            template: None,
+        });
+        if !taken {
+            assert_eq!(
+                drive.state().waiting_for,
+                WaitingFor::Priority { player: P0 },
+                "{leg}"
+            );
+            assert_eq!(drive.state().players[0].energy, u32::MAX - 5, "{leg}");
+            continue;
+        }
+        assert!(
+            matches!(
+                drive.state().waiting_for,
+                WaitingFor::RespondToShortcut { .. }
+            ),
+            "{leg}"
+        );
+        while matches!(
+            drive.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            drive.apply(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            });
+        }
+        assert!(
+            matches!(drive.state().waiting_for, WaitingFor::Priority { .. }),
+            "{leg}"
+        );
+        let made = if concede { 0 } else { 10 };
+        assert_eq!(soldiers(drive.state()) - before, made, "{leg}");
+        assert_eq!(drive.state().players[0].energy, u32::MAX - 5, "{leg}");
+        if !concede {
+            continue;
+        }
+        drive.drive_to_window();
+        let WaitingFor::LoopShortcut {
+            schema,
+            certificate,
+            ..
+        } = &drive.state().waiting_for
+        else {
+            panic!(
+                "{leg}: offered again: {}",
+                drive.state().waiting_for.variant_name()
+            );
+        };
+        assert_eq!(
+            (
+                &schema.iteration_count,
+                certificate
+                    .per_cycle
+                    .as_ref()
+                    .map(|period| period.period.delta.energy.clone()),
+                soldiers(drive.state()) - before,
+                drive.state().players[0].energy
+            ),
+            (
+                &IterationCount::Fixed(4),
+                Some(std::collections::BTreeMap::from([(P0, 1)])),
+                1,
+                u32::MAX - 4
+            ),
+            "{leg}: offered again"
+        );
+        drive.take(IterationCount::Fixed(4));
+        assert_eq!(
+            (
+                soldiers(drive.state()) - before,
+                drive.state().players[0].energy
+            ),
+            (5, u32::MAX),
+            "{leg}: the take of the offer made again"
+        );
     }
 }

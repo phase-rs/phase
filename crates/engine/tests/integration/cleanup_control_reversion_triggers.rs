@@ -17,6 +17,7 @@
 //! text; the printed trigger is the one CR 603.10d attributes to the player who
 //! lost control.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::DelayedTriggerCondition;
 use engine::types::actions::GameAction;
@@ -401,7 +402,7 @@ fn printed_and_delayed_reversion_triggers_share_one_ordering_choice() {
         "REACH: it is attached to the chosen creature"
     );
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "REACH: the Bear is marked before cleanup"
     );
@@ -433,7 +434,7 @@ fn printed_and_delayed_reversion_triggers_share_one_ordering_choice() {
         .expect("Khârn's printed trigger is in the batch");
     assert_ne!(uniform_index, kharn_index);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "CR 514.2: the batch is placed after damage is removed"
     );
@@ -524,9 +525,16 @@ fn kharn_reversion_with_discard_stacks_once_after_the_discard() {
     );
     assert_eq!(
         controller(&runner, kharn),
-        P0,
-        "REACH: the reversion was already published"
+        P1,
+        "CR 514.1: selection precedes the until-end-of-turn control reversion"
     );
+    let saved = engine::types::game_state::PersistedGameState::capture(runner.state().clone());
+    let saved = serde_json::to_value(saved).expect("serialize cleanup selection");
+    let restored = serde_json::from_value::<engine::types::game_state::PersistedGameState>(saved)
+        .expect("decode cleanup selection")
+        .into_game_state()
+        .expect("restore cleanup selection");
+    runner = GameRunner::from_state(restored);
 
     runner
         .act(GameAction::SelectCards {

@@ -18,14 +18,16 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::engine::apply;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityDefinition, Effect, PlayerFilter, PlayerRelation, QuantityExpr,
 };
+use engine::types::actions::GameAction;
 use engine::types::events::PlayerActionKind;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -206,4 +208,81 @@ fn kwain_all_drawers_gain_life_through_activation() {
             "{pid:?} must have drawn a card via Kwain's optional draw"
         );
     }
+}
+
+/// CR 800.4a + CR 101.4 + CR 608.2m + CR 117.2e: a seat that concedes while its
+/// own "may draw" offer is open makes no choice (CR 102.1), and the next seat is
+/// asked at once, with no priority window, so the ability finishes for the
+/// players still in the game: each who drew this way gains 1 life.
+///
+/// Positive reach-guards (same test): P2 is asked immediately after P1 concedes,
+/// and P0 and P2 each draw one card and go 20 → 21 once the ability finishes.
+#[test]
+fn kwain_seat_that_concedes_at_its_offer_lets_the_next_seat_choose() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    for _ in 0..2 {
+        scenario.add_card_to_library_top(P0, "Island");
+        scenario.add_card_to_library_top(P1, "Plains");
+        scenario.add_card_to_library_top(p2, "Forest");
+    }
+
+    let kwain = scenario
+        .add_creature(P0, "Kwain, Itinerant Meddler", 1, 3)
+        .from_oracle_text(KWAIN_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+    runner.activate(kwain, 0).stop_at_optional().resolve();
+
+    let offered_to = |runner: &engine::game::scenario::GameRunner| match &runner.state().waiting_for
+    {
+        WaitingFor::OptionalEffectChoice { player, .. } => *player,
+        other => panic!("expected an optional draw offer, got {other:?}"),
+    };
+    let hand_len = |runner: &engine::game::scenario::GameRunner, pid: PlayerId| {
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == pid)
+            .expect("player exists")
+            .hand
+            .len()
+    };
+
+    assert_eq!(offered_to(&runner), P0, "CR 101.4: P0 is asked first");
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 accepts");
+
+    assert_eq!(offered_to(&runner), P1, "CR 101.4: P1 is asked next");
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    )
+    .expect("a player may concede at any time");
+
+    // CR 117.2e: no priority while the ability resolves; P2 is asked at once.
+    assert_eq!(offered_to(&runner), p2, "P2 is asked immediately");
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P2 accepts");
+
+    let state = runner.state();
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3b: the active player receives priority after the ability resolves"
+    );
+    assert!(state.stack.is_empty(), "the ability left the stack");
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty(), "no resolution is live");
+    assert_eq!(hand_len(&runner, P0), 1, "P0 drew one card");
+    assert_eq!(hand_len(&runner, p2), 1, "P2 drew one card");
+    assert_eq!(life(state, P0), 21, "P0 drew this way and gains 1 life");
+    assert_eq!(life(state, p2), 21, "P2 drew this way and gains 1 life");
 }

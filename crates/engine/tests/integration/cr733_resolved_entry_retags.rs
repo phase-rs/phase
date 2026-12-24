@@ -225,7 +225,7 @@ fn ability_driven_entry_journals_an_exact_provenance_stamp() {
         .skip(journal_start)
         .filter_map(|entry| entry.command.clone())
         .filter_map(|command| match command {
-            ResolvedRulesCommand::EntryProvenance(command)
+            ResolvedRulesCommand::ObjectProvenance(command)
                 if command.object.object_id == corpse =>
             {
                 Some(command)
@@ -241,12 +241,12 @@ fn ability_driven_entry_journals_an_exact_provenance_stamp() {
 
     let stamp = &stamps[0];
     assert_eq!(
-        stamp.expected_old_source, None,
-        "CR 603.6a: the entry pipeline cleared the field, so the stamp starts from unstamped"
-    );
-    assert_eq!(
-        stamp.resulting_source, stamped_source,
-        "the journaled source is the source the stamp installed"
+        stamp.edit,
+        engine::types::resolved_commands::ObjectProvenanceEdit::EntrySource {
+            old: None,
+            new: stamped_source,
+        },
+        "CR 603.6a: the stamp starts from unstamped and installs the placing ability's source"
     );
 
     // Replay-exactness: the recorded stamp reinstalls the same source with no
@@ -266,8 +266,9 @@ fn ability_driven_entry_journals_an_exact_provenance_stamp() {
             ResolvedRulesCommand::ZoneChange(command) => {
                 engine::game::zones::apply_resolved_zone_change(&mut replay, command).unwrap();
             }
-            ResolvedRulesCommand::EntryProvenance(command) => {
-                engine::game::zones::apply_resolved_entry_provenance(&mut replay, command).unwrap();
+            ResolvedRulesCommand::ObjectProvenance(command) => {
+                engine::game::zones::apply_resolved_object_provenance(&mut replay, command)
+                    .unwrap();
                 break;
             }
             _ => {}

@@ -42,9 +42,13 @@ describe("mana-source selection wire types", () => {
         },
       },
       "OnlyForFaceDownSpell",
+      { OnlyForSpellProperty: "Commander" },
+      { OnlyForSpellProperty: "Noncreature" },
+      { OnlyForSpellProperty: "Kicked" },
       {
         OnlyForAny: [
           { OnlyForSpellType: "Artifact" },
+          { OnlyForSpellProperty: "NotOwnedByCaster" },
           "OnlyForActivation",
         ],
       },

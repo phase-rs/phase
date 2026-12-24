@@ -78,22 +78,29 @@ export function DeathShatter({ position, image, timeScale = 1, onComplete }: Dea
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  // Survives StrictMode's effect replay, so completion still fires only once.
+  const completedRef = useRef(false);
 
   useEffect(() => {
     let completed = false;
     let animationFrame: number | null = null;
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    const onVisibilityChange = () => {
+      if (document.hidden) completeOnce();
+    };
     const completeOnce = () => {
       if (completed) return;
       completed = true;
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
       if (safetyTimer !== null) clearTimeout(safetyTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (completedRef.current) return;
+      completedRef.current = true;
       onCompleteRef.current();
     };
 
-    // At speed 0 (or a non-positive scale) the effect is over before its first
-    // frame: no division by the scale, no timer left behind.
-    if (timeScale <= 0) {
+    // An instant effect or hidden tab has no frame to wait for.
+    if (timeScale <= 0 || document.hidden) {
       completeOnce();
       return;
     }
@@ -184,6 +191,7 @@ export function DeathShatter({ position, image, timeScale = 1, onComplete }: Dea
       animationFrame = requestAnimationFrame(tick);
     };
 
+    document.addEventListener("visibilitychange", onVisibilityChange);
     safetyTimer = setTimeout(completeOnce, RAF_SAFETY_TIMEOUT_MS * timeScale);
     animationFrame = requestAnimationFrame(tick);
 
@@ -191,6 +199,7 @@ export function DeathShatter({ position, image, timeScale = 1, onComplete }: Dea
       completed = true;
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
       if (safetyTimer !== null) clearTimeout(safetyTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [image, position, timeScale]);
 

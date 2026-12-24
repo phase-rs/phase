@@ -1130,6 +1130,51 @@ class PrReviewTests(unittest.TestCase):
                     self.assertEqual((code, result["inserted"], result["forced"]), (0, True, True))
             self.assertEqual(len(pr_review.all_events(state_dir)), 4)
 
+    def test_record_refuses_non_object_quality_even_with_force(self) -> None:
+        """`quality` is the quality_entry import object; a label note on a review event is never written."""
+        refused = (
+            ({"event_type": "approved_enqueued", "pr": 7, "quality": "not applied; churn"}, "reserved for quality_entry"),
+            ({"event_type": "changes_requested", "pr": 7, "quality": True}, "reserved for quality_entry"),
+            ({"event_type": "held", "pr": 7, "quality": {"signals": []}}, "reserved for quality_entry"),
+            ({"event_type": "quality_entry", "author": "c", "quality": "summary"}, "quality must be an object"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            state_dir = Path(temp)
+            for event, message in refused:
+                for extra in ((), ("--force",)):
+                    with self.subTest(event=event, extra=extra):
+                        code, result = self._record_main(state_dir, event, *extra)
+                        self.assertEqual((code, result["inserted"]), (1, False))
+                        self.assertIn(message, result["error"])
+            self.assertEqual(pr_review.all_events(state_dir), [])
+            for event in (
+                {"event_type": "review", "pr": 7, "quality": None},
+                {"event_type": "quality_entry", "author": "c", "quality": {"login": "c", "signals": []}},
+            ):
+                with self.subTest(event=event):
+                    code, result = self._record_main(state_dir, event)
+                    self.assertEqual((code, result["inserted"]), (0, True))
+
+    def test_compact_reads_quality_signals_only_from_quality_entry(self) -> None:
+        # The log already holds review events whose `quality` is a string or bool label note; compact must
+        # read past them and credit signals only from quality_entry objects.
+        with tempfile.TemporaryDirectory() as temp:
+            state_dir = Path(temp)
+            for event in (
+                {"event_type": "approved_enqueued", "pr": 1, "author": "contrib", "quality": "not applied"},
+                {"event_type": "approved_enqueued", "pr": 2, "author": "contrib", "quality": True},
+                {"event_type": "quality_entry", "author": "contrib", "quality": {"signals": ["right-seam"]}},
+            ):
+                self.assertTrue(pr_review.append_event(state_dir, event))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                pr_review.command_compact(type("Args", (), {"state_dir": state_dir, "days": None})())
+
+            summary = json.loads((state_dir / "review-summary.json").read_text())
+            [contributor] = summary["contributors"]
+            self.assertEqual((contributor["events"], contributor["signals"]), (3, {"right-seam": 1}))
+
     def test_latest_block_events_by_pr_head_keeps_latest_and_ignores_non_blocks(self) -> None:
         events = [
             {"pr": 1, "head_sha": "h", "outcome": "review", "timestamp": "2026-07-01T00:00:00Z"},
@@ -3142,6 +3187,115 @@ class PrReviewTests(unittest.TestCase):
         )
         self.assertTrue(failing["would_decline"])
         self.assertFalse(failing["decline"])
+
+    def test_artifact_accepts_existing_work_method_syntax_without_grant_lookup(self) -> None:
+        head = "a" * 40
+        policy = pr_review.Policy(
+            {"admission": {"mode": "enforce", "enforced_after": "2026-07-01T00:00:00Z"}}
+        )
+        methods = (
+            f"Method: contributor-takeover upstream=https://github.com/phase-rs/phase/pull/42 inherited={'c' * 40}",
+            "Method: retrospective-wip grant=https://github.com/phase-rs/phase/pull/42#issuecomment-123",
+            "Method: retrospective-wip grant=https://github.com/phase-rs/phase/issues/43#issuecomment-124",
+        )
+        for method in methods:
+            with self.subTest(method=method):
+                body = self._artifact_body(head).replace("Method: /engine-implementer", method)
+                profile = pr_review.artifact_profile(
+                    {"headRefOid": head, "createdAt": "2026-07-02T00:00:00Z", "body": body},
+                    policy,
+                    ["crates/engine/src/game/example.rs"],
+                    {"path_classes": {"engine": ["crates/engine/src/game/example.rs"]}},
+                )
+                self.assertTrue(profile["passes"])
+                self.assertFalse(profile["decline"])
+                self.assertEqual(profile["method_records"], [method])
+
+    def test_template_method_examples_do_not_count_as_method_records(self) -> None:
+        head = "a" * 40
+        policy = pr_review.Policy({"admission": {"mode": "audit"}})
+        template = (pr_review.REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
+        guide = (pr_review.REPO_ROOT / "docs/AI-CONTRIBUTOR.md").read_text()
+        embedded_template = guide.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+        methods = (
+            "Method: /engine-implementer",
+            f"Method: contributor-takeover upstream=https://github.com/phase-rs/phase/pull/42 inherited={'c' * 40}",
+            "Method: retrospective-wip grant=https://github.com/phase-rs/phase/pull/42#issuecomment-123",
+        )
+        for source in (template, embedded_template):
+            for method in methods:
+                with self.subTest(source=source[:30], method=method):
+                    body = source.replace("Method: /engine-implementer", method, 1)
+                    profile = pr_review.artifact_profile({"headRefOid": head, "body": body}, policy)
+                    self.assertTrue(profile["method_valid"])
+                    self.assertEqual(profile["method_records"], [method])
+
+    def test_artifact_rejects_malformed_or_multiple_existing_work_methods(self) -> None:
+        head = "a" * 40
+        policy = pr_review.Policy({"admission": {"mode": "audit"}})
+        takeover = (
+            "Method: contributor-takeover upstream=https://github.com/phase-rs/phase/pull/42"
+            f" inherited={'c' * 40}"
+        )
+        retrospective = (
+            "Method: retrospective-wip grant=https://github.com/phase-rs/phase/pull/42"
+            "#issuecomment-123"
+        )
+        malformed = (
+            takeover.replace(f" inherited={'c' * 40}", ""),
+            takeover.replace("c" * 40, "c" * 7),
+            takeover.replace("c" * 40, "g" * 40),
+            takeover.replace("https://github.com/", "https://example.com/"),
+            takeover.replace("/pull/42", "/pull/0"),
+            takeover.replace("/pull/42", "/issues/42"),
+            takeover + " extra",
+            retrospective.replace("#issuecomment-123", ""),
+            retrospective.replace("#issuecomment-123", "#issuecomment-0"),
+            retrospective.replace("grant=", "grant= "),
+            retrospective.replace("https://", "http://"),
+            retrospective + " approved",
+            takeover + "\n" + retrospective,
+            retrospective + "\n" + retrospective,
+            takeover + "\nMethod: /engine-implementer",
+        )
+        for method in malformed:
+            with self.subTest(method=method):
+                profile = pr_review.artifact_profile(
+                    {
+                        "headRefOid": head,
+                        "body": self._artifact_body(head).replace("Method: /engine-implementer", method),
+                    },
+                    policy,
+                )
+                self.assertFalse(profile["method_valid"])
+                self.assertIn("invalid_implementation_method", profile["failures"])
+
+    def test_existing_work_methods_keep_current_head_and_verification_guards(self) -> None:
+        head = "a" * 40
+        policy = pr_review.Policy(
+            {"admission": {"mode": "enforce", "enforced_after": "2026-07-01T00:00:00Z"}}
+        )
+        methods = (
+            f"Method: contributor-takeover upstream=https://github.com/phase-rs/phase/pull/42 inherited={'c' * 40}",
+            "Method: retrospective-wip grant=https://github.com/phase-rs/phase/pull/42#issuecomment-123",
+        )
+        for method in methods:
+            with self.subTest(method=method):
+                body = self._artifact_body(
+                    head, gate_head="c" * 40, review_head="d" * 40,
+                    anchor_count=1, unchecked=True,
+                ).replace("Method: /engine-implementer", method)
+                profile = pr_review.artifact_profile(
+                    {"headRefOid": head, "createdAt": "2026-07-02T00:00:00Z", "body": body},
+                    policy,
+                )
+                self.assertTrue(profile["method_valid"])
+                self.assertTrue(profile["decline"])
+                self.assertEqual(profile["failures"], [
+                    "stale_gate_a_head", "stale_final_review_impl_head",
+                    "fewer_than_two_anchors", "unchecked_required_verification",
+                    "invalid_required_verification_checkboxes",
+                ])
 
     def test_artifact_admits_unresolved_final_review_only_with_its_box_unchecked(self) -> None:
         head = "a" * 40

@@ -77,12 +77,16 @@ pub fn resolve(
 
     let keep_count = change_num.min(cards.len());
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
         player: ability.controller,
         library_owner: ability.controller,
         selectable_cards: cards.clone(),
         cards,
         keep_count,
+        // CR 701.20e + CR 608.2h: every candidate is selectable, so the
+        // authoritative count is already public — carry it through.
+        public_keep_count: Some(keep_count),
         up_to: false,
         kept_destination: None,
         rest_destination: None,
@@ -98,7 +102,12 @@ pub fn resolve(
         source_id: Some(ability.source_id),
         enter_tapped: false,
         enters_attacking: false,
-    };
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
+        constraint: None,
+        explore_completion: None,
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

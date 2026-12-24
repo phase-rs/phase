@@ -1,6 +1,7 @@
-import { fireEvent, cleanup, render, screen } from "@testing-library/react";
+import { fireEvent, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { UnsupportedCard } from "../../../services/deckCompatibility";
 import { MoveList } from "../MoveList";
 
 afterEach(cleanup);
@@ -117,5 +118,59 @@ describe("MoveList", () => {
     expect(
       screen.queryByRole("button", { name: /remove one counterspell/i }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("MoveList unsupported coverage lookup", () => {
+  const CLAUSE =
+    "If you control a Demon, each opponent loses 2 life and you gain 2 life. / Otherwise, you lose 2 life.";
+
+  // The engine reports coverage per resolved CardFace, so a Room names only its
+  // front face ("Unholy Annex"), and lists the deck's spellings in entry_names.
+  // DeckList keys the map by both; the row must surface the engine's
+  // explanation through that map alone.
+  const annexCard: UnsupportedCard = {
+    name: "Unholy Annex",
+    gaps: ["Misparse:wrong_player"],
+    copies: 1,
+    parse_details: [],
+    gap_details: [{ handler: "Misparse:wrong_player", source_text: CLAUSE }],
+    entry_names: ["Unholy Annex", "Unholy Annex // Ritual Chamber"],
+  };
+  const unsupportedMap: Map<string, UnsupportedCard> = new Map([
+    ["Unholy Annex", annexCard],
+    ["Unholy Annex // Ritual Chamber", annexCard],
+  ]);
+
+  it("finds a composite entry's coverage through the engine-keyed map", () => {
+    const { container } = render(
+      <MoveList
+        section="main"
+        title="Main"
+        entries={[
+          { count: 1, name: "Unholy Annex // Ritual Chamber" },
+          { count: 1, name: "Plains" },
+        ]}
+        onMove={vi.fn()}
+        unsupportedMap={unsupportedMap}
+      />,
+    );
+
+    const compositeRow = container.querySelector(
+      '[data-card-name="unholy annex // ritual chamber"]',
+    );
+    expect(compositeRow).not.toBeNull();
+    const row = compositeRow as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /1 unsupported mechanic/i }));
+    expect(within(row).getByText(CLAUSE)).toBeInTheDocument();
+    expect(within(row).getByText("Misparse:wrong_player")).toBeInTheDocument();
+
+    const plainsRow = container.querySelector('[data-card-name="plains"]');
+    expect(plainsRow).not.toBeNull();
+    const plains = plainsRow as HTMLElement;
+    expect(
+      within(plains).queryByRole("button", { name: /unsupported mechanic/i }),
+    ).not.toBeInTheDocument();
+    expect(within(plains).queryByText(CLAUSE)).not.toBeInTheDocument();
   });
 });

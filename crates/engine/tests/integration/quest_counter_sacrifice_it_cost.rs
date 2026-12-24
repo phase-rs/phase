@@ -25,7 +25,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::game_state::{PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -44,6 +44,7 @@ fn stage(counters: u32) -> (GameRunner, ObjectId, ObjectId) {
     scenario.with_library_top(P0, &["Island", "Island", "Island", "Island"]);
     let ruin = scenario
         .add_enchantment_from_oracle(P0, "Ior Ruin Expedition", IOR_RUIN)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}"))
         .id();
     scenario.with_counter(ruin, quest(), counters);
     let bystander = scenario.add_vanilla(P0, 2, 2);
@@ -211,7 +212,8 @@ fn activating_trenzalore_clocktower_exiles_itself_not_another_permanent() {
     assert_eq!(runner.state().objects[&witness].zone, Zone::Battlefield);
 }
 
-/// Verbatim Scryfall Oracle text (LTR).
+/// Gorbag of Minas Morgul — printed {1}{B}, Legendary Creature — Orc Soldier,
+/// 2/2 (integration fixture `g.jsonl`). Full printed Oracle text (LTR).
 const GORBAG: &str = "Whenever a Goblin or Orc you control deals combat damage to a player, you may sacrifice it. When you do, choose one \u{2014}\n\u{2022} Draw a card.\n\u{2022} Create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")";
 
 /// True when `cost` (recursing `Composite` / `OneOf`) pays by sacrificing or
@@ -274,6 +276,8 @@ fn gorbag_of_minas_morgul_may_sacrifice_it_never_binds_the_source() {
     let mut scenario = GameScenario::new();
     let gorbag = scenario
         .add_creature_from_oracle(P0, "Gorbag of Minas Morgul", 2, 2, GORBAG)
+        .with_subtypes(vec!["Orc", "Soldier"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id();
     let runner = scenario.build();
     let object = &runner.state().objects[&gorbag];
@@ -297,6 +301,25 @@ fn gorbag_of_minas_morgul_may_sacrifice_it_never_binds_the_source() {
     assert!(
         matches!(execute.effect.as_ref(), Effect::Sacrifice { .. }) && execute.optional,
         "the trigger must open with the optional sacrifice: {execute:?}"
+    );
+    // The sacrifice targets a referent the trigger introduced, not a
+    // battlefield class: `TargetFilter::ParentTarget` keeps the reflexive's
+    // antecedent ("it" = the Goblin or Orc that dealt the damage) and lets the
+    // `WhenYouDo` gate in `effects/mod.rs` (`refused_named_referent_sacrifice`)
+    // read a refused referent as the action not occurring (CR 608.2d, CR
+    // 603.12). A battlefield-population filter would bypass that gate.
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "the sacrifice must target the trigger-introduced referent (ParentTarget), not a \
+         battlefield class: when the sacrifice bar sets the failure flag, the WhenYouDo gate in \
+         effects/mod.rs treats a named-referent optional sacrifice as refused, so its reflexive \
+         body must not run (CR 608.2d, CR 603.12): {execute:?}"
     );
     let reflexive = execute
         .sub_ability

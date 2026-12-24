@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Destruction reporting retains StagedBatchMember.approved_outer and PendingReplacement.destroy_provenance, makes StagedDestroyOperation.source optional for source-less SBA deaths, and adds DestroyEventsOnlySettled and StateBasedDestroyPopulationSettled. Older full-game/P2P readers drop owed report provenance or cannot decode the new completion; optional defaults are not bidirectional compatibility."
+}

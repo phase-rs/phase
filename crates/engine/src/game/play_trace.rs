@@ -7,8 +7,11 @@
 //! (`engine::reconcile_loop_shortcut`), where the producer asks the confirmer about each span.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
-use crate::analysis::ability_graph::{candidate_cycles_from_sources, AbilitySlot, AbilitySource};
+use crate::analysis::ability_graph::{
+    candidate_cycles_from_sources, object_sources, AbilitySlot, AbilitySource, SourceKey,
+};
 use crate::analysis::resource::ResourceAxis;
 use crate::game::engine::in_simulation_probe;
 use crate::game::game_object::GameObject;
@@ -75,7 +78,7 @@ impl Drop for BoundaryDepth {
 /// A deeper apply is the engine completing the outer choice, which replaying that choice
 /// reproduces, so it records nothing.
 pub(crate) fn recording(state: &GameState) -> bool {
-    state.loop_detection.samples() && !in_simulation_probe() && BOUNDARY_DEPTH.with(Cell::get) == 1
+    state.records_loops() && !in_simulation_probe() && BOUNDARY_DEPTH.with(Cell::get) == 1
 }
 
 /// CR 500.2: the window is the step (a phase without steps is one window); an empty stack does
@@ -179,15 +182,16 @@ struct CarriedSpan {
     trace: PlayTrace,
 }
 
-/// A seat's printed faces outside its library, and the keys of the Engine B candidates over them
-/// that run past a step, with each one's reach.
+/// The source keys of a seat's objects outside its library, and the keys of the Engine B candidates
+/// over them that run past a step, with each one's reach.
 #[derive(Clone, Debug, Default)]
 struct CarryingIndex {
-    faces: Vec<String>,
+    faces: Vec<SourceKey>,
     keys: Vec<(NodeKey, PeriodReach)>,
 }
 
 impl CarryingIndex {
+    #[expect(clippy::disallowed_methods, reason = "loop reach rank")]
     fn reach(&self, key: &NodeKey) -> Option<PeriodReach> {
         self.keys
             .iter()
@@ -247,9 +251,10 @@ pub enum PlayLocus {
 }
 
 /// Whether the instruction an answer responds to let its chooser decline or choose none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnswerOptionality {
     Optional,
+    #[default]
     Mandatory,
 }
 
@@ -368,6 +373,10 @@ pub enum EntryKind {
         cost_move: Option<CostMove>,
         /// The decision point the answered prompt is, which the every-option proof enumerates.
         point: Option<crate::analysis::decision_template::ChoicePoint>,
+        /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
+        ordered: Option<Vec<crate::game::period_confirm::Label>>,
+        /// CR 603.3d: for a trigger's target answer, the trigger's source.
+        trigger_source: Option<crate::types::identifiers::ObjectId>,
     },
     /// CR 603.5: an optional answer a stored preference gave, which a replay answers again from
     /// the same store.
@@ -387,6 +396,23 @@ pub struct TraceEntry {
     /// The object-id counter when the entry was made, so a replay can tell an object minted
     /// since then from one that existed.
     pub next_object_id: u64,
+    pub pile_disclosure: Option<Box<crate::types::events::LibraryPileDisclosure>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TraceEntry {
+    /// The public history of a pile answer, with private components projected
+    /// using the seats that could see them when it was answered.
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut entry = self.clone();
+        if let (Some(disclosure), EntryKind::Answer { action, .. }) =
+            (&mut entry.pile_disclosure, &mut entry.kind)
+        {
+            **disclosure = disclosure.for_viewer(viewer);
+            disclosure.project_action(action);
+        }
+        entry
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,8 +515,7 @@ pub(crate) struct PlayTrace {
     named: im::Vector<NamedSpan>,
     /// The first named span no window has read.
     unread: usize,
-    /// The span the latest offer was made for, with the window's entry count when it was made.
-    offered: Option<(NamedSpan, usize)>,
+    marks: WindowMarks,
     undo: im::Vector<UndoPoint>,
     /// CR 733.1: the mana abilities the engine reversed inside the action in progress.
     reversed: Vec<(ObjectId, usize)>,
@@ -519,6 +544,47 @@ pub(crate) struct PlayTrace {
     beneath: im::HashMap<usize, Option<crate::game::period_confirm::TopOfStack>>,
 }
 
+/// What a rebuild of the window's trace carries instead of re-recording; each index in it counts
+/// entries.
+#[derive(Clone, Debug, Default)]
+struct WindowMarks {
+    /// The span the latest offer was made for, with the window's entry count when it was made.
+    offered: Option<(NamedSpan, usize)>,
+    /// CR 800.4a: the seats living when the trace last looked.
+    living: BTreeSet<PlayerId>,
+    /// The entry count when the trace last found one of `living` gone.
+    departed_at: Option<usize>,
+}
+
+impl WindowMarks {
+    fn look(&mut self, living: BTreeSet<PlayerId>, end: usize) {
+        if !self.living.is_subset(&living) {
+            self.departed_at = Some(end);
+        }
+        self.living = living;
+    }
+
+    /// The marks of a trace rebuilt from the entries at `kept_at`.
+    fn kept(&self, kept_at: &[usize]) -> Self {
+        let Self {
+            offered,
+            living,
+            departed_at,
+        } = self;
+        let remap = |index: usize| kept_at.iter().filter(|&&at| at < index).count();
+        Self {
+            // CR 732.2a: a declined window period stays offered until it recurs past the kept
+            // entries it was offered over. An offered carried span is not carried: the discard
+            // drops every named carried span, so nothing left in the window is the span it named.
+            offered: offered
+                .filter(|(span, _)| span.source == SpanSource::Window)
+                .map(|(span, prefix)| (span, remap(prefix))),
+            living: living.clone(),
+            departed_at: departed_at.map(remap),
+        }
+    }
+}
+
 impl PlayTrace {
     fn new(window: WindowKey) -> Self {
         Self {
@@ -535,7 +601,7 @@ impl PlayTrace {
             pending_reads: im::Vector::new(),
             named: im::Vector::new(),
             unread: 0,
-            offered: None,
+            marks: WindowMarks::default(),
             undo: im::Vector::new(),
             reversed: Vec::new(),
             process_reversed: false,
@@ -548,6 +614,13 @@ impl PlayTrace {
             held: None,
             beneath: im::HashMap::new(),
         }
+    }
+
+    /// A new window's trace, which starts with the seats living at its first entry.
+    fn for_window(state: &GameState) -> Self {
+        let mut trace = Self::new(WindowKey::of(state));
+        trace.marks.living = crate::game::period_confirm::seats(state);
+        trace
     }
 
     fn intern(&mut self, key: NodeKey) -> usize {
@@ -720,10 +793,10 @@ impl PlayTrace {
 
 fn trace_mut(state: &mut GameState) -> &mut PlayTrace {
     roll(state);
-    let window = WindowKey::of(state);
-    state
-        .play_trace
-        .get_or_insert_with(|| Box::new(PlayTrace::new(window)))
+    if state.play_trace.is_none() {
+        state.play_trace = Some(Box::new(PlayTrace::for_window(state)));
+    }
+    state.play_trace.as_deref_mut().expect("installed above")
 }
 
 /// CR 500.2: the first touch of a new window ends the old one's trace. Each node of the old
@@ -739,7 +812,7 @@ fn roll(state: &mut GameState) {
     else {
         return;
     };
-    let mut next = PlayTrace::new(window);
+    let mut next = PlayTrace::for_window(state);
     next.carrying = old.carrying.clone();
     let mut seats: Vec<PlayerId> = old
         .last
@@ -802,41 +875,32 @@ fn roll(state: &mut GameState) {
     }
 }
 
-/// Rebuilds `seat`'s carrying index with one Engine B run when its printed faces outside its
-/// library changed.
+/// Rebuilds `seat`'s carrying index with one Engine B run when the source keys of its objects
+/// outside its library changed.
 fn refresh_carrying(
     state: &GameState,
     carrying: &mut im::HashMap<PlayerId, CarryingIndex>,
     seat: PlayerId,
 ) {
-    let mut faces: std::collections::BTreeMap<&str, &GameObject> =
-        std::collections::BTreeMap::new();
-    for object in state.objects.values() {
+    let mut objects: Vec<&GameObject> = Vec::new();
+    let mut sources: Vec<AbilitySource<'_>> = Vec::new();
+    let mut faces: Vec<SourceKey> = Vec::new();
+    for (object, source, key) in object_sources(state.objects.values().filter(|object| {
         meter!(face_set_scans += 1);
-        if (object.owner == seat || object.controller == seat) && object.zone != Zone::Library {
-            faces.entry(object.base_name.as_str()).or_insert(object);
-        }
+        (object.owner == seat || object.controller == seat) && object.zone != Zone::Library
+    })) {
+        objects.push(object);
+        sources.push(source);
+        faces.push(key);
     }
-    let names: Vec<String> = faces.keys().map(|name| (*name).to_string()).collect();
+    // A key is the image of everything the builder reads, so a change to any of it rebuilds.
     if carrying
         .get(&seat)
-        .is_some_and(|index| index.faces == names)
+        .is_some_and(|index| index.faces == faces)
     {
         return;
     }
     meter!(engine_b_rebuilds += 1);
-    let objects: Vec<&GameObject> = faces.into_values().collect();
-    let sources: Vec<AbilitySource<'_>> = objects
-        .iter()
-        .map(|object| AbilitySource {
-            mana_cost: &object.base_mana_cost,
-            card_type: &object.base_card_types,
-            abilities: &object.base_abilities,
-            triggers: &object.base_trigger_definitions,
-            replacements: &object.base_replacement_definitions,
-            statics: &object.base_static_definitions,
-        })
-        .collect();
     let mut keys = Vec::new();
     for cycle in candidate_cycles_from_sources(&sources) {
         let Some(reach) = PeriodReach::of_axes(&cycle.unbounded) else {
@@ -850,7 +914,7 @@ fn refresh_carrying(
                 .map(|key| (key, reach)),
         );
     }
-    carrying.insert(seat, CarryingIndex { faces: names, keys });
+    carrying.insert(seat, CarryingIndex { faces, keys });
 }
 
 /// The trace's key for an Engine B node: a spell's cast, an activated ability's definition, or a
@@ -927,7 +991,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
             ability_index,
             ..
         } => Choice::Play(Play::Activate(*source_id, *ability_index)),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. } | GameAction::ActivateManaSource { selection } => {
             Choice::Play(Play::Mana(
                 selection.source.object_id,
                 selection.ability_index,
@@ -972,6 +1036,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::Debug(_)
         | GameAction::GrantDebugPermission { .. }
         | GameAction::RevokeDebugPermission { .. }
@@ -1008,6 +1073,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::BackToManaPayment
         | GameAction::SpendPoolMana { .. }
         | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::SelectCards { .. }
         | GameAction::ChooseRemoveCounterCostDistribution { .. }
         | GameAction::SelectCoinFlips { .. }
@@ -1025,6 +1091,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::SubmitSideboard { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
@@ -1046,6 +1113,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1151,6 +1219,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::ChooseUntapSubset { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        // A removal distribution can elect zero even when it cannot decline.
         | WaitingFor::RemoveCountersChoice { .. } => Optional,
         // CR 115.7d: choosing new targets may leave every target unchanged.
         WaitingFor::RetargetChoice { scope, .. } => optional_if(*scope == RetargetScope::All),
@@ -1183,8 +1252,12 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
             ..
         } => optional_if(*up_to || *allows_partial_find),
         WaitingFor::OutsideGameChoice { up_to, .. }
-        | WaitingFor::ChooseFromZoneChoice { up_to, .. }
-        | WaitingFor::DiscardChoice { up_to, .. } => optional_if(*up_to),
+        | WaitingFor::ChooseFromZoneChoice { up_to, .. } => optional_if(*up_to),
+        // A floored "discard one or more" prompt cannot be
+        // declined to zero, so it is mandatory like an exact prompt.
+        WaitingFor::DiscardChoice {
+            up_to, min_count, ..
+        } => optional_if(*up_to && *min_count == 0),
         // A floored hero-event prompt (Krang's minimum) cannot be declined
         // to zero, so it is mandatory like an exact prompt.
         WaitingFor::HeroEventChoice { up_to, min, .. } => {
@@ -1211,6 +1284,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
         | WaitingFor::ChooseXValue { .. }
@@ -1227,6 +1301,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
         | WaitingFor::DieKeepChoice { .. }
@@ -1240,6 +1315,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -1406,7 +1482,7 @@ pub(crate) fn begin_action(
     seat: PlayerId,
     action: &GameAction,
 ) -> Option<TraceSnapshot> {
-    if !state.loop_detection.samples() {
+    if !state.records_loops() {
         state.play_trace = None;
         return None;
     }
@@ -1453,6 +1529,7 @@ pub(crate) fn begin_action(
                     depth,
                     prompt,
                     next_object_id,
+                    pile_disclosure: None,
                 };
                 // It will stand above every activation suspended at the prompt it begins at.
                 let begins = match locus {
@@ -1466,7 +1543,22 @@ pub(crate) fn begin_action(
             Choice::Answer(answer) => {
                 let optional = answer_optionality(&state.waiting_for, answer);
                 let point = state.waiting_for.option_point();
+                let trigger_source = match &state.waiting_for {
+                    WaitingFor::TriggerTargetSelection { source_id, .. } => *source_id,
+                    _ => None,
+                };
+                let ordered = match action {
+                    GameAction::OrderTriggers { order } => {
+                        crate::game::period_confirm::ordered_labels(state, order)
+                    }
+                    _ => None,
+                };
                 let asking = asking_node(state, at);
+                let pile_disclosure =
+                    super::effects::separate_piles::private_library::submitted_disclosure(
+                        state, action,
+                    )
+                    .map(Box::new);
                 cost = CostChoices::at(state, action).map(|choices| (at, choices));
                 let trace = trace_mut(state);
                 let asked_by = asking.map(|key| trace.intern(key));
@@ -1478,10 +1570,13 @@ pub(crate) fn begin_action(
                         asked_by,
                         cost_move: None,
                         point,
+                        ordered,
+                        trigger_source,
                     },
                     depth,
                     prompt,
                     next_object_id,
+                    pile_disclosure,
                 };
                 let continues = state
                     .waiting_for
@@ -1696,6 +1791,7 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         depth,
         prompt: PromptClass::Other,
         next_object_id,
+        pile_disclosure: None,
     };
     if let Some(held) = trace.held.as_mut() {
         held.push((during, entry));
@@ -1745,6 +1841,7 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                         depth: before.stack.len() - resolved,
                         prompt: PromptClass::Priority,
                         next_object_id: before.next_object_id,
+                        pile_disclosure: None,
                     },
                     None,
                 );
@@ -1906,28 +2003,67 @@ fn trigger_top_cause(
     (!answered).then_some((start, NamingCause::MandatoryRecurrence))
 }
 
+/// CR 104.4b + CR 732.2a: a period's frame, by its depth and the entry directly beneath its top.
+#[derive(Clone, Debug)]
+pub(crate) struct FrameBase {
+    depth: usize,
+    beneath: Option<crate::game::period_confirm::TopOfStack>,
+}
+
+impl FrameBase {
+    pub(crate) fn of(stack: &im::Vector<StackEntry>) -> Self {
+        Self {
+            depth: stack.len(),
+            beneath: beneath_identity(stack, 0),
+        }
+    }
+
+    /// Whether the frame's top node resolving at `depth` over `beneath` is the frame again rather
+    /// than a point inside its period (CR 603.6a: a printed trigger can resolve more than once a
+    /// period); at another depth the frame may hold accumulation beneath, which the replay's end
+    /// admits.
+    fn admits(
+        &self,
+        depth: usize,
+        beneath: Option<&Option<crate::game::period_confirm::TopOfStack>>,
+    ) -> bool {
+        depth != self.depth || beneath == Some(&self.beneath)
+    }
+
+    /// Whether the stack is at the same depth with a matching signature for the entry immediately
+    /// below the top. The caller checks the top signature separately.
+    pub(crate) fn recurs_at(&self, stack: &im::Vector<StackEntry>) -> bool {
+        let at = Self::of(stack);
+        at.depth == self.depth && at.beneath == self.beneath
+    }
+}
+
 /// The latest resolution of the triggered `node` after `floor` that starts the period ending at a
-/// frame with `node` on top of `stack`.
+/// frame with `node` on top of `stack`; none deeper than the frame unless a seat has left since.
 fn period_start(
     trace: &PlayTrace,
     node: usize,
     stack: &im::Vector<StackEntry>,
     floor: Option<usize>,
 ) -> Option<usize> {
-    let depth = stack.len();
-    let beneath = beneath_identity(stack, 0);
-    // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame. A printed trigger can
-    // resolve more than once a period (CR 603.6a: newcomers are checked too), so an earlier
-    // resolution of the top's node at this depth with a different entry beneath it is a point
-    // inside the period, not its start. At another depth the frame may hold accumulation beneath,
-    // which the replay's end admits.
+    let frame = FrameBase::of(stack);
+    // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame.
     (0..=*trace.last.get(&node)?)
         .rev()
         .take_while(|&at| floor.is_none_or(|floor| at > floor))
         .find(|&at| {
             let entry = &trace.entries[at];
             matches!(entry.kind, EntryKind::Resolution { node: resolved } if resolved == node)
-                && (entry.depth != depth || trace.beneath.get(&at) == Some(&beneath))
+                && frame.admits(entry.depth, trace.beneath.get(&at))
+        })
+        // CR 405.5: no span starts deeper than the frame; a recurring trigger cannot resolve
+        // deeper at every one of its frames around a cycle, so it is named where its last
+        // resolution is not deeper.
+        .filter(|&at| {
+            trace.entries[at].depth <= frame.depth
+                // CR 800.4a: a start before a seat left keeps its name, since that seat's entries
+                // left the stack with it (`FrameEnd::gone_beneath`).
+                || trace.marks.departed_at.is_some_and(|left| at < left)
         })
 }
 
@@ -1935,12 +2071,16 @@ fn period_start(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Witnessed {
     Declared,
-    /// Offered, with the counted take, the board residual the replay that read it minted, and
-    /// the period its take performs; the residual is empty when that replay kept a random outcome.
+    /// Offered, with the counted take, the board residual the replay that read it minted, the
+    /// period its take performs, the count the offer names, one repetition's signature and the
+    /// objects that repetition names; the residual is empty when that replay kept a random outcome.
     Offered {
         counted_take: crate::analysis::loop_check::CountedTake,
         residual: crate::analysis::resource::BoardDelta,
         period: Box<crate::game::period_confirm::ConfirmedPeriod>,
+        count: crate::analysis::decision_template::IterationCount,
+        signature: Option<Box<crate::analysis::resource::PeriodSignature>>,
+        objects: crate::analysis::resource::PeriodObjects,
     },
     Refused,
     /// CR 704.5a + CR 732.2a: a loss period the mandatory pass cannot crown, which its holder may
@@ -2030,6 +2170,11 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
         return Vec::new();
     };
+    // CR 732.2a: another seat's open window records the holder's plays only so they replay;
+    // they are named for the holder only inside its own.
+    if !state.records_loops_for(holder) {
+        return Vec::new();
+    }
     roll(state);
     let Some(mut trace) = state.play_trace.as_deref().cloned() else {
         return Vec::new();
@@ -2066,6 +2211,9 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
         }
         trace.pending_reads = kept;
         let end = trace.entries.len();
+        trace
+            .marks
+            .look(crate::game::period_confirm::seats(state), end);
         if let Some(top) = state.stack.back() {
             // A play is named only with the stack empty; a trigger is named as its next instance
             // comes to the top, so the span closes a recurrence the trace has already seen.
@@ -2218,7 +2366,7 @@ pub(crate) fn note_offered(state: &mut GameState, span: NamedSpan) {
         .as_deref_mut()
         .filter(|trace| trace.window == window)
     {
-        trace.offered = Some((span, trace.entries.len()));
+        trace.marks.offered = Some((span, trace.entries.len()));
     }
 }
 
@@ -2227,7 +2375,7 @@ pub(crate) fn note_offered(state: &mut GameState, span: NamedSpan) {
 /// declaration leaves the plays standing, so this is what keeps the window from offering it again.
 pub(crate) fn offer_latched(state: &GameState, span: NamedSpan) -> bool {
     current(state)
-        .and_then(|trace| trace.offered)
+        .and_then(|trace| trace.marks.offered)
         .is_some_and(|(offered, prefix)| match span.source {
             SpanSource::Window => span.end <= prefix,
             SpanSource::Carried(_) => span == offered,
@@ -2270,6 +2418,16 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
     };
     let mut kept = PlayTrace::new(trace.window);
     kept.carrying = trace.carrying.clone();
+    // CR 733.1: another seat's play in progress keeps the point its cancel returns to.
+    let process_at = play_in_progress(state)
+        .then(|| {
+            trace
+                .undo
+                .iter()
+                .find(|point| point.undoes == Reversal::Process)
+                .map(|point| point.before.entries.len())
+        })
+        .flatten();
     let mut owner = None;
     let mut kept_at = Vec::new();
     for (at, entry) in trace.entries.iter().enumerate() {
@@ -2280,17 +2438,11 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
             owner = Some(entry.seat);
         }
         if owner.unwrap_or(entry.seat) != holder {
-            kept.rerecord(trace, at, entry.clone(), false);
+            kept.rerecord(trace, at, entry.clone(), Some(at) == process_at);
             kept_at.push(at);
         }
     }
-    // CR 732.2a: a declined window period stays offered until it recurs past the kept entries it
-    // was offered over. An offered carried span is not carried: the discard drops every named
-    // carried span, so nothing left in the window is the span it named.
-    kept.offered = trace
-        .offered
-        .filter(|(span, _)| span.source == SpanSource::Window)
-        .map(|(span, prefix)| (span, kept_at.iter().filter(|&&at| at < prefix).count()));
+    kept.marks = trace.marks.kept(&kept_at);
     kept.carried = trace
         .carried
         .iter()
@@ -2299,6 +2451,13 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
         .collect();
     state.play_trace =
         (!kept.entries.is_empty() || !kept.carried.is_empty()).then(|| Box::new(kept));
+}
+
+/// CR 732.2a: a seat's evidence never spans a change of its loop-recording key, so no period
+/// splices plays made before a press onto plays made after it.
+pub(crate) fn key_edge(state: &mut GameState, seat: PlayerId) {
+    roll(state);
+    discard_seat(state, seat);
 }
 
 /// The current window's entries.
@@ -2354,6 +2513,7 @@ pub fn install_plays_for_tests(state: &mut GameState, plays: &[(PlayerId, PlayLo
             depth: 0,
             prompt: PromptClass::Priority,
             next_object_id: state.next_object_id,
+            pile_disclosure: None,
         });
     }
     state.play_trace = Some(Box::new(trace));
@@ -2392,6 +2552,8 @@ pub struct PlayTraceView {
     pub offered: Option<NamedSpan>,
     /// The live carried spans, in order.
     pub carried: Vec<CarriedView>,
+    /// Each seat's carrying index: the source keys its last Engine B run read, by seat.
+    pub carrying: Vec<(PlayerId, Vec<SourceKey>)>,
 }
 
 /// A live carried span as a test reads it: its seat, reach, entry count, and its key's face.
@@ -2413,7 +2575,7 @@ pub fn play_trace_view(state: &GameState) -> Option<PlayTraceView> {
         entries: trace.entries.iter().cloned().collect(),
         named: trace.named.iter().copied().collect(),
         node_count: trace.nodes.len(),
-        offered: trace.offered.map(|(span, _)| span),
+        offered: trace.marks.offered.map(|(span, _)| span),
         carried: trace
             .carried
             .iter()
@@ -2428,6 +2590,13 @@ pub fn play_trace_view(state: &GameState) -> Option<PlayTraceView> {
                 },
             })
             .collect(),
+        carrying: {
+            let mut carrying: Vec<_> = (trace.carrying.iter())
+                .map(|(seat, index)| (*seat, index.faces.clone()))
+                .collect();
+            carrying.sort_by_key(|(seat, _)| *seat);
+            carrying
+        },
     })
 }
 
@@ -2448,6 +2617,24 @@ mod tests {
         ))
     }
 
+    /// CR 701.9b: a two-card `DiscardChoice` (the discarding player chooses),
+    /// "up to" with floor `min_count` or exact.
+    fn discard_choice(up_to: bool, min_count: usize) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards: vec![ObjectId(1), ObjectId(2)],
+            source_id: ObjectId(1),
+            effect_kind: crate::types::ability::EffectKind::Discard,
+            up_to,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
     fn retarget(scope: RetargetScope) -> WaitingFor {
         WaitingFor::RetargetChoice {
             player: PlayerId(0),
@@ -2460,6 +2647,22 @@ mod tests {
             keep_is_distinct: Vec::new(),
             legal_new_targets: vec![],
         }
+    }
+
+    /// CR 800.4a: the seats a window starts with are its first look, and a rebuild keeps both
+    /// marks with the departure's index remapped to the kept entries.
+    #[test]
+    fn window_marks_note_a_departure_from_the_first_entry_and_survive_a_rebuild() {
+        let mut state = GameState::new_two_player(1);
+        let mut trace = PlayTrace::for_window(&state);
+        state.players[1].is_eliminated = true;
+        trace
+            .marks
+            .look(crate::game::period_confirm::seats(&state), 4);
+        assert_eq!(trace.marks.departed_at, Some(4));
+        let kept = trace.marks.kept(&[0, 2, 5]);
+        assert_eq!(kept.departed_at, Some(2));
+        assert_eq!(kept.living, BTreeSet::from([PlayerId(0)]));
     }
 
     #[test]
@@ -2476,6 +2679,9 @@ mod tests {
             ),
             residual: Default::default(),
             period: Default::default(),
+            count: crate::analysis::decision_template::IterationCount::WithoutEnd,
+            signature: None,
+            objects: Default::default(),
         };
         note_witnessed(&mut state, 3, Held, offered.clone());
         assert_eq!(witnessed(&state, 3, Held), Some(offered));
@@ -2529,10 +2735,14 @@ mod tests {
                 "remove any number of counters",
                 WaitingFor::RemoveCountersChoice {
                     player,
-                    source_id: source,
-                    counter_type: None,
-                    available: vec![(CounterType::Plus1Plus1, 2)],
+                    available: vec![crate::types::game_state::CounterRemovalBudget {
+                        object_id: source,
+                        counters: vec![(CounterType::Plus1Plus1, 2)],
+                    }],
                     max_total: None,
+                    min_total: 0,
+                    optionality: Mandatory,
+                    result_producer: None,
                     pending_effect: effect(source),
                 },
                 Optional,
@@ -2592,6 +2802,17 @@ mod tests {
                 },
                 Optional,
             ),
+            (
+                "discard any number of cards",
+                discard_choice(true, 0),
+                Optional,
+            ),
+            (
+                "discard one or more cards",
+                discard_choice(true, 1),
+                Mandatory,
+            ),
+            ("discard two cards", discard_choice(false, 0), Mandatory),
         ];
         let select = GameAction::SelectCards { cards: vec![] };
         let priority = WaitingFor::Priority { player };
@@ -2643,6 +2864,7 @@ mod tests {
             player,
             decision_subject_id: None,
             source_id: source,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -2830,6 +3052,7 @@ mod tests {
                         description: None,
                         source_name: (*name).to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },
@@ -2851,6 +3074,7 @@ mod tests {
                     depth: 2,
                     prompt: PromptClass::Priority,
                     next_object_id: 0,
+                    pile_disclosure: None,
                 };
                 trace.record(&prior, entry, None);
                 let before = stack(&[beneath, top]);

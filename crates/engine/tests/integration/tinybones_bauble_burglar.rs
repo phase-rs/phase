@@ -21,6 +21,7 @@
 //! every staged row tests a downstream gate (pool, ownership, timing, grantee,
 //! payment) that reads only the counter's presence.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::ai_support::legal_actions;
@@ -66,7 +67,7 @@ fn stage_stash(runner: &mut GameRunner, id: ObjectId) {
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(stash_counter(), 1);
 }
 
@@ -76,7 +77,7 @@ fn stage_counter(runner: &mut GameRunner, id: ObjectId, name: &str) {
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic(name.to_string()), 1);
 }
 
@@ -213,7 +214,9 @@ fn tinybones_discard_trigger_stashes_then_casts_from_exile() {
     // Reach-guard: the counter object is observed in exile pre-cast.
     assert_eq!(zone(&runner, bolt), Zone::Exile);
     assert_eq!(
-        runner.state().objects[&bolt].counters.get(&stash_counter()),
+        runner.state().objects[&bolt]
+            .counters(Reader::Outside)
+            .get(&stash_counter()),
         Some(&1),
         "the trigger must exile the discard with a stash counter"
     );
@@ -379,6 +382,7 @@ fn stage_lara_class_grant(runner: &mut GameRunner, id: ObjectId) {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -386,6 +390,7 @@ fn stage_lara_class_grant(runner: &mut GameRunner, id: ObjectId) {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -395,6 +400,7 @@ fn stage_lara_class_grant(runner: &mut GameRunner, id: ObjectId) {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 
@@ -620,7 +626,7 @@ fn tinybones_pool_is_source_agnostic_across_two_tinybones() {
     assert_eq!(zone(&runner, spell), Zone::Exile);
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&stash_counter()),
         Some(&1)
     );

@@ -17,7 +17,7 @@
 //! non-mana cost (cycling by paying life), a filter with a controller or a
 //! property ("Enchant creature you control", "Enchant tapped creature"), a
 //! deck condition (companion), and a count the engine holds only as a
-//! placeholder (Suspend X). Where the board includes rules text, the
+//! placeholder (a card that "gains suspend"). Where the board includes rules text, the
 //! permanent's own text on the same line states a printed keyword in full.
 //!
 //! The engine's own `Display` for `Keyword` is used only for landwalk, which
@@ -27,12 +27,14 @@
 
 use engine::parser::oracle::keyword_display_name;
 use engine::types::ability::{
-    AbilityCost, ControllerRef, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, Comparator, ControllerRef, FilterProp, QuantityExpr, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use engine::types::keywords::{
     BestowCost, BlitzCost, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost, EchoCost,
     EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost,
-    GiftKind, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost, WardCost,
+    GiftKind, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost, SuspendCount,
+    WardCost,
 };
 use engine::types::mana::{ManaColor, ManaCost};
 
@@ -168,6 +170,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -192,7 +195,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }
@@ -257,12 +260,24 @@ pub fn keyword_text(keyword: &Keyword) -> String {
         }
 
         // No card prints Suspend 0 or Awaken 0: a count of 0 is the engine's
-        // placeholder for one it could not read ("Suspend X", which also
-        // leaves its cost as `{0}`), so neither the count nor the cost prints.
-        Keyword::Suspend { count: 0, .. } | Keyword::Awaken { count: 0, .. } => name,
-        Keyword::Suspend { count, cost } | Keyword::Awaken { count, cost } => {
-            with_detail(format!("{count}{}", dashed_cost(cost)))
+        // placeholder for one the card does not state (a card that "gains
+        // suspend", which also leaves its cost as `{0}`), so neither the count
+        // nor the cost prints.
+        Keyword::Suspend {
+            count: SuspendCount::Fixed(0),
+            ..
         }
+        | Keyword::Awaken { count: 0, .. } => name,
+        Keyword::Suspend {
+            count: SuspendCount::Fixed(count),
+            cost,
+        }
+        | Keyword::Awaken { count, cost } => with_detail(format!("{count}{}", dashed_cost(cost))),
+        // CR 107.3d: the X in "Suspend X—{X}{3}{R}" is the player's to choose.
+        Keyword::Suspend {
+            count: SuspendCount::X { .. },
+            cost,
+        } => with_detail(format!("X{}", dashed_cost(cost))),
         // CR 702.24a: "Cumulative upkeep [cost]". The engine's name carries
         // the cost but words only some shapes of it, and prints others as
         // debug text ("Exile { count: 1, .. }"), so the cost is printed here
@@ -311,9 +326,15 @@ pub fn keyword_text(keyword: &Keyword) -> String {
                 with_detail("from the chosen card name".to_string())
             }
             ProtectionTarget::ChosenPlayer => with_detail("from the chosen player".to_string()),
-            ProtectionTarget::Filter(_)
-            | ProtectionTarget::FromPlayer(_)
-            | ProtectionTarget::EachColor(_) => name,
+            // CR 702.16a: a typed quality prints as the noun phrase it was lowered
+            // from; a shape with no printed form (a mana-value filter) keeps
+            // the bare keyword name.
+            ProtectionTarget::Filter(filter) => match protection_filter_text(filter) {
+                Some(quality) => with_detail(format!("from {quality}")),
+                None => name,
+            },
+            ProtectionTarget::FromPlayer(_) | ProtectionTarget::EachColor(_) => name,
+            ProtectionTarget::RingBearers => with_detail("from Ring-bearers".to_string()),
         },
         // The name already ends "hexproof from".
         Keyword::HexproofFrom(filter) => match filter {
@@ -518,6 +539,118 @@ fn enchant_text(filter: &TargetFilter) -> Option<String> {
     }
 }
 
+/// CR 702.16a + CR 105.2 + CR 205.4: one property of a typed protection
+/// quality as the keyword prints it: `legendary`, `nonlegendary`, `white`,
+/// `nonwhite`, `multicolored`, `white or blue`. `None` for a property with no
+/// printed word here (a mana-value comparison), for `Not` of anything but a
+/// supertype or a color, and for an `AnyOf` with a member that has no word.
+fn protection_property_text(prop: &FilterProp) -> Option<String> {
+    if let FilterProp::HasSupertype { value } = prop {
+        return Some(value.to_string().to_lowercase());
+    }
+    if let FilterProp::NotSupertype { value } = prop {
+        return Some(format!("non{}", value.to_string().to_lowercase()));
+    }
+    if let FilterProp::HasColor { color } = prop {
+        return Some(color_word(*color).to_string());
+    }
+    if let FilterProp::NotColor { color } = prop {
+        return Some(format!("non{}", color_word(*color)));
+    }
+    if let FilterProp::ColorCount { comparator, count } = prop {
+        return match comparator {
+            Comparator::GE if *count == 1 => Some("colored".to_string()),
+            Comparator::GE if *count == 2 => Some("multicolored".to_string()),
+            Comparator::EQ if *count == 0 => Some("colorless".to_string()),
+            Comparator::EQ if *count == 1 => Some("monocolored".to_string()),
+            Comparator::EQ if *count >= 2 => Some(format!("{count}-colored")),
+            Comparator::GE
+            | Comparator::EQ
+            | Comparator::GT
+            | Comparator::LT
+            | Comparator::LE
+            | Comparator::NE => None,
+        };
+    }
+    if let FilterProp::AnyOf { props } = prop {
+        let words = props
+            .iter()
+            .map(protection_property_text)
+            .collect::<Option<Vec<String>>>()?;
+        if words.is_empty() {
+            return None;
+        }
+        return Some(words.join(" or "));
+    }
+    if let FilterProp::Not { prop: inner } = prop {
+        if !matches!(
+            &**inner,
+            FilterProp::HasSupertype { value: _ } | FilterProp::HasColor { color: _ }
+        ) {
+            return None;
+        }
+        return Some(format!("non{}", protection_property_text(inner)?));
+    }
+    None
+}
+
+/// CR 702.16a: the quality of a typed protection filter as the keyword prints
+/// it: the properties' words, then the type line (plural), then the controller
+/// phrase (`non-Spirit creatures`, `legendary creatures`, `white creatures`,
+/// `multicolored creatures`, `snow`, `creatures your opponents control`).
+/// `None` for a filter with a property that has no printed word here (a
+/// mana-value comparison) or a controller other than you or an opponent.
+fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    let mut words = Vec::new();
+    for prop in &typed.properties {
+        words.push(protection_property_text(prop)?);
+    }
+    let type_line = TypedFilter {
+        type_filters: typed.type_filters.clone(),
+        ..TypedFilter::default()
+    };
+    // A type line with no single printed word (an `AnyOf` or `Any` member)
+    // would print a phrase naming a wider set than the quality, so it prints
+    // no phrase at all.
+    if !typed.type_filters.is_empty() {
+        words.push(plural_word(&type_line_words(&type_line)?));
+    }
+    match &typed.controller {
+        None => {}
+        Some(ControllerRef::You) => words.push("you control".to_string()),
+        Some(ControllerRef::Opponent) => words.push("your opponents control".to_string()),
+        Some(
+            ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer { .. }
+            | ControllerRef::ChosenPlayer { .. }
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::TriggeringPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer
+            | ControllerRef::SpecificPlayer { .. },
+        ) => return None,
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// The plural of the last word of a type phrase (`God creature` -> `God
+/// creatures`, `sorcery` -> `sorceries`).
+fn plural_word(phrase: &str) -> String {
+    match phrase.strip_suffix('y') {
+        Some(stem) => format!("{stem}ies"),
+        None => format!("{phrase}s"),
+    }
+}
+
 /// A typed filter made only of type-line words, the way a type phrase prints
 /// them: negations first, then subtypes, then card types (`non-Wall
 /// creature`, `nonland permanent`, `Forest`). `None` when the filter names a
@@ -618,7 +751,7 @@ mod tests {
             ),
             (
                 Keyword::Suspend {
-                    count: 4,
+                    count: SuspendCount::Fixed(4),
                     cost: cost(0, &[Blue]),
                 },
                 "Suspend 4—{U}",
@@ -751,14 +884,25 @@ mod tests {
             }),
             "Devour 2"
         );
-        // Detritivore's suspend X, whose cost is {X}{3}{R}, which the engine
-        // holds as the placeholder `Suspend { count: 0, cost: {0} }`.
+        // A card Jhoira of the Ghitu's ability gave suspend, with no count or
+        // cost, which the engine holds as the placeholder `Suspend { count: 0, cost: {0} }`.
         assert_eq!(
             keyword_text(&Keyword::Suspend {
-                count: 0,
+                count: SuspendCount::Fixed(0),
                 cost: ManaCost::zero(),
             }),
             "Suspend"
+        );
+        // Detritivore.
+        assert_eq!(
+            keyword_text(&Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                    generic: 3,
+                },
+            }),
+            "Suspend X—{3}{X}{R}"
         );
     }
 
@@ -790,5 +934,259 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(upkeep(exile), "Cumulative upkeep");
+    }
+}
+
+/// CR 702.16a: a protection keyword whose quality is a typed filter prints the
+/// quality as the card does, not the bare keyword name.
+#[cfg(test)]
+mod protection_quality_text_tests {
+    use super::*;
+    use engine::types::card_type::Supertype;
+
+    fn protection(filter: TypedFilter) -> Keyword {
+        Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
+    }
+
+    #[test]
+    fn a_typed_quality_prints_the_phrase_it_was_lowered_from() {
+        let creature = || TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![],
+        };
+        let cases = [
+            (
+                TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+                    ],
+                    ..creature()
+                },
+                "Protection from non-Spirit creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Subtype("God".to_string()),
+                    ],
+                    ..creature()
+                },
+                "Protection from God creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..creature()
+                },
+                "Protection from legendary creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Snow,
+                    }],
+                },
+                "Protection from snow",
+            ),
+            (
+                TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    ..creature()
+                },
+                "Protection from creatures your opponents control",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::HasColor {
+                        color: ManaColor::White,
+                    }],
+                    ..creature()
+                },
+                "Protection from white creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::NotColor {
+                        color: ManaColor::White,
+                    }],
+                    ..creature()
+                },
+                "Protection from nonwhite creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::NotSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..creature()
+                },
+                "Protection from nonlegendary creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::Not {
+                        prop: Box::new(FilterProp::HasColor {
+                            color: ManaColor::Black,
+                        }),
+                    }],
+                    ..creature()
+                },
+                "Protection from nonblack creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::GE,
+                        count: 1,
+                    }],
+                },
+                "Protection from colored",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::GE,
+                        count: 2,
+                    }],
+                    ..creature()
+                },
+                "Protection from multicolored creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 1,
+                    }],
+                    ..creature()
+                },
+                "Protection from monocolored creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 0,
+                    }],
+                },
+                "Protection from colorless",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 3,
+                    }],
+                    ..creature()
+                },
+                "Protection from 3-colored creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::AnyOf {
+                        props: vec![
+                            FilterProp::HasColor {
+                                color: ManaColor::White,
+                            },
+                            FilterProp::HasColor {
+                                color: ManaColor::Blue,
+                            },
+                        ],
+                    }],
+                    ..creature()
+                },
+                "Protection from white or blue creatures",
+            ),
+        ];
+        for (filter, printed) in cases {
+            assert_eq!(keyword_text(&protection(filter)), printed);
+        }
+    }
+
+    #[test]
+    fn lord_of_the_nazguls_ring_bearer_quality_prints_its_name() {
+        // Lord of the Nazgûl: "Wraiths you control have protection from Ring-bearers."
+        assert_eq!(
+            keyword_text(&Keyword::Protection(ProtectionTarget::RingBearers)),
+            "Protection from Ring-bearers"
+        );
+    }
+
+    /// A shape with no printed word here keeps the bare keyword name.
+    #[test]
+    fn a_quality_without_a_printed_form_keeps_the_keyword_name() {
+        let mana_value = TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: engine::types::ability::Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }],
+        };
+        assert_eq!(keyword_text(&protection(mana_value)), "Protection");
+        // A color-count comparison no quality word states, and `Not` of a
+        // property that is not a supertype or a color.
+        let color_count = TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::ColorCount {
+                comparator: Comparator::GT,
+                count: 1,
+            }],
+        };
+        assert_eq!(keyword_text(&protection(color_count)), "Protection");
+        let not_tapped = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::Not {
+                prop: Box::new(FilterProp::Tapped),
+            }],
+        };
+        assert_eq!(keyword_text(&protection(not_tapped)), "Protection");
+        // An `AnyOf` one of whose members has no printed word.
+        let any_of = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                    FilterProp::Tapped,
+                ],
+            }],
+        };
+        assert_eq!(keyword_text(&protection(any_of)), "Protection");
+        // An empty `AnyOf` property has no word.
+        let empty_any_of = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::AnyOf { props: vec![] }],
+        };
+        assert_eq!(keyword_text(&protection(empty_any_of)), "Protection");
+        // A type line with no single printed word is not dropped: dropping it
+        // would print "Protection from legendary", a wider set than the quality.
+        let any_of_types = TypedFilter {
+            type_filters: vec![TypeFilter::AnyOf(vec![
+                TypeFilter::Artifact,
+                TypeFilter::Creature,
+            ])],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        };
+        assert_eq!(keyword_text(&protection(any_of_types)), "Protection");
     }
 }

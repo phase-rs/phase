@@ -15,12 +15,13 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityDefinition, CardPlayMode, CastFromZoneDriver, CastingPermission, ControllerRef, Effect,
-    ResolutionCastWindow, TargetFilter,
+    LingeringCastBudget, ResolutionCastWindow, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -134,7 +135,9 @@ fn magus_of_the_mind_lowers_a_play_grant_until_end_of_turn() {
                 without_paying_mana_cost: true,
                 mode: CardPlayMode::Play,
                 duration: Some(engine::types::ability::Duration::UntilEndOfTurn),
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -792,6 +795,7 @@ fn magus_of_the_minds_dated_grant_lets_the_exiled_land_be_played_this_turn() {
             exiled_id: forest,
             source_id: magus,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state
             .cards_exiled_with_source_this_turn
@@ -1249,7 +1253,7 @@ fn gix_window_reopens_after_a_delivery_tail_counter_order_choice() {
     assert_eq!(state.objects[&arbor].controller, P0);
     assert_eq!(lands_played(state, P0), 1);
     let counters = state.objects[&arbor]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

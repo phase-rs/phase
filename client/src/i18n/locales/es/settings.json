@@ -33,7 +33,7 @@
     "commandZone": "Zona de mando",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Omitir ventanas de prioridad de poco uso (experimental)",
-    "skipLowUsePriorityWindowsDescription": "Pasa automáticamente tus propias ventanas de prioridad con la pila vacía durante el mantenimiento, el paso de robar y el paso final. Las paradas de fase y el Control total siguen pausando.",
+    "skipLowUsePriorityWindowsDescription": "Pasa el mantenimiento, el robo y el final con la pila vacía en cada turno, aunque pudieras lanzar un instantáneo o usar una habilidad. Las paradas de fase y el Control total siguen pausando.",
     "priorityAlerts": "Alertas de prioridad",
     "priorityAlertVisual": "Brillo",
     "priorityAlertSound": "Sonido",
@@ -41,6 +41,9 @@
     "unCardActions": "Un-card actions",
     "unCardActionsToggle": "Play Un-card actions",
     "unCardActionsDescription": "Join in the silly parts of Unglued, Unhinged, Unstable and Unfinity cards: say-it prompts (Rod of Spanking), the Gotcha! button, and a menu of gestures. Off by default. Prompts and menu entries only appear when a card in the game uses them.",
+    "confirmActivations": "Confirmar habilidades",
+    "confirmActivationsToggle": "Preguntar antes de activar habilidades",
+    "confirmActivationsDescription": "Pedir confirmación antes de activar una habilidad propia de una carta, incluidas las de lealtad, equipar impreso y tramar desde la mano, o antes de ninjutsu. Desactivado por defecto. No añade ningún paso a las habilidades de maná ni a girar tierras. Las habilidades que otorga otra carta no siempre se confirman. Tripular, estación y ensillar conservan su propia selección de criaturas.",
     "priorityAlertsDescription": "Recibe un aviso cuando recuperas la prioridad tras una espera. El sonido suena si estás en otra pestaña o ventana, o cuando una ventana en el turno de un oponente queda sin responder durante {{seconds}} segundos; entonces su brillo también se intensifica. Brillo también hace latir el borde del recuadro «Tu prioridad» mientras la decisión sea tuya; con Brillo desactivado, el borde se queda fijo.",
     "logDockSide": "Posición del registro de la partida",
     "spellPayment": "Pago de hechizos",
@@ -121,6 +124,9 @@
     "cardPreviewFooter": "Información de la vista previa",
     "showCardPreviewFooter": "Mostrar información bajo las vistas previas",
     "cardPreviewFooterHint": "Incluye el nombre de la carta, las habilidades activadas disponibles y los atajos de teclado. Alt sigue abriendo los detalles de análisis cuando está oculto.",
+    "foilCards": "Cartas foil",
+    "showFoilEffects": "Mostrar efectos foil",
+    "foilEffectsHint": "Si desactivas esta opción, las cartas foil se muestran sin efectos. Con el movimiento reducido, el efecto foil sigue visible y permanece estático.",
     "ownerCardArt": "Ilustraciones de los propietarios",
     "showOwnerPrintings": "Mostrar las cartas tal como las eligieron sus propietarios",
     "ownerPrintingsHint": "Usa la ilustración elegida por el propietario de cada carta cuando esté disponible. Desactiva esta opción para usar tus propias preferencias de ilustración.",
@@ -472,6 +478,15 @@
       "coreVisuals": "Reverso de carta y símbolos de maná",
       "nativeEngine": "Motor nativo"
     },
+    "nativeEngineFailures": {
+      "download": "La descarga no terminó. Comprueba tu conexión y vuelve a preparar.",
+      "manifest": "No se encontró un servidor para esta versión o no se pudo leer su información.",
+      "verification": "No se pudieron verificar los archivos del servidor y no se usaron.",
+      "storage": "No se pudieron guardar los archivos. Comprueba el espacio libre y los permisos.",
+      "spawn": "No se pudo iniciar el servidor local.",
+      "health": "El servidor local no respondió o todavía se está ejecutando otra versión. Reinicia la aplicación y vuelve a preparar.",
+      "other": "No se pudo preparar el motor nativo."
+    },
     "capabilityStates": {
       "ready": "Listo",
       "not-ready": "No listo",
@@ -558,6 +573,48 @@
       "timedOut": "El endpoint no respondió a tiempo.",
       "unreachable": "No se pudo contactar con el endpoint. Comprueba la URL y que el proveedor permita peticiones desde el navegador.",
       "oversized": "El endpoint devolvió muchos más datos de los que cabe esperar de una respuesta de chat."
+    }
+  },
+  "deckBuilder": {
+    "saveFailed": "No se pudo guardar el diseño.",
+    "title": "Constructor de mazos",
+    "wideLayout": "Diseño de escritorio y tableta",
+    "phoneLayout": "Diseño de teléfono",
+    "layouts": {
+      "rail": {
+        "label": "Mazo lateral",
+        "description": "La reserva ocupa la pantalla; el mazo es una columna estrecha a la derecha."
+      },
+      "boards": {
+        "label": "Tableros",
+        "description": "El mazo ocupa todo el ancho sobre una reserva más pequeña que se puede plegar."
+      },
+      "columns": {
+        "label": "Columnas",
+        "description": "La reserva es una fila de cartas desplazable sobre el mazo a todo el ancho."
+      },
+      "stacks": {
+        "label": "Pilas",
+        "description": "Pilas por valor de maná de criaturas y otros hechizos, tierras en un panel, la reserva en una bandeja."
+      },
+      "list": {
+        "label": "Lista",
+        "description": "La reserva ocupa la pantalla; el mazo es una lista de texto a la derecha."
+      },
+      "inspector": {
+        "label": "Inspector",
+        "description": "Filtros a la izquierda, la reserva en el centro, la carta señalada y el mazo a la derecha."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Pestañas",
+        "description": "Cambiar entre las listas de la reserva y del mazo."
+      },
+      "drawer": {
+        "label": "Cajón",
+        "description": "La reserva como cuadrícula de cartas, con el mazo en un cajón inferior."
+      }
     }
   }
 }

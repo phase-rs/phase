@@ -18,9 +18,9 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle_cost::parse_oracle_cost;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, CostObjectCount,
-    DelayedTriggerCondition, Effect, FilterProp, QuantityExpr, ReplacementDefinition,
-    SpellCastingOption, TargetFilter, TargetRef, TriggerDefinition, TypeFilter, TypedFilter,
-    WheneverEventExpiry,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Effect, FilterProp, QuantityExpr,
+    ReplacementDefinition, SpellCastingOption, TargetFilter, TargetRef, TriggerDefinition,
+    TypeFilter, TypedFilter, WheneverEventExpiry,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
@@ -1375,7 +1375,8 @@ fn assert_mount_pause(board: &MountCostBoard) {
                 && d.controller == P1
                 && matches!(
             &d.condition, DelayedTriggerCondition::WhenLeavesPlayFiltered {
-                filter: TargetFilter::SpecificObject { id }
+                filter: TargetFilter::SpecificObject { id },
+                lifetime: DelayedTriggerLifetime::ThisTurn,
             } if *id == board.borrowed)
         })
         .collect();
@@ -1393,7 +1394,8 @@ fn assert_mount_pause(board: &MountCostBoard) {
                 && matches!(
                     d.condition,
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
-                        filter: TargetFilter::SelfRef
+                        filter: TargetFilter::SelfRef,
+                        lifetime: DelayedTriggerLifetime::ThisTurn,
                     }
                 )),
         "the reverse Mount clause watches Mount itself"

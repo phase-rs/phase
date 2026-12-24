@@ -18,6 +18,45 @@ use crate::types::resolved_commands::{
     ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
 };
 
+/// CR 608.2c + CR 701.20b: a public whole hand is its own disclosure,
+/// including when empty.
+fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Vec<ObjectId>) {
+    let Some(target) = crate::types::ability::whole_hand_reveal_target(&ability.effect) else {
+        return;
+    };
+    // CR 608.2f: a seat of "each player reveals their hand" leaves any combined
+    // publication to its clause. `scoped_player` alone does not mark a seat: a
+    // damage trigger also binds its damaged player.
+    if ability.scoped_player.is_some()
+        && matches!(
+            target,
+            TargetFilter::Controller | TargetFilter::ScopedPlayer
+        )
+    {
+        return;
+    }
+
+    // CR 400.7: the disclosed cards are still the live objects. An older
+    // departure under the same storage id can describe a different object.
+    let mut origins: Vec<_> = hand
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                super::TrackedMemberOrigin {
+                    departed_from: None,
+                    departure_incarnation: state.objects[&id].incarnation,
+                },
+            )
+        })
+        .collect();
+    let set = super::publish_reveal_result(state, hand);
+    if !origins.is_empty() {
+        origins.sort_unstable_by_key(|(id, _)| *id);
+        crate::game::ledger::rewrite_tracked_set(state, set, |row| row.origins = Some(origins));
+    }
+}
+
 /// CR 701.20a / CR 701.20e: RevealHand — reveal or privately look at a target
 /// player's hand, then optionally let the caster choose a card.
 ///
@@ -31,7 +70,7 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (card_filter, count, random, choice_optional, is_reveal, target, cardinality) =
+    let (card_filter, count, random, choice_optional, is_reveal, target, cardinality, choice_count) =
         match &ability.effect {
             Effect::RevealHand {
                 card_filter,
@@ -41,6 +80,7 @@ pub fn resolve(
                 reveal,
                 target,
                 cardinality,
+                choice_count,
             } => (
                 card_filter.clone(),
                 count.clone(),
@@ -49,6 +89,7 @@ pub fn resolve(
                 *reveal,
                 target.clone(),
                 *cardinality,
+                choice_count.clone(),
             ),
             _ => (
                 TargetFilter::Any,
@@ -58,13 +99,15 @@ pub fn resolve(
                 true,
                 TargetFilter::Any,
                 ObjectSelectionCardinality::SINGLE,
+                None,
             ),
         };
 
-    // Find the target player from resolved targets. Targeted RevealHand
-    // (Thoughtseize, Duress) builds a real `TargetRef::Player` slot — keep that
-    // fast path unchanged (zero regression).
-    let declared_player = if target.names_one_player()
+    // CR 707.10c + CR 608.2b: a numbered reference reads the copy's decided
+    // target before any inherited companion player. An unavailable or object-
+    // valued slot supplies no player information; it must not fall back.
+    let declared_player = if matches!(target, TargetFilter::ParentTargetSlot { .. })
+        || target.names_one_player()
         || super::declared_player_slot_is_empty(state, ability, &target)
     {
         match super::resolve_player_for_context_ref(state, ability, &target) {
@@ -177,7 +220,7 @@ pub fn resolve(
                 super::publish_scoped_reveal(state, target_player, Vec::new());
             }
         } else {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: target_player,
                 cards: eligible,
                 filter: card_filter,
@@ -185,7 +228,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -194,6 +237,17 @@ pub fn resolve(
         });
         return Ok(());
     }
+
+    // CR 608.2c + CR 608.2d: a printed "for each <quantity>" choice count
+    // ("choose a nonland card from it for each card discarded this way" — Last
+    // Rites) is read now, as the instruction is followed, and is the exact
+    // number of cards chosen.
+    let effective_cardinality = match &choice_count {
+        Some(qty) => ObjectSelectionCardinality::Exactly {
+            count: u32::try_from(resolve_quantity_with_targets(state, qty, ability)).unwrap_or(0),
+        },
+        None => cardinality,
+    };
 
     let mut hand = full_hand;
     if random {
@@ -241,6 +295,7 @@ pub fn resolve(
     let chooser = ability.original_controller.unwrap_or(ability.controller);
 
     if hand.is_empty() {
+        publish_whole_hand(state, ability, hand);
         if needs_reveal_choice {
             // CR 608.2c + issue #4950: an empty hand is the degenerate
             // empty-eligible case — a choice was required and there is nothing
@@ -251,15 +306,15 @@ pub fn resolve(
                 Some(ParentTargetMissingReason::RevealHandChoice);
         }
         if choice_optional && ability.sub_ability.is_some() {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: chooser,
                 cards: vec![],
                 filter: card_filter,
                 optional: true,
                 decline_runs_continuation: false,
-                cardinality,
+                cardinality: effective_cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -310,6 +365,7 @@ pub fn resolve(
     }
 
     if !needs_reveal_choice {
+        publish_whole_hand(state, ability, hand);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
             source_id: ability.source_id,
@@ -334,7 +390,13 @@ pub fn resolve(
         return Ok(());
     }
 
-    if eligible.is_empty() {
+    // CR 609.3: an exact count above the eligible cards takes all of them, so
+    // the published prompt is always answerable.
+    let cardinality = achievable_cardinality(effective_cardinality, eligible.len());
+    // CR 608.2c: a choice of zero cards ("for each card discarded this way"
+    // after discarding none) chooses nothing, exactly like an empty eligible
+    // set — the hand stays revealed, but no card is chosen for the follow-up.
+    if eligible.is_empty() || cardinality == (ObjectSelectionCardinality::Exactly { count: 0 }) {
         if !is_reveal {
             state.private_look_ids.clear();
             state.private_look_player = None;
@@ -349,15 +411,15 @@ pub fn resolve(
         // hand-off — see `GameState::last_parent_target_missing_reason`.
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::RevealHandChoice);
         if choice_optional && ability.sub_ability.is_some() {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: chooser,
                 cards: vec![],
                 filter: card_filter,
                 optional: true,
                 decline_runs_continuation: false,
-                cardinality,
+                cardinality: effective_cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -367,8 +429,7 @@ pub fn resolve(
         return Ok(());
     }
 
-    let cardinality = achievable_cardinality(cardinality, eligible.len());
-    state.waiting_for = WaitingFor::RevealChoice {
+    state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
         filter: card_filter,
@@ -376,7 +437,7 @@ pub fn resolve(
         decline_runs_continuation: false,
         cardinality,
         pending_mana_ability: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Reveal,
@@ -493,6 +554,144 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
 
+    #[test]
+    fn numbered_reveal_hand_uses_its_slot_before_local_player() {
+        use crate::game::ability_utils::build_resolved_from_def;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::ChosenTargetSlots;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+
+        const CLOAK: &str = "Deathtouch, lifelink\nWhen Cloak and Dagger enter, choose target opponent and up to one target creature they control. They reveal their hand. You may exile a nonland card from their hand or the chosen creature until Cloak and Dagger leave the battlefield.";
+        let parsed = parse_oracle_text(
+            CLOAK,
+            "Cloak and Dagger, Entwined",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Hero".to_string()],
+        );
+        let definition = parsed.triggers[0].execute.as_deref().expect("Cloak ETB");
+        let db = crate::test_support::load_fixture();
+        let dana = PlayerId(2);
+        for public in [true, false] {
+            for slot_case in 0..4 {
+                let mut scenario =
+                    GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 11479);
+                let source = scenario.add_real_card(
+                    P0,
+                    "Cloak and Dagger, Entwined",
+                    Zone::Battlefield,
+                    &db,
+                );
+                let creature = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+                let correct = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, &db);
+                let stale = scenario.add_real_card(dana, "Lightning Bolt", Zone::Hand, &db);
+                let mut runner = scenario.build();
+                let state = runner.state_mut();
+                let mut root = build_resolved_from_def(definition, source, P0);
+                root.targets = vec![TargetRef::Player(P1)];
+                root.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+                let object_slot = root
+                    .sub_ability
+                    .as_deref_mut()
+                    .expect("creature declaration");
+                object_slot.targets = vec![TargetRef::Object(creature)];
+                object_slot.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+                let mut reveal = object_slot.sub_ability.as_deref().expect("reveal").clone();
+                reveal.targets = vec![TargetRef::Player(dana)];
+                let Effect::RevealHand {
+                    target,
+                    reveal: is_public,
+                    ..
+                } = &mut reveal.effect
+                else {
+                    panic!("expected numbered hand reveal");
+                };
+                *is_public = public;
+                // Structural perturbations, not additional printed-card claims.
+                // Peek's "Look at target player's hand.\nDraw a card." anchors
+                // the private audience; no printed numbered-private member is asserted.
+                *target = TargetFilter::ParentTargetSlot {
+                    index: match slot_case {
+                        0 | 2 => 0,
+                        1 => 2,
+                        3 => 1,
+                        _ => unreachable!(),
+                    },
+                };
+                if slot_case == 2 {
+                    root.illegal_target_slots = vec![0];
+                }
+                state.resolving_stack_entry = Some(StackEntry {
+                    id: ObjectId(500),
+                    source_id: source,
+                    controller: P0,
+                    kind: StackEntryKind::ActivatedAbility {
+                        source_id: source,
+                        ability: Box::new(root),
+                    },
+                });
+                // Keep an independent live object declaration even for invalid player cases.
+                assert_eq!(
+                    crate::game::targeting::resolve_live_parent_slot_from_root(state, &reveal, 1),
+                    Some(TargetRef::Object(creature)),
+                );
+                let mut events = Vec::new();
+                resolve(state, &reveal, &mut events).expect("numbered reveal resolves");
+                if slot_case == 0 && public {
+                    // CR 608.2c + CR 701.20a: reveal the numbered player's full hand.
+                    assert!(matches!(
+                        events.as_slice(),
+                        [GameEvent::CardsRevealed { player, card_ids, .. }, GameEvent::EffectResolved { .. }]
+                            if *player == P1 && card_ids == &vec![correct]
+                    ));
+                    assert!(state.public_revealed_cards.contains(&correct));
+                    for viewer in [P0, P1, dana] {
+                        let view = filter_state_for_viewer(state, viewer);
+                        assert_eq!(view.objects[&correct].name, "Lightning Bolt");
+                    }
+                } else if slot_case == 0 {
+                    // CR 701.20e: only the chooser and owner see a private look.
+                    assert_eq!(state.private_look_ids, vec![correct]);
+                    assert_eq!(state.private_look_player, Some(P0));
+                    let chooser = filter_state_for_viewer(state, P0);
+                    let outsider = filter_state_for_viewer(state, dana);
+                    assert_eq!(chooser.objects[&correct].name, "Lightning Bolt");
+                    assert_eq!(
+                        outsider.objects[&correct].name,
+                        crate::game::visibility::HIDDEN_CARD_NAME,
+                    );
+                } else {
+                    // CR 608.2b: missing/illegal/object slots never reveal a fallback hand.
+                    assert!(events.is_empty());
+                    assert!(state.private_look_ids.is_empty());
+                    assert!(!state.public_revealed_cards.contains(&correct));
+                    // The existing missing-choice signal is preserved as well.
+                    let Effect::RevealHand {
+                        choice_optional, ..
+                    } = &mut reveal.effect
+                    else {
+                        unreachable!()
+                    };
+                    *choice_optional = true;
+                    resolve(state, &reveal, &mut events).unwrap();
+                    assert_eq!(
+                        state.last_parent_target_missing_reason,
+                        Some(ParentTargetMissingReason::RevealHandChoice),
+                    );
+                }
+                if !public || slot_case != 0 {
+                    assert!(!events
+                        .iter()
+                        .any(|event| matches!(event, GameEvent::CardsRevealed { .. })));
+                }
+                assert!(!state.public_revealed_cards.contains(&stale));
+                assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            }
+        }
+    }
     /// CR 109.5 + CR 608.2c + CR 608.2d: inside a player-scope fan-out the
     /// iterating player is `controller` and the printed controller survives in
     /// `original_controller`; the post-reveal choice (which the parser only
@@ -527,6 +726,7 @@ mod tests {
                 .push(CoreType::Creature);
             let mut ability = ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Controller,
                     card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                     count: None,
@@ -595,6 +795,7 @@ mod tests {
                 .push(CoreType::Creature);
             let mut ability = ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Controller,
                     card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                     count: None,
@@ -797,6 +998,7 @@ mod tests {
     fn make_reveal_ability(controller: PlayerId, target_player: PlayerId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -841,6 +1043,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Typed(
                     TypedFilter::default().controller(ControllerRef::Opponent),
                 ),
@@ -901,6 +1104,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 // Filter would resolve to the opponent (PlayerId(1))…
                 target: TargetFilter::Typed(
                     TypedFilter::default().controller(ControllerRef::Opponent),
@@ -935,6 +1139,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -1066,6 +1271,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: Some(crate::types::ability::QuantityExpr::Fixed { value: 1 }),
@@ -1137,6 +1343,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: Some(QuantityExpr::Offset {
@@ -1193,6 +1400,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,
@@ -1248,6 +1456,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,

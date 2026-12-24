@@ -8,8 +8,8 @@ import { FLEX_PRESETS } from "./presets.ts";
 import { ZoneSplitter } from "./ZoneSplitter.tsx";
 
 /** Widget zones the overlay outlines + labels (the `data-flex-zone` values that
- *  map to a `settings:flexLayout.zones.*` key). The two board rows used only for
- *  splitter placement ("opp-row"/"player-row") are intentionally excluded. */
+ *  map to a `settings:flexLayout.zones.*` key). The board tracks used only for
+ *  splitter placement ("opp-row"/"battlefield") are intentionally excluded. */
 const ZONE_LABEL_KEYS: ReadonlyMap<string, ParseKeys<"settings">> = new Map([
   ["playerHud", "flexLayout.zones.playerHud"],
   ["opponentHud", "flexLayout.zones.opponentHud"],
@@ -44,7 +44,7 @@ const EMPTY: Measured = {
 /** Read the live `data-flex-zone` element rects from the DOM. */
 function measure(): Measured {
   const oppRow = document.querySelector('[data-flex-zone="opp-row"]');
-  const playerRow = document.querySelector('[data-flex-zone="player-row"]');
+  const battlefield = document.querySelector('[data-flex-zone="battlefield"]');
   const zones: ZoneRect[] = [];
   for (const el of document.querySelectorAll<HTMLElement>("[data-flex-zone]")) {
     const key = el.dataset.flexZone ?? "";
@@ -56,7 +56,7 @@ function measure(): Measured {
   }
   return {
     topBoundary: oppRow ? oppRow.getBoundingClientRect().bottom : null,
-    bottomBoundary: playerRow ? playerRow.getBoundingClientRect().top : null,
+    bottomBoundary: battlefield ? battlefield.getBoundingClientRect().bottom : null,
     zones,
   };
 }

@@ -1,8 +1,9 @@
-//! #10130, slice 1: preserve the supertype qualifier in Detritivore's CDA.
-//! Suspend X remains unsupported; the full card must retain exactly that gap.
+//! #10130: preserve the supertype qualifier in Detritivore's CDA. Its Suspend X is
+//! exercised in `suspend_begin_to_cast`; here the full card must parse without a gap.
 
 use engine::game::coverage::card_face_gaps;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -16,12 +17,13 @@ use engine::types::card_type::{CoreType, Supertype};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::keywords::{Keyword, SuspendCount};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-// Verbatim Scryfall Oracle text, including the deliberately unsupported Suspend X line.
+// Verbatim Scryfall Oracle text.
 const DETRITIVORE: &str = "Detritivore's power and toughness are each equal to the number of nonbasic land cards in your opponents' graveyards.\nSuspend X—{X}{3}{R}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{3}{R} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, destroy target nonbasic land.";
 const CONSUMING_ABERRATION: &str = "Consuming Aberration's power and toughness are each equal to the number of cards in your opponents' graveyards.\nWhenever you cast a spell, each opponent reveals cards from the top of their library until they reveal a land card, then puts those cards into their graveyard.";
 
@@ -161,7 +163,7 @@ fn issue_10130_detritivore_counts_only_opponents_nonbasic_land_cards() {
 
     let pt = |id: ObjectId| {
         let obj = &runner.state().objects[&id];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
     // Reach guard: all three opponent graveyard cards are visible to the count.
     assert_eq!(pt(aberration), (Some(3), Some(3)));
@@ -304,8 +306,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
         .expect("normal priority settlement must establish the CDA baseline");
     assert_eq!(
         (
-            runner.state().objects[&detritivore].power,
-            runner.state().objects[&detritivore].toughness,
+            runner.state().objects[&detritivore].power(Reader::Outside),
+            runner.state().objects[&detritivore].toughness(Reader::Outside),
         ),
         (Some(1), Some(1)),
     );
@@ -363,8 +365,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
         _ => None,
     });
     let token_final_pt = (
-        runner.state().objects[&detritivore].power,
-        runner.state().objects[&detritivore].toughness,
+        runner.state().objects[&detritivore].power(Reader::Outside),
+        runner.state().objects[&detritivore].toughness(Reader::Outside),
     );
     assert!(
         token_action_pt.is_none(),
@@ -387,8 +389,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
     assert_eq!(runner.state().objects[&opponent_land].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&detritivore].zone, Zone::Battlefield);
     let card_final_pt = (
-        runner.state().objects[&detritivore].power,
-        runner.state().objects[&detritivore].toughness,
+        runner.state().objects[&detritivore].power(Reader::Outside),
+        runner.state().objects[&detritivore].toughness(Reader::Outside),
     );
     assert_eq!(card_final_pt, (Some(2), Some(2)));
     assert!(
@@ -400,6 +402,7 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
                 toughness: 2,
                 power_delta,
                 toughness_delta,
+                ..
             } if *object_id == detritivore && *power_delta > 0 && *toughness_delta > 0
         )),
         "positive control: a real nonbasic land card must emit the 2/2 increase"
@@ -448,7 +451,7 @@ fn issue_10130_singular_qualified_zone_count_reaches_runtime() {
 
     let pt = |id: ObjectId| {
         let obj = &runner.state().objects[&id];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
     // Positive reach guard precedes the singular regression assertion.
     assert_eq!(pt(plural), (Some(3), Some(3)), "plural reach guard");
@@ -463,15 +466,23 @@ fn issue_10130_singular_qualified_zone_count_reaches_runtime() {
     }
 }
 
-/// SHAPE: parsing the CDA must remove only static_structure, not the Suspend X gap.
+/// SHAPE: every line of the card is read. CR 107.3d: suspend X keeps its {X} cost and
+/// the "X can't be 0." floor.
 #[test]
-fn issue_10130_detritivore_keeps_exactly_suspend_x_unknown_gap() {
+fn issue_10130_detritivore_has_no_parse_gaps() {
     let parsed = parse_oracle_text(
         DETRITIVORE,
         "Detritivore",
         &["Suspend".to_string()],
         &["Creature".to_string()],
         &["Lhurgoyf".to_string()],
+    );
+    assert_eq!(
+        parsed.extracted_keywords,
+        [Keyword::Suspend {
+            count: SuspendCount::X { min: 1 },
+            cost: parse_mtgjson_mana_cost("{X}{3}{R}"),
+        }]
     );
     let face = CardFace {
         name: "Detritivore".to_string(),
@@ -485,5 +496,5 @@ fn issue_10130_detritivore_keeps_exactly_suspend_x_unknown_gap() {
         ..Default::default()
     };
     let gaps = card_face_gaps(&face);
-    assert_eq!(gaps, ["Effect:unknown"]);
+    assert!(gaps.is_empty(), "{gaps:?}");
 }

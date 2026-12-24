@@ -32,7 +32,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -111,7 +111,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -188,7 +188,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -273,7 +273,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -347,7 +347,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -421,7 +421,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -504,7 +504,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -588,7 +588,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -679,7 +679,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60

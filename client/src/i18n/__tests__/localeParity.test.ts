@@ -92,6 +92,20 @@ const isKnownGap = (ns: string, key: string) =>
   KNOWN_PLACEHOLDER_GAPS.some((g) => g.ns === ns && g.key === key);
 
 const WORKSPACE_SHELL_KEYS = [
+  "workspace.sort.thenOrderBy",
+  "workspace.sort.swap",
+  "workspace.sort.name",
+  "workspace.sort.none",
+  "workspace.filters.label",
+  "workspace.filters.search",
+  "workspace.filters.colors",
+  "workspace.filters.types",
+  "workspace.filters.rarities",
+  "workspace.filters.min",
+  "workspace.filters.max",
+  "workspace.filters.sevenPlus",
+  "workspace.filters.showing",
+  "workspace.filters.reset",
   "workspace.shell.label",
   "workspace.shell.title",
   "workspace.shell.show",
@@ -170,6 +184,9 @@ const WORKSPACE_SHELL_KEYS = [
  */
 const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "game.json", stem: "distributeAmong.assignRemainingTo" },
+  { ns: "game.json", stem: "stack.moreTargets" },
+  { ns: "game.json", stem: "stack.paidColorsSpent" },
+  { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
   { ns: "draft.json", stem: "intro.quantity.packsOpened" },
   { ns: "draft.json", stem: "intro.quantity.cardsContained" },
   { ns: "draft.json", stem: "intro.quantity.packSizeEntry" },
@@ -187,6 +204,7 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "draft.json", stem: "limitedDeck.landCount" },
   { ns: "draft.json", stem: "seat.activePackCount" },
   { ns: "tournament.json", stem: "list.entrants" },
+  { ns: "multiplayer.json", stem: "p2pHordeNoAiRun" },
 ] as const;
 
 describe("locale parity", () => {
@@ -256,6 +274,40 @@ describe("locale parity", () => {
     }
   });
 
+  it("resolves_polish_stack_overflow_without_english_fallback", async () => {
+    const resources = JSON.parse(readFileSync(join(LOCALES_DIR, "pl", "game.json"), "utf8"));
+    const instance = createInstance();
+    await instance.init({ lng: "pl", fallbackLng: false, resources: { pl: { game: resources } } });
+    for (const count of [1, 2, 5]) {
+      const result = instance.t("stack.moreTargets", { ns: "game", count, returnDetails: true });
+      expect(result.res).toBe(`+${count} więcej`);
+      expect(result.usedLng).toBe("pl");
+    }
+  });
+
+  it("resolves_stack_paid_colors_without_english_fallback_in_every_locale", async () => {
+    const expected: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["en", ["1 color", "2 colors", "3 colors", "4 colors", "5 colors"]],
+      ["de", ["1 Farbe", "2 Farben", "3 Farben", "4 Farben", "5 Farben"]],
+      ["es", ["1 color", "2 colores", "3 colores", "4 colores", "5 colores"]],
+      ["fr", ["1 couleur", "2 couleurs", "3 couleurs", "4 couleurs", "5 couleurs"]],
+      ["it", ["1 colore", "2 colori", "3 colori", "4 colori", "5 colori"]],
+      ["pt", ["1 cor", "2 cores", "3 cores", "4 cores", "5 cores"]],
+      ["pl", ["1 kolor", "2 kolory", "3 kolory", "4 kolory", "5 kolorów"]],
+      ["ja", ["1色", "2色", "3色", "4色", "5色"]],
+      ["zh", ["1种颜色", "2种颜色", "3种颜色", "4种颜色", "5种颜色"]],
+    ];
+    for (const [lng, texts] of expected) {
+      const resources = JSON.parse(readFileSync(join(LOCALES_DIR, lng, "game.json"), "utf8"));
+      const instance = createInstance();
+      await instance.init({ lng, fallbackLng: false, resources: { [lng]: { game: resources } } });
+      expect(
+        [1, 2, 3, 4, 5].map((count) => instance.t("stack.paidColorsSpent", { ns: "game", count })),
+        lng,
+      ).toEqual(texts);
+    }
+  });
+
   it("resolves_polish_one_few_many_and_other_without_fallback", async () => {
     const resources = JSON.parse(readFileSync(join(LOCALES_DIR, "pl", "draft.json"), "utf8"));
     const instance = createInstance();
@@ -301,12 +353,13 @@ describe("locale parity", () => {
     expect(header(1.5)).toBe("Kolumna 3: Niebieskie, 1.5 karty");
     const families = [
       ["workspace.count.deck", ["Talia (1 karta)", "Talia (2 karty)", "Talia (5 kart)", "Talia (12 kart)", "Talia (1.5 karty)"]],
-      ["workspace.count.sideboard", ["Sideboard (1 karta)", "Sideboard (2 karty)", "Sideboard (5 kart)", "Sideboard (12 kart)", "Sideboard (1.5 karty)"]],
-      ["workspace.sideboard.expand", ["Pokaż sideboard (1 karta)", "Pokaż sideboard (2 karty)", "Pokaż sideboard (5 kart)", "Pokaż sideboard (12 kart)", "Pokaż sideboard (1.5 karty)"]],
+      ["workspace.count.sideboard", ["Pula (1 karta)", "Pula (2 karty)", "Pula (5 kart)", "Pula (12 kart)", "Pula (1.5 karty)"]],
+      ["workspace.sideboard.expand", ["Pokaż pulę (1 karta)", "Pokaż pulę (2 karty)", "Pokaż pulę (5 kart)", "Pokaż pulę (12 kart)", "Pokaż pulę (1.5 karty)"]],
       ["workspace.pool.filter.combined", ["Wszystkie (1)", "Wszystkie (2)", "Wszystkie (5)", "Wszystkie (12)", "Wszystkie (1.5)"]],
       ["workspace.pool.filter.deck", ["Talia (1)", "Talia (2)", "Talia (5)", "Talia (12)", "Talia (1.5)"]],
-      ["workspace.pool.filter.sideboard", ["Sideboard (1)", "Sideboard (2)", "Sideboard (5)", "Sideboard (12)", "Sideboard (1.5)"]],
+      ["workspace.pool.filter.sideboard", ["Pula (1)", "Pula (2)", "Pula (5)", "Pula (12)", "Pula (1.5)"]],
       ["limitedDeck.spellCount", ["1 czar", "2 czary", "5 czarów", "12 czarów", "1.5 czaru"]],
+      ["limitedDeck.returnedToPool", ["1 karta wróciła do puli", "2 karty wróciły do puli", "5 kart wróciło do puli", "12 kart wróciło do puli", "1.5 karty wróciło do puli"]],
       ["limitedDeck.landCount", ["1 ziemia", "2 ziemie", "5 ziem", "12 ziem", "1.5 ziemi"]],
     ] as const;
     for (const [key, expected] of families) {

@@ -18,13 +18,14 @@ use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, KeywordAction, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreError, ShardChoice, StackEntryKind,
     WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, LEGACY_INCARNATION};
 use engine::types::keywords::{Keyword, ProtectionTarget};
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -206,7 +207,9 @@ struct EquipOutcome {
     blade: ObjectId,
     bears: ObjectId,
     vanguard: ObjectId,
+    equip_entry: ObjectId,
     events: Vec<GameEvent>,
+    log_entries: Vec<GameLogEntry>,
 }
 
 /// P0 equips Bonesplitter onto Elite Vanguard (it resolves), then equips it
@@ -479,13 +482,13 @@ fn equip_then(change: EquipChange) -> EquipOutcome {
     );
     assert_priority(&runner, P0, "the second equip waits for both passes");
     pass(&mut runner);
-    let events = runner
+    let settled = runner
         .act(GameAction::PassPriority)
-        .expect("P1 passes priority")
-        .events;
+        .expect("P1 passes priority");
+    let events = settled.events;
     assert!(
         events.iter().any(
-            |e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == equip_entry)
+            |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == equip_entry)
         ),
         "reach guard: the second equip left the stack: {events:?}"
     );
@@ -495,7 +498,9 @@ fn equip_then(change: EquipChange) -> EquipOutcome {
         blade,
         bears,
         vanguard,
+        equip_entry,
         events,
+        log_entries: settled.log_entries,
     }
 }
 
@@ -509,6 +514,20 @@ fn equip_resolved(outcome: &EquipOutcome) -> bool {
     })
 }
 
+fn equip_stack_outcomes(outcome: &EquipOutcome) -> Vec<StackResolutionOutcome> {
+    outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved {
+                object_id,
+                outcome: reason,
+            } if *object_id == outcome.equip_entry => Some(*reason),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Asserts that the second equip did not resolve: Bonesplitter stays on Elite
 /// Vanguard and no `EffectResolved` names it (CR 608.2b; Dissection Tools
 /// ruling: "If you sacrifice the creature targeted by the equip ability, then
@@ -516,6 +535,11 @@ fn equip_resolved(outcome: &EquipOutcome) -> bool {
 /// whatever it was attached to (if anything).").
 fn assert_equip_did_not_resolve(outcome: &EquipOutcome, context: &str) {
     let state = outcome.runner.state();
+    assert_eq!(
+        equip_stack_outcomes(outcome),
+        [StackResolutionOutcome::AllTargetsIllegal],
+        "{context}"
+    );
     assert_eq!(
         state.objects[&outcome.blade].attached_to,
         Some(AttachTarget::Object(outcome.vanguard)),
@@ -611,7 +635,7 @@ fn equip_source_last_known_color_rechecks_protection() {
             .expect("resolve equip")
             .events;
         assert!(events.iter().any(
-            |e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == equip_entry)
+            |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == equip_entry)
         ));
         let resolved = events.iter().any(|e| matches!(e, GameEvent::EffectResolved { kind: EffectKind::Equip, source_id, .. } if *source_id == blade));
         assert_eq!(
@@ -630,6 +654,10 @@ fn equip_source_returned_as_a_new_permanent() {
     let outcome = equip_then(EquipChange::EquipmentFlickered);
     assert!(equip_resolved(&outcome));
     assert_eq!(
+        equip_stack_outcomes(&outcome),
+        [StackResolutionOutcome::Resolved]
+    );
+    assert_eq!(
         outcome.runner.state().objects[&outcome.blade].attached_to,
         None
     );
@@ -641,6 +669,10 @@ fn equip_source_returned_as_a_new_permanent() {
 fn equip_source_phased_out_with_its_host() {
     let mut outcome = equip_then(EquipChange::EquipmentPhasedOut);
     assert!(equip_resolved(&outcome));
+    assert_eq!(
+        equip_stack_outcomes(&outcome),
+        [StackResolutionOutcome::Resolved]
+    );
     assert_eq!(
         outcome.runner.state().objects[&outcome.blade].attached_to,
         Some(AttachTarget::Object(outcome.vanguard))
@@ -685,6 +717,25 @@ fn equip_does_not_attach_to_a_creature_that_was_flickered() {
 
     let outcome = equip_then(EquipChange::Flickered);
     assert_equip_did_not_resolve(&outcome, "Ephemerate flickered the Bears");
+    let rows: Vec<_> = outcome
+        .log_entries
+        .iter()
+        .filter(|row| row.category == LogCategory::Stack)
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected exactly one equip failure row: {rows:?}");
+    };
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::CardName {
+                name: "Bonesplitter".into(),
+                object_id: outcome.blade
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
+        ]
+    );
 }
 
 /// CR 608.2b ("Other changes to the game state may cause a target to no longer
@@ -1118,7 +1169,7 @@ fn equip_after_memnarch_takes_bonesplitter(chosen: PlayerId) {
         .events;
     assert!(runner.state().stack.is_empty());
     assert!(events.iter().any(
-        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == equip_entry)
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == equip_entry)
     ));
     let resolved = events.iter().any(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Equip, source_id, .. } if *source_id == blade));
     assert_eq!(

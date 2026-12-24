@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,18 @@ pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Snow-Covered Swamp",
     "Snow-Covered Mountain",
     "Snow-Covered Forest",
+];
+
+/// CR 305.6 + CR 205.4g: each basic land type's two standard basic lands, the
+/// plain basic and its snow-covered basic. Snow is a supertype, so both carry
+/// the basic land type and with it the intrinsic "{T}: Add [mana symbol]": an
+/// event that authorizes only one of them still offers that color's source.
+pub const BASIC_LAND_TYPE_SOURCES: [[&str; 2]; 5] = [
+    ["Plains", "Snow-Covered Plains"],
+    ["Island", "Snow-Covered Island"],
+    ["Swamp", "Snow-Covered Swamp"],
+    ["Mountain", "Snow-Covered Mountain"],
+    ["Forest", "Snow-Covered Forest"],
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -145,10 +157,8 @@ pub fn validate_companion_eligibility(
 /// drafted pool cards the main deck does not use (the sideboard), so the
 /// designation needs at least one DRAFTED copy beyond those in `main_deck`.
 ///
-/// The single authority for that rule: `validate_limited_deck` enforces it at
-/// submission and draft-wasm publishes it so the deck builder never re-counts
-/// copies itself. It reads the pool alone -- never `addable_cards`, which
-/// exempts the main deck from pool accounting but supplies no owned card.
+/// The ownership check for name-only submissions and deck builder previews.
+/// It reads the pool alone because virtual copies supply no owned card.
 pub fn companion_has_drafted_copy_outside_deck(
     pool: &[String],
     main_deck: &[String],
@@ -156,6 +166,50 @@ pub fn companion_has_drafted_copy_outside_deck(
 ) -> bool {
     let count = |cards: &[String]| cards.iter().filter(|card| *card == companion).count();
     count(pool) > count(main_deck)
+}
+
+/// One drafted copy of a seat's pool, identified by its instance.
+pub trait DraftedPoolCopy {
+    fn pool_instance_id(&self) -> &str;
+}
+
+impl DraftedPoolCopy for crate::types::DraftCardInstance {
+    fn pool_instance_id(&self) -> &str {
+        &self.instance_id
+    }
+}
+
+/// CR 100.4b: "all cards in a player's card pool not included in their deck
+/// are in that player's sideboard." The drafted copies of `pool` the main deck
+/// does not hold, in pool order, given the instances `main_copies` the main
+/// deck is bound to (an id outside the pool claims nothing).
+///
+/// The one authority for sideboard membership by exact copy: a submission's
+/// accepted partition (`prepare_deck_submission`) and the workspace's deck
+/// registration (`resolve_deck_registration`) both partition through it, so
+/// the deck a player exports or saves holds outside it exactly the copies the
+/// accepted deck does.
+pub fn drafted_copies_outside_deck<'pool, 'id, C: DraftedPoolCopy>(
+    pool: &'pool [C],
+    main_copies: impl IntoIterator<Item = &'id str>,
+) -> Vec<&'pool C> {
+    let used: HashSet<&str> = main_copies.into_iter().collect();
+    pool.iter()
+        .filter(|copy| !used.contains(copy.pool_instance_id()))
+        .collect()
+}
+
+/// CR 903.13e: how many more copies of a granted filler a player may still add
+/// once `added` copies have been added on top of the drafted pool. `None` when
+/// `added` already exceeds the grant -- the deck is then illegal -- and
+/// `Some(0)` at exactly the cap, which is legal but leaves no room.
+///
+/// The single cap comparison shared by submission (`validate_limited_deck`,
+/// whose `added` is the deck count above the pool count) and the deck
+/// workspace (`workspace::resolve_workspace_policy`, whose `added` is the
+/// virtual additions it holds), so the two can never disagree about the cap.
+pub fn remaining_grant_copies(grant: &GrantableCommanderFiller, added: u32) -> Option<u32> {
+    grant.max_copies.checked_sub(added)
 }
 
 /// Validate a Limited deck against the drafted pool.
@@ -204,6 +258,31 @@ pub fn validate_limited_deck(
     // CR 702.139a: designated companion card from the player's drafted pool.
     companion: Option<&str>,
 ) -> Result<(), Vec<LimitedDeckError>> {
+    let unowned_companion =
+        companion.filter(|name| !companion_has_drafted_copy_outside_deck(pool, main_deck, name));
+    validate_limited_deck_with_companion_ownership(
+        main_deck,
+        pool,
+        addable_cards,
+        min_deck_size,
+        granted_fillers,
+        commanders,
+        commanders_required,
+        unowned_companion,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_limited_deck_with_companion_ownership(
+    main_deck: &[String],
+    pool: &[String],
+    addable_cards: &DeckAddableCards,
+    min_deck_size: usize,
+    granted_fillers: &[GrantableCommanderFiller],
+    commanders: &[String],
+    commanders_required: usize,
+    unowned_companion: Option<&str>,
+) -> Result<(), Vec<LimitedDeckError>> {
     let mut errors = Vec::new();
 
     // 1. Check minimum deck size
@@ -244,7 +323,7 @@ pub fn validate_limited_deck(
         {
             let pooled = pool_counts.get(card_name).copied().unwrap_or(0);
             let added = requested.saturating_sub(pooled);
-            if added > filler.max_copies {
+            if remaining_grant_copies(filler, added).is_none() {
                 errors.push(LimitedDeckError::FillerExceedsGrant {
                     name: card_name.to_string(),
                     pooled,
@@ -304,22 +383,20 @@ pub fn validate_limited_deck(
     // owns outside the game, and it is never a sideboard card. A filler's
     // drafted copies count the same way; its added (commander) copies live in the
     // main deck.
-    if let Some(comp) = companion {
-        if !companion_has_drafted_copy_outside_deck(pool, main_deck, comp) {
-            let drafted = pool_counts.get(comp).copied().unwrap_or(0);
-            let in_deck = main_deck_counts.get(comp).copied().unwrap_or(0);
-            errors.push(if drafted == 0 {
-                LimitedDeckError::NotInPool {
-                    name: comp.to_string(),
-                }
-            } else {
-                LimitedDeckError::ExceedsPoolCount {
-                    name: comp.to_string(),
-                    requested: in_deck + 1,
-                    available: drafted,
-                }
-            });
-        }
+    if let Some(comp) = unowned_companion {
+        let drafted = pool_counts.get(comp).copied().unwrap_or(0);
+        let in_deck = main_deck_counts.get(comp).copied().unwrap_or(0);
+        errors.push(if drafted == 0 {
+            LimitedDeckError::NotInPool {
+                name: comp.to_string(),
+            }
+        } else {
+            LimitedDeckError::ExceedsPoolCount {
+                name: comp.to_string(),
+                requested: in_deck + 1,
+                available: drafted,
+            }
+        });
     }
 
     // 5. CR 702.124h: "You may designate two legendary CARDS as your commander

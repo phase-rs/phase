@@ -77,6 +77,7 @@ fn captain_nghathrod_end_step_skips_eliminated_opponent_graveyard() {
         .state_mut()
         .zone_changes_this_turn
         .push_back(ZoneChangeRecord {
+            departed_face_down: None,
             object_id: milled_creature,
             name: "Milled Bear".to_string(),
             core_types: vec![CoreType::Creature],
@@ -85,14 +86,17 @@ fn captain_nghathrod_end_step_skips_eliminated_opponent_graveyard() {
             keywords: vec![],
             trigger_definitions: vec![],
             trigger_source_context: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            departure_copy: None,
+            pile_hand_controller: None,
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             colors: vec![],
             mana_value: 2,
             controller: P1,
             owner: P1,
+            library_pile_seat: Default::default(),
             arrival: engine::types::game_state::ArrivalIdentity {
                 owner: P1,
                 controller: P1,

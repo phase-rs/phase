@@ -1,11 +1,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CastingVariantModal } from "../CastingVariantModal.tsx";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
 
 const normalRightAction: GameAction = {
   type: "ChooseCastingVariant",
@@ -94,7 +100,8 @@ describe("CastingVariantModal", () => {
   });
 
   it("dispatches the exact engine-issued right-half action", () => {
-    const { dispatch } = setGameStoreForTest({
+    const dispatch = dispatchActionMock.mockClear();
+    setGameStoreForTest({
       gameState: castingVariantState(),
       legalActions: [normalRightAction, fuseAction],
     });
@@ -292,6 +299,88 @@ describe("CastingVariantModal", () => {
       expect(wire).not.toContain("name");
       expect(wire.length).toBeLessThan(400);
     }
+  });
+
+  // CR 601.2a + CR 601.2b: a top-of-library cast admitted by two permissions
+  // with different terms (Bolas's Citadel's life payment; Assemble the
+  // Players' "Once each turn, you may cast a creature spell with power 2 or
+  // less from the top of your library.") names each option's permission.
+  it("renders the announced top-of-library permission and its frequency", () => {
+    const bears = gameObjectFactory
+      .creature()
+      .inLibrary()
+      .withId(60)
+      .named("Grizzly Bears")
+      .withCost(["Green"], 1)
+      .build();
+    const citadel = gameObjectFactory.artifact().withId(61).named("Bolas's Citadel").build();
+    const assemble = gameObjectFactory
+      .enchantment()
+      .withId(62)
+      .named("Assemble the Players")
+      .build();
+    const waitingFor: WaitingFor = {
+      type: "CastingVariantChoice",
+      data: {
+        player: 0,
+        object_id: bears.id,
+        card_id: bears.card_id,
+        options: [
+          {
+            variant: { type: "Normal" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: [], generic: 0 },
+            additional_cost: { type: "PayLife", amount: { type: "Fixed", value: 2 } },
+            library_permission: {
+              spell_id: bears.id,
+              source: citadel.id,
+              frequency: "Unlimited",
+              alt_cost: {
+                type: "PayLife",
+                amount: { type: "Fixed", value: 2 },
+              },
+            },
+          },
+          {
+            variant: { type: "Normal" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+            library_permission: {
+              spell_id: bears.id,
+              source: assemble.id,
+              frequency: "OncePerTurn",
+            },
+          },
+        ],
+      },
+    };
+    const dispatch = dispatchActionMock.mockClear();
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(0, 1)
+        .withObjects(bears, citadel, assemble)
+        .waitingFor(waitingFor)
+        .build(),
+      legalActions: [
+        { type: "ChooseCastingVariant", data: { index: 0 } },
+        { type: "ChooseCastingVariant", data: { index: 1 } },
+      ],
+    });
+
+    render(<CastingVariantModal />);
+
+    const [viaCitadel, viaAssemble] = screen.getAllByRole("button", { name: /Cast Normally/ });
+    expect(viaCitadel).toHaveTextContent("via Bolas's Citadel");
+    expect(viaCitadel).toHaveTextContent("+ Pay 2 life");
+    expect(viaCitadel).not.toHaveTextContent("once this turn");
+    expect(viaAssemble).toHaveTextContent("via Assemble the Players");
+    expect(viaAssemble).toHaveTextContent("once this turn");
+
+    fireEvent.click(viaAssemble);
+    expect(dispatch).toHaveBeenNthCalledWith(1, {
+      type: "ChooseCastingVariant",
+      data: { index: 1 },
+    });
   });
 });
 

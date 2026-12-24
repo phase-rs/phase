@@ -150,9 +150,12 @@
     "unCardActions": "Un-card actions",
     "unCardActionsToggle": "Play Un-card actions",
     "unCardActionsDescription": "Join in the silly parts of Unglued, Unhinged, Unstable and Unfinity cards: say-it prompts (Rod of Spanking), the Gotcha! button, and a menu of gestures. Off by default. Prompts and menu entries only appear when a card in the game uses them.",
+    "confirmActivations": "确认异能",
+    "confirmActivationsToggle": "起动异能前询问",
+    "confirmActivationsDescription": "起动牌自身的异能（包括忠诚异能、牌上印有的佩带和从手牌筹谋）或忍术前询问。默认关闭。不会为法术力异能或横置地增加步骤。由其他牌赋予的异能不一定会询问。搭载、蓄势和乘驾保留各自的生物选择步骤。",
     "priorityAlertsDescription": "在等待之后优先权回到你手上时通知你。当你在其他标签页或窗口，或对手回合中的窗口{{seconds}}秒内未处理时会响起提示音，此时光效也会增强。开启“发光”时，轮到你做决定期间“你的优先权”框的边框会闪动；关闭后边框保持常亮。",
     "skipLowUsePriorityWindows": "跳过少用的优先权窗口（实验性）",
-    "skipLowUsePriorityWindowsDescription": "自动让过你在堆叠为空时的维持、抓牌和结束步骤优先权窗口。阶段停止点和完全控制仍会暂停。",
+    "skipLowUsePriorityWindowsDescription": "堆叠为空时，每个回合都会让过维持、抓牌和结束步骤，即使你能施放瞬间或起动异能。阶段停止点和完全控制仍会暂停。",
     "spellPayment": "咒语支付",
     "spellPaymentOptions": {
       "auto": "自动",
@@ -242,6 +245,15 @@
       "nativeEngine": "原生引擎",
       "preconCatalog": "生成的预组套牌",
       "scryfallSearch": "卡牌搜索数据"
+    },
+    "nativeEngineFailures": {
+      "download": "下载未完成。请检查网络连接，然后重新准备。",
+      "manifest": "未找到适用于此版本的服务器，或无法读取其信息。",
+      "verification": "无法校验服务器文件，因此未使用这些文件。",
+      "storage": "无法保存文件。请检查可用磁盘空间和权限。",
+      "spawn": "无法启动本地服务器。",
+      "health": "本地服务器没有响应，或其他版本仍在运行。请重启应用，然后重新准备。",
+      "other": "无法准备原生引擎。"
     },
     "capabilityStates": {
       "not-applicable": "不适用",
@@ -380,6 +392,9 @@
       "split": "分屏牌桌"
     },
     "opponentHoverPreview": "对手悬停预览",
+    "foilCards": "闪卡",
+    "showFoilEffects": "显示闪卡效果",
+    "foilEffectsHint": "关闭后，闪卡将以无特效的方式显示。启用减少动态效果后，闪卡效果仍会显示，但保持静止。",
     "ownerCardArt": "拥有者的卡牌插画",
     "ownerPrintingsHint": "若有可用插画，则使用每张牌的拥有者选择的插画。关闭后将使用你自己的卡牌插画偏好。",
     "showCardPreviewFooter": "在卡牌预览下方显示信息",
@@ -558,6 +573,48 @@
         "receipt_metadata": "收据元数据与受信任目录不一致"
       },
       "revision": "已校验安装的修订版本 {{revision}}。"
+    }
+  },
+  "deckBuilder": {
+    "saveFailed": "无法保存布局。",
+    "title": "套牌构筑",
+    "wideLayout": "桌面与平板布局",
+    "phoneLayout": "手机布局",
+    "layouts": {
+      "rail": {
+        "label": "套牌侧栏",
+        "description": "牌池占满屏幕；套牌是右侧的窄列。"
+      },
+      "boards": {
+        "label": "面板",
+        "description": "套牌占满宽度，下方是可以收起的较小牌池。"
+      },
+      "columns": {
+        "label": "列",
+        "description": "牌池是位于全宽套牌上方、可横向滚动的一排卡牌。"
+      },
+      "stacks": {
+        "label": "牌堆",
+        "description": "按法术力值堆叠生物和其他咒语，地放在侧栏，牌池放在底部托盘。"
+      },
+      "list": {
+        "label": "列表",
+        "description": "牌池占满屏幕；套牌是右侧的文字列表。"
+      },
+      "inspector": {
+        "label": "检视",
+        "description": "左侧为筛选，中间为牌池，右侧为指向的卡牌和套牌。"
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "标签页",
+        "description": "在牌池和套牌列表之间切换。"
+      },
+      "drawer": {
+        "label": "抽屉",
+        "description": "牌池以卡牌网格显示，套牌位于底部抽屉中。"
+      }
     }
   }
 }

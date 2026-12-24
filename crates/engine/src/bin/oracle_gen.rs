@@ -61,8 +61,8 @@ struct CardExportEntry {
     /// Populated by scanning per-set MTGJSON files in `data/mtgjson/sets/`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     rarities: BTreeSet<Rarity>,
-    /// Bracket-axis signals stamped during export. Omitted when all four
-    /// flags are false to keep card-data.json compact.
+    /// Bracket-axis signals stamped during export. Omitted when every flag is
+    /// false to keep card-data.json compact.
     #[serde(default, skip_serializing_if = "is_clean_signals")]
     bracket_signals: BracketSignals,
     #[serde(skip)]
@@ -619,22 +619,26 @@ fn bracket_signals_for_face(
     source: &AtomicCard,
 ) -> BracketSignals {
     let mut signals = lists.signals_for(&face.name);
+    // Game Changers and its Permanent Fast Mana category classify cards, not
+    // faces. MTGJSON repeats the Game Changer flag on both faces of a modal
+    // double-faced card, while WotC prints its front face name. Use that
+    // card-level identity so every exported face gets the same curated signal
+    // and a back face named like a listed card does not inherit it.
+    let card_name = source
+        .name
+        .split_once(" // ")
+        .map_or(source.name.as_str(), |(front, _)| front);
+    let card_signals = lists.signals_for(card_name);
+    // WotC lists Permanent Fast Mana by card; MTGJSON carries no such flag.
+    signals.permanent_fast_mana = card_signals.permanent_fast_mana;
     // The curated Game Changers list is authoritative when present. A union
     // with the bundled MTGJSON snapshot could add names but could never express
     // a later WotC removal.
-    if lists.has(BracketCardClass::GameChangers) {
-        // Game Changers classify cards, not faces. MTGJSON repeats the flag on
-        // both faces of a modal double-faced card, while WotC prints its front
-        // face name. Use that card-level identity so either exported face gets
-        // the same curated signal.
-        let card_name = source
-            .name
-            .split_once(" // ")
-            .map_or(source.name.as_str(), |(front, _)| front);
-        signals.game_changer = lists.signals_for(card_name).game_changer;
+    signals.game_changer = if lists.has(BracketCardClass::GameChangers) {
+        card_signals.game_changer
     } else {
-        signals.game_changer = source.is_game_changer;
-    }
+        source.is_game_changer
+    };
     signals
 }
 
@@ -820,8 +824,6 @@ struct CardWorkCtx<'a> {
     rarity_map: &'a HashMap<String, BTreeSet<Rarity>>,
     bracket_lists: &'a BracketLists,
     trace_enabled: bool,
-    #[cfg(feature = "forge")]
-    forge_index: Option<&'a engine::database::forge::ForgeIndex>,
 }
 
 /// One card's fully-parsed export payload. Produced off-thread by
@@ -885,10 +887,6 @@ fn build_card_work<'a>(
         for source in faces.iter() {
             let oracle_id = source.identifiers.scryfall_oracle_id.clone();
             let mut face = build_oracle_face(source, oracle_id);
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
             let key = face.name.to_lowercase();
             let legalities = legalities_to_export_map(&normalize_legalities(&source.legalities));
@@ -948,10 +946,6 @@ fn build_card_work<'a>(
             let key = face_ref.name.to_lowercase();
             let legalities = legalities_by_face.remove(&key).unwrap_or_default();
             let mut face = face_ref.clone();
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
             let layout_str = match layout_kind {
                 LayoutKind::Single => None,
@@ -994,10 +988,6 @@ fn build_card_work<'a>(
         }
     } else {
         let mut face = build_oracle_face(&faces[0], oracle_id);
-        #[cfg(feature = "forge")]
-        if let Some(fi) = ctx.forge_index {
-            engine::database::forge::apply_forge_fallback(&mut face, fi);
-        }
         stamp_token_source_metadata(&mut face, &faces[0], ctx.token_source_metadata);
         let key = face.name.to_lowercase();
         let legalities = legalities_to_export_map(&normalize_legalities(&faces[0].legalities));
@@ -1386,8 +1376,6 @@ fn main() {
     let mut stats = false;
     let mut write_subtypes = false;
     let mut filter_names: Vec<String> = Vec::new();
-    #[cfg(feature = "forge")]
-    let mut forge_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1449,15 +1437,6 @@ fn main() {
                     .map(|s| s.trim().to_lowercase())
                     .collect();
             }
-            #[cfg(feature = "forge")]
-            "--forge" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("Error: --forge requires a path to Forge cardsfolder/");
-                    process::exit(1);
-                }
-                forge_path = Some(PathBuf::from(&args[i]));
-            }
             _ if data_dir.is_none() && !args[i].starts_with('-') => {
                 data_dir = Some(PathBuf::from(&args[i]));
             }
@@ -1467,6 +1446,15 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    // A filtered export is not a complete catalog, so it cannot carry
+    // provenance: completeness consumers (gen-test-fixture.py
+    // --coverage-only) treat an attested sidecar as certified complete
+    // output, and only unfiltered runs may write one.
+    if !filter_names.is_empty() && provenance_out.is_some() {
+        eprintln!("Error: --filter and --provenance-out are mutually exclusive");
+        process::exit(2);
     }
 
     let data_dir = data_dir.or_else(|| std::env::var("PHASE_DATA_DIR").ok().map(PathBuf::from));
@@ -1593,31 +1581,6 @@ fn main() {
         BracketLists::default()
     };
 
-    // Build Forge index: --forge flag > PHASE_FORGE_PATH env var > data/forge-cardsfolder/ default.
-    #[cfg(feature = "forge")]
-    let forge_index = {
-        let explicit = forge_path.is_some() || std::env::var("PHASE_FORGE_PATH").is_ok();
-        let default_path = data_dir
-            .as_ref()
-            .map(|d| d.join("forge-cardsfolder"))
-            .unwrap_or_else(|| PathBuf::from("data/forge-cardsfolder"));
-        let path = forge_path
-            .or_else(|| std::env::var("PHASE_FORGE_PATH").ok().map(PathBuf::from))
-            .unwrap_or(default_path);
-        if path.exists() {
-            eprintln!("Building Forge index from: {}", path.display());
-            let idx = engine::database::forge::ForgeIndex::scan(&path);
-            eprintln!("Forge index: {} face names", idx.len());
-            Some(idx)
-        } else if explicit {
-            // Only warn if the user explicitly requested a path that doesn't exist.
-            eprintln!("warning: Forge path {} not found, skipping", path.display());
-            None
-        } else {
-            None
-        }
-    };
-
     let mut face_index: BTreeMap<String, CardExportEntry> = BTreeMap::new();
     // Per-locale localized face data for content-i18n sidecars, keyed by the same
     // lowercased face name as `face_index`.
@@ -1640,8 +1603,6 @@ fn main() {
         rarity_map: &rarity_map,
         bracket_lists: &bracket_lists,
         trace_enabled: trace_args.is_some(),
-        #[cfg(feature = "forge")]
-        forge_index: forge_index.as_ref(),
     };
 
     // Parse pass: Oracle-text parsing dominates this loop (~5ms/card over
@@ -1800,15 +1761,26 @@ fn main() {
 
     let provenance_path = match provenance_out {
         Some(path) => Some(path),
-        None if output.is_none() => data_dir
+        None if output.is_none() && filter_names.is_empty() => data_dir
             .as_ref()
             .map(|dir| dir.join("card-data.provenance.json")),
+        // Filtered runs skip the implicit sidecar instead of certifying (and
+        // clobbering it with) partial bytes. Explicit --provenance-out with
+        // --filter already failed above.
+        None if output.is_none() && data_dir.is_some() => {
+            eprintln!("warning: skipping card-data.provenance.json for filtered export");
+            None
+        }
         None => None,
     };
     if let Some(path) = provenance_path {
+        // Every path that reaches this write is unfiltered: explicit
+        // --provenance-out with --filter failed above, and filtered runs
+        // skip the implicit sidecar. The attestation is therefore literal.
         let provenance = CardDataProvenance {
             source_corpus_sha256,
             card_data_sha256: sha256_bytes(&card_data_bytes),
+            unfiltered: true,
         };
         provenance.write_atomic(&path).unwrap_or_else(|error| {
             eprintln!("Error writing {}: {error}", path.display());
@@ -2499,6 +2471,94 @@ mod tests {
                 "card-level curated membership must apply when the deck names {name}"
             );
         }
+    }
+
+    /// The tracked `data/bracket_lists.json` stamps real cards by card-level
+    /// identity: curated additions and removals beat the MTGJSON flag, and a back
+    /// face named like a listed card is not itself listed.
+    #[test]
+    fn tracked_lists_stamp_real_cards_by_card_identity() {
+        let lists = BracketLists::from_json_path(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/bracket_lists.json"),
+        )
+        .expect("tracked bracket list data must parse");
+        let stamp = |source_name: &str, face_name: &str, is_game_changer: bool| {
+            let mut source = atomic_single(source_name, None);
+            source.is_game_changer = is_game_changer;
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(&lists, &face, &source)
+        };
+
+        let mox_diamond = stamp("Mox Diamond", "Mox Diamond", true);
+        assert!(mox_diamond.game_changer && mox_diamond.permanent_fast_mana);
+
+        // MTGJSON does not yet flag this 2026-12-14 addition.
+        let gemstone_caverns = stamp("Gemstone Caverns", "Gemstone Caverns", false);
+        assert!(
+            gemstone_caverns.game_changer && gemstone_caverns.permanent_fast_mana,
+            "a curated addition must stamp both signals without the MTGJSON flag"
+        );
+
+        let griselbrand = stamp("Griselbrand", "Griselbrand", false);
+        assert!(griselbrand.game_changer && !griselbrand.permanent_fast_mana);
+
+        assert!(stamp("Demonic Tutor", "Demonic Tutor", true).game_changer);
+        let emeritus_back = stamp("Emeritus of Woe // Demonic Tutor", "Demonic Tutor", false);
+        assert!(
+            !emeritus_back.game_changer && !emeritus_back.permanent_fast_mana,
+            "a back face named like a Game Changer must not inherit the card's signal"
+        );
+
+        // MTGJSON still flags this 2026-12-14 removal.
+        assert!(
+            !stamp("Consecrated Sphinx", "Consecrated Sphinx", true).game_changer,
+            "a curated removal must beat the MTGJSON flag"
+        );
+        assert!(stamp("Sol Ring", "Sol Ring", false).is_clean());
+    }
+
+    /// Synthetic names: no printed card has a multi-face shape with a Permanent
+    /// Fast Mana name on either face. The nearest printed cards are Emeritus of
+    /// Woe // Demonic Tutor (a Game Changer-named back face) and Tergrid, God of
+    /// Fright // Tergrid's Lantern (a listed front face).
+    #[test]
+    fn curated_permanent_fast_mana_follows_card_identity_on_every_face() {
+        let lists = BracketLists::from_pairs(
+            "test",
+            &[
+                (BracketCardClass::GameChangers, &["Mox Diamond"]),
+                (BracketCardClass::PermanentFastMana, &["Mox Diamond"]),
+            ],
+        );
+        let stamp = |lists: &BracketLists, source_name: &str, face_name: &str| {
+            let source = atomic_single(source_name, None);
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(lists, &face, &source)
+        };
+
+        assert!(stamp(&lists, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
+        assert!(
+            stamp(&lists, "Mox Diamond // Synthetic Back", "Synthetic Back").permanent_fast_mana,
+            "every face of a listed card must carry the card-level signal"
+        );
+
+        let collision = stamp(&lists, "Synthetic Front // Mox Diamond", "Mox Diamond");
+        assert!(
+            !collision.permanent_fast_mana && !collision.game_changer,
+            "a back face named like a listed card must not inherit its signals"
+        );
+
+        let without_category = BracketLists::from_pairs(
+            "test",
+            &[(BracketCardClass::GameChangers, &["Mox Diamond"])],
+        );
+        assert!(!stamp(&without_category, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
     }
 
     #[test]
@@ -3333,8 +3393,6 @@ mod tests {
             rarity_map: &rarity_map,
             bracket_lists: &bracket_lists,
             trace_enabled: false,
-            #[cfg(feature = "forge")]
-            forge_index: None,
         };
         let mut keys = [
             "Brisela, Voice of Nightmares",

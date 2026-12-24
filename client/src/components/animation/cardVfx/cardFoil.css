@@ -1,0 +1,374 @@
+.card-foil-overlay {
+  position: absolute;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+  --foil-phase: .45;
+  --foil-period: 5200;
+  --foil-position: 50%;
+  --foil-sheen: linear-gradient(115deg, #f6c7ff30, #fff1bc1d 48%, #abdcff35);
+}
+
+.card-foil-overlay.foil-standard {
+  mix-blend-mode: screen;
+  background-image: var(--foil-sheen);
+  opacity: var(--foil-motion-opacity, 1);
+}
+
+@supports (opacity: mod(0.5, 1)) {
+  .card-foil-overlay[data-foil-motion="moving"] {
+    --foil-phase: mod(var(--card-foil-time, 0) / (var(--foil-period) * var(--foil-period-scale)) + var(--foil-offset), 1);
+    --foil-position: calc(var(--foil-phase) * 100%);
+  }
+}
+
+.card-foil-overlay.foil-standard::before,
+.card-foil-overlay > span {
+  content: "";
+  position: absolute;
+}
+
+.card-foil-overlay.foil-standard::before,
+.card-foil-overlay.foil-standard > span {
+  inset: 0;
+}
+
+.card-foil-overlay.foil-standard::before {
+  background: linear-gradient(115deg, transparent 28%, #ff80964d 42%, #ffeba869 47%, #8ff9ff70 52%, #b19aff54 57%, transparent 72%);
+  /* At the wrap, the card occupies only the outer quarter on both axes. */
+  background-size: 400% 400%;
+  background-position: var(--foil-position) var(--foil-position);
+}
+
+.card-foil-overlay > .foil-pointer-glint {
+  background: radial-gradient(ellipse at var(--foil-x, 50%) var(--foil-y, 50%), #fff, #b5dbff80 33%, transparent 71%);
+  opacity: var(--foil-light, 0);
+}
+
+.card-foil-overlay[data-foil-motion="static"] {
+  --foil-motion-opacity: .7;
+}
+
+/* The original board holds its ported layers at 45% opacity. */
+.card-foil-overlay.foil-layered[data-foil-motion="static"]:not([data-card-foil="fracture"], [data-card-foil="galaxy"], [data-card-foil="etched"]) {
+  --foil-motion-opacity: .45;
+}
+
+.card-foil-overlay.foil-standard[data-foil-motion="static"]::before,
+.card-foil-overlay[data-foil-motion="static"] > .foil-pointer-glint {
+  display: none;
+}
+
+/* Blend each layer with the card using the aligned overlay's geometry. */
+.card-foil-overlay:where(.foil-layered) {
+  display: contents;
+}
+
+/* One Surge mask unit is one pixel on the 180px mockup. */
+.card-foil-overlay[data-card-foil="surge"] {
+  display: contents;
+  --foil-period: 36000;
+  --surge-unit: calc(var(--foil-width) / 180);
+  --surge-strokes: url("./surgeFoilStrokes.png");
+  --surge-phase: .45;
+  --surge-moving-layer: none;
+  --surge-sweep-shift: calc(var(--surge-phase) * 1920 * var(--surge-unit));
+  --surge-sweep-mask: repeating-linear-gradient(115deg,
+    transparent var(--surge-sweep-shift) calc(var(--surge-sweep-shift) + 340 * var(--surge-unit)),
+    #000 calc(var(--surge-sweep-shift) + 420 * var(--surge-unit)) calc(var(--surge-sweep-shift) + 470 * var(--surge-unit)),
+    transparent calc(var(--surge-sweep-shift) + 550 * var(--surge-unit)) calc(var(--surge-sweep-shift) + 640 * var(--surge-unit)));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .card-foil-overlay[data-card-foil="surge"][data-foil-motion="moving"] {
+    --surge-phase: var(--foil-phase, .45);
+    --surge-moving-layer: block;
+  }
+}
+
+.card-foil-overlay[data-card-foil="surge"]::before,
+:where(.card-foil-overlay:is([data-card-foil="surge"], .foil-layered)) > span {
+  inset: inherit;
+  width: inherit;
+  height: inherit;
+  clip-path: inherit;
+  transform: inherit;
+  transform-origin: inherit;
+  rotate: inherit;
+  scale: inherit;
+  translate: inherit;
+  mix-blend-mode: screen;
+}
+
+.card-foil-overlay[data-card-foil="surge"]::before {
+  content: "";
+  position: absolute;
+  display: block;
+  background: var(--foil-sheen);
+}
+
+.card-foil-overlay:where([data-card-foil="surge"]) > span {
+  background: linear-gradient(180deg,
+    #ff4f9a, #ff5a3c, #ff9f1a, #ffe14d, #5dff7a, #26d9ff, #3d7bff, #9b5cff,
+    #ff4f9a, #ff5a3c, #ff9f1a, #ffe14d, #5dff7a, #26d9ff, #3d7bff, #9b5cff, #ff4f9a);
+  background-size: 100% 200%;
+  background-position: 50% calc(var(--surge-phase) * 100%);
+  mask-image: var(--surge-strokes);
+  mask-size: 100% 100%;
+  mask-mode: luminance;
+}
+
+.card-foil-overlay > .surge-strokes {
+  display: block;
+  opacity: .02;
+}
+
+.card-foil-overlay > .surge-sweep {
+  display: var(--surge-moving-layer);
+  mask-image: var(--surge-strokes), var(--surge-sweep-mask);
+  mask-size: 100% 100%, auto;
+  mask-mode: luminance, alpha;
+  mask-composite: intersect;
+  opacity: .60;
+}
+
+.card-foil-overlay > .surge-sweep-glow {
+  display: var(--surge-moving-layer);
+  background: rgb(255 255 255 / .5);
+  mask-image: var(--surge-sweep-mask);
+  mask-mode: alpha;
+  mix-blend-mode: soft-light;
+  opacity: .10;
+}
+
+.card-foil-overlay > .surge-patch {
+  mask-size: 100% 100%, auto, auto;
+  mask-mode: luminance, alpha, alpha;
+  mask-composite: intersect;
+}
+
+.card-foil-overlay > .surge-patch-1 {
+  display: var(--surge-moving-layer);
+  --surge-shift-a: calc(var(--surge-phase) * 690 * var(--surge-unit));
+  --surge-shift-b: calc(var(--surge-phase) * -510 * var(--surge-unit));
+  mask-image: var(--surge-strokes),
+    repeating-linear-gradient(52deg, transparent var(--surge-shift-a),
+      #000 calc(var(--surge-shift-a) + 60 * var(--surge-unit)) calc(var(--surge-shift-a) + 110 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-a) + 160 * var(--surge-unit)) calc(var(--surge-shift-a) + 230 * var(--surge-unit))),
+    repeating-linear-gradient(147deg, transparent var(--surge-shift-b),
+      #000 calc(var(--surge-shift-b) + 40 * var(--surge-unit)) calc(var(--surge-shift-b) + 80 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-b) + 126 * var(--surge-unit)) calc(var(--surge-shift-b) + 170 * var(--surge-unit)));
+  opacity: .45;
+}
+
+.card-foil-overlay > .surge-patch-2 {
+  display: var(--surge-moving-layer);
+  --surge-shift-a: calc(var(--surge-phase) * -570 * var(--surge-unit));
+  --surge-shift-b: calc(var(--surge-phase) * 780 * var(--surge-unit));
+  mask-image: var(--surge-strokes),
+    repeating-linear-gradient(12deg, transparent var(--surge-shift-a),
+      #000 calc(var(--surge-shift-a) + 50 * var(--surge-unit)) calc(var(--surge-shift-a) + 86 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-a) + 130 * var(--surge-unit)) calc(var(--surge-shift-a) + 190 * var(--surge-unit))),
+    repeating-linear-gradient(98deg, transparent var(--surge-shift-b),
+      #000 calc(var(--surge-shift-b) + 70 * var(--surge-unit)) calc(var(--surge-shift-b) + 120 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-b) + 176 * var(--surge-unit)) calc(var(--surge-shift-b) + 260 * var(--surge-unit)));
+  opacity: .35;
+}
+
+.card-foil-overlay > .surge-patch-3 {
+  display: block;
+  --surge-shift-a: calc(var(--surge-phase) * 450 * var(--surge-unit));
+  --surge-shift-b: calc(var(--surge-phase) * -630 * var(--surge-unit));
+  mask-image: var(--surge-strokes),
+    repeating-linear-gradient(75deg, transparent var(--surge-shift-a),
+      #000 calc(var(--surge-shift-a) + 30 * var(--surge-unit)) calc(var(--surge-shift-a) + 60 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-a) + 96 * var(--surge-unit)) calc(var(--surge-shift-a) + 150 * var(--surge-unit))),
+    repeating-linear-gradient(165deg, transparent var(--surge-shift-b),
+      #000 calc(var(--surge-shift-b) + 50 * var(--surge-unit)) calc(var(--surge-shift-b) + 90 * var(--surge-unit)),
+      transparent calc(var(--surge-shift-b) + 138 * var(--surge-unit)) calc(var(--surge-shift-b) + 210 * var(--surge-unit)));
+  opacity: .25;
+}
+
+/* Approved Fracture, Galaxy, and Etched layers share the card clock. */
+.card-foil-overlay[data-card-foil="fracture"],
+.card-foil-overlay[data-card-foil="galaxy"] {
+  --foil-period: 9000;
+}
+
+.card-foil-overlay[data-card-foil="etched"] {
+  --foil-period: 12000;
+}
+
+.foil-band {
+  --foil-band-mask: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 190% - 80%),
+    #000 calc(var(--foil-phase) * 190% - 45%),
+    transparent calc(var(--foil-phase) * 190% - 10%));
+  mask-image: var(--foil-band-mask);
+}
+
+.foil-bloom {
+  background: rgba(255, 255, 255, .5);
+  mix-blend-mode: soft-light;
+}
+
+.foil-spectrum {
+  background: linear-gradient(90deg,
+    #ff5e5e, #ffb347, #fff176, #69f0ae, #40c4ff, #7c4dff, #ff4fd8,
+    #ff5e5e, #ffb347, #fff176, #69f0ae, #40c4ff, #7c4dff, #ff4fd8, #ff5e5e);
+  background-size: 200% 100%;
+  background-position: calc(var(--foil-phase) * 100%) 50%;
+}
+
+.foil-fracture-lines {
+  --foil-layer-opacity: .35;
+  background: #e4ecff;
+  mask-image: url("./fracture-lines.png");
+  mask-size: 100% 100%;
+  mix-blend-mode: screen;
+}
+
+.foil-fracture-facets {
+  --foil-layer-opacity: .75;
+  mask-image: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 190% - 75%),
+    #000 calc(var(--foil-phase) * 190% - 45%),
+    transparent calc(var(--foil-phase) * 190% - 15%)),
+    url("./fracture-facets.png");
+  mask-size: auto, 100% 100%;
+  mask-composite: intersect;
+  mix-blend-mode: screen;
+}
+
+.foil-fracture-spark {
+  --foil-layer-opacity: .90;
+  background: #fff;
+  mask-image: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 190% - 58%),
+    #000 calc(var(--foil-phase) * 190% - 45%),
+    transparent calc(var(--foil-phase) * 190% - 32%)),
+    url("./fracture-lines.png");
+  mask-size: auto, 100% 100%;
+  mask-composite: intersect;
+  mix-blend-mode: screen;
+}
+
+.foil-galaxy-stars-a,
+.foil-galaxy-stars-b {
+  mask-size: 100% 100%;
+  mix-blend-mode: screen;
+}
+
+.foil-galaxy-stars-a {
+  mask-image: url("./galaxy-stars-a.png");
+}
+
+.foil-galaxy-stars-b {
+  mask-image: url("./galaxy-stars-b.png");
+}
+
+.foil-galaxy-flare {
+  --foil-layer-opacity: .90;
+  background: #fff;
+  mask-image: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 190% - 70%),
+    #000 calc(var(--foil-phase) * 190% - 45%),
+    transparent calc(var(--foil-phase) * 190% - 20%)),
+    url("./galaxy-stars-a.png"),
+    url("./galaxy-stars-b.png");
+  mask-size: auto, 100% 100%, 100% 100%;
+  mask-composite: intersect, add;
+  mix-blend-mode: screen;
+}
+
+.foil-etched-frost {
+  --foil-layer-opacity: .55;
+  background: #f6ecd4;
+  mask-image: url("./etched-frost.png"),
+    url("./etched-frame.png");
+  mask-size: 100% 100%, 100% 100%;
+  mask-composite: intersect;
+  mix-blend-mode: overlay;
+}
+
+.foil-etched-metal {
+  --foil-layer-opacity: .45;
+  background: linear-gradient(90deg,
+    #d9cfb8, #fff6de, #c9b48a, #f2efe8, #b9a57c, #fff3d2,
+    #d9cfb8, #fff6de, #c9b48a, #f2efe8, #b9a57c, #fff3d2, #d9cfb8);
+  background-size: 200% 100%;
+  background-position: calc(var(--foil-phase) * 100%) 50%;
+  mask-image: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 200% - 110%),
+    #000 calc(var(--foil-phase) * 200% - 50%),
+    transparent calc(var(--foil-phase) * 200% + 10%)),
+    url("./etched-frame.png");
+  mask-size: auto, 100% 100%;
+  mask-composite: intersect;
+  mix-blend-mode: screen;
+}
+
+.foil-etched-glitter {
+  --foil-layer-opacity: .75;
+  background: #fff;
+  mask-image: linear-gradient(115deg,
+    transparent calc(var(--foil-phase) * 200% - 80%),
+    #000 calc(var(--foil-phase) * 200% - 50%),
+    transparent calc(var(--foil-phase) * 200% - 20%)),
+    url("./etched-frost.png"),
+    url("./etched-frame.png");
+  mask-size: auto, 100% 100%, 100% 100%;
+  mask-composite: intersect, intersect;
+  mix-blend-mode: screen;
+}
+
+.foil-etched-matte {
+  mix-blend-mode: normal;
+  background: rgba(20, 16, 10, .08);
+  mask-image: url("./etched-frame.png");
+  mask-size: 100% 100%;
+}
+
+.foil-fracture-bloom {
+  --foil-layer-opacity: .35;
+  /* Match the information strip fade in the fracture textures. */
+  mask-image: var(--foil-band-mask), linear-gradient(#000 90%, transparent 91.5%);
+  mask-composite: intersect;
+}
+
+.foil-galaxy-tint {
+  --foil-layer-opacity: .10;
+  mix-blend-mode: color-dodge;
+}
+
+.foil-galaxy-stars-a,
+.foil-galaxy-stars-b {
+  --foil-layer-opacity: .40;
+}
+
+/* The two sets breathe in opposite directions at different rates. */
+@supports (opacity: cos(1turn)) {
+  [data-card-foil="galaxy"][data-foil-motion="moving"] > .foil-galaxy-stars-a {
+    --foil-layer-opacity: calc(.425 - .175 * cos(calc(var(--card-foil-time, 0) / 2600 * 1turn + var(--foil-offset) * 1turn)));
+  }
+
+  [data-card-foil="galaxy"][data-foil-motion="moving"] > .foil-galaxy-stars-b {
+    --foil-layer-opacity: calc(.375 + .175 * cos(calc(var(--card-foil-time, 0) / 3400 * 1turn + var(--foil-offset) * 1turn)));
+  }
+}
+
+.foil-galaxy-bloom {
+  --foil-layer-opacity: .25;
+  background: rgb(235 240 255 / .45);
+}
+
+.foil-etched-bloom {
+  --foil-layer-opacity: .15;
+  mask-image: var(--foil-band-mask), url("./etched-frame.png");
+  mask-size: auto, 100% 100%;
+  mask-composite: intersect;
+}
+
+.card-foil-overlay:where(.foil-layered) > span {
+  opacity: calc(var(--foil-layer-opacity, 1) * var(--foil-motion-opacity, 1));
+}

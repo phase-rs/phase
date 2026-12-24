@@ -8,10 +8,12 @@ import { detectAndParseDeck, type ParsedDeck } from "../../deckParser.ts";
 import type { CuratedMembershipInput } from "../curatedMembership.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { DeckMap } from "../../../hooks/useDecks.ts";
+import type { ShardWarmOutcome } from "../../scryfall.ts";
 
 const state = vi.hoisted(() => ({
   cards: {} as unknown,
   printings: {} as unknown,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   catalog: [] as DeckCatalogCandidate[],
   catalogError: null as Error | null,
   plannerError: null as Error | null,
@@ -26,6 +28,7 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../scryfall.ts")>(),
   loadScryfallData: vi.fn(async () => state.cards),
   loadPrintingsData: vi.fn(async () => state.printings),
+  warmPrintingsShards: vi.fn(async () => state.shardsWarm),
   resolveOracleIdSync: vi.fn((name: string) => {
     if (state.resolveError) throw state.resolveError;
     return state.oracleIds.get(name) ?? null;
@@ -62,6 +65,7 @@ import { buildDeckCatalog } from "../../deckCatalog.ts";
 import { getCachedFeed, listSubscriptions } from "../../feedService.ts";
 import { planCuratedMembership } from "../curatedMembership.ts";
 import { loadPreconDeckMap } from "../../../hooks/useDecks.ts";
+import { warmPrintingsShards } from "../../scryfall.ts";
 
 const PACK = packId("complete");
 const BOLT = "11111111-abcd-4111-8111-111111111111";
@@ -87,6 +91,7 @@ describe("deck-library membership planner", () => {
     invalidateDeckLibraryPack();
     state.cards = {};
     state.printings = {};
+    state.shardsWarm = "warmed";
     state.catalog = [];
     state.catalogError = null;
     state.plannerError = null;
@@ -100,11 +105,15 @@ describe("deck-library membership planner", () => {
     vi.mocked(listSubscriptions).mockClear();
     vi.mocked(getCachedFeed).mockClear();
     vi.mocked(planCuratedMembership).mockClear();
+    vi.mocked(warmPrintingsShards).mockClear();
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
   });
 
   it("collects every expanded deck slot from saved, feed, precon, and bundled cEDH candidates", async () => {
+    const attractionId = "55555555-abcd-4555-8555-555555555555";
+    const contraptionId = "66666666-abcd-4666-8666-666666666666";
     state.oracleIds = new Map([
+      ["Clown Extruder", attractionId], ["Arms Depot", contraptionId],
       ["Main", BOLT], ["Side", GIANT], ["Commander", SOLO], ["Planar", OUTSIDE],
       ["Scheme", BOLT], ["Sticker", GIANT], ["Signature", SOLO], ["Companion", OUTSIDE],
     ]);
@@ -113,14 +122,15 @@ describe("deck-library membership planner", () => {
       candidate("feed", { type: "feed", feedId: "weekly" }, deck({ sideboard: [{ count: 1, name: "Side" }] })),
       candidate("precon", { type: "precon", deckId: "precon", code: "abc" }, deck({ commander: ["Commander"], planar_deck: ["Planar"] })),
       candidate("cedh", { type: "precon", deckId: "BundledCedh", code: "cedh" }, deck({
-        scheme_deck: ["Scheme"], sticker_sheets: ["Sticker"], signature_spell: ["Signature"], companion: "Companion",
+        attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"],
+        scheme_deck: ["Scheme"], sticker_sheets: ["Sticker", "Unknown sheet"], signature_spell: ["Signature"], companion: "Companion",
       })),
     ];
 
     await planDeckLibraryPack(PACK);
 
     expect(buildDeckCatalog).toHaveBeenCalledWith();
-    expect(plannedInput().includedOracleIds).toEqual(new Set([BOLT, GIANT, SOLO, OUTSIDE]));
+    expect(plannedInput().includedOracleIds).toEqual(new Set([BOLT, GIANT, SOLO, OUTSIDE, attractionId, contraptionId]));
   });
 
   it("is deterministic across candidate ordering, skips unresolved names, and excludes cards outside the catalog", async () => {
@@ -162,6 +172,20 @@ describe("deck-library membership planner", () => {
         { oracleId: GIANT, source: { setCode: "M20", collectorNumber: "1" } },
       ],
     });
+  });
+
+  it("includes The Wandering Minstrel FIN 403 from a saved commander slot", async () => {
+    const name = "The Wandering Minstrel";
+    state.oracleIds.set(name, "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc");
+    state.catalog = [candidate("saved", { type: "saved" }, detectAndParseDeck(
+      `Commander\n1 ${name} (FIN) 403 *F*\nDeck\n50 Forest\n49 Island`,
+    ))];
+
+    await planDeckLibraryPack(PACK);
+
+    expect(plannedInput().deckPrintings).toEqual([{
+      oracleId: state.oracleIds.get(name), source: { setCode: "fin", collectorNumber: "403" },
+    }]);
   });
 
   it("forwards all printings of one imported card", async () => {
@@ -288,6 +312,34 @@ describe("deck-library membership planner", () => {
     state.printings = null;
     await expect(planDeckLibraryPack(PACK)).rejects.toMatchObject({ kind: "network", detail: null });
     expect(planCuratedMembership).not.toHaveBeenCalled();
+  });
+
+  it("rejects as network while the shard family has failed transiently, then retries", async () => {
+    state.shardsWarm = "failed";
+
+    await expect(planDeckLibraryPack(PACK)).rejects.toMatchObject({ kind: "network", detail: null });
+    expect(planCuratedMembership).not.toHaveBeenCalled();
+
+    state.shardsWarm = "warmed";
+    await expect(planDeckLibraryPack(PACK)).resolves.toBeDefined();
+    expect(warmPrintingsShards).toHaveBeenCalledTimes(2);
+  });
+
+  it("plans when no shard is served", async () => {
+    // The real warm-up (the actual module, not the mock the planner reads) over
+    // a data host that serves no shard of the family.
+    const actual = await vi.importActual<typeof import("../../scryfall.ts")>("../../scryfall.ts");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      state.shardsWarm = await actual.warmPrintingsShards();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(state.shardsWarm).toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    await expect(planDeckLibraryPack(PACK)).resolves.toBeDefined();
   });
 
   it("classifies unexpected catalog, resolution, and planner errors as internal", async () => {

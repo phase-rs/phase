@@ -5,6 +5,7 @@
 //! "Morph—Return two Islands you control to their owner's hand.
 //! When this creature is turned face up, draw two cards."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -99,13 +100,19 @@ fn fathom_seer_cast_face_down_and_turn_face_up_paying_islands() {
     // Verify it is on the battlefield and face down
     assert_eq!(runner.state().objects[&seer].zone, Zone::Battlefield);
     assert!(runner.state().objects[&seer].face_down);
-    assert_eq!(runner.state().objects[&seer].power, Some(2));
-    assert_eq!(runner.state().objects[&seer].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&seer].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&seer].toughness(Reader::Outside),
+        Some(2)
+    );
 
     // 2. Turn face up
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: seer,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -145,8 +152,14 @@ fn fathom_seer_cast_face_down_and_turn_face_up_paying_islands() {
     // Verify Fathom Seer is face up
     assert!(!runner.state().objects[&seer].face_down);
     assert_eq!(runner.state().objects[&seer].name, "Fathom Seer");
-    assert_eq!(runner.state().objects[&seer].power, Some(1));
-    assert_eq!(runner.state().objects[&seer].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&seer].power(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        runner.state().objects[&seer].toughness(Reader::Outside),
+        Some(3)
+    );
 
     // Resolve the turn face-up trigger ("draw two cards")
     let hand_before = runner.state().players[0].hand.len();
@@ -230,7 +243,7 @@ fn fathom_seer_duplicate_island_selection_rejected() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -323,7 +336,7 @@ fn fathom_seer_insufficient_islands_cannot_turn_face_up() {
     // Attempting to turn face up must be rejected
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: seer,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_err(),
@@ -390,31 +403,25 @@ fn gathan_raiders_turn_face_up_discard_cost() {
     runner.resolve_top();
     assert!(runner.state().objects[&raiders].face_down);
 
+    // CR 701.9b + CR 400.2 (#11684): the Mountain is the whole discardable hand,
+    // so the morph discard is paid without a prompt.
     runner
         .act(GameAction::TurnFaceUp {
             object_id: raiders,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
-    match &runner.state().waiting_for {
-        WaitingFor::PayCost {
-            kind: PayCostKind::Discard,
-            count,
-            choices,
-            ..
-        } => {
-            assert_eq!(*count, 1);
-            assert!(choices.contains(&discard_card));
-        }
-        other => panic!("expected PayCost(Discard), got {other:?}"),
-    }
-    let res = runner.act(GameAction::SelectCards {
-        cards: vec![discard_card],
-    });
-    assert!(res.is_ok(), "discarding card as cost succeeds: {res:?}");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(runner.state().objects[&discard_card].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&raiders].face_down);
-    assert_eq!(runner.state().objects[&raiders].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&raiders].power(Reader::Outside),
+        Some(3)
+    );
 }
 
 // CR 702.37e + CR 701.20a + CR 701.20b: Reveal as turn-face-up cost
@@ -483,7 +490,7 @@ fn ruthless_ripper_turn_face_up_reveal_cost() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ripper,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     match &runner.state().waiting_for {
@@ -568,7 +575,7 @@ fn skirk_volcanist_turn_face_up_sacrifice_cost() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     match &runner.state().waiting_for {
@@ -670,7 +677,7 @@ fn zombie_cutthroat_turn_face_up_pay_life_cost() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: cutthroat,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     assert!(!runner.state().objects[&cutthroat].face_down);
@@ -838,7 +845,7 @@ fn skirk_volcanist_turn_face_up_sacrifice_replacement_pause() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -993,7 +1000,7 @@ fn turn_face_up_cost_move_resumes_after_mandatory_child_drains() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -1155,7 +1162,7 @@ fn zombie_cutthroat_deferred_life_cost_child_drain_before_flip() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: cutthroat,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -1323,7 +1330,7 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
     // Public TurnFaceUp special action
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: volcanist,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "TurnFaceUp must succeed: {:?}", res.err());
     assert!(
@@ -1363,12 +1370,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when first mountain moves, got {:?}",
         sac_events1
     );
-    assert_eq!(
-        sac_events1[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain1,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events1[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain1
+        ),
+        "{:?}",
+        sac_events1[0]
     );
 
     // First mountain moved to graveyard; its delivery tail paused on NamedChoice (not clobbered by replacement_choice)
@@ -1445,12 +1457,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when second mountain moves, got {:?}",
         sac_events2
     );
-    assert_eq!(
-        sac_events2[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain2,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events2[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain2
+        ),
+        "{:?}",
+        sac_events2[0]
     );
 
     // Second mountain moved to graveyard; its delivery tail paused on second NamedChoice
@@ -1666,7 +1683,7 @@ fn turn_face_up_sacrifice_cost_unpaused_control_preserves_triggers_on_stack() {
     // Public TurnFaceUp special action
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: volcanist,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "TurnFaceUp must succeed: {:?}", res.err());
     assert!(
@@ -1865,7 +1882,7 @@ fn turn_face_up_life_and_sacrifice_costs_permitted_under_yasharn() {
     // 1. Turning Zombie Cutthroat face up by paying 5 life is legal under Yasharn
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: cutthroat,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -1878,7 +1895,7 @@ fn turn_face_up_life_and_sacrifice_costs_permitted_under_yasharn() {
     // 2. Turning Skirk Volcanist face up by sacrificing two Mountains is legal under Yasharn
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: volcanist,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -1975,7 +1992,7 @@ fn turn_face_up_normalizes_non_mana_mana_cost_and_pays_via_special_action() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: morph_creature,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -2052,7 +2069,7 @@ fn turn_face_up_reveal_and_discard_redacts_private_choices_for_opponent_and_spec
     // P0 initiates TurnFaceUp
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: ripper,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -2223,7 +2240,7 @@ fn turn_face_up_sacrifice_cost_excludes_cant_be_sacrificed_permanent_under_yasha
     // P0 initiates TurnFaceUp
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: gift,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         res.is_ok(),
@@ -2376,7 +2393,7 @@ fn turn_face_up_rejects_unsupported_aggregate_and_random_discard_costs() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: agg_morph,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         matches!(res, Err(EngineError::InvalidAction(_))),
@@ -2423,7 +2440,7 @@ fn turn_face_up_rejects_unsupported_aggregate_and_random_discard_costs() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: rand_morph,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         matches!(res, Err(EngineError::InvalidAction(_))),
@@ -2470,7 +2487,7 @@ fn turn_face_up_rejects_unsupported_aggregate_and_random_discard_costs() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: src_morph,
-        x: 0,
+        x: Some(0),
     });
     assert!(
         matches!(res, Err(EngineError::InvalidAction(_))),
@@ -2550,7 +2567,7 @@ fn raven_guild_initiate_self_return_with_maskwood_nexus_settles_without_flip() {
     // Turn face up
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: initiate,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "turn face up should succeed: {:?}", res.err());
 
@@ -2658,7 +2675,7 @@ fn raven_guild_initiate_other_bird_payment_control_turns_face_up() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: initiate,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "turn face up should succeed: {:?}", res.err());
 
@@ -2837,7 +2854,7 @@ fn turn_face_up_sacrifice_cost_preserves_delayed_triggers_across_child_pause() {
     // Public TurnFaceUp special action for Gift of Doom
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: gift,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "TurnFaceUp must succeed: {:?}", res.err());
     assert!(
@@ -3012,7 +3029,7 @@ fn turn_face_up_sacrifice_cost_unpaused_control_preserves_delayed_triggers() {
 
     let res = runner.act(GameAction::TurnFaceUp {
         object_id: gift,
-        x: 0,
+        x: Some(0),
     });
     assert!(res.is_ok(), "TurnFaceUp must succeed");
     assert!(matches!(
@@ -3163,7 +3180,7 @@ fn turn_face_up_sacrifice_preserves_delivered_observer_prefix_across_second_repl
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -3454,7 +3471,7 @@ fn turn_face_up_sacrifice_preserves_delivered_delayed_trigger_prefix_across_seco
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -3659,7 +3676,7 @@ fn blood_artist_co_departure_runner(
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     (runner, volcanist, blood_artist, goblin, chainsaw)
@@ -3827,7 +3844,7 @@ fn skirk_volcanist_may_sacrifice_itself_for_its_morph_cost() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: volcanist,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up must be offered");
     match &runner.state().waiting_for {

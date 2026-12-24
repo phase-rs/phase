@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Publish established individual/shared-team turn ownership, including explicit ownerless turns; publish individual starting life and shared sides' current/starting life with living members. Preserve historical fixed-team floor deals through a dealt-remainder receipt and versioned replay initialization. LifeChanged.new_total now denotes displayed shared-side life rather than an individual seat's stored share; the client applies that supplied total atomically to every published member at impact and reads shared_life.current after snapshot commit. Rising shared-life display uses net signed pool growth. No bar or turn-label redesign is included."
+}

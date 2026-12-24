@@ -31,6 +31,7 @@
 //! carry a zone-less type description in `valid_card`, 9 carry no `valid_card`
 //! and read as a permanent (or a player).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::apply_resolved_zone_change;
 use engine::parser::oracle::parse_oracle_text;
@@ -41,6 +42,7 @@ use engine::types::ability::{
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastingVariant, GameState, StackEntry, StackEntryKind};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::{Keyword, KeywordKind};
@@ -176,17 +178,34 @@ fn delay_against_with(
     setup(&mut scenario);
     let mut runner = scenario.build();
     let opponent_spell = put_spell_on_stack(&mut runner, P1, core, printed);
-    runner
+    let outcome = runner
         .cast(delay)
         .target_objects(&[opponent_spell])
         .try_resolve()
         .expect("Delay must cast and resolve");
+    if outcome.zone_of(opponent_spell) == Zone::Exile {
+        let exit = outcome.events().iter().position(|event| matches!(event, GameEvent::ZoneChanged {object_id, from: Some(Zone::Stack), to: Zone::Exile, ..} if *object_id == opponent_spell)).expect("Delay delivered its victim to exile");
+        let receipts: Vec<_> = outcome
+            .events()
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, event)| match event {
+                GameEvent::StackResolved { object_id, outcome } if *object_id == opponent_spell => {
+                    assert!(pos > exit);
+                    Some(*outcome)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receipts, [StackResolutionOutcome::Countered]);
+        assert!(outcome.events().iter().any(|event| matches!(event, GameEvent::StackResolved {object_id, outcome: StackResolutionOutcome::Resolved} if *object_id == delay)));
+    }
     (runner, opponent_spell)
 }
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)
@@ -292,7 +311,7 @@ fn delay_exiles_the_countered_spell_with_three_time_counters_and_suspend() {
 #[test]
 fn delay_does_not_grant_suspend_to_a_card_that_has_it() {
     let rift_bolt_suspend = Keyword::Suspend {
-        count: 1,
+        count: engine::types::keywords::SuspendCount::Fixed(1),
         cost: ManaCost::Cost {
             generic: 0,
             shards: vec![ManaCostShard::Red],
@@ -397,7 +416,7 @@ fn doubling_season_still_doubles_counters_on_a_permanent_on_the_battlefield() {
         .expect("the counter spell must cast and resolve");
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -465,7 +484,7 @@ fn vorinclex_still_halves_an_opponents_counter_on_a_permanent_on_the_battlefield
         .expect("the counter spell must cast and resolve");
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

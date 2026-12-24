@@ -13,13 +13,15 @@
 //! `ChooseReplacement`, and every negative row carries a positive reach guard in
 //! the same test.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::derived_views::{UnlessDrawCostView, UnlessDrawPaymentStage};
 use engine::game::ledger::resolve_and_apply_cards_drawn;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, Effect, EffectKind, ManaContribution, ManaProduction, QuantityExpr, TargetFilter,
+    AbilityCost, Effect, EffectKind, ManaContribution, ManaProduction, QuantityExpr, SacrificeCost,
+    TargetFilter,
 };
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
@@ -158,7 +160,7 @@ fn upkeep_board<Fixture>(
             .objects
             .get_mut(&enchantment)
             .expect("the cumulative-upkeep enchantment exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, age_counters_before);
     }
     (runner, enchantment, fixture)
@@ -185,6 +187,39 @@ fn vortex_board<Fixture>(
 fn advance_through_upkeep(runner: &mut GameRunner) {
     runner.auto_advance_to_main_phase();
     runner.advance_until_stack_empty();
+}
+
+fn offer_upkeep_payment(runner: &mut GameRunner, vortex: ObjectId) -> (ObjectId, Vec<GameEvent>) {
+    let mut offered = runner.advance_to_phase_collecting_events(Phase::Upkeep);
+    let trigger = runner
+        .state()
+        .stack
+        .back()
+        .expect("the cumulative upkeep fired");
+    assert_eq!(trigger.source_id, vortex);
+    let entry = trigger.id;
+    for _ in 0..runner.state().players.len() {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        offered.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    (entry, offered)
+}
+
+fn terminal_outcomes(
+    events: &[GameEvent],
+    entry: ObjectId,
+) -> Vec<engine::types::events::StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Reach guard: the upkeep is waiting on P0's unless payment; returns the offered cost so a test can compare it
@@ -367,7 +402,7 @@ fn paying_draws_a_card_per_age_counter_and_keeps_vortex() {
         assert_eq!(zone_of(&runner, vortex), Zone::Battlefield);
         assert_eq!(
             runner.state().objects[&vortex]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Age),
             Some(&(draws as u32))
         );
@@ -1451,7 +1486,7 @@ fn a_counter_prohibition_arriving_mid_payment_still_pays_the_later_legs() {
             "{row}: the mana leg after the counter leg is paid"
         );
         let probe_counters = runner.state().objects[&vortex]
-            .counters
+            .counters(Reader::Outside)
             .get(&probe_counter)
             .copied()
             .unwrap_or(0);
@@ -1907,13 +1942,42 @@ fn a_parked_repeated_payment_survives_a_checked_restore() {
             .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
             .from_oracle_text(STINKWEED_IMP_ORACLE);
     });
-    advance_through_upkeep(&mut runner);
-    runner
+    let (entry, offered) = offer_upkeep_payment(&mut runner, vortex);
+    let reports = |events: &[GameEvent]| terminal_outcomes(events, entry);
+    assert_draw_cost_prompt(&runner, AGE as usize, 1);
+    let mut before_completion = reports(&offered);
+    let pay = runner
         .act(GameAction::PayUnlessCost { pay: true })
         .expect("choosing the draw cost is legal");
+    before_completion.extend(reports(&pay.events));
     assert_parked_with_owed(&runner, AGE - 1, "the first instruction pauses");
     let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(runner.state().clone())))
         .expect("the parked payment serializes");
+    let canonical =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let owner = "/state/pending_cost_move_resume/CounterAdditionUnlessPayment/pending_effect/terminal_report/object_id";
+    assert_eq!(
+        canonical.pointer(owner),
+        Some(&serde_json::json!(entry)),
+        "the parked draw cost owns the specific retired upkeep trigger"
+    );
+    assert!(
+        serde_json::from_value::<PersistedGameState>(canonical.clone())
+            .unwrap()
+            .into_game_state()
+            .is_ok()
+    );
+    for invalid in [ObjectId(0), vortex] {
+        let mut corrupt = canonical.clone();
+        *corrupt.pointer_mut(owner).unwrap() = serde_json::json!(invalid);
+        let restored = serde_json::from_value::<PersistedGameState>(corrupt)
+            .ok()
+            .and_then(|saved| saved.into_game_state().ok());
+        assert!(
+            restored.is_none(),
+            "accepted invalid nested payment entry {invalid:?}"
+        );
+    }
     *runner.state_mut() = serde_json::from_str::<PersistedGameState>(&saved)
         .expect("the save decodes")
         .into_game_state()
@@ -1925,11 +1989,30 @@ fn a_parked_repeated_payment_survives_a_checked_restore() {
             AGE - instruction,
             "each restored instruction pauses",
         );
-        runner
+        let result = runner
             .act(GameAction::ChooseReplacement {
                 index: DECLINE_REPLACEMENT,
             })
             .expect("the restored choice is answerable");
+        if instruction < AGE {
+            before_completion.extend(reports(&result.events));
+        } else {
+            assert!(
+                before_completion.is_empty(),
+                "the repeated payment was still open"
+            );
+            assert!(upkeep_ability_resolved(&result.events, vortex));
+            let draw = result
+                .events
+                .iter()
+                .position(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+                .unwrap();
+            assert!(reports(&result.events[..draw]).is_empty());
+            assert_eq!(
+                reports(&result.events[draw + 1..]),
+                [engine::types::events::StackResolutionOutcome::Resolved]
+            );
+        }
     }
     assert!(matches!(
         runner.state().waiting_for,
@@ -2096,7 +2179,7 @@ fn a_departing_payer_takes_the_owed_instructions_with_them() {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     runner
@@ -2194,6 +2277,72 @@ fn treasures_of(runner: &GameRunner, player: PlayerId) -> usize {
             state.objects[*id].name == "Treasure" && state.objects[*id].controller == player
         })
         .count()
+}
+
+/// Xorn, verbatim Oracle text.
+const XORN_ORACLE: &str = "If you would create one or more Treasure tokens, instead create those \
+tokens plus an additional Treasure token.";
+
+/// CR 702.24a + CR 614.1a + CR 616.2: at two age counters P0 draws twice; Hullbreacher turns each
+/// draw into P1's Treasure and Xorn adds a Treasure to each creation, so P1 gets four. Each carries
+/// the catalog text's mana ability, parsed at most once across them.
+#[test]
+fn hullbreacher_with_xorn_creates_two_treasures_per_draw_from_one_catalog_parse() {
+    let (mut runner, vortex, ()) = vortex_board(1, &STAGED_LIBRARY, |scenario| {
+        scenario.add_creature_from_oracle(P1, "Hullbreacher", 3, 2, HULLBREACHER_ORACLE);
+        scenario.add_creature_from_oracle(P1, "Xorn", 3, 2, XORN_ORACLE);
+    });
+    advance_through_upkeep(&mut runner);
+    assert_draw_cost_prompt(&runner, 2, 1);
+    let before = engine::game::perf_counters::token_catalog_snapshot();
+    let result = runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("paying is never refused");
+    let counted = engine::game::perf_counters::token_catalog_snapshot().since(before);
+
+    assert!(
+        upkeep_ability_resolved(&result.events, vortex),
+        "the upkeep is paid"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(treasures_of(&runner, P1), 4);
+    let state = runner.state();
+    let treasures: Vec<_> = state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.name == "Treasure" && object.controller == P1)
+        .collect();
+    let mana_abilities: Vec<_> = treasures[0]
+        .abilities
+        .iter()
+        .filter(|ability| matches!(*ability.effect, Effect::Mana { .. }))
+        .collect();
+    assert_eq!(mana_abilities.len(), 1, "{:?}", treasures[0].abilities);
+    assert_eq!(
+        mana_abilities[0].cost,
+        Some(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+    );
+    assert!(treasures
+        .iter()
+        .all(|treasure| treasure.abilities == treasures[0].abilities));
+    assert!(
+        counted.parses + counted.memo_hits >= 4,
+        "reach-guard: each Treasure's catalog text was materialized: {counted:?}"
+    );
+    assert!(
+        counted.parses <= 1,
+        "the catalog text is parsed at most once: {counted:?}"
+    );
 }
 
 /// One work slice of a repeated draw payment (the engine's
@@ -2416,7 +2565,10 @@ fn the_payer_cannot_activate_mana_abilities_at_a_work_slice_boundary() {
             .into_iter()
             .find(|selection| selection.source.object_id == island)
             .expect("reach guard: the Island's mana ability is activatable");
-    let tap_island = GameAction::TapLandForMana { selection };
+    let tap_island = GameAction::TapLandForMana {
+        selection,
+        payment_mode: CastPaymentMode::Auto,
+    };
     runner
         .act(GameAction::PayUnlessCost { pay: true })
         .expect("paying is never refused");
@@ -2464,26 +2616,34 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         .expect("paying is never refused");
     assert_continuation_boundary(&mut runner, 2, "before the save");
 
-    let restore = |state: &GameState| {
+    let decode = |state: &GameState| {
         let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(state.clone())))
             .expect("the boundary serializes");
         serde_json::from_str::<PersistedGameState>(&saved)
-            .expect("the save decodes")
-            .into_game_state()
     };
     let mut forged = runner.state().clone();
     let WaitingFor::UnlessPayment { repeat, .. } = &mut forged.waiting_for else {
         panic!("reach guard: the continuation prompt is open");
     };
     *repeat = Some(1);
-    let refused = restore(&forged);
-    assert!(
-        refused.as_ref().is_err_and(|error| error
-            .to_string()
-            .contains("repeated payment parked under it")),
-        "a prompt that disagrees with its owner's cursor is refused: {:?}",
-        refused.as_ref().err()
-    );
+    match decode(&forged) {
+        // Changing only the prompt cursor breaks its match with the parked
+        // payment. The decoder can now see two owners of the same report.
+        Err(error) => assert_eq!(
+            error.to_string(),
+            "detached unless report has no unique retired ability"
+        ),
+        Ok(saved) => {
+            let refused = saved.into_game_state();
+            assert!(
+                refused.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("repeated payment parked under it")),
+                "a prompt that disagrees with its owner's cursor is refused: {:?}",
+                refused.as_ref().err()
+            );
+        }
+    }
 
     // The same unsupported draw (its drawer is not the controller) written to
     // the prompt and to the owner agrees with itself, and is refused for what
@@ -2505,7 +2665,9 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         panic!("reach guard: the payment is parked");
     };
     *cost = unsupported_draw;
-    let refused = restore(&forged);
+    let refused = decode(&forged)
+        .expect("the matching prompt and owner decode")
+        .into_game_state();
     assert!(
         refused.as_ref().is_err_and(|error| error
             .to_string()
@@ -2514,7 +2676,10 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         refused.as_ref().err()
     );
 
-    *runner.state_mut() = restore(runner.state()).expect("the boundary restores");
+    *runner.state_mut() = decode(runner.state())
+        .expect("the genuine boundary decodes")
+        .into_game_state()
+        .expect("the boundary restores");
     assert_continuation_boundary(&mut runner, 2, "after the restore");
     let result = runner
         .act(GameAction::PayUnlessCost { pay: true })
@@ -2544,7 +2709,7 @@ fn three_player_boundary() -> (GameRunner, ObjectId) {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     runner
@@ -2810,7 +2975,7 @@ fn hullbreacher_unmuted_mid_payment() -> (GameRunner, ObjectId, ObjectId) {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     assert_draw_cost_prompt(&runner, AGE as usize, 1);
@@ -3065,7 +3230,7 @@ fn three_player_vortex_board<Fixture>(
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, age_counters_before);
     }
     (runner, vortex, fixture)
@@ -3087,7 +3252,8 @@ fn a_payer_departing_at_the_last_instructions_prompt_retires_the_payment() {
             OBSTINATE_FAMILIAR_ORACLE,
         );
     });
-    advance_through_upkeep(&mut runner);
+    let (entry, offer) = offer_upkeep_payment(&mut runner, vortex);
+    assert!(terminal_outcomes(&offer, entry).is_empty());
     assert_draw_cost_prompt(&runner, 1, 1);
     runner
         .act(GameAction::PayUnlessCost { pay: true })
@@ -3100,6 +3266,10 @@ fn a_payer_departing_at_the_last_instructions_prompt_retires_the_payment() {
     );
 
     let departure = concede_with_events(&mut runner, P0);
+    assert!(
+        terminal_outcomes(&departure, entry).is_empty(),
+        "the abandoned payment did not complete"
+    );
     assert!(
         !departure
             .iter()
@@ -3149,7 +3319,8 @@ fn a_departing_substitute_chooser_leaves_the_surviving_payer_to_finish_the_payme
         keep_psychosis_crawler_alive(scenario);
         crawler
     });
-    advance_through_upkeep(&mut runner);
+    let (entry, offer) = offer_upkeep_payment(&mut runner, vortex);
+    assert!(terminal_outcomes(&offer, entry).is_empty());
     assert_draw_cost_prompt(&runner, 2, 1);
     let before = ZoneSizes::of(&runner, P0);
     runner
@@ -3170,6 +3341,10 @@ fn a_departing_substitute_chooser_leaves_the_surviving_payer_to_finish_the_payme
     );
 
     let departure = concede_with_events(&mut runner, P1);
+    assert_eq!(
+        terminal_outcomes(&departure, entry),
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     let drawn_by = |player: PlayerId| {
         departure
             .iter()
@@ -3469,7 +3644,10 @@ fn the_payer_cannot_activate_mana_abilities_at_a_draw_only_offer() {
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         },
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
     ] {
         let refused = runner.act(action.clone());
         assert!(
@@ -4373,7 +4551,10 @@ fn a_mana_upkeep_keeps_its_mana_window() {
             .find(|selection| selection.source.object_id == island)
             .expect("reach guard: the Island's mana ability is activatable");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("CR 605.3a: a mana ability may be activated when an effect asks for mana");
     assert!(runner.state().objects[&island].tapped);
     runner
@@ -4457,11 +4638,15 @@ fn a_mana_upkeep_admits_a_sacrifice_mana_ability() {
 /// CR 104.3a + CR 800.4a + CR 616.1: a concession whose reconciliation of the
 /// parked payment fails still stands, and leaves a game that can go on. P0's
 /// one upkeep draw is offered Words of Worship's shield and P1's Hullbreacher,
-/// with P0 one below the largest life total the engine holds. P1 concedes:
+/// with P0 one below the largest energy total the engine holds. P1 concedes:
 /// Hullbreacher is gone, the shield alone would apply, and its gain of 5
-/// cannot be represented. The payment is retired on the departed board: the
-/// departure is published once, the departed Hullbreacher is not offered, the
-/// board passes a checked save and restore, and the next action succeeds.
+/// energy cannot be represented. The payment is retired on the departed board:
+/// the departure is published once, the departed Hullbreacher is not offered,
+/// the board passes a checked save and restore, and the next action succeeds.
+/// The shield's gain is swapped in code from Words of Worship's 5 life to 5
+/// energy: no printed card replaces a draw with an energy or player-counter
+/// gain, and the test needs a substitute whose total the engine still refuses
+/// past its limit. Words of Worship is the nearest printed card.
 #[test]
 fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     let (mut runner, vortex, words) = three_player_vortex_board(0, |scenario| {
@@ -4486,7 +4671,25 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
         })
         .expect("Words of Worship's ability is activated");
     runner.advance_until_stack_empty();
-    runner.state_mut().players[P0.0 as usize].life = i32::MAX - 1;
+    let state = runner.state_mut();
+    assert_eq!(
+        state.pending_damage_replacements.len(),
+        1,
+        "reach guard: Words of Worship installs one floating shield"
+    );
+    let id = state.pending_damage_replacements[0].runtime_execute.expect(
+        "reach guard: Words of Worship's shield carries its gain as a runtime continuation",
+    );
+    let index = usize::try_from(id.0).expect("the continuation index fits a usize");
+    let rider = state
+        .replacement_continuations
+        .get_mut(index)
+        .filter(|rider| matches!(rider.effect, Effect::GainLife { .. }))
+        .expect("reach guard: the shield replaces a draw with a life gain");
+    rider.effect = Effect::GainEnergy {
+        amount: QuantityExpr::Fixed { value: 5 },
+    };
+    state.players[P0.0 as usize].energy = u32::MAX - 1;
     advance_through_upkeep(&mut runner);
     assert_draw_cost_prompt(&runner, 1, 1);
     let before = ZoneSizes::of(&runner, P0);
@@ -4514,9 +4717,9 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     );
     let state = runner.state();
     assert_eq!(
-        state.players[P0.0 as usize].life,
-        i32::MAX - 1,
-        "no life changed"
+        state.players[P0.0 as usize].energy,
+        u32::MAX - 1,
+        "no energy changed"
     );
     assert_eq!(ZoneSizes::of(&runner, P0), before, "nothing was drawn");
     assert!(

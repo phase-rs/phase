@@ -1,3 +1,4 @@
+import type { ViewerInteraction } from "../adapter/generated/interaction";
 import type {
   GameAction,
   GameObject,
@@ -5,6 +6,7 @@ import type {
   ObjectCounterDisplay,
   ObjectId,
   PlayerId,
+  PublicZoneChoice,
   TapCreaturesAggregate,
   TargetRef,
   WaitingFor,
@@ -21,6 +23,32 @@ import {
 import { getSeatCount } from "./seatCount";
 
 export { getSeatCount };
+
+/** Preserve the engine's choice identity and bounds for each amount row. */
+export function getAmountAssignmentView(interaction: ViewerInteraction | null) {
+  const opportunity = interaction?.opportunities.find(({ response }) =>
+    response.type === "schema" && response.data.spec.type === "assignAmounts",
+  );
+  if (opportunity?.response.type !== "schema") return null;
+  const { spec, candidates } = opportunity.response.data;
+  if (spec.type !== "assignAmounts") return null;
+
+  return {
+    interactionId: opportunity.interactionId,
+    ...spec.data,
+    rows: candidates.flatMap(({ id, surfaces, status }) => {
+      const amount = surfaces.find((surface) => surface.type === "amount")?.data;
+      if (status.type !== "available" || !amount) return [];
+      return [{
+        choiceId: id,
+        min: amount.min,
+        max: amount.max,
+        object: surfaces.find((surface) => surface.type === "object")?.data,
+        counter: surfaces.find((surface) => surface.type === "counter")?.data,
+      }];
+    }),
+  };
+}
 
 export interface PlayerBattlefieldView {
   creatures: GroupedPermanent[];
@@ -60,6 +88,24 @@ export function getOpponentIds(
   return getAllOpponentIds(gameState, playerId).filter((id) => !eliminated.has(id));
 }
 
+/**
+ * Opposing seats whose battlefield the board renders. Live seats, except after a
+ * 1v1 game ends: the engine keeps a two-player loser's permanents on the
+ * battlefield (CR 104.1), so the post-game review shows that seat too. In a
+ * multiplayer game a departed seat's objects are already gone (CR 800.4a), so it
+ * stays hidden, which keeps board focus in line with OpponentHud.
+ */
+export function getBoardOpponentIds(
+  gameState: GameState | null,
+  playerId: PlayerId,
+): PlayerId[] {
+  const isPostGameOneOnOne =
+    gameState?.waiting_for?.type === "GameOver" && isOneOnOne(gameState);
+  return isPostGameOneOnOne
+    ? getAllOpponentIds(gameState, playerId)
+    : getOpponentIds(gameState, playerId);
+}
+
 /** Resolve the opponent tab/board focus, ignoring eliminated seats. */
 export function resolveFocusedOpponent(
   focusedOpponent: PlayerId | null,
@@ -74,6 +120,24 @@ export function resolveFocusedOpponent(
 
 export function isOneOnOne(gameState: GameState | null): boolean {
   return getSeatCount(gameState) === 2;
+}
+
+/**
+ * Whether two seats are teammates — the single client-side team-membership
+ * authority for display (ally tags, teammate chrome). Membership is the
+ * engine's `derived.teammates` projection; `team_based` stays the
+ * presentation gate (only the 2HG family sets it, so Archenemy heroes are
+ * projected but deliberately display no pill). A seat is never its own
+ * teammate; missing state or missing derived data means no teammates.
+ */
+export function isTeammateSeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  if (!(gameState.format_config?.team_based ?? false)) return false;
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
 }
 
 /**
@@ -114,7 +178,7 @@ export function getVisibleBoardPlayerIds(
 ): PlayerId[] {
   if (!gameState) return [];
 
-  const opponents = getOpponentIds(gameState, viewerId);
+  const opponents = getBoardOpponentIds(gameState, viewerId);
   if (isOneOnOne(gameState)) {
     return opponents[0] == null ? [viewerId] : [viewerId, opponents[0]];
   }
@@ -232,8 +296,9 @@ export function isObjectReportableToViewer(
  *
  * The other `ChooseTarget` variants carry `ObjectId[]` and therefore cannot name
  * a player — `CopyTargetChoice.valid_targets`, `ExploreChoice.choosable`,
- * `PopulateChoice.valid_tokens` (the engine's populate arm matches
- * `TargetRef::Object` outright). They stay in `getWaitingForObjectChoiceIds`.
+ * `PopulateChoice.valid_tokens`, `EntryBlockingAttackerChoice.valid_attackers`
+ * (their engine arms match `TargetRef::Object` outright). They stay in
+ * `getWaitingForObjectChoiceIds`.
  *
  * Prompts answered by a DIFFERENT action are dialog-only by design and stay out.
  * Each already renders its player rows in its own modal, so nothing is
@@ -355,6 +420,11 @@ export function getWaitingForObjectChoiceIds(
       return waitingFor.data.choosable;
     case "PopulateChoice":
       return waitingFor.data.valid_tokens;
+    case "EntryBlockingAttackerChoice":
+      // CR 509.4: the live legal attackers for a token put onto the battlefield
+      // blocking — the board highlights exactly these objects; the chooser
+      // answers with the existing `ChooseTarget` object pick.
+      return waitingFor.data.valid_attackers;
     case "ReturnAsAuraTarget":
       // CR 303.4 / CR 115.1: `legal_targets` is a TargetRef[] of object hosts
       // *and* players (Curse / enchant-player Auras). Only object hosts glow on
@@ -435,6 +505,7 @@ export interface BoardChoiceView {
   intent: BoardChoiceIntent;
   selection: BoardChoiceSelection;
   response: BoardChoiceResponse;
+  priorChoices?: PublicZoneChoice[];
   sourceId?: ObjectId;
   blightCounters?: number;
   affectedObject?: ObjectId | null;
@@ -571,6 +642,7 @@ export function getBoardChoiceView(
         intent,
         selection: countSelection(waitingFor.data.count, minCount),
         response: { type: "SelectCards" },
+        priorChoices: waitingFor.data.prior_choices,
         sourceId: waitingFor.data.source_id,
       };
     }
@@ -659,11 +731,12 @@ export function getBoardChoiceView(
             cancelAction,
           };
         case "TapCreatures": {
-          const { mode } = waitingFor.data.kind;
+          const { mode, direction } = waitingFor.data.kind;
           return {
             player: waitingFor.data.player,
             objectIds: waitingFor.data.choices,
-            intent: "tap",
+            // CR 701.26a/b: direction is engine-provided; never inferred here.
+            intent: direction?.type === "Untap" ? "untap" : "tap",
             selection:
               typeof mode === "object"
                 ? tapCreaturesAggregateSelection(mode.Aggregate)

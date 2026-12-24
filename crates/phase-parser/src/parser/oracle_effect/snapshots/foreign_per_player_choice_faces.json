@@ -1,0 +1,164 @@
+[
+  {
+    "name": "Grenzo's Rebuttal",
+    "oracle": "Create a 4/4 red Ogre creature token. Starting with you, each player chooses an artifact, a creature, and a land from among the permanents controlled by the player to their left. Destroy each permanent chosen this way.",
+    "abilities": [
+      {
+        "kind": "Spell",
+        "effect": {
+          "type": "Token",
+          "name": "Ogre",
+          "power": {
+            "type": "Fixed",
+            "value": 4
+          },
+          "toughness": {
+            "type": "Fixed",
+            "value": 4
+          },
+          "types": [
+            "Creature",
+            "Ogre"
+          ],
+          "colors": [
+            "Red"
+          ],
+          "keywords": [],
+          "tapped": false,
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "owner": {
+            "type": "Controller"
+          },
+          "enters_attacking": false
+        },
+        "cost": null,
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Unimplemented",
+            "name": "unparsed_verb_arguments",
+            "description": "choose an artifact, a creature, and a land from among the permanents controlled by the player to their left"
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "DestroyAll",
+              "target": {
+                "type": "TrackedSet",
+                "id": 0
+              },
+              "cant_regenerate": false
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false,
+          "player_scope": {
+            "type": "All"
+          },
+          "starting_with": "You",
+          "sub_link": "SequentialSibling"
+        },
+        "duration": null,
+        "description": "Create a 4/4 red Ogre creature token. Starting with you, each player chooses an artifact, a creature, and a land from among the permanents controlled by the player to their left. Destroy each permanent chosen this way.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      }
+    ]
+  },
+  {
+    "name": "Sadistic Shell Game",
+    "oracle": "Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.",
+    "abilities": [
+      {
+        "kind": "Spell",
+        "effect": {
+          "type": "ChooseFromZone",
+          "count": 1,
+          "zone": "Battlefield",
+          "zone_owner": "AllOwners",
+          "filter": {
+            "type": "And",
+            "filters": [
+              {
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ],
+                "controller": null,
+                "properties": []
+              },
+              {
+                "type": "Not",
+                "filter": {
+                  "type": "Typed",
+                  "type_filters": [
+                    "Permanent"
+                  ],
+                  "controller": "You",
+                  "properties": []
+                }
+              }
+            ]
+          },
+          "chooser": {
+            "Each": "AllPlayers"
+          },
+          "candidate_source": "Direct",
+          "up_to": false
+        },
+        "cost": null,
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "DestroyAll",
+            "target": {
+              "type": "TrackedSet",
+              "id": 0
+            },
+            "cant_regenerate": false
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false,
+          "sub_link": "SequentialSibling"
+        },
+        "duration": null,
+        "description": "Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "starting_with": "NextOpponentAfterController"
+      }
+    ]
+  }
+]

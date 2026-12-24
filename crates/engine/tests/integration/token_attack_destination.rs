@@ -14,6 +14,7 @@
 //! attacking that other player, so "that player" is the player a firing is for.
 
 use engine::game::effects::{token, token_copy};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -609,7 +610,7 @@ fn copy_token_with_entry_counters_is_seated_at_the_named_player() {
     let token_id = newest_token(&runner);
     assert_eq!(
         runner.state().objects[&token_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3),
         "reach guard: the copy entered with its three counters"
@@ -1414,6 +1415,7 @@ fn assert_veteran_soldier_extra_attacker(copy_name: Option<&str>) {
         player,
         object_id,
         valid_targets,
+        ..
     } = &runner.state().waiting_for
     else {
         panic!("Allenal's Soldier needs an entry attack destination");
@@ -1601,7 +1603,7 @@ fn per_opponent_tokens_are_seated_after_replacement_pauses() {
     for goblin in &goblins {
         assert_eq!(
             runner.state().objects[goblin]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&3),
             "reach guard: the counter replacements applied"

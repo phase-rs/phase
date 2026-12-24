@@ -21,6 +21,7 @@
 //! one key, so the second activation is refused and the independence
 //! assertions fail.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::casting::{activated_ability_definitions, can_activate_ability_now};
@@ -427,7 +428,7 @@ fn grant_counter(runner: &mut GameRunner, id: ObjectId) {
         .objects
         .get_mut(&id)
         .expect("counter carrier")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 }
 
@@ -492,7 +493,7 @@ fn granted_scavenge_records_journal_after_self_exile() {
     );
     assert_eq!(
         runner.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -553,6 +554,7 @@ fn cauldron_granted_capped_untap_enforces_cap_through_announced_key() {
         source_id: cauldron,
         exiled_id: exiled,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());

@@ -1,3 +1,4 @@
+import { PROFILE_REPLACED_EVENT } from "../constants/storage";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -27,7 +28,7 @@ import { getEffectiveOffline } from "./connectivityStore";
 import { usePreferencesStore } from "./preferencesStore";
 
 const AUTO_SYNC_DEBOUNCE_MS = 3000;
-export const PROFILE_REPLACED_EVENT = "phase:profile-replaced";
+export { PROFILE_REPLACED_EVENT };
 export type SyncStatus = "idle" | "syncing" | "synced" | "conflict" | "error";
 export type ConflictChoice = "cloud" | "local" | "merge";
 
@@ -305,7 +306,7 @@ async function applyRemote(
 ): Promise<ApplyOutcome> {
   const result = await withSavedDeckLibraryOrSkip((txn) => {
     if (!current(generation, auth) || localWriteVersion !== write) return false;
-    withStorageWatchSuppressed(() => applyBackup(txn, remote.backup, "overwrite"));
+    withStorageWatchSuppressed(() => applyBackup(txn, remote.backup, "overwrite", "cloud"));
     conflictWriteVersion = null;
     useCloudSyncStore.setState({ status: "synced", error: null, dirty: false, conflict: null, conflictDiff: null, lastSyncedRevision: remote.meta.revision, lastSyncedDigest: digest, lastSyncedAt: new Date().toISOString() });
     return true;
@@ -320,7 +321,7 @@ async function applyRemote(
 async function applyMerged(generation: Generation, auth: number, write: number, backup: PhaseBackup): Promise<ApplyOutcome> {
   const result = await withSavedDeckLibraryOrSkip((txn) => {
     if (!current(generation, auth) || localWriteVersion !== write) return false;
-    withStorageWatchSuppressed(() => applyBackup(txn, backup, "overwrite"));
+    withStorageWatchSuppressed(() => applyBackup(txn, backup, "overwrite", "cloud"));
     return true;
   }, "run-unguarded");
   if (result.status === "skipped") return { status: "busy", reason: result.reason };

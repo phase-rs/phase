@@ -9,7 +9,7 @@ members = ["crates/*"]
 exclude = ["client/src-tauri", "lobby-worker/broker-wasm"]
 
 [workspace.package]
-version = "0.136.0"
+version = "0.149.0"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -82,6 +82,15 @@ codegen-units = 256
 inherits = "dev"
 opt-level = 2
 codegen-backend = "llvm"
+
+# Engines for the browser tests. Each test loads its own copy, so a smaller
+# module makes every test start sooner. Assertions and overflow checks stay on.
+[profile.wasm-e2e]
+inherits = "wasm-dev"
+opt-level = "s"
+debug = false
+incremental = false
+codegen-units = 16
 
 [profile.release]
 opt-level = 'z'

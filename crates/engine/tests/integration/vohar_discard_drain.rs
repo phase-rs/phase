@@ -28,6 +28,7 @@ fn vohar_parses_effect_discard_condition() {
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination: None,
+        ..
     }) = &drain.condition
     else {
         panic!(

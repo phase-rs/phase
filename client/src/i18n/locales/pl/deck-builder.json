@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Talie dodatkowe",
+    "section": "Sekcja",
+    "attraction_deck": "Atrakcje",
+    "contraption_deck": "Machiny",
+    "sticker_sheets": "Arkusze naklejek",
+    "chooseEntry": "Wybierz pozycję",
+    "add": "Dodaj"
+  },
   "search": {
     "title": "Szukaj",
     "subtitle": "Dodaj karty do bieżącej listy.",
@@ -74,6 +83,9 @@
     "saveMine": "Zapisz moją wersję"
   },
   "card": {
+    "finishFoil": "Foliowana",
+    "finishEtched": "Foliowana z efektem trawienia",
+    "finishSurge": "Foliowana z efektem fali",
     "moveToSideboard": "Przenieś jedną kartę {{name}} do zaplecza",
     "moveToMain": "Przenieś jedną kartę {{name}} do talii głównej",
     "removeOne": "Usuń jedną kartę {{name}}",
@@ -88,6 +100,8 @@
     "unsupportedExpand_other": "{{count}} nieobsługiwanych mechanik; rozwiń szczegóły",
     "unsupportedTitle_one": "{{count}} nieobsługiwana mechanika — kliknij, aby rozwinąć",
     "unsupportedTitle_other": "{{count}} nieobsługiwanych mechanik — kliknij, aby rozwinąć",
+    "unsupportedReasonsHeading": "Dlaczego ta karta nie jest obsługiwana",
+    "parseItemUnsupported": "Nieobsługiwane",
     "moveToTarget": "Przenieś jedną kartę {{name}} do {{target}}"
   },
   "grid": {
@@ -259,6 +273,10 @@
     "restricted": "Ograniczona",
     "notLegal": "Niedozwolona"
   },
+  "finish": {
+    "label": "Wykończenie",
+    "normal": "Zwykłe"
+  },
   "contextMenu": {
     "chooseArt": "Wybierz grafikę…",
     "noAlternates": "Brak alternatywnych wydań",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} dopuszcza do {{allowed}}; ta talia ma {{observed}}.",
         "cardRuleNone": "B{{tier}} nie dopuszcza żadnej; ta talia ma {{observed}}.",
-        "comboStandalone": "B1 i B2 nie dopuszczają zamierzonych nieskończonych kombinacji dwóch kart.",
+        "comboStandalone": "B1–B3 nie dopuszczają kombinacji dwóch kart prowadzących do pętli, blokady lub zwycięstwa.",
         "comboEarly": "B3 dopuszcza kombinacje dwóch kart tylko wtedy, gdy składają się późno (więcej niż {{ceiling}} many).",
         "ownerAnswer": "phase nie może sprawdzić tej odpowiedzi; korzysta z tego, co wskazano. Zmień ją w pytaniu o kombinacje powyżej."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Dodaj dowódcę, aby zobaczyć szacowany poziom.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Masowe niszczenie lądów",
       "extraTurns": "Dodatkowe tury",
       "efficientTutors": "Efektywne tutory"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Nieskończona kombinacja dwóch kart",
-    "question": "Celowa nieskończona kombinacja dwóch kart?",
+    "ariaLabel": "Kombinacja dwóch kart prowadząca do pętli, blokady lub zwycięstwa",
+    "question": "Celowa kombinacja dwóch kart prowadząca do pętli, blokady lub zwycięstwa?",
     "undeclared": "Bez odpowiedzi",
     "noneIntended": "Brak zamierzonych",
-    "intended": "Zamierzona",
-    "windowAriaLabel": "Kiedy można ją złożyć?",
-    "windowUnstated": "Nie określono",
-    "windowEarly": "Wczesna faza gry",
-    "windowLate": "Tylko późna faza gry"
+    "intended": "Zamierzona"
   },
   "warnings": {
     "commanderCount": "Talia ma {{count}} kart (potrzeba dokładnie {{expected}})",

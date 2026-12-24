@@ -1,3 +1,5 @@
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { sleeveAsset } from "../../../services/sleeves";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,14 +11,16 @@ import {
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../../viewmodel/boardAffordance.ts";
 import { LibraryPile } from "../LibraryPile.tsx";
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardBackImage: () => ({ src: "/test-card-back.png", isLoading: false }),
-  useCardImage: () => ({ src: null, isLoading: false }),
+  useCardImage: vi.fn(() => ({ src: null, isLoading: false })),
 }));
 
 const dispatchMock = vi.fn(async () => undefined);
@@ -225,6 +229,39 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
     vi.useRealTimers();
   });
 
+  it("uses the projected library sleeve without reading the hidden top card", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        players: state.players.map((player) =>
+          player.id === 0 ? { ...player, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } : player),
+      },
+    });
+    render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+  });
+
+  it("turns only an opponent's library back upside down", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        // Both seats hold the same hidden card so each pile renders a back.
+        players: state.players.map((player) => ({
+          ...player, library: [42], sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" },
+        })),
+      },
+    });
+    const { unmount } = render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).not.toHaveClass("rotate-180");
+    unmount();
+    render(<LibraryPile playerId={1} />);
+    expect(screen.getByRole("img")).toHaveClass("rotate-180");
+  });
+
   it("dispatches the CastSpell action when the top card is castable (Mystic Forge)", () => {
     setStore({ canPeek: true, actions: [castAction(42)] });
     render(<LibraryPile playerId={0} />);
@@ -263,6 +300,34 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
     expect(dispatchMock).toHaveBeenCalledWith(plotAction(42));
   });
 
+  it.each([false, true])(
+    "dispatches a runtime plot past the printed ability list with confirmation %s",
+    (confirmActivations) => {
+      // Sol Ring's one printed ability is a mana ability at index 0; the plot
+      // special action granted by Fblthp is appended at index 1, so the engine
+      // publishes no ability entry for it and the client keeps auto-dispatch.
+      const plot: GameAction = {
+        type: "ActivateAbility",
+        data: { source_id: 42, ability_index: 1 },
+      };
+      setStore({ canPeek: true, actions: [plot] });
+      useGameStore.getState().gameState!.objects[42].abilities = [{
+        kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+        description: "{T}: Add {C}{C}.",
+        effect: { type: "Mana", produced: { type: "Fixed", colors: ["Colorless", "Colorless"] } },
+      }] as unknown as GameObject["abilities"];
+      usePreferencesStore.setState({ confirmActivations });
+      try {
+        render(<LibraryPile playerId={0} />);
+        fireEvent.click(screen.getByRole("button", { name: /activate sol ring from top of library/i }));
+        expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(plot);
+        expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      } finally {
+        usePreferencesStore.setState({ confirmActivations: false });
+      }
+    },
+  );
+
   it("routes multi-action top cards to the ability-choice modal", () => {
     // E.g. Bolas's Citadel: cast normally + cast via PayLife alt-cost would
     // both appear when both options are legal at once.
@@ -277,6 +342,20 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
       objectId: 42,
       actions,
     });
+  });
+
+  it("rings the top card while its chooser is open (Bolas's Citadel)", () => {
+    const actions = [castAction(42), castAction(42)];
+    setStore({ canPeek: true, actions });
+    const { container } = render(<LibraryPile playerId={0} />);
+    const ring = () => container.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /play sol ring from top of library/i }));
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 
   it("shows an opponent library top when Rust projects it as visible", () => {
@@ -462,6 +541,15 @@ describe("LibraryPile flight veil", () => {
     expect(screen.getByText("1")).toBeInTheDocument();
   });
 
+  it("ignores a veil that belongs to another zone's surface", () => {
+    setStore({ canPeek: true, actions: [] });
+    useAnimationStore.getState().veilFlight(42, "Hand");
+
+    render(<LibraryPile playerId={0} />);
+
+    expect(screen.getByRole("img", { name: "Sol Ring" })).toBeInTheDocument();
+  });
+
   it("shows the visible top card again once the flight releases it", () => {
     setStore({ canPeek: true, actions: [] });
     useAnimationStore.getState().veilFlight(42);
@@ -505,3 +593,119 @@ describe("LibraryPile flight veil", () => {
     expect(screen.getByRole("img", { name: "Sol Ring" })).toBeInTheDocument();
   });
 });
+
+it("clears the foil on the revealed top when the projection conceals it", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  setStore({ canPeek: true, actions: [], topCardName: name });
+  const state = useGameStore.getState().gameState!;
+  state.objects[42] = { ...state.objects[42], printed_ref, printing };
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? { ...image, ownerFace } : previous(cardName, options));
+  try {
+    const { container } = render(<LibraryPile playerId={0} />);
+    const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+    act(() => setStore({ canPeek: false, actions: [] }));
+    expect(screen.getByAltText("Card back")).toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+  }
+});
+
+describe("LibraryPile playable-top ring", () => {
+  const classes = (value: string) => value.split(" ");
+  const top = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-library-top-cast]")!;
+
+  afterEach(() => {
+    cleanup();
+    dispatchMock.mockClear();
+  });
+
+  // Future Sight: "Play with the top card of your library revealed. You may play lands and cast
+  // spells from the top of your library." Grizzly Bears ({1}{G}) on top, two untapped Forests.
+  // The reveal is public: everyone sees the card, and no private look is granted.
+  function setFutureSight() {
+    const BEARS = 42;
+    const bears = buildGameObjectWithCoreTypes(["Creature"], {
+      id: BEARS, card_id: BEARS, zone: "Library", name: "Grizzly Bears", owner: 0, controller: 0,
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+      power: 2, toughness: 2, base_power: 2, base_toughness: 2, timestamp: 1, entered_battlefield_turn: null,
+      display_visible_to_viewer: true,
+    });
+    const onBattlefield = (id: number, name: string, core: string[], supertypes: string[] = []) => buildGameObjectWithCoreTypes(core, {
+      id, card_id: id, zone: "Battlefield", name, owner: 0, controller: 0, tapped: false, entered_battlefield_turn: 1,
+      card_types: { supertypes, core_types: core, subtypes: name === "Forest" ? ["Forest"] : [] },
+    });
+    const gameState = buildGameState({
+      active_player: 0,
+      objects: buildObjectMap(bears, onBattlefield(60, "Future Sight", ["Enchantment"]),
+        onBattlefield(61, "Forest", ["Land"], ["Basic"]), onBattlefield(62, "Forest", ["Land"], ["Basic"])),
+      players: buildPlayers([{ id: 0, library: [BEARS], can_look_at_top_of_library: false }, { id: 1, can_look_at_top_of_library: false }]),
+      battlefield: [60, 61, 62],
+      exile: [],
+      stack: [],
+      revealed_cards: [BEARS],
+      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
+    });
+    const cast = [castAction(BEARS)];
+    useGameStore.setState({
+      gameState, waitingFor: gameState.waiting_for, legalActions: cast, legalActionsByObject: { [String(BEARS)]: cast },
+      spellCosts: {}, gameMode: "ai",
+    });
+    return gameState;
+  }
+
+  it("lights a revealed Future Sight top while it may be cast, and goes back to the amber revealed border once it may not", () => {
+    const gameState = setFutureSight();
+    const { container } = render(<LibraryPile playerId={0} />);
+
+    expect(top(container)).toHaveAttribute("data-library-top-cast", "true");
+    expect(top(container)).toHaveClass(...classes(LIBRARY_TOP_PLAYABLE), ...classes(TARGET_MARK_GLIDE));
+    expect(top(container)).not.toHaveClass("border-amber-500");
+
+    // Player 0 passes priority without casting: the opponent holds priority, the card stays
+    // revealed, and the engine offers player 0 no action on it.
+    const opponentsPriority = buildPriorityWaitingFor({ data: { player: 1 } });
+    act(() => useGameStore.setState({
+      gameState: { ...gameState, waiting_for: opponentsPriority, priority_player: 1, priority_pass_count: 1 }, waitingFor: opponentsPriority,
+      legalActions: [], legalActionsByObject: {},
+    }));
+
+    expect(top(container)).toHaveAttribute("data-library-top-cast", "false");
+    expect(top(container)).toHaveClass(...classes(LIBRARY_TOP_REST), ...classes(TARGET_MARK_GLIDE), "border-amber-500");
+    expect(top(container)).not.toHaveClass("ring-lime-300");
+    expect(top(container)).not.toHaveClass("border-lime-300");
+  });
+
+  // A private look, as with Vizier of the Menagerie: "You may look at the top card of your library any time."
+  it("rests a privately seen top in the same ring made transparent, keeping the drop shadow, so lighting fades in", () => {
+    setStore({ canPeek: true, actions: [] });
+    const { container } = render(<LibraryPile playerId={0} />);
+
+    expect(top(container)).toHaveAttribute("data-library-top-cast", "false");
+    expect(top(container)).toHaveClass(...classes(LIBRARY_TOP_REST), ...classes(TARGET_MARK_GLIDE), "border-cyan-600");
+    expect(top(container)).not.toHaveClass("ring-lime-300");
+    expect(top(container)).not.toHaveClass("border-lime-300");
+  });
+});
+

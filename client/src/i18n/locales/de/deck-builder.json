@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Zusatzdecks",
+    "section": "Bereich",
+    "attraction_deck": "Attraktionen",
+    "contraption_deck": "Geräte",
+    "sticker_sheets": "Stickerbögen",
+    "chooseEntry": "Eintrag auswählen",
+    "add": "Hinzufügen"
+  },
   "search": {
     "title": "Suche",
     "subtitle": "Füge der aktuellen Liste Karten hinzu.",
@@ -74,6 +83,9 @@
     "saveMine": "Meine Version speichern"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Etched-Foil",
+    "finishSurge": "Surge-Foil",
     "moveToSideboard": "Ein {{name}} ins Sideboard verschieben",
     "moveToMain": "Ein {{name}} ins Hauptdeck verschieben",
     "removeOne": "Ein {{name}} entfernen",
@@ -88,6 +100,8 @@
     "unsupportedExpand_other": "{{count}} nicht unterstützte Mechaniken; Details aufklappen",
     "unsupportedTitle_one": "{{count}} nicht unterstützte Mechanik — zum Aufklappen klicken",
     "unsupportedTitle_other": "{{count}} nicht unterstützte Mechaniken — zum Aufklappen klicken",
+    "unsupportedReasonsHeading": "Warum diese Karte nicht unterstützt wird",
+    "parseItemUnsupported": "Nicht unterstützt",
     "moveToTarget": "Ein {{name}} in {{target}} verschieben"
   },
   "grid": {
@@ -259,6 +273,10 @@
     "restricted": "Eingeschränkt",
     "notLegal": "Nicht legal"
   },
+  "finish": {
+    "label": "Veredelung",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Artwork wählen…",
     "noAlternates": "Keine alternativen Drucke",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} erlaubt bis zu {{allowed}}; dieses Deck hat {{observed}}.",
         "cardRuleNone": "B{{tier}} erlaubt keine; dieses Deck hat {{observed}}.",
-        "comboStandalone": "B1 und B2 erlauben keine beabsichtigten unendlichen Zwei-Karten-Kombos.",
+        "comboStandalone": "B1–B3 erlauben keine Zwei-Karten-Kombos, die eine Schleife, eine Sperre oder einen Sieg erzeugen.",
         "comboEarly": "B3 erlaubt Zwei-Karten-Kombos nur, wenn sie erst spät zusammenkommen (mehr als {{ceiling}} Mana).",
         "ownerAnswer": "phase kann diese Antwort nicht prüfen; es verwendet deine Angabe. Ändere sie in der Kombo-Frage oben."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Füge einen Kommandeur hinzu, um deine Bracket-Schätzung zu sehen.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Massenhafte Landzerstörung",
       "extraTurns": "Extrazüge",
       "efficientTutors": "Effiziente Tutoren"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Unendliche Zwei-Karten-Kombo",
-    "question": "Beabsichtigte unendliche Zwei-Karten-Kombo?",
+    "ariaLabel": "Zwei-Karten-Kombo, die eine Schleife, eine Sperre oder einen Sieg erzeugt",
+    "question": "Beabsichtigte Zwei-Karten-Kombo, die eine Schleife, eine Sperre oder einen Sieg erzeugt?",
     "undeclared": "Nicht beantwortet",
     "noneIntended": "Keine beabsichtigt",
-    "intended": "Beabsichtigt",
-    "windowAriaLabel": "Wann kann sie zusammengestellt werden?",
-    "windowUnstated": "Nicht angegeben",
-    "windowEarly": "Frühes Spiel",
-    "windowLate": "Nur spätes Spiel"
+    "intended": "Beabsichtigt"
   },
   "warnings": {
     "commanderCount": "Das Deck hat {{count}} Karten (genau {{expected}} erforderlich)",

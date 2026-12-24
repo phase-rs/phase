@@ -1,6 +1,7 @@
 //! Entry-counter composition and copied as-enters choices for ordinary copiers
 //! and Feldon's liminal copy tokens, including ordering and completion boundaries.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -80,7 +81,7 @@ fn spark_double_copying_painters_servant_keeps_its_counter_and_prompts_for_color
     assert_eq!(entered.name, "Painter's Servant");
     assert_eq!(entered.chosen_color(), Some(ManaColor::Blue));
     assert_eq!(
-        entered.counters.get(&CounterType::Plus1Plus1).copied(),
+        entered.counters(Reader::Outside).get(&CounterType::Plus1Plus1).copied(),
         Some(1),
         "CR 614.12 + CR 707.9: Spark Double's printed entry replacement must add exactly one counter while the copied as-enters choice applies once"
     );
@@ -220,8 +221,10 @@ fn loyalty_case(clever: bool, laezel: bool, season: bool, expected: u32) {
         let donor = runner.state_mut().objects.get_mut(&donor).unwrap();
         donor.printed_loyalty = Some(PrintedLoyalty::Fixed(3));
         donor.base_printed_loyalty = Some(PrintedLoyalty::Fixed(3));
-        donor.counters.insert(CounterType::Loyalty, 9);
-        donor.loyalty = Some(9);
+        donor
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 9);
+        donor.set_loyalty(Some(9));
     }
     begin_copy(&mut runner, spell, donor);
     let entered = &runner.state().objects[&spell];
@@ -229,14 +232,17 @@ fn loyalty_case(clever: bool, laezel: bool, season: bool, expected: u32) {
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
         (
-            entered.counters.get(&CounterType::Loyalty).copied(),
-            entered.loyalty
+            entered
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
+            entered.loyalty(Reader::Outside)
         ),
         (Some(expected), Some(expected))
     );
     assert_eq!(
         runner.state().objects[&donor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&9)
     );
@@ -282,7 +288,7 @@ fn ordered_bears_case(scales_first: bool) {
     let expected = if scales_first { 4 } else { 3 };
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&expected)
     );
@@ -311,10 +317,24 @@ fn spark_double_creature_exception_does_not_add_loyalty() {
     begin_copy(&mut runner, spell, donor);
     let object = &runner.state().objects[&spell];
     assert_eq!(object.name, "Grizzly Bears");
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
-    assert_eq!(object.counters.get(&CounterType::Plus1Plus1), Some(&1));
     assert_eq!(
-        (object.counters.get(&CounterType::Loyalty), object.loyalty),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(
+        (
+            object.counters(Reader::Outside).get(&CounterType::Loyalty),
+            object.loyalty(Reader::Outside)
+        ),
         (None, None)
     );
     assert_entry_complete(&mut runner);
@@ -333,7 +353,7 @@ fn spark_double_triskelion_and_exception_share_one_scales_application() {
     begin_copy(&mut runner, spell, donor);
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -367,7 +387,7 @@ fn ordered_triskelion_case(scales_first: bool) {
     choose_counter_replacement(&mut runner, if scales_first { scales } else { season });
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&if scales_first { 8 } else { 7 })
     );
@@ -406,12 +426,15 @@ fn ordered_loyalty_case(laezel_first: bool) {
     let expected = if laezel_first { 8 } else { 7 };
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&expected)
     );
     assert_entry_complete(&mut runner);
-    assert_eq!(runner.state().objects[&spell].loyalty, Some(expected));
+    assert_eq!(
+        runner.state().objects[&spell].loyalty(Reader::Outside),
+        Some(expected)
+    );
 }
 
 #[test]
@@ -488,7 +511,7 @@ fn spark_double_painter_counter_pause_then_color_then_observer_once() {
     );
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -513,7 +536,7 @@ fn spark_double_counter_pause_survives_persisted_restore() {
     choose_painter_blue(&mut runner);
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -658,10 +681,16 @@ fn spark_double_prevented_counter_placement_still_completes_entry() {
     let copy = &runner.state().objects[&spell];
     assert_eq!(copy.name, "Grizzly Bears");
     assert_eq!(
-        (copy.power, copy.toughness, copy.loyalty),
+        (
+            copy.power(Reader::Outside),
+            copy.toughness(Reader::Outside),
+            copy.loyalty(Reader::Outside)
+        ),
         (Some(2), Some(2), None)
     );
-    assert!(runner.state().objects[&spell].counters.is_empty());
+    assert!(runner.state().objects[&spell]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_entry_complete(&mut runner);
     assert_eq!(runner.life(P0), life + 1);
 }
@@ -722,7 +751,9 @@ fn spark_double_decline_and_no_legal_source_do_not_mint_copy_completion() {
         }
         assert_entry_complete(&mut runner);
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
-        assert!(runner.state().objects[&spell].counters.is_empty());
+        assert!(runner.state().objects[&spell]
+            .counters(Reader::Outside)
+            .is_empty());
         if let Some(donor) = donor {
             assert_eq!(runner.state().objects[&donor].zone, Zone::Battlefield);
         }
@@ -770,7 +801,9 @@ fn spark_double_copy_that_fails_to_apply_holds_no_counter_exception() {
     assert_entry_complete(&mut runner);
     // Positive reach: Spark Double entered, and was not given the exception
     // counter, so state-based actions put the uncopied 0/0 into the graveyard.
-    assert!(runner.state().objects[&spell].counters.is_empty());
+    assert!(runner.state().objects[&spell]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
 }
 
@@ -824,7 +857,7 @@ fn spark_double_printed_x_loyalty_noncast_boundary_adds_only_exception() {
         .unwrap();
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&1)
     );
@@ -912,14 +945,14 @@ fn spark_double_copies_mirror_mage_tokens_modified_printed_loyalty() {
     let donor = tokens[0];
     assert_eq!(
         runner.state().objects[&donor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&1)
     );
     begin_copy(&mut runner, spell, donor);
     assert_eq!(
         runner.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&2)
     );
@@ -966,13 +999,17 @@ fn spark_double_counter_completion_replays_copied_targeted_trigger() {
     let copy = &runner.state().objects[&spell];
     assert_eq!(copy.zone, Zone::Battlefield);
     assert_eq!(copy.name, "Man-o'-War");
-    assert_eq!(copy.counters.get(&CounterType::Plus1Plus1), Some(&4));
+    assert_eq!(
+        copy.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&4)
+    );
 }
 
 mod feldon_tokens {
     use super::*;
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::ChosenAttribute;
+    use engine::types::actions::LearnOption;
     use engine::types::events::GameEvent;
     use engine::types::keywords::Keyword;
     use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1024,8 +1061,10 @@ mod feldon_tokens {
 
     fn stage_loyalty(runner: &mut GameRunner, donor: ObjectId, current: u32) {
         let object = runner.state_mut().objects.get_mut(&donor).unwrap();
-        object.counters.insert(CounterType::Loyalty, current);
-        object.loyalty = Some(current);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, current);
+        object.set_loyalty(Some(current));
     }
 
     fn choose_copy(runner: &mut GameRunner, donor: ObjectId) -> (ObjectId, Vec<GameEvent>) {
@@ -1110,8 +1149,11 @@ mod feldon_tokens {
         // CR 306.5c: cached loyalty equals the resulting loyalty-counter count.
         assert_eq!(
             (
-                entered.counters.get(&CounterType::Loyalty).copied(),
-                entered.loyalty
+                entered
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Loyalty)
+                    .copied(),
+                entered.loyalty(Reader::Outside)
             ),
             (Some(expected), Some(expected)),
             "printed intrinsic loyalty and copy exceptions share the entry placement"
@@ -1168,7 +1210,7 @@ mod feldon_tokens {
         assert_loyalty(&runner, token, "Jace Beleren", 4);
         assert_eq!(
             runner.state().objects[&donor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&9)
         );
@@ -1186,7 +1228,7 @@ mod feldon_tokens {
         assert_loyalty(&runner, token, "Jace Beleren", 3);
         assert_eq!(
             runner.state().objects[&donor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&9)
         );
@@ -1341,7 +1383,7 @@ mod feldon_tokens {
         assert_entry_publication(&runner, second, &events);
         assert_eq!(
             runner.state().objects[&donor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&9)
         );
@@ -1549,15 +1591,7 @@ mod feldon_tokens {
 
     fn body_double_board_in(scenario: GameScenario) -> BodyDoubleBoard {
         let (mut scenario, feldon) = setup_in(scenario);
-        let body_double = scenario
-            .add_creature_to_graveyard(P0, "Body Double", 0, 0)
-            .with_subtypes(vec!["Shapeshifter"])
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Blue],
-                generic: 4,
-            })
-            .from_oracle_text(BODY_DOUBLE)
-            .id();
+        let body_double = graveyard_body_double(&mut scenario);
         let scales = scenario
             .add_enchantment_from_oracle(P0, "Hardened Scales", SCALES)
             .id();
@@ -1571,6 +1605,18 @@ mod feldon_tokens {
             scales,
             season,
         }
+    }
+
+    fn graveyard_body_double(scenario: &mut GameScenario) -> ObjectId {
+        scenario
+            .add_creature_to_graveyard(P0, "Body Double", 0, 0)
+            .with_subtypes(vec!["Shapeshifter"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 4,
+            })
+            .from_oracle_text(BODY_DOUBLE)
+            .id()
     }
 
     fn graveyard_triskelion(scenario: &mut GameScenario) -> ObjectId {
@@ -1802,17 +1848,20 @@ mod feldon_tokens {
             enter_first_copy_before_second_offer(&mut runner, feldon, body_double, servant, season);
         assert_eq!(
             runner.state().objects[&first]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&3)
         );
-        assert_eq!(runner.state().objects[&first].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&first].power(Reader::Outside),
+            Some(3)
+        );
         choose_copy(&mut runner, second);
         assert_token_entry_complete(&mut runner);
         (
             runner.state().players[0].hand.len() - hand,
             runner.state().objects[&first]
-                .power
+                .power(Reader::Outside)
                 .expect("first entrant is still a creature"),
         )
     }
@@ -2072,7 +2121,7 @@ mod feldon_tokens {
         );
         assert_eq!(
             runner.state().objects[&elephant]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             None,
             "the Elephant's entry counter has not been placed"
@@ -2105,7 +2154,7 @@ mod feldon_tokens {
         // Scales first, then Branching Evolution: (1 + 1) doubled.
         assert_eq!(
             runner.state().objects[&elephant]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&4)
         );
@@ -2197,7 +2246,7 @@ mod feldon_tokens {
         (
             library - runner.state().players[0].library.len(),
             runner.state().objects[&myr]
-                .power
+                .power(Reader::Outside)
                 .expect("the Myr is still a creature"),
         )
     }
@@ -2278,7 +2327,7 @@ mod feldon_tokens {
         // Scales first, then Branching Evolution: (1 + 1) doubled.
         assert_eq!(
             runner.state().objects[&gremlin]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&4)
         );
@@ -2444,7 +2493,7 @@ mod feldon_tokens {
         // Scales first, then Branching Evolution: (1 + 1) doubled.
         assert_eq!(
             runner.state().objects[&army]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&4)
         );
@@ -2568,7 +2617,12 @@ mod feldon_tokens {
         assert_eq!(entered.zone, Zone::Battlefield);
         // CR 614.12 + CR 614.1c + CR 122.6 + CR 614.5:
         // copied Triskelion 3 + Spark 1, then Scales once, is five counters.
-        assert_eq!(entered.counters.get(&CounterType::Plus1Plus1), Some(&5));
+        assert_eq!(
+            entered
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&5)
+        );
         finish_and_sacrifice(&mut runner, &[token], &[donor]);
     }
 
@@ -2655,7 +2709,9 @@ mod feldon_tokens {
             assert_eq!(entered.name, "Painter's Servant");
             assert_eq!(entered.chosen_color(), Some(color));
             assert_eq!(
-                entered.counters.get(&CounterType::Plus1Plus1),
+                entered
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1),
                 Some(&counters)
             );
         }
@@ -2704,8 +2760,181 @@ mod feldon_tokens {
         assert_eq!(runner.life(P0) - life, 2, "Soul Warden sees both tokens");
     }
 
+    const FIRST_DAY_OF_CLASS: &str = "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.\nLearn. (You may reveal a Lesson card you own from outside the game and put it into your hand, or discard a card to draw a card.)";
+
+    fn first_day_of_class(scenario: &mut GameScenario) -> ObjectId {
+        scenario.add_land_to_hand(P0, "Mountain");
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "First Day of Class", true, FIRST_DAY_OF_CLASS)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .id()
+    }
+
+    fn resolve_first_day_of_class(runner: &mut GameRunner, spell: ObjectId) {
+        runner.cast(spell).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::LearnChoice { player, .. } if player == P0
+        ));
+        runner
+            .act(GameAction::LearnDecision {
+                choice: LearnOption::Skip,
+            })
+            .expect("decline to learn");
+        assert!(runner.state().delayed_triggers.iter().any(|trigger| {
+            trigger.source_id == spell && trigger.controller == P0 && !trigger.one_shot
+        }));
+    }
+
+    /// CR 603.6a + CR 603.7b: First Day of Class can trigger for each member
+    /// of the simultaneous entry, after checking the completed battlefield.
+    #[test]
+    fn delayed_enters_observer_waits_for_the_completed_token_entry_event() {
+        let db = crate::support::shared_card_db().expect("integration card database");
+        for persist in [false, true] {
+            for suppress in [true, false] {
+                let (mut scenario, feldon) = setup();
+                scenario.add_real_card(P0, "Doubling Season", Zone::Battlefield, db);
+                let body_double = graveyard_body_double(&mut scenario);
+                let painter = scenario
+                    .add_creature_to_graveyard(P0, "Painter's Servant", 1, 3)
+                    .as_artifact_creature()
+                    .with_subtypes(vec!["Scarecrow"])
+                    .with_mana_cost(ManaCost::generic(2))
+                    .from_oracle_text(PAINTERS_SERVANT)
+                    .id();
+                let second_donor = if suppress {
+                    graveyard_hushbringer(&mut scenario)
+                } else {
+                    graveyard_hill_giant(&mut scenario)
+                };
+                let spell = first_day_of_class(&mut scenario);
+                let mut runner = scenario.build();
+                resolve_first_day_of_class(&mut runner, spell);
+
+                let first = activate_copy(&mut runner, feldon, body_double, painter);
+                choose_color(&mut runner, first, "blue");
+                assert_first_entered_with_second_offer_open(&runner, first, painter);
+                assert!(runner.state().unsettled_entry_batch_events.iter().any(|event| {
+                    matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == first)
+                }));
+                assert!(
+                    !runner
+                        .state()
+                        .deferred_triggers
+                        .iter()
+                        .any(|context| context.pending.source_id == spell),
+                    "First Day of Class must wait for the second entrant"
+                );
+                if persist {
+                    runner = restore(runner);
+                    assert_first_entered_with_second_offer_open(&runner, first, painter);
+                }
+
+                let (second, _) = choose_copy(&mut runner, second_donor);
+                assert_ne!(first, second);
+                if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+                    let order = (0..triggers.len()).collect();
+                    runner.act(GameAction::OrderTriggers { order }).unwrap();
+                }
+                assert_token_entry_complete(&mut runner);
+                assert!(runner.state().unsettled_entry_batch_events.is_empty());
+                for (token, donor) in [(first, painter), (second, second_donor)] {
+                    let entrant = &runner.state().objects[&token];
+                    assert_eq!(entrant.zone, Zone::Battlefield);
+                    assert_eq!(entrant.name, runner.state().objects[&donor].name);
+                    assert_eq!(
+                        entrant
+                            .counters(Reader::Outside)
+                            .get(&CounterType::Plus1Plus1)
+                            .copied()
+                            .unwrap_or_default(),
+                        if suppress { 0 } else { 2 },
+                        "token {token:?}, Hushbringer present: {suppress}, restored: {persist}"
+                    );
+                }
+            }
+        }
+    }
+
     const FANATIC_OF_XENAGOS: &str = "Trample\nTribute 1 (As this creature enters, an opponent of your choice may put a +1/+1 counter on it.)\nWhen this creature enters, if tribute wasn't paid, it gets +1/+1 and gains haste until end of turn.";
     const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+
+    #[test]
+    fn delayed_enters_observer_sees_both_copies_when_the_spell_settles() {
+        let (mut scenario, _) = setup();
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Blue,
+            ]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+        );
+        let db = crate::support::shared_card_db().expect("integration card database");
+        scenario.add_real_card(P0, "Doubling Season", Zone::Battlefield, db);
+        let painter = scenario
+            .add_creature_from_oracle(P0, "Painter's Servant", 1, 3, PAINTERS_SERVANT)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Scarecrow"])
+            .with_mana_cost(ManaCost::generic(2))
+            .id();
+        let spell = first_day_of_class(&mut scenario);
+        let counterpart = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cackling Counterpart", true, CACKLING_COUNTERPART)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 1,
+            })
+            .id();
+        let mut runner = scenario.build();
+        resolve_first_day_of_class(&mut runner, spell);
+        runner.cast(counterpart).target_object(painter).resolve();
+        let color_entrant = |runner: &GameRunner| {
+            let WaitingFor::NamedChoice {
+                source: Some(source),
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("Painter's Servant copy must choose a color");
+            };
+            source.prompt.identity.reference.object_id
+        };
+        let first = color_entrant(&runner);
+        choose_color(&mut runner, first, "blue");
+        let second = color_entrant(&runner);
+        assert_ne!(first, second);
+        assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
+        assert_eq!(runner.state().unsettled_entry_batch_events.len(), 1);
+        choose_color(&mut runner, second, "red");
+        if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+            let order = (0..triggers.len()).collect();
+            runner.act(GameAction::OrderTriggers { order }).unwrap();
+        }
+        assert_token_entry_complete(&mut runner);
+        assert!(runner.state().unsettled_entry_batch_events.is_empty());
+        assert_eq!(runner.state().objects[&counterpart].zone, Zone::Graveyard);
+        for (token, color) in [(first, ManaColor::Blue), (second, ManaColor::Red)] {
+            let entrant = &runner.state().objects[&token];
+            assert_eq!(entrant.zone, Zone::Battlefield);
+            assert!(entrant.is_token);
+            assert_eq!(entrant.chosen_color(), Some(color));
+            assert_eq!(
+                entrant
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1),
+                Some(&2)
+            );
+        }
+    }
 
     /// Cackling Counterpart under Doubling Season copies Fanatic of Xenagos
     /// twice. Each copy's Tribute is answered by `tribute_payer`, the opponent
@@ -2797,7 +3026,12 @@ mod feldon_tokens {
                     && object.zone == Zone::Battlefield
                     && object.name == "Fanatic of Xenagos"
             })
-            .map(|object| (object.power, object.has_keyword(&Keyword::Haste)))
+            .map(|object| {
+                (
+                    object.power(Reader::Outside),
+                    object.has_keyword(&Keyword::Haste),
+                )
+            })
             .collect();
         (copies, runner.life(P0) - life)
     }
@@ -3909,7 +4143,7 @@ mod feldon_tokens {
                 .objects
                 .values()
                 .filter(|object| object.is_token && object.name == "Vampire")
-                .map(|object| object.power)
+                .map(|object| object.power(Reader::Outside))
                 .collect();
             assert_eq!(powers, vec![Some(5), Some(5)], "restore: {persist}");
         }
@@ -4192,7 +4426,7 @@ mod feldon_tokens {
             .objects
             .values()
             .find(|object| object.is_token && object.name == "Plant" && object.controller == P0)
-            .and_then(|object| object.power);
+            .and_then(|object| object.power(Reader::Outside));
         assert_eq!(own_plant_power, Some(2), "a 2/2 under Glorious Anthem");
         (
             orders,
@@ -4352,7 +4586,7 @@ mod feldon_tokens {
                     && object.name == "Plant"
                     && object.controller == P0
             })
-            .map(|object| object.power)
+            .map(|object| object.power(Reader::Outside))
             .collect();
         (orders, powers, mentor_triggers.len())
     }
@@ -5098,13 +5332,13 @@ mod feldon_tokens {
         assert_loyalty(&runner, second, "Chandra, Torch of Defiance", 5);
         assert_eq!(
             runner.state().objects[&jace]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&9)
         );
         assert_eq!(
             runner.state().objects[&chandra]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&11)
         );

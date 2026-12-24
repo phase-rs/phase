@@ -19,6 +19,7 @@
 //!   "plus an amount of damage equal to <quantity>" parser arm regresses this to
 //!   3.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{DamageModification, ReplacementDefinition};
@@ -92,7 +93,12 @@ fn neriv_entered_this_turn_source_doubles() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![fresh], vec![(wall, fresh)]);
 
-    let marked = runner.state().objects.get(&wall).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&wall)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 4,
         "CR 614.1a + CR 701.10g: an entered-this-turn source's 2 damage must double to 4"
@@ -123,7 +129,12 @@ fn neriv_prior_turn_source_not_doubled() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![veteran], vec![(wall, veteran)]);
 
-    let marked = runner.state().objects.get(&wall).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&wall)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 2,
         "a prior-turn source must not be doubled (EnteredThisTurn source filter)"
@@ -172,7 +183,12 @@ fn fated_firepower_offset_scales_with_fire_counters() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![source], vec![(wall, source)]);
 
-    let marked = runner.state().objects.get(&wall).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&wall)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 5,
         "CR 614.1a + CR 120: 2 base + 3 fire counters = 5 (revert → Plus{{Fixed{{1}}}} = 3)"

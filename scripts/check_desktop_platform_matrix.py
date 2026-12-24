@@ -3,7 +3,7 @@
 
 A platform shell-release.yml's build-shell matrix builds with no row there ships
 a desktop whose ServerPlatform resolves no target triple, so it can never fetch
-an engine; a triple preview-server.yml builds with no row there provisions a
+an engine; a triple preview-server-build.yml builds with no row there provisions a
 preview no desktop asks for; a listed triple release.yml's build-server never
 builds is a download URL that 404s. native_engine.rs's test cannot see any half.
 """
@@ -17,7 +17,7 @@ import yaml
 ROOT = Path(os.environ.get("DESKTOP_PLATFORM_ROOT") or Path(__file__).resolve().parent.parent)
 PLATFORMS = ROOT / "packaging" / "desktop-platforms.txt"
 MATRIX = ROOT / ".github" / "workflows" / "shell-release.yml"
-PREVIEW = ROOT / ".github" / "workflows" / "preview-server.yml"
+PREVIEW = ROOT / ".github" / "workflows" / "preview-server-build.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 TRIPLE_SOURCES = [
     (PREVIEW, "build", "no desktop would ever ask for that preview", ""),

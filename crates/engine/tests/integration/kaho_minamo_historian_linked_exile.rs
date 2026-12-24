@@ -22,7 +22,7 @@ use engine::types::ability::{CastingPermission, Effect};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -56,6 +56,11 @@ fn kaho_board(flickers: usize) -> KahoBoard {
     scenario.at_phase(Phase::PreCombatMain);
     let kaho = scenario
         .add_creature_from_oracle(P0, "Kaho, Minamo Historian", 2, 2, KAHO_TEXT)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 2,
+        })
         .id();
     let land = scenario.add_land_from_oracle(P0, "Blank Land", "").id();
     let pile = scenario
@@ -93,6 +98,7 @@ fn kaho_board(flickers: usize) -> KahoBoard {
         exiled_id: pile,
         source_id: kaho,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     KahoBoard {
         runner,

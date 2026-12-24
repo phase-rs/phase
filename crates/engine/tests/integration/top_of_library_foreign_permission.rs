@@ -88,6 +88,7 @@ fn foreign_top_plays_land_and_repeatedly_casts_only_with_its_own_spend_rider() {
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
             mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+            enters_modifications: Default::default(),
         },
     );
     install_foreign_library_grant(

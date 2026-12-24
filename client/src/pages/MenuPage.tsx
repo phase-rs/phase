@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
 import { persistedGameStateView, type PersistedGameState } from "../adapter/types";
+import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { useAudioContext } from "../audio/useAudioContext";
 import { PreviewBadge } from "../components/chrome/PreviewBadge";
 import { LoadGameStateModal } from "../components/menu/LoadGameStateModal";
@@ -45,10 +46,13 @@ export function MenuPage() {
     }).catch(() => {/* prewarm is best-effort */});
   }, [cardStatus, lastFormat, lastMatchType]);
 
-  // Load an externally-provided state (pasted JSON / exported .zip): persist
-  // under a fresh gameId, record AI active-game meta, navigate into the game.
+  // Admit the external snapshot through the same engine import as the Debug Panel
+  // before handing its original persistence envelope to the trusted resume path.
   const handleLoadState = useCallback(
     async (state: PersistedGameState) => {
+      const adapter = getSharedAdapter();
+      await adapter.initialize();
+      await adapter.restoreState(state, "external");
       const gameId = crypto.randomUUID();
       await saveGame(gameId, state);
       saveActiveGame({ id: gameId, mode: "ai", difficulty: "Medium" });

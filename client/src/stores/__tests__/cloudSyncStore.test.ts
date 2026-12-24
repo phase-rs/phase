@@ -513,7 +513,7 @@ describe("cloud sync serialization", () => {
     await useCloudSyncStore.getState().syncNow();
 
     expect(mocks.suppress).toHaveBeenCalled();
-    expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), remote(2).backup, "overwrite");
+    expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), remote(2).backup, "overwrite", "cloud");
     expect(profileReplaced).toHaveBeenCalledTimes(1);
     expect(useCloudSyncStore.getState()).toMatchObject({ lastSyncedRevision: 2, dirty: false });
     window.removeEventListener("phase:profile-replaced", profileReplaced);
@@ -687,7 +687,7 @@ describe("cloud sync serialization", () => {
     await useCloudSyncStore.getState().resolveConflict("merge");
 
     expect(mocks.suppress).toHaveBeenCalled();
-    expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), merged, "overwrite");
+    expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), merged, "overwrite", "cloud");
     expect(profileReplaced).toHaveBeenCalledTimes(1);
     expect(useCloudSyncStore.getState()).toMatchObject({ status: "synced", lastSyncedRevision: 4 });
     window.removeEventListener("phase:profile-replaced", profileReplaced);
@@ -1414,7 +1414,7 @@ describe("cloud sync serialization", () => {
       await holder;
       await sync;
 
-      expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), remote(2).backup, "overwrite");
+      expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), remote(2).backup, "overwrite", "cloud");
       expect(mocks.applyBackup).toHaveBeenCalledTimes(1);
       expect(useCloudSyncStore.getState()).toMatchObject({ status: "synced", dirty: false });
     });
@@ -1481,7 +1481,7 @@ describe("cloud sync serialization", () => {
       await holder;
       await merge;
 
-      expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), merged, "overwrite");
+      expect(mocks.applyBackup).toHaveBeenCalledWith(expect.anything(), merged, "overwrite", "cloud");
       expect(mocks.applyBackup).toHaveBeenCalledTimes(1);
       expect(useCloudSyncStore.getState()).toMatchObject({ status: "synced", lastSyncedRevision: 4 });
     });

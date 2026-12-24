@@ -1,4 +1,9 @@
-import type { DeckEntry } from "../../services/deckParser";
+import { useEffect, useReducer, useRef, useState, type PointerEvent } from "react";
+import { useLongPress } from "../../hooks/useLongPress";
+import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "../../services/artSelection";
+import { getCardPrintings, getCanonicalFinishPrinting, hasAlternatePrintingsSync, loadScryfallData, resolveOracleIdSync, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
 
 /** How the main deck is sub-grouped: by card type or by color. Lands stay
@@ -137,8 +142,207 @@ export function repeatedEntryNames(entries: DeckEntry[]): Set<string> {
   return repeated;
 }
 
-export function printingLabel(entry: DeckEntry, repeatedNames: ReadonlySet<string>): string | undefined {
-  if (!entry.sourcePrinting || !repeatedNames.has(entry.name)) return undefined;
-  const { setCode, collectorNumber } = entry.sourcePrinting;
-  return `${setCode.toUpperCase()} ${collectorNumber}`;
+export function printingLabel(
+  entry: DeckEntry,
+  repeatedNames: ReadonlySet<string>,
+  translate: (key: "card.finishFoil" | "card.finishEtched" | "card.finishSurge") => string,
+  showPrinting = false,
+): string | undefined {
+  const printing = entry.sourcePrinting && (showPrinting || entry.finishIntent || repeatedNames.has(entry.name))
+    ? `${entry.sourcePrinting.setCode.toUpperCase()} ${entry.sourcePrinting.collectorNumber}`
+    : undefined;
+  const finish = entry.finishIntent === "foil" ? translate("card.finishFoil")
+    : entry.finishIntent === "etched" ? translate("card.finishEtched")
+    : entry.finishIntent === "surge" ? translate("card.finishSurge")
+    : undefined;
+  return printing && finish ? `${printing} · ${finish}` : printing ?? finish;
+}
+
+
+export interface CommanderTarget {
+  entry: DeckEntry;
+  section: "commander";
+  editor: number;
+  revision: number;
+  id: number;
+  index: number;
+  expectedKey: string;
+}
+
+export type DeckCardTarget = CommanderTarget | {
+  entry: DeckEntry;
+  section: "main" | "sideboard";
+};
+
+export function commanderRowKey(target: CommanderTarget): string {
+  return `${target.editor}:${target.id}`;
+}
+
+export function isCurrentDeckCardTarget(
+  target: DeckCardTarget | undefined,
+  commanders: readonly CommanderTarget[],
+): boolean {
+  if (target?.section !== "commander") return true;
+  const current = commanders[target.index];
+  return current !== undefined && current.editor === target.editor
+    && current.revision === target.revision && current.id === target.id
+    && current.expectedKey === target.expectedKey;
+}
+
+export type ChangeDeckCardPrinting = (
+  target: DeckCardTarget, finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"],
+) => void;
+
+const finishLabels = {
+  nonfoil: "finish.normal",
+  foil: "card.finishFoil",
+  etched: "card.finishEtched",
+} as const;
+
+type FinishChoice = keyof typeof finishLabels;
+const knownFinishChoices: FinishChoice[] = ["nonfoil", "foil", "etched"];
+
+export function printingFinishChoices(printing?: FinishPrintingEntry | null) {
+  if (!printing?.games?.includes("paper")) return [];
+  return knownFinishChoices
+    .filter((finish) => printing.finishes?.includes(finish))
+    .map((finish) => ({
+      finish,
+      label: finish === "foil" && printing.promo_types?.includes("surgefoil")
+        ? "card.finishSurge" as const
+        : finishLabels[finish],
+    }));
+}
+
+export function printingSource(printing: FinishPrintingEntry): NonNullable<DeckEntry["sourcePrinting"]> {
+  return { setCode: printing.set, collectorNumber: printing.collector_number };
+}
+
+export function useFinishPrinting(
+  entry: DeckEntry | undefined,
+  oracleId: string | null,
+  pickerPrintings?: PrintingEntry[] | null,
+) {
+  const [result, setResult] = useState<{ oracleId: string; printings: Awaited<ReturnType<typeof getCardPrintings>> }>();
+  const [canonical, setCanonical] = useState<{ oracleId: string; printings: PrintingEntry[]; printing?: PrintingEntry }>();
+  const artChain = usePreferencesStore((s) => s.artChain);
+  const artOverrides = usePreferencesStore((s) => s.artOverrides);
+  const needsPrinting = entry !== undefined && oracleId !== null;
+  const loadsPrintings = needsPrinting && pickerPrintings === undefined;
+  useEffect(() => {
+    if (!loadsPrintings || !oracleId) return;
+    let active = true;
+    const settle = (printings: Awaited<ReturnType<typeof getCardPrintings>>) => {
+      if (active) setResult({ oracleId, printings });
+    };
+    void getCardPrintings(oracleId).then(settle, () => settle([]));
+    return () => { active = false; };
+  }, [loadsPrintings, oracleId]);
+
+  const printings = pickerPrintings === undefined
+    ? (result?.oracleId === oracleId ? result.printings : undefined)
+    : pickerPrintings;
+  const art = entry && oracleId && printings
+    ? selectSubmissionPrinting(oracleId, printings, artChain, artOverrides, entry.sourcePrinting)
+    : undefined;
+  const automaticArt = art === null && oracleId !== null && hasAutomaticBasicLandArt(oracleId);
+  const canonicalPrintings = art === null && !automaticArt ? printings : undefined;
+  useEffect(() => {
+    if (!oracleId || !canonicalPrintings) return;
+    let active = true;
+    const settle = (printing?: PrintingEntry) => {
+      if (active) setCanonical({ oracleId, printings: canonicalPrintings, printing });
+    };
+    void getCanonicalFinishPrinting(oracleId, canonicalPrintings).then(settle, () => settle());
+    return () => { active = false; };
+  }, [canonicalPrintings, oracleId]);
+
+  const resolvedCanonical = canonical?.oracleId === oracleId && canonical?.printings === printings
+    ? canonical : undefined;
+  return {
+    art,
+    ready: !needsPrinting || art != null || automaticArt || (art === null && resolvedCanonical !== undefined),
+    printing: art ?? (canonicalPrintings ? resolvedCanonical?.printing : undefined),
+  };
+}
+
+/**
+ * A card's oracle id, read by name from scryfall-data (`resolveOracleIdSync`).
+ * When scryfall-data is not yet resident, loads it and re-renders once it is.
+ * Null for no name, until scryfall-data is resident, and for a name it lacks.
+ */
+export function useCardOracleId(cardName: string | null): string | null {
+  const resident = cardName ? resolveOracleIdSync(cardName) : null;
+  const loads = Boolean(cardName) && resident === null;
+  const [loaded, setLoaded] = useState<{ name: string; oracleId: string | null }>();
+  useEffect(() => {
+    if (!loads || !cardName) return;
+    let active = true;
+    void loadScryfallData().then(() => {
+      if (active) setLoaded({ name: cardName, oracleId: resolveOracleIdSync(cardName) });
+    });
+    return () => { active = false; };
+  }, [cardName, loads]);
+  return resident ?? (loaded?.name === cardName ? loaded.oracleId : null);
+}
+
+/**
+ * Whether a surface shows the alternate-printings indicator for this oracle:
+ * `hasAlternatePrintingsSync`, read once the oracle's printings list is
+ * resident. Requests that one list through `getCardPrintings` (never the full
+ * catalog) and re-renders when the request settles. False until then, and
+ * false when the accessor yields no list.
+ */
+export function useHasAlternatePrintings(oracleId: string | null): boolean {
+  // A counter, so every settle re-renders even when the id is unchanged since
+  // the last one (X -> null -> X after a failed first request).
+  const [, bump] = useReducer((settles: number) => settles + 1, 0);
+  useEffect(() => {
+    if (!oracleId) return;
+    let active = true;
+    const settle = () => {
+      if (active) bump();
+    };
+    void getCardPrintings(oracleId).then(settle, settle);
+    return () => { active = false; };
+  }, [oracleId]);
+  return oracleId ? hasAlternatePrintingsSync(oracleId) : false;
+}
+
+export function useDeckEntryPrinting(entry: DeckEntry) {
+  const oracleId = useCardOracleId(entry.name);
+  const explicitEntry = entry.sourcePrinting?.selection === "explicit" ? entry : undefined;
+  const { art } = useFinishPrinting(explicitEntry, oracleId);
+  return { oracleId, scryfallId: art?.id };
+}
+
+export function useDeckCardMenuTrigger(open?: (x: number, y: number) => void) {
+  const point = useRef({ x: 0, y: 0 });
+  const { handlers, firedRef } = useLongPress(() => open?.(point.current.x, point.current.y));
+  return {
+    firedRef,
+    handlers: open ? {
+      ...handlers,
+      tabIndex: 0,
+      "aria-haspopup": "menu" as const,
+      onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+        firedRef.current = false;
+        if (event.pointerType !== "touch" || (event.target instanceof Element && event.target.closest("button"))) return;
+        point.current = { x: event.clientX, y: event.clientY };
+        handlers.onPointerDown(event);
+      },
+      onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch") return;
+        open(event.clientX, event.clientY);
+      },
+      onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        open(left, bottom);
+      },
+    } : {},
+  };
 }

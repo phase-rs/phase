@@ -1,5 +1,6 @@
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::speed::{decrease_speed, increase_speed, set_speed};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     Effect, EffectError, PlayerFilter, PlayerRelation, ResolvedAbility, SpeedDelta, TargetFilter,
 };
@@ -25,7 +26,9 @@ pub(crate) fn players_for_filter(
         PlayerFilter::DefendingPlayer => {
             crate::game::targeting::resolve_event_context_target_for_event_or_state(
                 state,
-                &crate::types::ability::TargetFilter::DefendingPlayer,
+                &crate::types::ability::TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 source_id,
                 state.current_trigger_event.as_ref(),
             )
@@ -132,13 +135,7 @@ pub(crate) fn players_for_filter(
                 .collect()
         }
         PlayerFilter::HighestSpeed => {
-            let highest_speed = state
-                .players
-                .iter()
-                .filter(|player| !player.is_eliminated)
-                .map(|player| crate::game::speed::effective_speed(state, player.id))
-                .max()
-                .unwrap_or(0);
+            let highest_speed = crate::game::speed::highest_speed(state);
             state
                 .players
                 .iter()
@@ -187,6 +184,19 @@ pub(crate) fn players_for_filter(
             .as_ref()
             .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
             .into_iter()
+            .collect(),
+        // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's controller.
+        // Delegates to the single scope authority (`matches_player_scope`).
+        PlayerFilter::TriggeringSourceController => state
+            .players
+            .iter()
+            .filter(|player| !player.is_eliminated)
+            .filter(|player| {
+                crate::game::effects::matches_player_scope(
+                    state, player.id, filter, controller, source_id,
+                )
+            })
+            .map(|player| player.id)
             .collect(),
         // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
         // Falls back to plain Opponent semantics when no trigger event is in scope.
@@ -283,6 +293,15 @@ pub(crate) fn players_for_filter(
             crate::game::filter::target_player_from_ability_or_root(state, Some(ability))
                 .and_then(|player| live_player(state, player))
                 .into_iter()
+                .collect()
+        }
+        // CR 101.4: order the declared recipients' simultaneous choices in APNAP order.
+        PlayerFilter::DeclaredPlayers { group } => {
+            let players =
+                crate::game::targeting::live_declared_group_players(state, ability, *group);
+            crate::game::players::apnap_order(state)
+                .into_iter()
+                .filter(|player| players.contains(player))
                 .collect()
         }
         // CR 608.2c + CR 109.4: the resolution-scoped chosen player at `index`.
@@ -510,13 +529,29 @@ pub fn resolve_change_speed(
 mod tests {
     use super::*;
     use crate::types::ability::{
-        Comparator, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, RoundingMode, TargetRef,
+        Comparator, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, RoundingMode,
+        TargetRef, TurnWindow,
     };
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::ZoneChangeRecord;
     use crate::types::identifiers::ObjectId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn declared_players_filter_round_trips() {
+        use crate::types::ability::ChosenGroupId;
+
+        let json = serde_json::json!({"type": "DeclaredPlayers", "group": 0});
+        let filter: PlayerFilter = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            filter,
+            PlayerFilter::DeclaredPlayers {
+                group: ChosenGroupId(0)
+            }
+        );
+        assert_eq!(serde_json::to_value(filter).unwrap(), json);
+    }
 
     #[test]
     fn player_attribute_starting_life_threshold_binds_each_speed_recipient() {
@@ -607,6 +642,56 @@ mod tests {
             value: Box::new(QuantityExpr::Fixed { value: 12 }),
         };
         assert!(players_for_filter(&state, &filter_high, &ability).is_empty());
+    }
+
+    /// CR 102.3: `players_for_filter` with the composed "each other player
+    /// who lost 3 or more life" chooser (`AllExcept` over `AnyOf[Controller,
+    /// PlayerAttribute(LifeLost LT 3)]`) names every non-eliminated player
+    /// except the controller whose per-candidate life-lost this turn meets
+    /// the threshold — teammates included, controller excluded. In a 2HG
+    /// game with controller P0, P0 and teammate P1 both lost 3 life; P2 lost
+    /// none. The result is {P1}: P0 (controller) is absent even though P0 met
+    /// the threshold, and P1 (teammate) is present.
+    #[test]
+    fn player_attribute_life_lost_all_except_anyof_excludes_controller_includes_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        state.players[0].life_lost_this_turn = 3; // controller — must be excluded
+        state.players[1].life_lost_this_turn = 3; // teammate — must be included
+        state.players[2].life_lost_this_turn = 0; // opponent, below threshold
+
+        let filter = PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::AnyOf {
+                filters: vec![
+                    PlayerFilter::Controller,
+                    PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::All,
+                        attr: Box::new(QuantityRef::LifeLost {
+                            player: PlayerScope::ScopedPlayer,
+                            window: TurnWindow::ThisTurn,
+                        }),
+                        comparator: Comparator::LT,
+                        value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                    },
+                ],
+            }),
+            relation: PlayerRelation::All,
+        };
+        let ability = ResolvedAbility::new(
+            Effect::StartYourEngines {
+                player_scope: PlayerFilter::Controller,
+            },
+            Vec::<TargetRef>::new(),
+            ObjectId(0),
+            PlayerId(0),
+        );
+
+        let mut selected = players_for_filter(&state, &filter, &ability);
+        selected.sort_by_key(|p| p.0);
+        assert_eq!(
+            selected,
+            vec![PlayerId(1)],
+            "teammate P1 included, controller P0 excluded despite meeting the threshold"
+        );
     }
 
     /// CR 608.2c + CR 109.4 + CR 608.2h: `players_for_filter` with
@@ -821,6 +906,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -904,6 +990,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -948,6 +1035,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(2),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(2),

@@ -2,6 +2,7 @@
 //! replace the count that X appears in. Every card here is SYNTHETIC — no
 //! printed card combines "twice / half / N times X" with "where X is" in an
 //! enters-with count or a draw count.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -57,7 +58,9 @@ fn plus_counters(runner: &GameRunner, id: ObjectId) -> Option<u32> {
         "reach guard: {} resolved",
         obj.name
     );
-    obj.counters.get(&CounterType::Plus1Plus1).copied()
+    obj.counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
 }
 
 /// CR 107.3 + CR 107.3i + CR 614.1c: "twice X … where X is N" enters with
@@ -133,15 +136,15 @@ fn enters_with_where_x_leaves_a_count_without_x() {
     assert_eq!(plus_counters(&runner, no_x), Some(2));
 }
 
-/// CR 107.3 + CR 107.3i + CR 614.1c: "where X is your Ring-bearer's power"
+/// CR 107.3 + CR 107.3i + CR 614.1c: "where X is your companion's power"
 /// names another permanent's stat, not the entering creature's, so "twice X"
 /// must not bind it as this creature's own power (2 here, which would give 4
 /// counters). The line is unsupported and places no counters; the readable
 /// twin on an identical 2/2 body in the same game enters with 2·3 = 6.
 #[test]
 fn enters_with_where_x_foreign_possessive_places_no_counters() {
-    const TWICE_RING_BEARER: &str = "This creature enters with twice X +1/+1 counters on it, \
-                                     where X is your Ring-bearer's power.";
+    const TWICE_COMPANION: &str = "This creature enters with twice X +1/+1 counters on it, \
+                                     where X is your companion's power.";
     let mut scenario = scenario_with_three_lands();
     let mut add_two_two = |name: &str, oracle: &str| {
         scenario
@@ -149,7 +152,7 @@ fn enters_with_where_x_foreign_possessive_places_no_counters() {
             .with_mana_cost(ManaCost::generic(0))
             .id()
     };
-    let possessive = add_two_two("Ring-bearer Witness", TWICE_RING_BEARER);
+    let possessive = add_two_two("Companion Witness", TWICE_COMPANION);
     let twice = add_two_two("Twice Witness", TWICE);
     let mut runner = scenario.build();
     cast_all(&mut runner, &[possessive, twice]);

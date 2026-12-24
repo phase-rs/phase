@@ -630,6 +630,20 @@ fn set_pending_recipient_pin(state: &mut GameState, crow: ObjectId, incarnation:
         }
     }
     for entry in state.stack.iter_mut() {
+        if let engine::types::game_state::StackEntryKind::TriggeredAbility {
+            trigger_event:
+                Some(engine::types::events::GameEvent::DamageDealt {
+                    target: engine::types::ability::TargetRef::Object(target_id),
+                    target_incarnation,
+                    ..
+                }),
+            ..
+        } = &mut entry.kind
+        {
+            if *target_id == crow {
+                *target_incarnation = incarnation;
+            }
+        }
         if let Some(ability) = entry.ability_mut() {
             visit(ability, crow, incarnation);
         }

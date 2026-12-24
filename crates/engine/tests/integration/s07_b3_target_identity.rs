@@ -4,6 +4,7 @@
 //! builder) and asserts a measured delta that flips when the Batch-3 wiring is
 //! reverted. See `.planning/coverage-analysis/S07-PLAN-FINAL.md` §3/§6.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::counter::CounterType;
@@ -22,7 +23,7 @@ fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&kind).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&kind).copied())
         .unwrap_or(0)
 }
 
@@ -40,7 +41,7 @@ fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 // NOTE: Malamet Battle Glyph is STOP-AND-RETURN (see the S07 Batch-3 report).
@@ -266,7 +267,7 @@ fn run_steer(control_mount: bool) -> u32 {
         .expect("declare attacker");
     // Cast Steer Clear at instant speed targeting the attacking creature.
     runner.cast(steer).target_object(attacker).resolve();
-    runner.state().objects[&attacker].damage_marked
+    runner.state().objects[&attacker].damage_marked(Reader::Outside)
 }
 
 #[test]
@@ -520,7 +521,7 @@ fn stack_entry_lifecycle(events: &[GameEvent]) -> (Vec<ObjectId>, Vec<ObjectId>)
     for event in events {
         match event {
             GameEvent::StackPushed { object_id } => pushed.push(*object_id),
-            GameEvent::StackResolved { object_id } => resolved.push(*object_id),
+            GameEvent::StackResolved { object_id, .. } => resolved.push(*object_id),
             _ => {}
         }
     }

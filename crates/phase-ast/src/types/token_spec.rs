@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ability::{Duration, EntryAttackDestination, StaticDefinition};
+use super::card::PrintedCardRef;
 use super::card_type::{CoreType, Supertype};
 use super::counter::CounterType;
 use super::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
@@ -9,6 +10,15 @@ use super::mana::ManaColor;
 use super::player::PlayerId;
 use crate::types::attack_target::AttackTarget;
 use crate::types::object_data::AttachTarget;
+
+/// CR 303.4i: whether a token's subtype list makes it an Aura.
+///
+/// The subtype is one exact word, so this is an equality test rather than a
+/// prefix match. Single authority for every seam that must tell an Aura token
+/// from every other token before the object exists.
+pub fn is_aura_subtype(subtypes: &[String]) -> bool {
+    subtypes.iter().any(|subtype| subtype == "Aura")
+}
 
 /// CR 111.1 + CR 111.4 + CR 111.10: The body characteristics of a token —
 /// the fields that constitute its identity as a permanent, independent of
@@ -40,6 +50,27 @@ pub struct TokenCharacteristics {
     pub supertypes: Vec<Supertype>,
     pub colors: Vec<ManaColor>,
     pub keywords: Vec<Keyword>,
+}
+
+/// CR 509.4: whether a token's entry-blocking attacker is already specified
+/// (`Pinned`, the default: a pin if any, otherwise no block) or is chosen by
+/// its controller as it enters (`ControllerChooses`). The two states never
+/// coexist with a pin: `ControllerChooses` clears every pin field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenBlockingChoice {
+    /// The creating instruction (or no instruction) settled the attacker.
+    #[default]
+    Pinned,
+    /// CR 509.4: the token's controller chooses which legal attacker it blocks
+    /// as it enters the battlefield.
+    ControllerChooses,
+}
+
+impl TokenBlockingChoice {
+    /// Serde skip predicate: `Pinned` is the omitted default.
+    pub fn is_pinned(&self) -> bool {
+        matches!(self, Self::Pinned)
+    }
 }
 
 /// CR 111.1 + CR 111.4 + CR 111.10: Fully-resolved token creation specification.
@@ -96,6 +127,14 @@ pub struct TokenSpec {
     /// Incarnation pinned by new proposals. Main saves only the attacker ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker_incarnation: Option<u64>,
+    /// CR 113.7a: The card whose tokens this instruction makes, if its source was or is a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<PrintedCardRef>,
+    /// CR 509.4 + CR 614.1a: whether this token's blocking attacker is pinned
+    /// (`Pinned`, default omitted) or is its controller's choice at entry
+    /// (`ControllerChooses`, never carries a pin).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
 }
 
 impl TokenSpec {
@@ -109,11 +148,45 @@ impl TokenSpec {
         })
     }
 
+    /// CR 509.4: write a named pin. Writing a pin is a resolved choice, so it
+    /// resets `blocking_choice` to `Pinned`; `None` only clears the pin fields.
     pub fn set_blocking_attacker_ref(&mut self, attacker: Option<ObjectIncarnationRef>) {
         self.blocking_attacker = attacker.map(|pin| pin.object_id);
         self.blocking_attacker_incarnation = attacker
             .map(|pin| pin.incarnation)
             .filter(|&incarnation| incarnation != LEGACY_INCARNATION);
+        if attacker.is_some() {
+            self.blocking_choice = TokenBlockingChoice::Pinned;
+        }
+    }
+
+    /// CR 509.4: set whether the blocking attacker is pinned or chosen on
+    /// entry. `ControllerChooses` clears every pin field so a choice can never
+    /// coexist with a pin.
+    pub fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+            self.blocking_attacker_incarnation = None;
+        }
+    }
+
+    /// CR 509.4: the one setter contract for a complete blocking intent — the
+    /// choice plus its optional pin, enforced disjoint.
+    pub fn set_blocking_intent(
+        &mut self,
+        choice: TokenBlockingChoice,
+        pin: Option<ObjectIncarnationRef>,
+    ) {
+        match choice {
+            TokenBlockingChoice::ControllerChooses => {
+                self.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+            }
+            TokenBlockingChoice::Pinned => {
+                self.blocking_choice = TokenBlockingChoice::Pinned;
+                self.set_blocking_attacker_ref(pin);
+            }
+        }
     }
 }
 
@@ -220,10 +293,13 @@ impl TokenAttackRequest {
 /// them apart could not. [`TokenHostRequest::Unbound`] is the state that
 /// `None` could not express.
 ///
-/// Carried through the CR 614 replacement pipeline rather than consumed before
-/// it: a replacement effect may change the entering token's characteristics,
-/// so whether CR 303.4i applies is a question about the ACTUAL entrant and can
-/// only be answered per token, after replacements.
+/// An Aura token whose named host nothing bound is dropped from the batch
+/// before the proposal reaches the CR 614 replacement pipeline: CR 303.4i says
+/// it isn't created, so the event never happens and no replacement may act on it
+/// (CR 614.7). The state is still carried through the pipeline for every entrant
+/// that does reach it — a replacement effect may change the entering token's
+/// characteristics, so whether CR 303.4i applies stays a question about the
+/// ACTUAL entrant, answered per token after replacements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TokenHostRequest {
     /// The instruction named no host. An ordinary token.
@@ -268,5 +344,53 @@ impl TokenHostRequest {
             (true, None) => Self::Unbound,
             (false, None) => Self::NotRequested,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_spec_writes_the_copied_card_only_when_it_has_one() {
+        let mut spec = TokenSpec {
+            characteristics: TokenCharacteristics {
+                display_name: "Gingerbrute".to_string(),
+                power: Some(1),
+                toughness: Some(1),
+                loyalty: None,
+                core_types: vec![CoreType::Artifact, CoreType::Creature],
+                subtypes: vec!["Food".to_string(), "Golem".to_string()],
+                supertypes: vec![],
+                colors: vec![],
+                keywords: vec![Keyword::Haste],
+            },
+            script_name: "Gingerbrute".to_string(),
+            static_abilities: vec![],
+            enter_with_counters: vec![],
+            tapped: false,
+            enters_attacking: false,
+            attack_request: TokenAttackRequest::Unspecified,
+            sacrifice_at: None,
+            source_id: ObjectId(1),
+            controller: PlayerId(0),
+            attach_to: TokenHostRequest::NotRequested,
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
+            copied_face: None,
+        };
+        // An older save has no key, and reads as no card.
+        let json = serde_json::to_value(&spec).unwrap();
+        assert!(json.get("copied_face").is_none());
+        assert_eq!(serde_json::from_value::<TokenSpec>(json).unwrap(), spec);
+
+        spec.copied_face = Some(PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Ginger, Queen of Sweets".to_string(),
+        });
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["copied_face"]["face_name"], "Ginger, Queen of Sweets");
+        assert_eq!(serde_json::from_value::<TokenSpec>(json).unwrap(), spec);
     }
 }

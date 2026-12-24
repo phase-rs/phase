@@ -74,7 +74,10 @@
     "label": "Combo-Detektor (experimentell)",
     "title": "Unendliche Schleifen erkennen: Pflichtschleifen automatisch beenden, Abkürzungen für Schleifen anbieten, die ein Spieler steuert, und ∞-Ressourcen anzeigen (standardmäßig aus)",
     "off": "Aus",
-    "interactive": "Interaktiv"
+    "interactive": "Interaktiv",
+    "tournament": "Turnier",
+    "interactiveTitle": "Pflichtschleifen enden automatisch; für Schleifen, die ein Spieler steuert, werden Abkürzungen angeboten.",
+    "tournamentTitle": "Halte Strg (⌘ auf dem Mac) vom ersten Spielzug deiner Schleife gedrückt, bis ihr letzter Schritt verrechnet ist; dir werden nur Schleifen angeboten, die du währenddessen spielst. Pflichtschleifen enden nur dann automatisch, wenn gerade ein Spieler die Taste hält. Ein KI-Spieler hält sie während jedes seiner eigenen Züge."
   },
   "gameMenu": {
     "sections": {
@@ -132,6 +135,8 @@
     "waiting": "Warten…",
     "seatLabel": "Platz {{id}}",
     "addAi": "KI hinzufügen",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Entfernen",
     "human": "Mensch",
     "kick": "Rauswerfen",
@@ -146,6 +151,8 @@
     "startGame": "Spiel starten",
     "startNow": "Jetzt starten",
     "fillWithAi": "Mit KI auffüllen",
+    "hordeNeedsAiSeat": "Es ist kein KI-Platz für die Horde übrig, daher schlägt Start fehl. Ersetze einen Spieler durch KI oder hoste erneut mit einem zusätzlichen Platz für die KI.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Beitrittslink kopiert",
     "copyJoinLink": "Beitrittslink kopieren: {{joinShare}}"
   },
@@ -226,8 +233,8 @@
         "body": "Auflösen bedeutet, dass du die Priorität abgibst, damit der oberste Zauberspruch oder die oberste Fähigkeit auf dem Stapel aufgelöst werden kann, wenn alle anderen ebenfalls abgeben."
       },
       "passToEnd": {
-        "title": "Bis zum Ende abgeben",
-        "body": "Bis zum Ende abgeben gibt die Priorität für den Zug weiter ab, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht."
+        "title": "Zug beenden / Durchpassen",
+        "body": "„Zug beenden“ in deinem Zug oder „Durchpassen“ im Zug eines anderen Spielers gibt die Priorität weiter ab, bis der aktuelle Zug endet, sofern keine Wahl, kein Stopp und keine volle Kontrolle unterbrechen. Wirkt ein anderer Spieler einen Zauberspruch oder aktiviert eine Fähigkeit, die keine Manafähigkeit ist, erhältst du Priorität; bei „Weniger Stopps“ nur, wenn du darauf antworten kannst."
       },
       "manaPayment": {
         "title": "Manabezahlung",
@@ -302,6 +309,8 @@
     "versus": "VS",
     "skip": "Zum Überspringen tippen",
     "continue": "Zum Fortfahren tippen",
+    "skipClick": "Zum Überspringen klicken",
+    "continueClick": "Zum Fortfahren klicken",
     "you": "Du",
     "youWonRoll": "Du hast den Wurf gewonnen",
     "playerWonRoll": "{{name}} hat den Wurf gewonnen",
@@ -455,5 +464,66 @@
   },
   "savedDeckChanged": {
     "description": "Dieses Deck hat sich geändert, bevor deine Aktion ausgeführt wurde, daher wurde nichts geändert. Prüfe das Deck und versuche es erneut."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "{{name}} umbenennen",
+    "custom": "Eigenes Bild {{number}}",
+    "library": "Eigene Kartenhüllen",
+    "uploadImages": "Eigene Bilder unter Einstellungen → Daten hochladen",
+    "manageImages": "Eigene Bilder unter Einstellungen → Daten verwalten",
+    "delete": "Löschen",
+    "deleteNamed": "{{name}} löschen",
+    "deleteTitle": "Eigene Kartenhülle löschen?",
+    "deleteMessage": "Dieses Bild von diesem Gerät löschen?",
+    "deleteUsed": "{{uses}} verwenden dieses Bild. Die betroffenen Auswahlen verwenden danach eine andere Kartenrückseite.",
+    "upload": "Bild für Kartenhülle hochladen",
+    "saving": "Kartenhülle wird gespeichert…",
+    "errors": {
+      "secureContext": "Eigene Kartenhüllen erfordern eine sichere Verbindung (HTTPS oder localhost).",
+      "limit": "Du kannst bis zu 3 eigene Bilder speichern. Lösche eines, bevor du ein weiteres hinzufügst.",
+      "type": "Wähle ein PNG-, JPEG- oder WebP-Bild.",
+      "size": "Wähle ein Bild mit höchstens 5 MB.",
+      "dimensions": "Wähle ein Bild mit höchstens 4096 Pixeln pro Seite.",
+      "decode": "Das Bild konnte weder gelesen noch in WebP umgewandelt werden.",
+      "storage": "Die Kartenhülle konnte auf diesem Gerät nicht gespeichert werden."
+    },
+    "title": "Kartenhüllen",
+    "deck": "Deckhülle",
+    "profile": "Profilhülle",
+    "inherit": "Profilstandard verwenden",
+    "default": "Standard-Kartenrückseite",
+    "showOpponents": "Gegnerische Kartenhüllen anzeigen",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Schiefer",
+      "coral": "Koralle",
+      "lagoon": "Lagune",
+      "moss": "Moos",
+      "dune": "Düne",
+      "frost": "Frost",
+      "orbit": "Umlaufbahn",
+      "lattice": "Gitter"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

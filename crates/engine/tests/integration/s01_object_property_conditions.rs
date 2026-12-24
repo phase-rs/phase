@@ -142,6 +142,7 @@ fn amalia_destroy_all_gated_on_source_power_exactly_20() {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             comparator: Comparator::EQ,

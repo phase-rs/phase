@@ -250,15 +250,29 @@ fn format_facts(state: &GameState, viewer: PlayerId) -> String {
     };
     // CR 103.4 / CR 810.4 / CR 904.5: Starting life is individual except
     // for a shared team total; the archenemy and heroes have different totals.
-    let life = config.starting_life_total_for_player(viewer, state.players.len());
-    let starting_life = match config.topology() {
-        FormatTopology::IndividualSeats => format!("{life} individual starting life"),
-        FormatTopology::FixedTeams { .. } => format!("{life} shared team starting life"),
-        FormatTopology::OneVsMany { archenemy, .. } if viewer == archenemy => {
-            format!("you are the archenemy with {life} individual starting life")
-        }
-        FormatTopology::OneVsMany { .. } => {
-            format!("you are a hero with {life} individual starting life")
+    let life = state.starting_life_total(viewer);
+    let starting_life = if state
+        .players
+        .iter()
+        .any(|player| player.id == viewer && player.has_no_life_total)
+    {
+        "no life total (its library is its clock)".to_string()
+    } else {
+        let sharing = if engine::game::topology::has_shared_life(state, viewer) {
+            "shared team"
+        } else {
+            "individual"
+        };
+        match config.topology() {
+            FormatTopology::IndividualSeats | FormatTopology::FixedTeams { .. } => {
+                format!("{life} {sharing} starting life")
+            }
+            FormatTopology::OneVsMany { archenemy, .. } if viewer == archenemy => {
+                format!("you are the archenemy with {life} {sharing} starting life")
+            }
+            FormatTopology::OneVsMany { .. } => {
+                format!("you are a hero with {life} {sharing} starting life")
+            }
         }
     };
     let mut facts = vec![
@@ -324,8 +338,9 @@ pub fn game_format_brief(state: &GameState, viewer: PlayerId, difficulty: AiDiff
 
 // ── Draft strategy ───────────────────────────────────────────────────────────
 
-/// Draft-pod guidance. Gated with the rest of the draft rendering so a game-only
-/// consumer (`engine-wasm`) neither links `draft-core` nor carries this text.
+/// Draft-pod guidance. Gated with the rest of the draft rendering. A game-only
+/// consumer (`engine-wasm`) never calls it, so its wasm artifact carries neither
+/// `draft-core` nor this text, even when a shared build turns the feature on.
 #[cfg(feature = "draft")]
 mod draft {
     use super::*;
@@ -580,6 +595,77 @@ mod tests {
         assert!(brief.contains(COMMANDER_DRAFT), "{brief}");
         assert!(brief.contains(COMMANDER), "{brief}");
         assert!(!brief.contains(COMMANDER_SINGLETON), "{brief}");
+    }
+
+    #[test]
+    fn starting_life_facts_follow_dealt_baselines_and_actual_pooling() {
+        use engine::types::custom_format::CustomFormatDef;
+        use engine::types::format::ChallengeDeck;
+        use engine::types::game_state::PersistedGameState;
+        for total in [30, 31] {
+            let mut config = FormatConfig::two_headed_giant();
+            config.starting_life = total;
+            let custom = CustomFormatDef::from_lobby_config("House team".into(), &config).unwrap();
+            for (config, pooled) in [
+                (config, true),
+                (FormatConfig::for_custom_rules(&custom.rules), false),
+            ] {
+                for legacy in [false, true] {
+                    let mut state = GameState::new(config.clone(), 4, 7);
+                    if legacy {
+                        // Reconstructed floor deal, not a claim about an archived writer.
+                        state.fixed_team_seed_remainder = None;
+                        for player in &mut state.players {
+                            player.life = 15;
+                        }
+                    }
+                    let wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+                    let state = serde_json::from_value::<PersistedGameState>(wire)
+                        .unwrap()
+                        .into_game_state()
+                        .unwrap();
+                    for player in &state.players {
+                        // CR 810.9a: a pooled side reads its whole configured total.
+                        let life = if pooled {
+                            total
+                        } else if legacy || player.id.0 % 2 == 1 {
+                            15
+                        } else {
+                            total - 15
+                        };
+                        let sharing = if pooled { "shared team" } else { "individual" };
+                        assert!(format_facts(&state, player.id)
+                            .contains(&format!("{life} {sharing} starting life")));
+                    }
+                }
+            }
+        }
+        let state = GameState::new(FormatConfig::archenemy(), 3, 7);
+        assert!(format_facts(&state, PlayerId(0))
+            .contains("you are the archenemy with 40 individual starting life"));
+        assert!(format_facts(&state, PlayerId(1))
+            .contains("you are a hero with 20 individual starting life"));
+        let state = GameState::new(FormatConfig::archenemy_commander(), 3, 7);
+        assert!(format_facts(&state, PlayerId(1)).contains("60 shared team starting life"));
+        let state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+            4,
+            7,
+        );
+        assert!(
+            format_facts(&state, PlayerId(0)).contains("no life total (its library is its clock)")
+        );
+        assert!(format_facts(&state, PlayerId(1)).contains("70 shared team starting life"));
+        for (count, life) in [(4, 20), (5, 30)] {
+            let state = GameState::new(
+                FormatConfig::horde(ChallengeDeck::TurtleTeamUpHorde.default_ruleset()),
+                count,
+                7,
+            );
+            assert!(format_facts(&state, PlayerId(0)).contains(&format!(
+                "you are the archenemy with {life} individual starting life"
+            )));
+        }
     }
 
     /// The brief is static, engine-authored text living outside the data fence, so

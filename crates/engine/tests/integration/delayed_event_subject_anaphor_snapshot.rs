@@ -24,6 +24,7 @@
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::{loop_entry_point_verdicts_for_tests, LoopEntryPointVerdicts};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameRunner;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -282,7 +283,7 @@ fn deal_combat_damage_and_hold_priority(runner: &mut GameRunner, viper: ObjectId
     }
     panic!(
         "combat damage never installed a delayed trigger (damage marked: {})",
-        runner.state().objects[&wall].damage_marked
+        runner.state().objects[&wall].damage_marked(Reader::Outside)
     );
 }
 
@@ -614,10 +615,12 @@ fn a_delayed_mass_zone_move_keeps_its_creation_event_referent() {
             enter_tapped: engine::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         delayed.sub_ability = None;
         delayed.else_ability = None;
@@ -811,10 +814,12 @@ fn a_delayed_mass_move_does_not_affect_a_blinked_and_returned_referent() {
             enter_tapped: engine::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         delayed.sub_ability = None;
         delayed.else_ability = None;

@@ -1153,7 +1153,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::types::ability::{AbilityKind, Effect};
+    use engine::types::ability::{AbilityKind, Effect, PlayOriginQualifier};
     use engine::types::replacements::ReplacementEvent;
     use engine::types::statics::StaticMode;
     use engine::types::triggers::TriggerMode;
@@ -1277,6 +1277,9 @@ mod tests {
         ability.description = Some("ability description".to_string());
         let mut trigger = TriggerDefinition::new(TriggerMode::YouAttack);
         trigger.description = Some("trigger description".to_string());
+        let mut qualified_trigger = TriggerDefinition::new(TriggerMode::PlayCard);
+        qualified_trigger.play_origin_qualifier = Some(PlayOriginQualifier::ExiledWithSource);
+        qualified_trigger.description = Some("qualified trigger description".to_string());
         let mut static_definition = StaticDefinition::new(StaticMode::Continuous);
         static_definition.description = Some("static description".to_string());
         let mut replacement = ReplacementDefinition::new(ReplacementEvent::GainLife);
@@ -1284,7 +1287,7 @@ mod tests {
         let face = CardFace {
             oracle_text: Some("fixture".to_string()),
             abilities: vec![ability],
-            triggers: vec![trigger],
+            triggers: vec![trigger, qualified_trigger],
             static_abilities: vec![static_definition],
             replacements: vec![replacement],
             ..CardFace::default()
@@ -1292,6 +1295,11 @@ mod tests {
 
         let (projection, omitted) = structural_projection(&face);
         assert!(projection.get("oracle_text").is_none());
+        assert_eq!(
+            projection["triggers"][1]["play_origin_qualifier"],
+            "ExiledWithSource"
+        );
+        assert!(projection["triggers"][1].get("description").is_none());
         assert_eq!(
             omitted
                 .iter()
@@ -1320,6 +1328,11 @@ mod tests {
                 (
                     "/triggers/0/description",
                     "trigger description",
+                    "TriggerDefinition"
+                ),
+                (
+                    "/triggers/1/description",
+                    "qualified trigger description",
                     "TriggerDefinition"
                 ),
             ]

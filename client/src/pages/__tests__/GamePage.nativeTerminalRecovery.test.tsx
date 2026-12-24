@@ -3,7 +3,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
-import { createStore, get } from "idb-keyval";
+import { createStore, del, get } from "idb-keyval";
+import { GAME_CHECKPOINTS_PREFIX } from "../../constants/storage";
 import { GamePage } from "../GamePage";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -56,7 +57,15 @@ vi.mock("../../constants/storage", async (original) => ({
 vi.mock("../../adapter/wasm-adapter", () => ({
   WasmAdapter: class {},
   getSharedAdapter: vi.fn(),
-  getHostAdapter: () => ({ releaseHostSession: vi.fn(async () => {}) }),
+  getHostAdapter: () => ({
+    releaseHostSession: vi.fn(async () => {}),
+    // Disposal captures disconnected recipients too, before releasing WASM.
+    getViewerSnapshot: vi.fn(async () => ({
+      state: gameStateFactory.build({ waiting_for: { type: "GameOver", data: { winner: 0 } } }),
+      actions: [],
+      autoPassRecommended: false,
+    })),
+  }),
 }));
 vi.mock("../../game/dispatch", () => ({
   dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
@@ -344,16 +353,11 @@ describe("native terminal production consumer before cleanup ownership", () => {
       };
       await saveFullTerminalCleanupStrict(owner);
       if (interruption === "after a partial resume deletion") {
-        // The game-record delete fails after the checkpoint and host-session
-        // deletes have landed, as a crash mid-`clearGameStrict` would leave it.
-        const idb = await import("idb-keyval");
-        const actualDel = (await vi.importActual<typeof import("idb-keyval")>("idb-keyval")).del;
-        vi.mocked(idb.del).mockImplementation(async (key, store) => {
-          if (key === `phase-game:${gameId}`) throw new Error("interrupted");
-          await actualDel(key, store);
-        });
-        await expect(clearGameStrict(gameId)).rejects.toThrow("interrupted");
-        vi.mocked(idb.del).mockImplementation(actualDel);
+        // Older clients deleted these keys separately before the primary.
+        // Recreate their interrupted state even though current cleanup is atomic.
+        const store = createStore("phase-game-state", "phase-game-state");
+        await del(GAME_CHECKPOINTS_PREFIX + gameId, store);
+        await del("phase-p2p-host:" + gameId, store);
         expect(await loadCheckpoints(gameId)).toEqual([]);
         expect(await loadP2PHostSession(gameId)).toBeNull();
         expect(await loadGameStrict(gameId)).toEqual(snapshot);

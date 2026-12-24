@@ -1,5 +1,5 @@
 import type { Feed, FeedDeck, FeedSubscription } from "../types/feed";
-import { repairParsedDeck, type ParsedDeck } from "./deckParser";
+import { isCommanderEntryArray, repairParsedDeck, type ParsedDeck } from "./deckParser";
 import { normalizeCardName } from "./scryfall";
 import { FEED_REGISTRY } from "../data/feedRegistry";
 import {
@@ -94,7 +94,11 @@ function normalizeFeedDeckEntries(deck: FeedDeck): FeedDeck {
     ...deck,
     main: deck.main.map((entry) => ({ ...entry, name: normalizeCardName(entry.name) })),
     sideboard: deck.sideboard.map((entry) => ({ ...entry, name: normalizeCardName(entry.name) })),
-    commander: deck.commander?.map(normalizeCardName),
+    commander: isCommanderEntryArray(deck.commander)
+      ? deck.commander.map((entry) => typeof entry === "string"
+        ? normalizeCardName(entry)
+        : { ...entry, name: normalizeCardName(entry.name) })
+      : undefined,
     companion: deck.companion ? normalizeCardName(deck.companion) : undefined,
   };
 }

@@ -61,7 +61,7 @@ describe.skipIf(!INPUTS_PRESENT)("pileSeatDeck over the real engine", () => {
   beforeAll(async () => {
     const module = await WebAssembly.compile(await readFile(WASM_PATH));
     await init({ module_or_path: module });
-    load_card_database(await readFile(CARD_DATA_PATH, "utf8"));
+    load_card_database(await readFile(CARD_DATA_PATH));
   }, 300_000);
 
   beforeEach(() => {

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Require the engine-projected normal combat damage total for active assignment prompts"
+}

@@ -708,6 +708,26 @@ describe("planCuratedMembership", () => {
   });
 
   describe("deck printings", () => {
+    it("keeps exact descriptors and digest when one printing has separate finish rows", async () => {
+      const oracle = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+      const witness = printing({
+        id: "39704000-65d3-4d39-849e-a3b617376bbc",
+        set: "cmm", collector_number: "286", games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"],
+      });
+      const source = { oracleId: oracle, source: { setCode: "cmm", collectorNumber: "286" } };
+      const base = input({
+        cards: { [oracle]: cardEntry(oracle, "Eternal Witness", ["eternal witness"]) },
+        printings: { [oracle]: [witness] },
+        deckPrintings: [source],
+        artChain: EMPTY_CHAIN,
+      });
+      const unsplit = await planCuratedMembership(base);
+      const split = await planCuratedMembership({ ...base, deckPrintings: [source, { ...source }] });
+      expect(exactPrintingIds(unsplit.descriptors)).toEqual(new Set([witness.id]));
+      expect(split.descriptors).toEqual(unsplit.descriptors);
+      expect(split.membershipDigest).toBe(unsplit.membershipDigest);
+    });
+
     it("carries the deck's printing under the default empty chain", async () => {
       const { descriptors } = await planCuratedMembership(input({
         artChain: EMPTY_CHAIN,

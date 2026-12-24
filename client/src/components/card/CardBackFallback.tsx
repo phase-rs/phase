@@ -1,18 +1,46 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { resolveBack, type BackPresentation } from "../../services/sleeves.ts";
+import { useGameStore } from "../../stores/gameStore";
+import { gameSleeveUrlForSeat, useGameSleeveImage } from "../../services/gameSleeves";
 import { useCardBackImage } from "../../hooks/useCardImage.ts";
 
 interface CardBackFallbackProps {
+  sleeve?: BackPresentation;
   className?: string;
   style?: CSSProperties;
 }
 
 /** A fixed public card back. Its API deliberately cannot carry face identity. */
-export function CardBackFallback({ className = "", style }: CardBackFallbackProps) {
+export function CardBackFallback({ sleeve, className = "", style }: CardBackFallbackProps) {
   const { t } = useTranslation("game");
   const { src, advanceFailedSource } = useCardBackImage();
+  const playerId = usePlayerId();
+  const spectator = useSpectatorMode();
+  const showOpponents = usePreferencesStore((s) => s.showOpponentsSleeves);
+  const gameId = useGameStore((s) => s.gameId);
+  const viewer = spectator ? null : playerId;
+  const localImage = useGameSleeveImage((images) => gameSleeveUrlForSeat(images, gameId, sleeve?.seat, viewer));
+  const sleeveSrc = resolveBack(sleeve, viewer, showOpponents, localImage);
+  const [failedSleeveSrc, setFailedSleeveSrc] = useState<string>();
   const label = t("hand.cardBack");
+
+  if (sleeveSrc && sleeveSrc !== failedSleeveSrc) {
+    return (
+      <img
+        src={sleeveSrc}
+        alt={label}
+        draggable={false}
+        className={`aspect-[488/680] object-cover object-center ${className}`}
+        style={style}
+        onError={() => setFailedSleeveSrc(sleeveSrc)}
+      />
+    );
+  }
 
   if (src) {
     return (

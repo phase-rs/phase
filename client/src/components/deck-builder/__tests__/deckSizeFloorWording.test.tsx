@@ -83,6 +83,7 @@ describe("deck-size floor wording — neither component receives a format", () =
       commanderCandidates: [],
       onSetCommander: vi.fn(),
       onRemoveCommander: vi.fn(),
+      commanderColorIdentity: [],
     };
 
     const ffc = render(
@@ -124,6 +125,7 @@ describe("deck-size floor wording — neither component receives a format", () =
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
         deckSizeRule={formatMetadata("FreeformCommander")!.default_config.deck_size}
       />,
     );

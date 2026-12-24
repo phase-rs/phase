@@ -1,15 +1,17 @@
-//! Commander bracket estimator. Profiles a Commander deck along four
-//! card-derived axes (Game Changers, Mass Land Denial, Extra Turns, Efficient
-//! Tutors), folds in table-backed combo evidence and the deck owner's
-//! two-card-combo declaration, and returns a `BracketEstimate` placing the deck
-//! in bracket B2–B4.
+//! Commander bracket estimator. Profiles a Commander deck along five
+//! card-derived axes (Game Changers, Permanent Fast Mana, Mass Land Denial,
+//! Extra Turns, Efficient Tutors), folds in table-backed combo evidence and the
+//! deck owner's two-card-combo declaration, and returns a `BracketEstimate`
+//! placing the deck in bracket B2–B5.
 //!
 //! The estimate is a **floor**, not an exact tier: a deck with no Game
 //! Changers still estimates B2 even if its pilot would call it B3 — only
-//! the pilot can declare upward. B1 (Exhibition) and B5 (cEDH) are
-//! manual self-declarations the estimator never returns: Exhibition depends
-//! on the pilot's theme and intended play experience, which card counts
-//! cannot establish; cEDH reflects participation in the competitive metagame.
+//! the pilot can declare upward. B1 (Exhibition) stays a manual
+//! self-declaration: no official Bracket 1 line is a countable list, and
+//! Exhibition depends on the pilot's theme and intended play experience, which
+//! card counts cannot establish. B5 is reached by any breach of a Bracket 4
+//! ceiling (Game Changers >= 7, Permanent Fast Mana >= 4, or any mass land
+//! denial).
 //!
 //! Pure: no game state, no I/O, no randomness. Same `(deck, db, combo_table)`
 //! → identical `BracketEstimate`.
@@ -30,9 +32,8 @@ use crate::game::bracket_explanation::{explain, BracketExplanation, CardRoles};
 use crate::game::deck_loading::PlayerDeckList;
 use crate::types::ability::Comparator;
 
-/// Commander bracket tier. The estimator returns only `Core`–`Optimized`
-/// (B2–B4). `Exhibition` and `Cedh` are manual self-declarations kept on
-/// the frontend's existing manual picker — the estimator never returns them.
+/// Commander bracket tier. The estimator returns `Core`–`Cedh` (B2–B5);
+/// `Exhibition` is a manual self-declaration it never returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum CommanderBracketTier {
@@ -40,7 +41,7 @@ pub enum CommanderBracketTier {
     Core,       // B2
     Upgraded,   // B3
     Optimized,  // B4
-    Cedh,       // B5 (manual-declaration only; estimator never returns this)
+    Cedh,       // B5
 }
 
 impl Default for CommanderBracketTier {
@@ -65,19 +66,22 @@ impl std::fmt::Display for CommanderBracketTier {
     }
 }
 
-/// Every label [`CommanderBracketTier::from_label`] accepts.
+/// The canonical Display names; [`CommanderBracketTier::from_label`] also accepts aliases.
 pub const ACCEPTED_BRACKET_LABELS: &[&str] =
     &["Exhibition", "Core", "Upgraded", "Optimized", "Cedh"];
 
 impl CommanderBracketTier {
-    /// Parses a case-insensitive, whitespace-trimmed bracket label.
+    /// Parses a case-insensitive, whitespace-trimmed bracket label: a canonical
+    /// [`ACCEPTED_BRACKET_LABELS`] name, or the name the MTG Commander Format page
+    /// (2026-12-14) gives the bracket ("Battlecruiser", "Clash", "High-Power",
+    /// "Unlimited").
     pub fn from_label(label: &str) -> Option<Self> {
         match label.trim().to_lowercase().as_str() {
             "exhibition" => Some(Self::Exhibition),
-            "core" => Some(Self::Core),
-            "upgraded" => Some(Self::Upgraded),
-            "optimized" => Some(Self::Optimized),
-            "cedh" => Some(Self::Cedh),
+            "core" | "battlecruiser" => Some(Self::Core),
+            "upgraded" | "clash" => Some(Self::Upgraded),
+            "optimized" | "high-power" | "high_power" => Some(Self::Optimized),
+            "cedh" | "unlimited" => Some(Self::Cedh),
             _ => None,
         }
     }
@@ -116,8 +120,9 @@ impl CommanderBracketTier {
 /// final in both directions: a deck declared below its estimate plays at the
 /// declaration, and [`reconcile`] is what reports the under-declaration. An undeclared
 /// deck plays at its estimate, and a deck with neither plays at `Core`, the
-/// [`CommanderBracketTier`] default. `Cedh` stays declaration-only: [`estimate_bracket`]
-/// never returns it, so no estimate can manufacture one.
+/// [`CommanderBracketTier`] default. The estimate may itself be `Cedh` when the deck's
+/// contents breach a Bracket 4 ceiling; a declaration composes with that floor exactly
+/// as it does with any other.
 pub fn effective_tier(
     declared: Option<CommanderBracketTier>,
     estimated: Option<CommanderBracketTier>,
@@ -146,12 +151,13 @@ impl Default for EffectiveBracketTier {
     }
 }
 
-/// The deck owner's answer to the two-card-infinite-combo barometer.
+/// The deck owner's answer to the two-card-combo barometer (combos that create a loop,
+/// lock, or win).
 ///
 /// Brackets are a self-declaration system and this barometer is a statement about
-/// deck-building INTENT ("no *intentional* two-card infinite combos" — Introducing
-/// Commander Brackets Beta, Bracket 1 and Bracket 2 Deck Building; archived copy read
-/// 2026-09-12). This declaration therefore remains the owner's answer even when
+/// deck-building INTENT ("In each bracket that bars two-card combos, the implication
+/// there is that you intended for those combos to happen." — Commander Brackets Beta
+/// Update, 2026-12-14). This declaration therefore remains the owner's answer even when
 /// a measured combo table independently finds a matching line in the card list.
 ///
 /// Three states, not two: an UNANSWERED barometer is not a declared absence, and
@@ -161,12 +167,14 @@ impl Default for EffectiveBracketTier {
 pub enum ComboDeclaration {
     /// Nobody has answered. The estimate must say so rather than assume "none".
     Undeclared,
-    /// The owner states the deck contains no intentional two-card infinite combo.
+    /// The owner states the deck contains no intentional two-card combo that creates a
+    /// loop, lock, or win.
     NoneIntended,
-    /// The owner states it does. `window` is the follow-up question — the published
-    /// lines treat an early line differently from a late one — and stays `None` when
-    /// the owner declared the combo but not when it assembles.
+    /// The owner states it does.
     Intended {
+        /// The pre-2026-12-14 follow-up question (Bracket 3 then barred only early-game
+        /// lines). Kept so saved decks and lobby payloads round-trip; no floor reads it
+        /// since the 2026-12-14 update removed the window.
         #[serde(default)]
         window: Option<ComboWindow>,
     },
@@ -180,13 +188,10 @@ impl Default for ComboDeclaration {
     }
 }
 
-/// When a declared intentional two-card infinite combo can assemble.
-///
-/// The boundary is the published one and is deliberately NOT a turn number in the type:
-/// Bracket 3's Experience paragraph words it as combos "that can happen cheaply and in
-/// about the first six or so turns of the game" (Introducing Commander Brackets Beta),
-/// and the 2025-10-21 update restates it as "you don't expect to win or lose before
-/// turn six". Both are prose about expectation, not a threshold the engine measures.
+/// When a declared combo can assemble: the follow-up the retired Bracket 3 line asked.
+/// Not a floor input since 2026-12-14 ("Gone is the "before turn six" phrasing…",
+/// Commander Brackets Beta Update, 2026-12-14). Retained as a wire type because saved
+/// decks, lobby seats and historical `BracketReasonSource::OwnerComboAnswer` payloads carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComboWindow {
@@ -194,49 +199,43 @@ pub enum ComboWindow {
     LateGame,
 }
 
-/// The bracket floor a combo declaration forces under the two published lines, or
+/// The bracket floor a combo declaration forces under the published combo line, or
 /// `None` when nothing is claimed.
 ///
 /// Bracket policy is not the Comprehensive Rules (see this module's header), so no
 /// rules annotation applies. Each encoded line names the copy it was read from, which
 /// is the discipline P3's `FloorRule` rows use:
 ///
-/// * Brackets 1 and 2 Deck Building — "No intentional two-card infinite combos"
-///   (Introducing Commander Brackets Beta, magic.wizards.com; archived copy read
-///   2026-09-12). A declared intentional combo therefore cannot sit in B1 or B2 →
-///   floor Upgraded.
-/// * Bracket 3 Deck Building — "No intentional early-game two-card infinite combos"
-///   (same source; the window is defined in that bracket's Experience paragraph and
-///   restated in the 2025-10-21 update). An early line therefore cannot sit in B3 →
-///   floor Optimized.
-/// * Bracket 4 Deck Building — "There are no restrictions (other than the banned
-///   list)", so there is no third row and this function never returns Cedh.
-/// * The 2026-02-09 update made no bracket-level change; these lines are current.
+/// * Brackets 1, 2 and 3 — "No two-card combos that create a loop, lock, or win"
+///   (MTG Commander Format page, 2026-12-14). A declared intentional combo therefore
+///   cannot sit in B1–B3 → floor Optimized.
+/// * Bracket 4 has no combo line ("Extra turns and combos are fully allowed here",
+///   Commander Brackets Beta Update, 2026-12-14), and Bracket 5 reads "No deck
+///   restrictions." So there is no second row and this function never returns Cedh.
+/// * The 2026-12-14 update removed the early-game window, so the floor does not
+///   depend on `ComboWindow`.
 pub fn combo_declaration_floor(declaration: ComboDeclaration) -> Option<CommanderBracketTier> {
     combo_declaration_rule(declaration).map(|rule| rule.floor)
 }
 
-/// The published combo line a declaration falls under, or `None` when nothing is
-/// claimed. These are the rows the table-backed combo floors use, so the owner's
-/// answer cites the same official line and source as a measured match.
+/// The one published combo line a declaration falls under, or `None` when nothing is
+/// claimed. This is the row the table-backed combo floor uses, so the owner's answer
+/// cites the same official line and source as a measured match.
 pub(crate) fn combo_declaration_rule(
     declaration: ComboDeclaration,
 ) -> Option<&'static ComboFloorRule> {
     match declaration {
         ComboDeclaration::Undeclared | ComboDeclaration::NoneIntended => None,
-        ComboDeclaration::Intended {
-            window: None | Some(ComboWindow::LateGame),
-        } => Some(&STANDALONE_TWO_CARD_FLOOR),
-        ComboDeclaration::Intended {
-            window: Some(ComboWindow::EarlyGame),
-        } => Some(&EARLY_TWO_CARD_FLOOR),
+        ComboDeclaration::Intended { .. } => Some(&STANDALONE_TWO_CARD_FLOOR),
     }
 }
 
-/// A checkpoint the published Commander format page names. The live page names three
-/// barometers — "two-card infinite combos, extra turns, mass land denial" — and
-/// separately names the Game Changers list "that the brackets reference"; all four are
-/// carried here because the panel must state the authority behind each of them.
+/// A checkpoint the published Commander format page names. The 2026-12-14 page lists,
+/// for each bracket, Game Changers ("0 - 3 Game Changers, none from the Permanent Fast
+/// Mana category"), "intentional extra turns", "two-card combos that create a loop,
+/// lock, or win", and "mass land denial"; all four are carried here because the panel
+/// must state the authority behind each of them. Permanent Fast Mana is a counted axis
+/// answered under the `GameChangers` barometer, so it adds no variant here.
 ///
 /// Deliberately NOT the same type as `BracketAxis`, and not a variant added to it. An
 /// axis is a curated-list COUNT the engine derives from the deck's cards; a barometer is
@@ -267,7 +266,7 @@ pub enum BarometerAuthority {
     Unanswered,
 }
 
-/// The two-card-infinite-combo barometer's reading.
+/// The two-card-combo barometer's reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComboBarometer {
     pub declaration: ComboDeclaration,
@@ -286,6 +285,9 @@ pub struct ComboBarometer {
 #[serde(rename_all = "snake_case")]
 pub enum BracketAxis {
     GameChangers,
+    /// Cards on WotC's Permanent Fast Mana list (a subset of Game Changers): none in
+    /// B3, up to three in B4.
+    PermanentFastMana,
     MassLandDenial,
     ExtraTurns,
     EfficientTutors,
@@ -336,16 +338,10 @@ pub struct FloorRule {
 }
 
 const SRC_FORMAT_PAGE: FloorRuleSource = FloorRuleSource {
-    document: "MTG Commander Format — Game Changers",
-    published: "2026-02-09",
+    document: "MTG Commander Format",
+    published: "2026-12-14",
     url: "https://magic.wizards.com/en/formats/commander",
 };
-const SRC_INTRO: FloorRuleSource = FloorRuleSource {
-    document: "Introducing Commander Brackets Beta",
-    published: "2025-02-11",
-    url: "https://magic.wizards.com/en/news/announcements/introducing-commander-brackets-beta",
-};
-
 /// The canonical article path follows the archive name recorded by plan 61-08.
 /// URL needs manual verification.
 pub const SRC_UPDATE_2025_10_21: FloorRuleSource = FloorRuleSource {
@@ -354,14 +350,21 @@ pub const SRC_UPDATE_2025_10_21: FloorRuleSource = FloorRuleSource {
     url: "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-october-21-2025",
 };
 
+pub const SRC_UPDATE_2026_12_14: FloorRuleSource = FloorRuleSource {
+    document: "Commander Brackets Beta Update",
+    published: "2026-12-14",
+    url: "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026",
+};
+
+/// The 2026-12-14 bracket ceilings, one row per countable breach. A deck that
+/// exceeds a bracket's ceiling floors to the next bracket up.
 const FLOOR_RULES: &[FloorRule] = &[
     FloorRule {
         axis: BracketAxis::GameChangers,
         comparator: Comparator::GE,
         threshold: 1,
         floor: CommanderBracketTier::Upgraded,
-        official_line: "Bracket 1 and 2 decks exclude Game Changers. \
-                        Bracket 3 allows for up to three Game Changers.",
+        official_line: "Brackets 1 and 2: no Game Changers",
         source: SRC_FORMAT_PAGE,
     },
     FloorRule {
@@ -369,32 +372,56 @@ const FLOOR_RULES: &[FloorRule] = &[
         comparator: Comparator::GE,
         threshold: 4,
         floor: CommanderBracketTier::Optimized,
-        official_line: "Bracket 3 allows for up to three Game Changers. \
-                        Brackets 4 and 5 allow for unlimited Game Changers.",
+        official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::GameChangers,
+        comparator: Comparator::GE,
+        threshold: 7,
+        floor: CommanderBracketTier::Cedh,
+        official_line:
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::PermanentFastMana,
+        comparator: Comparator::GE,
+        threshold: 1,
+        floor: CommanderBracketTier::Optimized,
+        official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::PermanentFastMana,
+        comparator: Comparator::GE,
+        threshold: 4,
+        floor: CommanderBracketTier::Cedh,
+        official_line:
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category",
         source: SRC_FORMAT_PAGE,
     },
     FloorRule {
         axis: BracketAxis::MassLandDenial,
         comparator: Comparator::GE,
         threshold: 1,
-        floor: CommanderBracketTier::Optimized,
-        official_line: "you should not expect to see these cards anywhere in Brackets 1-3",
-        source: SRC_INTRO,
+        floor: CommanderBracketTier::Cedh,
+        official_line: "No mass land denial",
+        source: SRC_FORMAT_PAGE,
     },
-    // Bracket 1 alone excludes extra-turn cards outright. Brackets 2 and 3 both
-    // permit them "in low quantities"; WotC has published no integer for "low
-    // quantities" or for "chained in succession", so there is NO second
-    // extra-turns row. The count ships as uncalibrated evidence instead of a
-    // fabricated threshold. (Intro article, Bracket 2 and Bracket 3 Deck
-    // Building lines.)
+    // The format page lists "0 - 1 intentional extra turns" for Brackets 1-3 and no
+    // extra-turn line for Bracket 4. The update article's heuristic makes a second
+    // extra-turn card the countable breach. A single stamped card does not raise the
+    // estimate, although the published line limits intentional extra turns, which a
+    // card count cannot read (Time Stretch grants two).
     FloorRule {
         axis: BracketAxis::ExtraTurns,
         comparator: Comparator::GE,
-        threshold: 1,
-        floor: CommanderBracketTier::Core,
-        official_line: "No intentional two-card infinite combos, mass land denial, \
-                        or extra-turn cards.",
-        source: SRC_INTRO,
+        threshold: 2,
+        floor: CommanderBracketTier::Optimized,
+        official_line: "A good basic heuristic for this is whether you have more than one \
+                        extra-turn card in your deck.",
+        source: SRC_UPDATE_2026_12_14,
     },
     // RETIRED 2025-10-21: EfficientTutors. "the avenue we'd like to take is to
     // remove the tutor restrictions from Commander Brackets entirely and rely on
@@ -409,7 +436,11 @@ const FLOOR_RULES: &[FloorRule] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComboFloorTrigger {
+    /// The Brackets 1–3 line; the only `COMBO_FLOOR_RULES` row since 2026-12-14.
     StandaloneTwoCard,
+    /// RETIRED 2026-12-14 with Bracket 3's early-game window. Retained only so persisted
+    /// `ComboCheck` / `DeclarationVerdict` / `BracketReason` payloads deserialize; no row
+    /// carries it, so a fresh estimate never emits it.
     EarlyTwoCard {
         reading: EarlyComboReading,
         assemble_ceiling: u16,
@@ -427,38 +458,19 @@ pub struct ComboFloorRule {
     pub source: FloorRuleSource,
 }
 
-/// Derived from the official sentence, not from a runtime tuning control: B3
-/// expects "at least six turns", and one land per turn is the format's
-/// baseline, so six total mana is what a B3 deck expects to have available
-/// inside the window the rule names. This states the derivation so a reviewer
-/// can dispute the derivation rather than the number.
-pub const EARLY_ASSEMBLE_CEILING: u16 = 6;
-
-/// B1: "No intentional two-card infinite combos, mass land denial, or
-/// extra-turn cards." B2: "No intentional two-card infinite combos or mass
-/// land denial."
+/// Brackets 1, 2 and 3 each: "No two-card combos that create a loop, lock, or win"
+/// (MTG Commander Format page, 2026-12-14). Bracket 4 has no combo line, so a
+/// standalone two-card combo floors to Optimized (B4 High-Power).
 const STANDALONE_TWO_CARD_FLOOR: ComboFloorRule = ComboFloorRule {
     trigger: ComboFloorTrigger::StandaloneTwoCard,
-    floor: CommanderBracketTier::Upgraded,
-    official_line: "No intentional two-card infinite combos, mass land denial, or extra-turn cards. / No intentional two-card infinite combos or mass land denial.",
-    source: SRC_INTRO,
-};
-
-/// B3: "No intentional early-game two-card infinite combos." Experience:
-/// "two-card infinite combos that can happen cheaply and in about the first
-/// six or so turns of the game". The later restatement is "not ones that tend
-/// to happen in the first six turns" ([`SRC_UPDATE_2025_10_21`]).
-const EARLY_TWO_CARD_FLOOR: ComboFloorRule = ComboFloorRule {
-    trigger: ComboFloorTrigger::EarlyTwoCard {
-        reading: EarlyComboReading::IncludingArguable,
-        assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-    },
     floor: CommanderBracketTier::Optimized,
-    official_line: "No intentional early-game two-card infinite combos. / two-card infinite combos that can happen cheaply and in about the first six or so turns of the game",
-    source: SRC_INTRO,
+    official_line: "No two-card combos that create a loop, lock, or win",
+    source: SRC_FORMAT_PAGE,
 };
 
-const COMBO_FLOOR_RULES: &[ComboFloorRule] = &[STANDALONE_TWO_CARD_FLOOR, EARLY_TWO_CARD_FLOOR];
+/// The early-game row was retired 2026-12-14: "If you want two-card combos, you need
+/// to move up to Bracket 4." (Commander Brackets Beta Update, 2026-12-14).
+const COMBO_FLOOR_RULES: &[ComboFloorRule] = &[STANDALONE_TWO_CARD_FLOOR];
 
 /// Where the estimator starts before any rule fires.
 ///
@@ -608,11 +620,9 @@ pub struct BracketEstimate {
 /// and everything above it is the player's to declare. `BASE_FLOOR` is where
 /// the estimator starts, not something the contents establish: a card list
 /// cannot tell Exhibition from Core, so an `Exhibition` declaration over a Core
-/// tier that no checkpoint raised is `AtOrAboveFloor`. In particular a `Cedh`
-/// declaration over an `Optimized` floor is `AtOrAboveFloor`: `decide_tier`
-/// never returns `Cedh`, pinned by `estimator_never_returns_cedh`, so B5 is
-/// unreachable by design and comparing for equality warns every correctly
-/// declared cEDH deck.
+/// tier that no checkpoint raised is `AtOrAboveFloor`. A `Cedh` declaration is
+/// `AtOrAboveFloor` over any floor, and a lower declaration over a `Cedh` floor
+/// (a breached Bracket 4 ceiling) is `BelowFloor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeclarationVerdict {
@@ -626,7 +636,9 @@ pub enum DeclarationVerdict {
     /// names card-derived axes only and is empty when the floor rests on the
     /// owner's own combo declaration (the panel reads `combo_barometer.floor`
     /// for that case). `raised_by_combo_floor` identifies the table-backed
-    /// combo row when one established the estimate's tier.
+    /// combo row when one established the estimate's tier, except in a rest
+    /// verdict over a ruled-out pair, which always carries `None` even though
+    /// the pair set the tier: the pair is evidence there, not a violation.
     BelowFloor {
         floor: CommanderBracketTier,
         raised_by: Vec<BracketAxis>,
@@ -673,6 +685,47 @@ pub fn reconcile(declared: CommanderBracketTier, estimate: &BracketEstimate) -> 
     if raised_by.is_empty() && raised_by_combo_floor.is_none() && !raised_by_declared_combo {
         // Only `BASE_FLOOR` can stand unraised: nothing in the deck establishes it.
         return DeclarationVerdict::AtOrAboveFloor;
+    }
+    // A measured pair the owner ruled out is evidence, not a violation: the
+    // B1–B3 combo line bars *intentional* two-card combos. Set the pair aside
+    // and compare the declaration with the highest floor that is left. The
+    // pair still fires its check, so it stays in `why` as evidence.
+    // (`NoneIntended` implies no declared-combo floor, so
+    // `raised_by_declared_combo` is false here by construction.)
+    if matches!(
+        raised_by_combo_floor,
+        Some(ComboFloorTrigger::StandaloneTwoCard)
+    ) && matches!(
+        estimate.combo_barometer.declaration,
+        ComboDeclaration::NoneIntended
+    ) {
+        let mut rest_floor = BASE_FLOOR;
+        let mut rest_by = Vec::new();
+        for check in estimate
+            .checks
+            .iter()
+            .filter(|check| check.outcome == BracketCheckOutcome::Fired)
+        {
+            if check.floor.as_u8() > rest_floor.as_u8() {
+                rest_floor = check.floor;
+                rest_by.clear();
+            }
+            if check.floor.as_u8() == rest_floor.as_u8() {
+                rest_by.push(check.axis);
+            }
+        }
+        // Only `BASE_FLOOR` can stand unraised: nothing in the deck establishes it.
+        if rest_by.is_empty() {
+            return DeclarationVerdict::AtOrAboveFloor;
+        }
+        if declared.as_u8() >= rest_floor.as_u8() {
+            return DeclarationVerdict::AtOrAboveFloor;
+        }
+        return DeclarationVerdict::BelowFloor {
+            floor: rest_floor,
+            raised_by: rest_by,
+            raised_by_combo_floor: None,
+        };
     }
     DeclarationVerdict::BelowFloor {
         floor: estimate.tier,
@@ -728,6 +781,7 @@ pub fn estimate_bracket(
         combo_declaration, // the owner's barometer answer, not a card list
         // Display-only owner choices (CR 203.1 + CR 206.1); never a bracket input.
         printings: _,
+        sleeve: _,
     } = deck;
     let _ = (
         sideboard,
@@ -856,8 +910,9 @@ pub fn estimate_bracket_for_request(
     Some(estimate)
 }
 
-/// Floor A uses its own fixed cardinality reading. It intentionally does not
-/// share a helper with the early-combo floor.
+/// The standalone row's predicate: a `Standalone` row whose per-deck cardinality
+/// reads definitely or arguably two cards. Assembly cost is not read; the 2026-12-14
+/// update removed the early-game window.
 fn is_standalone_two_card(m: &ComboMatch) -> bool {
     m.relevance == ComboRelevance::Standalone
         && matches!(
@@ -866,8 +921,10 @@ fn is_standalone_two_card(m: &ComboMatch) -> bool {
         )
 }
 
-/// Floor B applies the reading and cost ceiling encoded on its data row. It
-/// intentionally does not share a helper with the standalone-combo floor.
+/// The retired `EarlyTwoCard` trigger's predicate, evaluated from the payload's own
+/// reading and ceiling. No `COMBO_FLOOR_RULES` row carries the trigger, so
+/// `evaluate_combo_floors` never reaches it; it keeps `combo_floor_matches` exhaustive
+/// over the retained wire variant.
 fn is_early_two_card(m: &ComboMatch, reading: EarlyComboReading, ceiling: u16) -> bool {
     m.relevance == ComboRelevance::Standalone
         && reading.accepts(m.cardinality)
@@ -897,7 +954,7 @@ fn match_from_entry(entry: &ComboEntry, cardinality: ComboCardinality) -> ComboM
     }
 }
 
-/// Evaluates both combo rows while walking table entries exactly once for the
+/// Evaluates every combo row while walking table entries exactly once for the
 /// clear-row lookahead.
 fn evaluate_combo_floors(
     table: &ComboTable,
@@ -979,9 +1036,10 @@ pub(crate) fn combo_contributions(combos: &[ComboMatch], axis: BracketAxis) -> V
             })
             .collect(),
         // The estimator counts pair sources only for mass land denial.
-        BracketAxis::GameChangers | BracketAxis::ExtraTurns | BracketAxis::EfficientTutors => {
-            Vec::new()
-        }
+        BracketAxis::GameChangers
+        | BracketAxis::PermanentFastMana
+        | BracketAxis::ExtraTurns
+        | BracketAxis::EfficientTutors => Vec::new(),
     }
 }
 
@@ -1199,6 +1257,242 @@ mod tests {
             .with_bracket_lists(BracketLists::from_pairs("faces-1", &[]))
     }
 
+    /// A stale export that predates the Permanent Fast Mana field: no record
+    /// stamps it, while one record (Consecrated Sphinx) carries a stale
+    /// `game_changer` stamp the bundled lists override.
+    const CARD_DATA_WITHOUT_PFM_FIELD: &str = r#"{
+        "known commander": {
+            "name": "Known Commander", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "ancient tomb": {
+            "name": "Ancient Tomb", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Land"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "chrome mox": {
+            "name": "Chrome Mox", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "mana vault": {
+            "name": "Mana Vault", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "mox diamond": {
+            "name": "Mox Diamond", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "consecrated sphinx": {
+            "name": "Consecrated Sphinx", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "bracket_signals": {
+                "game_changer": true, "mass_land_denial": false,
+                "extra_turn": false, "efficient_tutor": false
+            }
+        },
+        "the one ring": {
+            "name": "The One Ring", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "tergrid, god of fright": {
+            "name": "Tergrid, God of Fright", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["God"] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
+            "face_index": 0
+        },
+        "tergrid's lantern": {
+            "name": "Tergrid's Lantern", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
+            "face_index": 1
+        },
+        "emeritus of woe": {
+            "name": "Emeritus of Woe", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "emeritus-test-oid",
+            "face_index": 0
+        },
+        "demonic tutor [emeritus-test-oid]": {
+            "name": "Demonic Tutor", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Sorcery"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "emeritus-test-oid",
+            "face_index": 1
+        },
+        "demonic tutor": {
+            "name": "Demonic Tutor", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Sorcery"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "demonic-tutor-test-oid"
+        }
+    }"#;
+
+    /// An export without the Permanent Fast Mana field cannot suppress the
+    /// floors: the bundled lists are the authority, so one fast-mana card
+    /// still floors to B4 and four still floor to B5 — while a card the
+    /// December update removed (Consecrated Sphinx, still stamped here as it
+    /// would be in a stale export) reads clean instead of staying flagged.
+    /// The Tergrid assertions run both with the export's recorded face order
+    /// and without it (older exports predate the face-order index): the
+    /// front-face query must hold either way.
+    #[test]
+    fn stale_export_without_the_pfm_field_still_floors_fast_mana() {
+        let without_face_order = CARD_DATA_WITHOUT_PFM_FIELD
+            .replace(",\n            \"face_index\": 0\n", "\n")
+            .replace(",\n            \"face_index\": 1\n", "\n");
+        assert!(
+            !without_face_order.contains("face_index"),
+            "the unordered variant must actually drop the field"
+        );
+        for (label, json) in [
+            ("with face order", CARD_DATA_WITHOUT_PFM_FIELD),
+            ("without face order", without_face_order.as_str()),
+        ] {
+            let db = CardDatabase::from_json_str(json).unwrap();
+            let one = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["Ancient Tomb"]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(one.tier, CommanderBracketTier::Optimized, "{label}");
+            let four = estimate_bracket(
+                &deck(
+                    vec!["Known Commander"],
+                    vec!["Ancient Tomb", "Chrome Mox", "Mana Vault", "Mox Diamond"],
+                ),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(four.tier, CommanderBracketTier::Cedh, "{label}");
+            assert!(
+                db.bracket_signals_for("Consecrated Sphinx").is_clean(),
+                "a December-removed card stays clean under the authority list ({label})"
+            );
+            // A supported short name resolves to the curated spelling before
+            // the bundled lookup, so both spellings estimate identically even
+            // though the export carries no stamps for either.
+            let spelled_out = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["The One Ring"]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            let shortened = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["One Ring"]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(spelled_out.tier, CommanderBracketTier::Upgraded, "{label}");
+            assert_eq!(shortened.tier, spelled_out.tier, "{label}");
+            // A back-face spelling queries the bundled list as its front
+            // face, so front, back, and combined spellings all report the
+            // same B3 with one Game Changer.
+            for name in [
+                "Tergrid, God of Fright",
+                "Tergrid's Lantern",
+                "Tergrid, God of Fright // Tergrid's Lantern",
+            ] {
+                let estimate = estimate_bracket(
+                    &deck(vec!["Known Commander"], vec![name]),
+                    &db,
+                    &ComboTable::default(),
+                )
+                .unwrap();
+                assert_eq!(
+                    estimate.tier,
+                    CommanderBracketTier::Upgraded,
+                    "{label} {name}"
+                );
+                assert_eq!(
+                    estimate.axes[&BracketAxis::GameChangers].count,
+                    1,
+                    "{label} {name} counts one Game Changer"
+                );
+            }
+        }
+    }
+
+    /// Emeritus of Woe's preparation spell shares its name with the listed
+    /// Demonic Tutor, a different card, so the export stores it under a
+    /// disambiguated `"name [oracle]"` key. The listing is about the separate
+    /// card: Emeritus stays clean with or without recorded face order, and
+    /// Demonic Tutor itself still counts.
+    #[test]
+    fn collision_back_does_not_leak_into_the_front_spelling() {
+        let without_face_order = CARD_DATA_WITHOUT_PFM_FIELD
+            .replace(",\n            \"face_index\": 0\n", "\n")
+            .replace(",\n            \"face_index\": 1\n", "\n");
+        for (label, json) in [
+            ("with face order", CARD_DATA_WITHOUT_PFM_FIELD),
+            ("without face order", without_face_order.as_str()),
+        ] {
+            let db = CardDatabase::from_json_str(json).unwrap();
+            assert!(
+                db.bracket_signals_for("Emeritus of Woe").is_clean(),
+                "{label}: a namesake's listing is not about Emeritus of Woe"
+            );
+            assert!(
+                db.bracket_signals_for("Demonic Tutor").game_changer,
+                "{label}: the listed card itself still counts"
+            );
+            let tier = |name| {
+                estimate_bracket(
+                    &deck(vec!["Known Commander"], vec![name]),
+                    &db,
+                    &ComboTable::default(),
+                )
+                .unwrap()
+                .tier
+            };
+            assert_eq!(
+                tier("Emeritus of Woe"),
+                CommanderBracketTier::Core,
+                "{label}"
+            );
+            assert_eq!(
+                tier("Demonic Tutor"),
+                CommanderBracketTier::Upgraded,
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn combo_floor_is_none_when_unanswered_or_declared_absent() {
         assert_eq!(combo_declaration_floor(ComboDeclaration::Undeclared), None);
@@ -1208,45 +1502,68 @@ mod tests {
         );
     }
 
+    const EVERY_WINDOW: [Option<ComboWindow>; 3] = [
+        None,
+        Some(ComboWindow::EarlyGame),
+        Some(ComboWindow::LateGame),
+    ];
+
     #[test]
-    fn combo_floor_is_b3_for_a_declared_combo_without_an_early_window() {
-        assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended { window: None }),
-            Some(CommanderBracketTier::Upgraded)
-        );
-        assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended {
-                window: Some(ComboWindow::LateGame),
-            }),
-            Some(CommanderBracketTier::Upgraded)
-        );
+    fn combo_floor_is_b4_for_every_declared_combo_whatever_its_window() {
+        for window in EVERY_WINDOW {
+            assert_eq!(
+                combo_declaration_floor(ComboDeclaration::Intended { window }),
+                Some(CommanderBracketTier::Optimized),
+                "B1-B3 bar two-card combos, so window {window:?} floors to B4"
+            );
+        }
     }
 
     #[test]
-    fn combo_floor_is_b4_for_a_declared_early_combo() {
+    fn combo_floor_rules_hold_only_the_standalone_row() {
+        assert_eq!(COMBO_FLOOR_RULES.len(), 1);
+        let rule = &COMBO_FLOOR_RULES[0];
+        assert_eq!(rule.trigger, ComboFloorTrigger::StandaloneTwoCard);
+        assert_eq!(rule.floor, CommanderBracketTier::Optimized);
         assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended {
-                window: Some(ComboWindow::EarlyGame),
-            }),
-            Some(CommanderBracketTier::Optimized)
+            rule.official_line,
+            "No two-card combos that create a loop, lock, or win"
         );
+        assert_eq!(rule.source.published, "2026-12-14");
+        assert_eq!(rule.source.document, "MTG Commander Format");
+        assert_eq!(
+            rule.source.url,
+            "https://magic.wizards.com/en/formats/commander"
+        );
+        for window in EVERY_WINDOW {
+            assert_eq!(
+                combo_declaration_rule(ComboDeclaration::Intended { window }).map(|r| r.trigger),
+                Some(rule.trigger)
+            );
+        }
     }
 
     #[test]
-    fn declared_early_combo_raises_tier_above_the_card_derived_floor() {
-        let d = PlayerDeckList {
-            combo_declaration: ComboDeclaration::Intended {
-                window: Some(ComboWindow::EarlyGame),
-            },
-            ..deck(vec!["Cmdr"], vec!["Forest"])
-        };
-        let estimate = estimate_bracket(&d, &db_with_signals(&[]), &ComboTable::default()).unwrap();
+    fn declared_combo_raises_tier_to_b4_whatever_its_window() {
+        for window in EVERY_WINDOW {
+            let d = PlayerDeckList {
+                combo_declaration: ComboDeclaration::Intended { window },
+                ..deck(vec!["Cmdr"], vec!["Forest"])
+            };
+            let estimate =
+                estimate_bracket(&d, &db_with_signals(&[]), &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-        assert_eq!(
-            estimate.combo_barometer.floor,
-            Some(CommanderBracketTier::Optimized)
-        );
+            assert_eq!(
+                estimate.tier,
+                CommanderBracketTier::Optimized,
+                "window {window:?}"
+            );
+            assert_eq!(
+                estimate.combo_barometer.floor,
+                Some(CommanderBracketTier::Optimized),
+                "window {window:?}"
+            );
+        }
     }
 
     #[test]
@@ -1264,10 +1581,22 @@ mod tests {
         };
         let estimate = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
         assert_eq!(
             estimate.combo_barometer.floor,
-            Some(CommanderBracketTier::Upgraded)
+            Some(CommanderBracketTier::Optimized)
+        );
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Cedh,
+            "the mass-land-denial floor (B5) is above the declared combo floor (B4)"
+        );
+        assert_eq!(
+            reconcile(CommanderBracketTier::Optimized, &estimate),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Cedh,
+                raised_by: vec![BracketAxis::MassLandDenial],
+                raised_by_combo_floor: None,
+            }
         );
     }
 
@@ -1337,6 +1666,9 @@ mod tests {
             ComboDeclaration::Intended {
                 window: Some(ComboWindow::EarlyGame),
             },
+            ComboDeclaration::Intended {
+                window: Some(ComboWindow::LateGame),
+            },
         ];
 
         for declaration in declarations {
@@ -1360,6 +1692,13 @@ mod tests {
             })
             .unwrap(),
             r#"{"kind":"intended","window":"early_game"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ComboDeclaration>(r#"{"kind":"intended","window":"late_game"}"#)
+                .unwrap(),
+            ComboDeclaration::Intended {
+                window: Some(ComboWindow::LateGame),
+            }
         );
     }
 
@@ -1515,7 +1854,7 @@ mod tests {
     }
 
     #[test]
-    fn any_mass_land_denial_forces_b4() {
+    fn any_mass_land_denial_forces_b5() {
         let db = db_with_signals(&[(
             "Armageddon",
             BracketSignals {
@@ -1525,11 +1864,11 @@ mod tests {
         )]);
         let d = deck(vec!["Cmdr"], vec!["Armageddon"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        assert_eq!(e.tier, CommanderBracketTier::Cedh);
     }
 
     #[test]
-    fn one_extra_turn_forces_core_not_upgraded() {
+    fn one_extra_turn_card_raises_nothing() {
         let db = db_with_signals(&[(
             "Time Warp",
             BracketSignals {
@@ -1539,7 +1878,278 @@ mod tests {
         )]);
         let d = deck(vec!["Cmdr"], vec!["Time Warp"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+        assert_eq!(e.axes[&BracketAxis::ExtraTurns].count, 1);
         assert_eq!(e.tier, CommanderBracketTier::Core);
+        assert!(e
+            .checks
+            .iter()
+            .all(|check| check.outcome != BracketCheckOutcome::Fired));
+        let extra_turn_check = e
+            .checks
+            .iter()
+            .find(|check| check.axis == BracketAxis::ExtraTurns)
+            .expect("the extra-turns row is evaluated");
+        assert_eq!(extra_turn_check.threshold, 2);
+        assert_eq!(
+            extra_turn_check.outcome,
+            BracketCheckOutcome::Clear {
+                cards_until_fired: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn two_extra_turn_cards_force_b4() {
+        let sig = BracketSignals {
+            extra_turn: true,
+            ..Default::default()
+        };
+        let db = db_with_signals(&[("Time Warp", sig), ("Temporal Manipulation", sig)]);
+        let d = deck(vec!["Cmdr"], vec!["Time Warp", "Temporal Manipulation"]);
+        let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &e),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Optimized,
+                raised_by: vec![BracketAxis::ExtraTurns],
+                raised_by_combo_floor: None,
+            }
+        );
+    }
+
+    /// Mox Diamond, Chrome Mox, Mana Vault and Ancient Tomb are on both the 2026-12-14
+    /// Game Changers list and its Permanent Fast Mana category.
+    const PERMANENT_FAST_MANA: [&str; 4] =
+        ["Mox Diamond", "Chrome Mox", "Mana Vault", "Ancient Tomb"];
+
+    /// 2026-12-14 Game Changers on no other curated list (not Permanent Fast Mana, not
+    /// efficient tutors).
+    const OTHER_GAME_CHANGERS: [&str; 7] = [
+        "Rhystic Study",
+        "Cyclonic Rift",
+        "Smothering Tithe",
+        "Necropotence",
+        "Mana Drain",
+        "The One Ring",
+        "Fierce Guardianship",
+    ];
+
+    fn permanent_fast_mana_signals() -> BracketSignals {
+        BracketSignals {
+            game_changer: true,
+            permanent_fast_mana: true,
+            ..Default::default()
+        }
+    }
+
+    fn game_changer_signals() -> BracketSignals {
+        BracketSignals {
+            game_changer: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_permanent_fast_mana_card_forces_b4_and_sol_ring_does_not() {
+        let db = db_with_signals(&[("Mox Diamond", permanent_fast_mana_signals())]);
+        let e = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Mox Diamond"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        let fired: Vec<(BracketAxis, CommanderBracketTier)> = e
+            .checks
+            .iter()
+            .filter(|check| check.outcome == BracketCheckOutcome::Fired)
+            .map(|check| (check.axis, check.floor))
+            .collect();
+        assert_eq!(
+            fired,
+            vec![
+                (BracketAxis::GameChangers, CommanderBracketTier::Upgraded),
+                (
+                    BracketAxis::PermanentFastMana,
+                    CommanderBracketTier::Optimized
+                ),
+            ]
+        );
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &e),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Optimized,
+                raised_by: vec![BracketAxis::PermanentFastMana],
+                raised_by_combo_floor: None,
+            }
+        );
+
+        // Sol Ring is on no list: "Sol Ring is not a Game Changer and is not counted as
+        // Permanent Fast Mana." (MTG Commander Format page, 2026-12-14).
+        let sol_ring = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Sol Ring"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(sol_ring.tier, CommanderBracketTier::Core);
+        assert_eq!(sol_ring.axes[&BracketAxis::GameChangers].count, 0);
+        assert_eq!(sol_ring.axes[&BracketAxis::PermanentFastMana].count, 0);
+    }
+
+    #[test]
+    fn three_permanent_fast_mana_stay_b4_four_force_b5() {
+        let entries: Vec<(&str, BracketSignals)> = PERMANENT_FAST_MANA
+            .iter()
+            .map(|name| (*name, permanent_fast_mana_signals()))
+            .collect();
+        let db = db_with_signals(&entries);
+
+        let three = estimate_bracket(
+            &deck(vec!["Cmdr"], PERMANENT_FAST_MANA[..3].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(three.axes[&BracketAxis::PermanentFastMana].count, 3);
+        assert_eq!(three.tier, CommanderBracketTier::Optimized);
+
+        let four = estimate_bracket(
+            &deck(vec!["Cmdr"], PERMANENT_FAST_MANA.to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(four.tier, CommanderBracketTier::Cedh);
+        let check = |axis: BracketAxis, threshold: u8| {
+            four.checks
+                .iter()
+                .find(|check| check.axis == axis && check.threshold == threshold)
+                .expect("row is evaluated")
+                .outcome
+        };
+        assert_eq!(
+            check(BracketAxis::PermanentFastMana, 4),
+            BracketCheckOutcome::Fired
+        );
+        assert_eq!(
+            check(BracketAxis::GameChangers, 7),
+            BracketCheckOutcome::Clear {
+                cards_until_fired: Some(3)
+            }
+        );
+    }
+
+    #[test]
+    fn six_game_changers_stay_b4_seven_force_b5() {
+        let entries: Vec<(&str, BracketSignals)> = OTHER_GAME_CHANGERS
+            .iter()
+            .map(|name| (*name, game_changer_signals()))
+            .collect();
+        let db = db_with_signals(&entries);
+
+        let six = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS[..6].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(six.axes[&BracketAxis::GameChangers].count, 6);
+        assert_eq!(six.tier, CommanderBracketTier::Optimized);
+
+        let seven = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS.to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(seven.tier, CommanderBracketTier::Cedh);
+        assert_eq!(
+            reconcile(CommanderBracketTier::Optimized, &seven),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Cedh,
+                raised_by: vec![BracketAxis::GameChangers],
+                raised_by_combo_floor: None,
+            }
+        );
+    }
+
+    #[test]
+    fn floor_rules_encode_the_2026_12_14_table() {
+        let format_page = "https://magic.wizards.com/en/formats/commander";
+        let update = "https://magic.wizards.com/en/news/announcements/\
+                      commander-brackets-beta-update-december-14-2026";
+        let b3 = "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category";
+        let b4 =
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category";
+        let expected = [
+            (
+                BracketAxis::GameChangers,
+                1,
+                CommanderBracketTier::Upgraded,
+                "Brackets 1 and 2: no Game Changers",
+                format_page,
+            ),
+            (
+                BracketAxis::GameChangers,
+                4,
+                CommanderBracketTier::Optimized,
+                b3,
+                format_page,
+            ),
+            (
+                BracketAxis::GameChangers,
+                7,
+                CommanderBracketTier::Cedh,
+                b4,
+                format_page,
+            ),
+            (
+                BracketAxis::PermanentFastMana,
+                1,
+                CommanderBracketTier::Optimized,
+                b3,
+                format_page,
+            ),
+            (
+                BracketAxis::PermanentFastMana,
+                4,
+                CommanderBracketTier::Cedh,
+                b4,
+                format_page,
+            ),
+            (
+                BracketAxis::MassLandDenial,
+                1,
+                CommanderBracketTier::Cedh,
+                "No mass land denial",
+                format_page,
+            ),
+            (
+                BracketAxis::ExtraTurns,
+                2,
+                CommanderBracketTier::Optimized,
+                "A good basic heuristic for this is whether you have more than one \
+                 extra-turn card in your deck.",
+                update,
+            ),
+        ];
+        assert_eq!(FLOOR_RULES.len(), expected.len());
+        for (rule, (axis, threshold, floor, line, url)) in FLOOR_RULES.iter().zip(expected) {
+            assert_eq!(rule.axis, axis);
+            assert_eq!(rule.comparator, Comparator::GE);
+            assert_eq!(rule.threshold, threshold);
+            assert_eq!(rule.floor, floor);
+            assert_eq!(rule.official_line, line);
+            assert_eq!(rule.source.url, url);
+            assert_eq!(rule.source.published, "2026-12-14");
+        }
+        assert_eq!(
+            FLOOR_RULES[6].source.document,
+            "Commander Brackets Beta Update"
+        );
+        assert_eq!(FLOOR_RULES[0].source.document, "MTG Commander Format");
     }
 
     #[test]
@@ -1567,51 +2177,134 @@ mod tests {
         );
     }
 
-    #[test]
-    fn estimator_never_returns_cedh() {
-        let sig = BracketSignals {
-            game_changer: true,
-            mass_land_denial: true,
+    /// Every card the B5-reachability cases name, stamped with its real 2026-12-14 list
+    /// membership.
+    fn db_with_real_bracket_cards() -> CardDatabase {
+        let extra_turn = BracketSignals {
             extra_turn: true,
-            efficient_tutor: true,
+            ..Default::default()
         };
-        let entries: Vec<(String, BracketSignals)> =
-            (0..40).map(|i| (format!("Card{i}"), sig)).collect();
-        let entry_refs: Vec<(&str, BracketSignals)> = entries
-            .iter()
-            .map(|(name, signals)| (name.as_str(), *signals))
-            .collect();
-        let db = db_with_signals(&entry_refs);
-        let main: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-        let d = deck(vec!["Cmdr"], main);
-        let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(
-            e.tier,
-            CommanderBracketTier::Optimized,
-            "estimator caps at B4"
+        let mut entries: Vec<(&str, BracketSignals)> = vec![
+            (
+                "Armageddon",
+                BracketSignals {
+                    mass_land_denial: true,
+                    ..Default::default()
+                },
+            ),
+            ("Time Warp", extra_turn),
+            ("Temporal Manipulation", extra_turn),
+            ("Capture of Jingzhou", extra_turn),
+            (
+                "Enlightened Tutor",
+                BracketSignals {
+                    game_changer: true,
+                    efficient_tutor: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        entries.extend(
+            PERMANENT_FAST_MANA
+                .iter()
+                .map(|name| (*name, permanent_fast_mana_signals())),
         );
+        entries.extend(
+            OTHER_GAME_CHANGERS
+                .iter()
+                .map(|name| (*name, game_changer_signals())),
+        );
+        db_with_signals(&entries)
+    }
+
+    #[test]
+    fn b5_is_reachable_only_by_breaching_a_b4_ceiling() {
+        let db = db_with_real_bracket_cards();
+        let all_axes = vec![
+            "Armageddon",
+            "Time Warp",
+            "Temporal Manipulation",
+            "Mox Diamond",
+            "Chrome Mox",
+            "Mana Vault",
+            "Ancient Tomb",
+            "Rhystic Study",
+            "Cyclonic Rift",
+            "Smothering Tithe",
+            "Enlightened Tutor",
+        ];
+        let undeclared = ComboDeclaration::Undeclared;
+        let cases: Vec<(&str, Vec<&str>, ComboDeclaration, CommanderBracketTier)> = vec![
+            (
+                "seven non-PFM Game Changers",
+                OTHER_GAME_CHANGERS.to_vec(),
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "six non-PFM Game Changers",
+                OTHER_GAME_CHANGERS[..6].to_vec(),
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "four Permanent Fast Mana",
+                PERMANENT_FAST_MANA.to_vec(),
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "three Permanent Fast Mana",
+                PERMANENT_FAST_MANA[..3].to_vec(),
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "one mass land denial card",
+                vec!["Armageddon"],
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "every axis at once",
+                all_axes,
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "three extra-turn cards",
+                vec!["Time Warp", "Temporal Manipulation", "Capture of Jingzhou"],
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "a declared combo and no listed cards",
+                vec!["Forest"],
+                ComboDeclaration::Intended { window: None },
+                CommanderBracketTier::Optimized,
+            ),
+        ];
+        for (label, main, combo_declaration, expected) in cases {
+            let d = PlayerDeckList {
+                combo_declaration,
+                ..deck(vec!["Cmdr"], main)
+            };
+            let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+            assert_eq!(e.tier, expected, "{label}");
+        }
     }
 
     #[test]
     fn cedh_declaration_over_optimized_floor_is_at_or_above() {
-        let signals = BracketSignals {
-            game_changer: true,
-            mass_land_denial: true,
-            extra_turn: true,
-            efficient_tutor: true,
-        };
-        let entries: Vec<(String, BracketSignals)> = (0..40)
-            .map(|index| (format!("Card{index}"), signals))
-            .collect();
-        let entry_refs: Vec<(&str, BracketSignals)> = entries
-            .iter()
-            .map(|(name, signals)| (name.as_str(), *signals))
-            .collect();
-        let db = db_with_signals(&entry_refs);
-        let main = entries.iter().map(|(name, _)| name.as_str()).collect();
-        let estimate =
-            estimate_bracket(&deck(vec!["Cmdr"], main), &db, &ComboTable::default()).unwrap();
+        let db = db_with_real_bracket_cards();
+        let estimate = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS[..4].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
 
+        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
         assert_eq!(
             reconcile(CommanderBracketTier::Cedh, &estimate),
             DeclarationVerdict::AtOrAboveFloor
@@ -1660,7 +2353,7 @@ mod tests {
         assert_eq!(
             reconcile(CommanderBracketTier::Core, &estimate),
             DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Optimized,
+                floor: CommanderBracketTier::Cedh,
                 raised_by: vec![BracketAxis::MassLandDenial],
                 raised_by_combo_floor: None,
             }
@@ -1690,37 +2383,50 @@ mod tests {
         let estimate =
             estimate_bracket(&combo_deck, &db_with_signals(&[]), &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Upgraded);
+        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        for declared in [CommanderBracketTier::Core, CommanderBracketTier::Upgraded] {
+            assert_eq!(
+                reconcile(declared, &estimate),
+                DeclarationVerdict::BelowFloor {
+                    floor: CommanderBracketTier::Optimized,
+                    raised_by: Vec::new(),
+                    raised_by_combo_floor: None,
+                },
+                "B1-B3 bar two-card combos, so {declared:?} sits under the B4 floor"
+            );
+        }
         assert_eq!(
-            reconcile(CommanderBracketTier::Core, &estimate),
-            DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Upgraded,
-                raised_by: Vec::new(),
-                raised_by_combo_floor: None,
-            }
+            reconcile(CommanderBracketTier::Optimized, &estimate),
+            DeclarationVerdict::AtOrAboveFloor
         );
     }
 
     #[test]
-    fn exhibition_over_an_extra_turn_card_is_below_the_core_floor() {
-        let db = db_with_signals(&[(
-            "Time Warp",
-            BracketSignals {
-                extra_turn: true,
-                ..Default::default()
-            },
-        )]);
-        let estimate = estimate_bracket(
+    fn exhibition_over_one_extra_turn_card_is_at_or_above() {
+        let db = db_with_real_bracket_cards();
+        // Brackets 1 and 2 allow "0 - 1 intentional extra turns".
+        let one = estimate_bracket(
             &deck(vec!["Cmdr"], vec!["Time Warp"]),
             &db,
             &ComboTable::default(),
         )
         .unwrap();
-
+        assert_eq!(one.axes[&BracketAxis::ExtraTurns].count, 1);
         assert_eq!(
-            reconcile(CommanderBracketTier::Exhibition, &estimate),
+            reconcile(CommanderBracketTier::Exhibition, &one),
+            DeclarationVerdict::AtOrAboveFloor
+        );
+
+        let two = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Time Warp", "Temporal Manipulation"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &two),
             DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Core,
+                floor: CommanderBracketTier::Optimized,
                 raised_by: vec![BracketAxis::ExtraTurns],
                 raised_by_combo_floor: None,
             }
@@ -1855,13 +2561,13 @@ mod tests {
     #[test]
     fn signal_on_commander_card_is_counted() {
         let db = db_with_signals(&[(
-            "Sol Ring",
+            "Braids, Cabal Minion",
             BracketSignals {
                 game_changer: true,
                 ..Default::default()
             },
         )]);
-        let d = deck(vec!["Sol Ring"], vec!["Forest", "Forest"]);
+        let d = deck(vec!["Braids, Cabal Minion"], vec!["Forest", "Forest"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
         assert_eq!(e.axes[&BracketAxis::GameChangers].count, 1);
         assert_eq!(e.tier, CommanderBracketTier::Upgraded);
@@ -1887,12 +2593,14 @@ mod tests {
         ]);
         let d = deck(vec!["Cmdr"], vec!["Smothering Tithe", "Armageddon"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(e.tier, CommanderBracketTier::Optimized, "MLD pushes to B4");
+        assert_eq!(e.tier, CommanderBracketTier::Cedh, "MLD pushes to B5");
+        assert_eq!(e.checks.len(), FLOOR_RULES.len());
+        assert_eq!(e.checks.len(), 7);
         assert!(e
             .checks
             .iter()
             .any(|check| check.axis == BracketAxis::MassLandDenial
-                && check.floor == CommanderBracketTier::Optimized
+                && check.floor == CommanderBracketTier::Cedh
                 && check.outcome == BracketCheckOutcome::Fired));
         assert!(e
             .checks
@@ -1989,7 +2697,7 @@ mod tests {
     }
 
     #[test]
-    fn two_game_changer_rules_both_present() {
+    fn three_game_changer_rules_present() {
         let estimate = estimate_bracket(
             &deck(vec!["Cmdr"], vec![]),
             &db_with_signals(&[]),
@@ -2002,7 +2710,7 @@ mod tests {
             .filter(|check| check.axis == BracketAxis::GameChangers)
             .map(|check| check.threshold)
             .collect();
-        assert_eq!(thresholds, [1, 4]);
+        assert_eq!(thresholds, [1, 4, 7]);
     }
 
     #[test]
@@ -2097,7 +2805,7 @@ mod tests {
             &ComboTable::default(),
         )
         .unwrap();
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
         assert!(estimate.checks.iter().any(|check| {
             check.axis == BracketAxis::GameChangers
                 && check.threshold == 1
@@ -2116,7 +2824,7 @@ mod tests {
             threshold: 0,
             floor: CommanderBracketTier::Core,
             official_line: "test",
-            source: SRC_INTRO,
+            source: SRC_FORMAT_PAGE,
         };
         assert_eq!(cards_until_fired(&rule, 3), None);
     }
@@ -2128,6 +2836,43 @@ mod tests {
         assert_eq!(cards_until_cleared(Comparator::GT, 2, 5), Some(3));
         assert_eq!(cards_until_cleared(Comparator::GE, 0, 3), None);
         assert_eq!(cards_until_cleared(Comparator::GE, 1, 0), None);
+    }
+
+    #[test]
+    fn from_label_accepts_tier_name_aliases() {
+        let aliases = [
+            ("Battlecruiser", CommanderBracketTier::Core),
+            (" clash ", CommanderBracketTier::Upgraded),
+            ("High-Power", CommanderBracketTier::Optimized),
+            ("high_power", CommanderBracketTier::Optimized),
+            ("UNLIMITED", CommanderBracketTier::Cedh),
+        ];
+        for (label, tier) in aliases {
+            assert_eq!(
+                CommanderBracketTier::from_label(label),
+                Some(tier),
+                "{label}"
+            );
+            assert!(
+                !ACCEPTED_BRACKET_LABELS
+                    .iter()
+                    .any(|accepted| accepted.eq_ignore_ascii_case(label.trim())),
+                "{label} is an alias, not a canonical label"
+            );
+        }
+        for rejected in ["high power", "B3", "Medium", ""] {
+            assert_eq!(
+                CommanderBracketTier::from_label(rejected),
+                None,
+                "{rejected}"
+            );
+        }
+        for tier in CommanderBracketTier::iter() {
+            assert_eq!(
+                CommanderBracketTier::from_label(&tier.to_string()),
+                Some(tier)
+            );
+        }
     }
 
     #[test]
@@ -2228,7 +2973,7 @@ mod tests {
             .unresolved
             .iter()
             .any(|i| i == "Armageddon"));
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
     }
 
     #[test]

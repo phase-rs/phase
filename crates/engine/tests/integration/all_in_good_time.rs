@@ -115,6 +115,24 @@ fn drive_to_phase(runner: &mut GameRunner, target: Phase) {
             WaitingFor::OrderTriggers { .. } => {
                 drain_order_triggers_with_identity(runner.state_mut());
             }
+            // CR 121.2d + CR 805.6a: the hero team draws in whatever order it
+            // likes. The answer performs the draws and opens the draw step's
+            // priority, which every side passes here rather than re-entering
+            // the step through `advance_to_phase`.
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("hero team orders its draw step");
+                while runner.state().phase == Phase::Draw
+                    && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                {
+                    runner
+                        .pass_holding_team()
+                        .expect("holding team passes the draw step");
+                }
+            }
             other => panic!("unexpected prompt driving to {target:?}: {other:?}"),
         }
     }

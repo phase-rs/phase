@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks supplémentaires",
+    "section": "Section",
+    "attraction_deck": "Attractions",
+    "contraption_deck": "Engins",
+    "sticker_sheets": "Feuilles d’autocollants",
+    "chooseEntry": "Choisir une entrée",
+    "add": "Ajouter"
+  },
   "search": {
     "title": "Rechercher",
     "subtitle": "Ajoutez des cartes à la liste actuelle.",
@@ -74,6 +83,9 @@
     "saveMine": "Enregistrer ma version"
   },
   "card": {
+    "finishFoil": "Premium",
+    "finishEtched": "Premium gravé",
+    "finishSurge": "Surge Foil",
     "moveToSideboard": "Déplacer un {{name}} vers la réserve",
     "moveToMain": "Déplacer un {{name}} vers le deck principal",
     "removeOne": "Retirer un {{name}}",
@@ -88,6 +100,8 @@
     "unsupportedExpand_other": "{{count}} mécaniques non prises en charge ; développer les détails",
     "unsupportedTitle_one": "{{count}} mécanique non prise en charge — cliquez pour développer",
     "unsupportedTitle_other": "{{count}} mécaniques non prises en charge — cliquez pour développer",
+    "unsupportedReasonsHeading": "Pourquoi cette carte n'est pas prise en charge",
+    "parseItemUnsupported": "Non prise en charge",
     "moveToTarget": "Déplacer un {{name}} vers {{target}}"
   },
   "grid": {
@@ -259,6 +273,10 @@
     "restricted": "Restreint",
     "notLegal": "Non légal"
   },
+  "finish": {
+    "label": "Finition",
+    "normal": "Normale"
+  },
   "contextMenu": {
     "chooseArt": "Choisir l'illustration…",
     "noAlternates": "Aucune impression alternative",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} autorise jusqu’à {{allowed}} ; ce deck en compte {{observed}}.",
         "cardRuleNone": "B{{tier}} n’en autorise aucune ; ce deck en compte {{observed}}.",
-        "comboStandalone": "B1 et B2 n’autorisent pas les combos infinis de deux cartes intentionnels.",
+        "comboStandalone": "B1–B3 n’autorisent pas les combos de deux cartes qui créent une boucle, un verrouillage ou une victoire.",
         "comboEarly": "B3 n’autorise les combos de deux cartes que s’ils se mettent en place tardivement (plus de {{ceiling}} mana).",
         "ownerAnswer": "phase ne peut pas vérifier cette réponse ; il utilise ce que vous avez indiqué. Modifiez-la dans la question sur les combos ci-dessus."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Ajoutez un commandant pour voir l'estimation de votre palier.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Déni massif de terrains",
       "extraTurns": "Tours supplémentaires",
       "efficientTutors": "Tuteurs efficaces"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinie à deux cartes",
-    "question": "Combo infinie intentionnelle à deux cartes ?",
+    "ariaLabel": "Combo de deux cartes qui crée une boucle, un verrouillage ou une victoire",
+    "question": "Combo intentionnelle de deux cartes qui crée une boucle, un verrouillage ou une victoire ?",
     "undeclared": "Sans réponse",
     "noneIntended": "Aucune prévue",
-    "intended": "Prévue",
-    "windowAriaLabel": "Quand peut-elle être assemblée ?",
-    "windowUnstated": "Non précisé",
-    "windowEarly": "Début de partie",
-    "windowLate": "Fin de partie uniquement"
+    "intended": "Prévue"
   },
   "warnings": {
     "commanderCount": "Le deck contient {{count}} cartes (il en faut exactement {{expected}})",

@@ -122,6 +122,7 @@ impl TournamentHarness {
                     main_deck,
                     commanders: Vec::new(),
                     companion: None,
+                    copy_selection: None,
                     printings: Vec::new(),
                 },
                 Some(&self.source),
@@ -245,7 +246,7 @@ impl PrivateFifoHarness {
             .expect("an accepted FIFO operation");
         if staged == FifoStaged::Pending {
             self.manager
-                .commit_fifo_result(&self.draft_code)
+                .commit_pending_result(&self.draft_code)
                 .expect("a staged result");
         }
         staged

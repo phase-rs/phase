@@ -6,6 +6,7 @@
 //! CR 608.2c: Chained instructions resolve in order; "its controller" anaphors
 //! the exiled creature's controller.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -67,8 +68,8 @@ fn reality_shift_exiles_creature_and_manifests_for_its_controller() {
     assert!(manifested.face_down);
     assert_eq!(manifested.zone, Zone::Battlefield);
     assert_eq!(manifested.controller, P1);
-    assert_eq!(manifested.power, Some(2));
-    assert_eq!(manifested.toughness, Some(2));
+    assert_eq!(manifested.power(Reader::Outside), Some(2));
+    assert_eq!(manifested.toughness(Reader::Outside), Some(2));
 }
 
 #[test]
@@ -140,14 +141,16 @@ fn reality_shift_manifest_resolves_via_effect_context_object_snapshot() {
         P0,
     );
     ability.effect_context_object = Some(CostPaidObjectSnapshot {
+        resolution_read_zone: None,
+        cost_origin: Default::default(),
         object_id: ObjectId(404),
         lki: LKISnapshot {
             name: "Exiled Creature".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: P1,
             owner: P1,
@@ -157,10 +160,11 @@ fn reality_shift_manifest_resolves_via_effect_context_object_snapshot() {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,

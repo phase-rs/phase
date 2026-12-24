@@ -31,10 +31,10 @@ fn make_creature(state: &mut GameState, player: PlayerId, name: &str) -> ObjectI
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     id
 }
 
@@ -44,6 +44,7 @@ fn zone_changed_event(object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {
         from: Some(from),
         to,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Test Source".to_string(),
             core_types: vec![CoreType::Enchantment],
             subtypes: vec![],
@@ -139,9 +140,13 @@ fn push_first_target_trigger_appears_on_stack_during_prompt() {
     // Drive the engine pipeline forward — `begin_pending_trigger_target_selection`
     // translates the pending state into `WaitingFor::TriggerTargetSelection`,
     // matching what the action dispatcher does in production.
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let mut selection_events = Vec::new();
+    let wf = crate::game::engine::begin_pending_trigger_target_selection(
+        &mut state,
+        &mut selection_events,
+    )
+    .expect("begin target selection")
+    .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
     assert!(matches!(
         state.waiting_for,
@@ -223,30 +228,42 @@ fn push_first_resolver_refuses_in_construction_entry() {
 /// target-requiring trigger with zero legal targets is dropped without
 /// pushing to the stack or leaving a cursor.
 #[test]
-fn push_first_no_legal_targets_drops_trigger_silently() {
-    let mut state = setup();
-    state.active_player = PlayerId(0);
-    state.priority_player = PlayerId(0);
-
-    // Opponent controls NO creatures; the trigger requires a target
-    // opponent creature.
-    let source = make_source_with_trigger(&mut state);
-    let stack_before = state.stack.len();
-    process_triggers(
-        &mut state,
-        &[zone_changed_event(source, Zone::Hand, Zone::Battlefield)],
-    );
-
-    assert_eq!(
-        state.stack.len(),
-        stack_before,
-        "no-legal-target trigger must not be pushed to the stack",
-    );
-    assert!(
-        state.pending_trigger_entry.is_none(),
-        "no-legal-target trigger must not leave a cursor",
-    );
-    assert!(state.pending_trigger.is_none());
+fn push_first_no_legal_targets_reports_removal_without_an_actionable_push() {
+    let mut scenario = crate::game::scenario::GameScenario::new();
+    let source = scenario
+        .add_creature_to_hand_from_oracle(
+            PlayerId(0),
+            "Manic Vandal",
+            2,
+            2,
+            "When this creature enters, destroy target artifact.",
+        )
+        .id();
+    let mut state = scenario.build().state().clone();
+    let mut input = Vec::new();
+    crate::game::zones::move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+    assert!(input.iter().any(|event| matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Battlefield, .. } if *object_id == source)));
+    let mut output = Vec::new();
+    super::process_triggers_observing(&mut state, &input, None, &mut output);
+    let removed: Vec<_> = output
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved {
+                object_id,
+                outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_ne!(removed[0], source);
+    assert!(state.stack.is_empty());
+    assert!(state.pending_trigger_entry.is_none() && state.pending_trigger.is_none());
+    assert!(!output.iter().any(|event| matches!(
+        event,
+        GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. }
+    )));
 }
 
 /// Test #10 (reflexive WhenYouDo trigger): the push-first contract holds
@@ -350,7 +367,7 @@ fn push_first_reflexive_when_you_do_pushes_to_stack_during_prompt() {
 /// that is otherwise structurally unverified by the non-modal Err-branch
 /// tests.
 #[test]
-fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
+fn push_first_no_legal_modes_due_to_targets_reports_one_placement_removal() {
     use crate::types::ability::{ModalChoice, PlayerFilter};
 
     let mut state = setup();
@@ -385,6 +402,7 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: crate::types::ability::TargetSelectionMode::Chosen,
@@ -422,6 +440,7 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -435,6 +454,20 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
     )
     .paused();
 
+    let reports: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        reports.as_slice(),
+        [(
+            _,
+            crate::types::events::StackResolutionOutcome::NoLegalTarget
+        )]
+    ));
     // CR 603.3c "If no mode can be chosen, the ability is removed from
     // the stack": dispatcher reports no pause; nothing pushed; no cursor.
     assert!(
@@ -460,12 +493,17 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
         state.pending_trigger.is_none(),
         "no-legal-mode modal trigger must not leave a stashed pending_trigger",
     );
+    // CR 603.3c: no mode can be chosen,
+    // so no mode was chosen and no dilemma was faced (ruling: "there are no legal
+    // modes to choose for a modal triggered ability"). The instrument is live: the
+    // random-mode test below asserts the same two readers see one dilemma.
+    assert_eq!(face_dilemma_events(&events, PlayerId(0)), 0);
+    assert_eq!(face_dilemma_history(&state, PlayerId(0)), 0);
 }
 
-/// CR 700.2b (override) + CR 701.9b (analogous): a modal triggered ability
-/// declared "choose one at random" (Cult of Skaro) must NOT prompt the
-/// controller with `AbilityModeChoice` — the game picks the mode via
-/// `state.rng` and the ability reaches the stack with a resolved,
+/// A modal triggered ability declared "choose one at random" (Cult of Skaro)
+/// must NOT prompt the controller with `AbilityModeChoice` — the mode is
+/// drawn via `state.rng` and the ability reaches the stack with a resolved,
 /// non-modal mode. Regression test for the unconsumed-random-axis defect.
 #[test]
 fn random_modal_trigger_resolves_without_prompting() {
@@ -500,6 +538,7 @@ fn random_modal_trigger_resolves_without_prompting() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         // The axis under test: the game selects the mode at random.
@@ -533,6 +572,7 @@ fn random_modal_trigger_resolves_without_prompting() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -581,6 +621,39 @@ fn random_modal_trigger_resolves_without_prompting() {
         matches!(labels.as_slice(), [label] if label == "A" || label == "B"),
         "the random modal trigger must retain the label of the engine-selected mode, got {labels:?}",
     );
+    // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose
+    // a mode at random", so the controller faces one dilemma — the event in the
+    // dispatch's event custody, and one history entry.
+    assert_eq!(face_dilemma_events(&events, PlayerId(0)), 1);
+    assert_eq!(face_dilemma_history(&state, PlayerId(0)), 1);
+}
+
+/// `player`'s face-a-dilemma events in `events`.
+fn face_dilemma_events(events: &[GameEvent], player: PlayerId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: crate::types::events::PlayerActionKind::FaceDilemma,
+                    ..
+                } if *player_id == player
+            )
+        })
+        .count()
+}
+
+/// `player`'s faced dilemmas in the per-turn history.
+fn face_dilemma_history(state: &GameState, player: PlayerId) -> usize {
+    state
+        .player_actions_this_turn
+        .iter()
+        .filter(|(actor, kind)| {
+            *actor == player && *kind == crate::types::events::PlayerActionKind::FaceDilemma
+        })
+        .count()
 }
 
 /// CR 603.3c + CR 700.2b: a random modal trigger whose "up to" draw chooses no
@@ -611,6 +684,7 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: TargetSelectionMode::Random,
@@ -643,6 +717,7 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -672,6 +747,9 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         state.pending_trigger.is_none() && state.pending_trigger_entry.is_none(),
         "no construction cursor survives the removal",
     );
+    // "As you choose one or more modes": a zero-mode draw faces no dilemma.
+    assert_eq!(face_dilemma_events(&events, PlayerId(0)), 0);
+    assert_eq!(face_dilemma_history(&state, PlayerId(0)), 0);
 }
 
 /// SHAPE-level regression (manual surgery): drives the real dispatch pipeline to
@@ -714,9 +792,13 @@ fn ceased_in_construction_trigger_recovers_without_panic_on_completion() {
     let entry_id = state
         .pending_trigger_entry
         .expect("push-first: trigger entry is in construction on the stack");
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let mut selection_events = Vec::new();
+    let wf = crate::game::engine::begin_pending_trigger_target_selection(
+        &mut state,
+        &mut selection_events,
+    )
+    .expect("begin target selection")
+    .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
 
     // Manual surgery: drop ONLY the entry from the stack, modelling an unexpected

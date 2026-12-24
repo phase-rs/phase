@@ -124,7 +124,8 @@ pub fn resolve(
     let finalize = ResolvedAbility::new(Effect::HeistExile, vec![], source_id, controller);
     state.park_ability_continuation(PendingContinuation::new(Box::new(finalize), state));
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
         player: controller,
         cards: candidates,
         count: 1,
@@ -132,7 +133,7 @@ pub fn resolve(
         constraint: None,
         source_id,
         reciprocal_role: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Heist,
@@ -188,8 +189,9 @@ pub fn resolve_exile(
             events,
         );
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
 
@@ -219,6 +221,7 @@ pub fn resolve_exile(
             if let Some(obj) = state.objects.get_mut(&obj_id) {
                 obj.casting_permissions
                     .push(CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration: crate::types::ability::Duration::Permanent,
@@ -226,6 +229,7 @@ pub fn resolve_exile(
                         frequency: CastFrequency::Unlimited,
                         source_id: Some(source_id),
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: Some(controller),
                         mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                         card_filter: None,
@@ -235,6 +239,7 @@ pub fn resolve_exile(
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
                         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        play_window: None,
                     });
             }
         }

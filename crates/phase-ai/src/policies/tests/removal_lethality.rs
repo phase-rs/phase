@@ -13,6 +13,7 @@
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     DamageContextSnapshot, DamageSource, EachDamageRecipient, Effect, EffectKind, ObjectScope,
@@ -83,9 +84,9 @@ fn shape_body(state: &mut GameState, object_id: ObjectId, body: Body) {
         core_types: vec![CoreType::Creature],
         subtypes: Vec::new(),
     };
-    obj.power = Some(body.power);
-    obj.toughness = Some(body.toughness);
-    obj.damage_marked = body.damage_marked;
+    obj.set_power(Some(body.power));
+    obj.set_toughness(Some(body.toughness));
+    obj.set_damage_marked(body.damage_marked);
     if body.indestructible {
         obj.keywords.push(Keyword::Indestructible);
     }
@@ -315,6 +316,179 @@ fn with_pending_and_source<R>(
     probe(&ctx, target, target_obj)
 }
 
+#[test]
+fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
+    use engine::game::scenario::GameScenario;
+    use engine::types::counter::CounterType;
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+
+    // CR 601.2d + CR 120.3d + CR 704.5f: with Torment alone, Tajic's
+    // announced share becomes -1/-1 counters. One leaves him alive and two kill him.
+    for (divided, tajic_share, player_share) in [(false, 2, 0), (true, 1, 2), (true, 2, 1)] {
+        let (name, oracle, cost, mana) = if divided {
+            ("Arc Lightning", "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3)
+        } else {
+            ("Shock", "Shock deals 2 damage to any target.", "{R}", 1)
+        };
+        for (torment, solemnity) in [(false, false), (true, false), (true, true)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                AI,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); mana],
+            );
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(AI, name, !divided, oracle)
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id();
+            let target = scenario.add_creature_from_oracle(
+                OPP, "Tajic, Blade of the Legion", 2, 2,
+                "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
+            ).id();
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    AI, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            if solemnity {
+                scenario.add_enchantment_from_oracle(
+                    OPP, "Solemnity",
+                    "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+                );
+            }
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: runner.state().objects[&spell].card_id,
+                    targets: Vec::new(),
+                    payment_mode: Default::default(),
+                })
+                .expect("announce the burn spell");
+            let state = runner.state();
+            let decision = engine::ai_support::build_decision_context(state);
+            assert!(matches!(
+                decision.waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ));
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| {
+                    matches!(&candidate.action, GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } if *id == target)
+                })
+                .expect("Tajic is a legal target");
+            let config = AiConfig::default();
+            let context = AiContext::empty(&config.weights);
+            let ctx = PolicyContext {
+                state,
+                decision: &decision,
+                candidate,
+                ai_player: AI,
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: SearchDepth::Root,
+            };
+            let target_obj = &state.objects[&target];
+            assert!(target_obj.has_keyword(&Keyword::Indestructible));
+            let lethal = torment && !solemnity && tajic_share == 2;
+            let bonus = lethality_bonus(&ctx, target, target_obj);
+            if divided {
+                if solemnity {
+                    assert_eq!(bonus, 0.0, "Solemnity prevents a lethality bonus");
+                }
+                let expected = if solemnity {
+                    None
+                } else if torment {
+                    Some(DividedDamage::Lethal)
+                } else {
+                    Some(DividedDamage::CannotKill)
+                };
+                assert_eq!(divided_damage_verdict(&ctx, target, target_obj), expected);
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(target), TargetRef::Player(OPP)],
+                    })
+                    .expect("choose Arc Lightning's two targets");
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DistributeAmong {
+                        player: AI,
+                        total: 3,
+                        ..
+                    }
+                ));
+                runner
+                    .act(GameAction::DistributeAmong {
+                        distribution: vec![
+                            (TargetRef::Object(target), tajic_share),
+                            (TargetRef::Player(OPP), player_share),
+                        ],
+                    })
+                    .expect("commit Arc Lightning's division");
+            } else {
+                let outcome = pending_damage_to_object(&ctx, target);
+                if solemnity {
+                    assert_eq!((outcome, bonus), (PendingDamage::Unresolved, 0.0));
+                } else {
+                    let PendingDamage::Dealt(damage) = outcome else {
+                        panic!("Shock should produce a two-point damage outcome");
+                    };
+                    assert_eq!(damage.marked + damage.minus_counters, 2);
+                    assert_eq!(outcome_is_lethal(target_obj, &damage), lethal);
+                    assert_eq!(bonus > 0.0, lethal);
+                }
+                runner.act(candidate.action.clone()).expect("target Tajic");
+            }
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().stack[0].source_id, spell);
+            assert_eq!(
+                super::super::stack_awareness::will_target_die_from_stack(
+                    &mut super::super::stack_awareness::StackForecast::new(runner.state()),
+                    target
+                ),
+                lethal,
+                "{name}, Tajic share: {tajic_share}, Torment: {torment}, Solemnity: {solemnity}"
+            );
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(
+                runner.state().objects[&target].zone,
+                if lethal {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            if !lethal {
+                assert_eq!(
+                    runner.state().objects[&target]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Minus1Minus1)
+                        .copied()
+                        .unwrap_or(0),
+                    if torment && !solemnity {
+                        tajic_share
+                    } else {
+                        0
+                    }
+                );
+            }
+            assert_eq!(runner.state().players[1].life, 20 - player_share as i32);
+        }
+    }
+}
+
 fn bonus_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> f64 {
     with_pending(spell_keywords, body, effect, |ctx, id, target| {
         lethality_bonus(ctx, id, target)
@@ -322,8 +496,8 @@ fn bonus_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> f64 {
 }
 
 fn pending_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> PendingDamage {
-    with_pending(spell_keywords, body, effect, |ctx, id, target| {
-        pending_damage_to_object(ctx, id, target)
+    with_pending(spell_keywords, body, effect, |ctx, id, _| {
+        pending_damage_to_object(ctx, id)
     })
 }
 
@@ -341,7 +515,7 @@ fn pending_for_with_source(
         body,
         effect,
         Some(Body::new(1).power(source_power)),
-        pending_damage_to_object,
+        |ctx, id, _| pending_damage_to_object(ctx, id),
     )
 }
 
@@ -539,6 +713,7 @@ fn burn_source_power() -> Effect {
         amount: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             },
         },
         target: TargetFilter::Any,

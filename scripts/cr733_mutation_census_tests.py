@@ -82,8 +82,8 @@ def patterns_of(sites, family):
 
 
 class GameStateFieldParsingTests(unittest.TestCase):
-    """The struct field parser must key on `pub NAME:` at brace depth 1 only, and
-    survive attrs, doc comments, cfg gates, and nested generics."""
+    """The struct field parser must key on `NAME:` of any visibility at brace depth 1
+    only, and survive attrs, doc comments, cfg gates, and nested generics."""
 
     def test_basic_fields(self) -> None:
         src = (
@@ -130,16 +130,23 @@ class GameStateFieldParsingTests(unittest.TestCase):
         )
         self.assertEqual(census.parse_gamestate_fields(src.splitlines()), ["kept"])
 
-    def test_private_and_nested_struct_fields_excluded(self) -> None:
-        # Only `pub` fields at depth 1; a private field or a field of an inline
-        # nested type literal must not appear.
+    def test_every_visibility_is_a_field(self) -> None:
+        # `pub(crate)` and private fields are written like any other; a doc comment
+        # naming `foo: bar` and a type continued on a `crate::` path line are not fields.
         src = (
             "pub struct GameState {\n"
             "    pub visible: u32,\n"
+            "    pub(crate) crate_visible: u32,\n"
+            "    /// foo: bar\n"
             "    private: u32,\n"
+            "    pub(crate) wrapped:\n"
+            "        crate::types::Foo,\n"
             "}\n"
         )
-        self.assertEqual(census.parse_gamestate_fields(src.splitlines()), ["visible"])
+        self.assertEqual(
+            census.parse_gamestate_fields(src.splitlines()),
+            ["visible", "crate_visible", "private", "wrapped"],
+        )
 
     def test_missing_struct_returns_empty(self) -> None:
         self.assertEqual(census.parse_gamestate_fields(["fn f() {}"]), [])
@@ -219,6 +226,20 @@ class WriteSiteTests(unittest.TestCase):
         sites, _e, _u = scan("fn f() { state.grid[i][j] = v; }", fields=("grid",))
         self.assertEqual(patterns_of(sites, "write"), ["assign"])
 
+    def test_sub_field_assignment_writes_the_field(self) -> None:
+        # `self.f.sub += 1` writes `f`; a comparison through the same path does not.
+        src = (
+            "fn f() {\n"
+            "    self.tally.optional += 1;\n"
+            "    state.grid[i].cell.leaf = v;\n"
+            "    if self.tally.optional == b {}\n"
+            "    if self.tally.optional <= b {}\n"
+            "}\n"
+        )
+        sites, _e, _u = scan(src, fields=("tally", "grid"))
+        self.assertEqual(patterns_of(sites, "write"), ["assign", "assign"])
+        self.assertEqual(fields_of(sites, "write"), ["grid", "tally"])
+
     def test_mutating_methods(self) -> None:
         sites, _e, _u = scan(
             "fn f() { state.stack.push(x); state.objects.get_mut(&id); state.hand.retain(|c| keep(c)); }",
@@ -271,6 +292,23 @@ class WriteSiteTests(unittest.TestCase):
                 "mut_method:split_off",
                 "mut_method:swap_remove",
             ],
+        )
+
+    def test_accessor_borrows_and_clone_from(self) -> None:
+        # A `*_mut` accessor lends out the field and `clone_from` overwrites it; a read
+        # accessor writes nothing.
+        src = (
+            "fn f() {\n"
+            "    let effect = state.waiting_for.pending_unless_effect_mut();\n"
+            "    let route = state.route.as_mut();\n"
+            "    copy.resume.clone_from(&prior.resume);\n"
+            "    let pending = state.waiting_for.pending_cast_ref();\n"
+            "}\n"
+        )
+        sites, _e, _u = scan(src, fields=("waiting_for", "route", "resume"))
+        self.assertEqual(
+            patterns_of(sites, "write"),
+            ["mut_method:as_mut", "mut_method:clone_from", "mut_method:pending_unless_effect_mut"],
         )
 
     def test_mut_borrow(self) -> None:

@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::types::ability::{
@@ -62,6 +63,7 @@ fn optional_cost_paid_sets_flag() {
             cost: AbilityCost::Blight {
                 count: BlightCount::Fixed(1),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
         })
         .id();
@@ -123,7 +125,7 @@ fn optional_cost_paid_sets_flag() {
     use engine::types::counter::CounterType;
     assert_eq!(
         runner.state().objects[&blight_target_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -157,6 +159,7 @@ fn optional_cost_skipped_clears_flag() {
             cost: AbilityCost::Blight {
                 count: BlightCount::Fixed(1),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
         })
         .id();
@@ -232,6 +235,7 @@ fn bargain_additional_cost_paid_reduces_self_spell_cost() {
                 cost: AbilityCost::PayLife {
                     amount: QuantityExpr::Fixed { value: 1 },
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
             })
             .with_static_definition(reduce_static)
@@ -354,6 +358,7 @@ fn cancel_cast_at_optional_cost_choice() {
             cost: AbilityCost::Blight {
                 count: BlightCount::Fixed(1),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
         })
         .id();
@@ -1589,6 +1594,7 @@ fn optional_blight_with_no_creatures_skips_prompt() {
             cost: AbilityCost::Blight {
                 count: BlightCount::Fixed(1),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: engine::types::ability::AdditionalCostRepeatability::Once,
         })
         .id();

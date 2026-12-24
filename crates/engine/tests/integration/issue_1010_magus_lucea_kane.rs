@@ -1,5 +1,6 @@
 //! Issue #1010 — Magus Lucea Kane Psychic Stimulus copies the next {X} spell or ability.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, Effect, QuantityExpr, QuantityRef,
@@ -782,7 +783,7 @@ fn lazav_copying_krav_sacrificing_itself_as_x_does_not_use_up_magus() {
                 if krav.iter().any(|cost| matches!(
                     cost,
                     AbilityCost::Sacrifice(sacrifice)
-                        if sacrifice.requirement == SacrificeRequirement::Count { count: u32::MAX }
+                        if sacrifice.requirement == SacrificeRequirement::Variable
                 ))
         ) && costs.get(1).is_some_and(is_x_mana),
         "fixture: Lazav is Krav with its own {{X}} ability second: {costs:?}"
@@ -908,7 +909,10 @@ fn magus_copies_katara_waterbend_x_activation() {
     drain_stack(&mut runner);
     let katara_object = &runner.state().objects[&katara];
     assert_eq!(
-        (katara_object.power, katara_object.toughness),
+        (
+            katara_object.power(Reader::Outside),
+            katara_object.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2))
     );
 }
@@ -1029,7 +1033,7 @@ const STIFLE: &str =
 
 fn tower_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Generic(
             "tower".to_string(),
         ))

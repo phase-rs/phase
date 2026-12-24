@@ -42,6 +42,14 @@ verified.
 transport layers, scripts, docs, CI) and truly mechanical engine edits with no
 behavior or AST change. When in doubt, run the pipeline.
 
+**Continuing existing work.** A contributor may take over an upstream PR on
+their own fork, or a maintainer may grant retrospective review of already-written
+WIP. Follow [AI-CONTRIBUTOR.md §4.1](docs/AI-CONTRIBUTOR.md#41-continuing-existing-work)
+for truthful records, preserved attribution, and evidence. These exceptions
+resolve workflow chronology only. Ordinary new engine work and new architecture
+still use the pipeline, and the independent final review, Gate A, verification,
+and approval bar still apply to the complete combined current-head diff.
+
 ## Verification
 
 ```bash

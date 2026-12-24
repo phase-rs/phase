@@ -141,10 +141,10 @@ describe("CardPreview mobile face-down (hidden information, #7551 review)", () =
 
     const { rerender } = render(<CardPreview cardName="Visible Mobile" objectId={null} />);
     const first = screen.getByAltText("Visible Mobile");
-    expect(first).toHaveAttribute(
-      "srcset",
-      "mobile-small-1.png 146w, mobile-normal-1.png 488w",
-    );
+    // The summoned preview shows the one asset it asked for, at once: no ladder for the browser to pick another rung from.
+    expect(first).toHaveAttribute("src", "mobile-normal-1.png");
+    expect(first).not.toHaveAttribute("srcset");
+    expect(first).toHaveAttribute("loading", "eager");
     fireEvent.error(first);
     expect(advanceFirst).toHaveBeenCalledWith("mobile-normal-1.png");
 
@@ -159,10 +159,7 @@ describe("CardPreview mobile face-down (hidden information, #7551 review)", () =
     rerender(<CardPreview cardName="Visible Mobile" objectId={null} />);
     const second = screen.getByAltText("Visible Mobile");
     expect(second).toHaveAttribute("src", "mobile-normal-2.png");
-    expect(second).toHaveAttribute(
-      "srcset",
-      "mobile-small-2.png 146w, mobile-normal-2.png 488w",
-    );
+    expect(second).not.toHaveAttribute("srcset");
     fireEvent.error(second);
     expect(advanceSecond).toHaveBeenCalledWith("mobile-normal-2.png");
 

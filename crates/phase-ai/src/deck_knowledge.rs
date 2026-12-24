@@ -6,6 +6,7 @@ use engine::types::card::{CardFace, PrintedCardRef};
 use engine::types::game_state::{GameState, PlayerDeckPool, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeckCardKey {
@@ -60,7 +61,11 @@ pub fn known_remaining_deck_counts(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.is_token || pool_holder(state, object.owner) != Some(pool.player) {
+        // CR 111.1 + CR 707.12: tokens and copies (a cast copy of a spell) are
+        // not cards from the deck, so they never leave a deck slot.
+        if !object.is_represented_by_a_card()
+            || pool_holder(state, object.owner) != Some(pool.player)
+        {
             continue;
         }
 
@@ -125,7 +130,27 @@ fn public_account_object_ids(
     object_ids.extend(state.graveyard_of(player).iter().copied());
     object_ids.extend(state.battlefield.iter().filter(owned_by_pool).copied());
     object_ids.extend(state.exile.iter().filter(owned_by_pool).copied());
-    object_ids.extend(state.stack.iter().filter_map(|entry| match &entry.kind {
+    // CR 405.1 + CR 608.2n: a resolving spell stays on the stack until the
+    // final part of its resolution, but the engine has already popped its entry
+    // into `resolving_stack_entry`. Without it, a prompt mid-resolution (Demonic
+    // Consultation's card-name choice) counts the resolving card as still in
+    // its owner's library.
+    // The carrier can outlive the card's stay on the stack (its own instruction
+    // moved it, or it was cast again onto `state.stack`), so read it only while
+    // the card is still in the stack zone and not already a live stack entry,
+    // mirroring the guard on the engine's own carrier read in `printed_cards`.
+    let resolving = state.resolving_stack_entry.iter().filter(|entry| {
+        state
+            .objects
+            .get(&entry.source_id)
+            .is_some_and(|object| object.zone == Zone::Stack)
+            && !state
+                .stack
+                .iter()
+                .any(|live| live.source_id == entry.source_id)
+    });
+    let stack_entries = state.stack.iter().chain(resolving);
+    object_ids.extend(stack_entries.filter_map(|entry| match &entry.kind {
         StackEntryKind::Spell { .. } => Some(entry.source_id),
         // CR 113.3b: Activated abilities (including KeywordAction) are not card
         // sources for deck knowledge — only spells expose their card source.
@@ -209,7 +234,11 @@ pub fn unknown_hidden_pool(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.is_token || pool_holder(state, object.owner) != Some(pool.player) {
+        // CR 111.1 + CR 707.12: tokens and copies (a cast copy of a spell) are
+        // not cards from the deck, so they never leave a deck slot.
+        if !object.is_represented_by_a_card()
+            || pool_holder(state, object.owner) != Some(pool.player)
+        {
             continue;
         }
         let key = object_key(object.printed_ref.as_ref(), &object.name);
@@ -386,6 +415,98 @@ mod tests {
 
         let counts = known_remaining_deck_counts(&state, PlayerId(0));
         assert!(!counts.contains_key(&DeckCardKey::FaceName("Alpha".to_string())));
+    }
+
+    /// A spell stack entry for `source` (card id `card_id`) controlled by P0.
+    fn spell_entry(id: ObjectId, source: ObjectId, card_id: CardId) -> StackEntry {
+        StackEntry {
+            id,
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: Some(Box::new(engine::types::ability::ResolvedAbility::new(
+                    engine::types::ability::Effect::Draw {
+                        count: engine::types::ability::QuantityExpr::Fixed { value: 1 },
+                        target: engine::types::ability::TargetFilter::Controller,
+                    },
+                    Vec::new(),
+                    source,
+                    PlayerId(0),
+                ))),
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        }
+    }
+
+    /// Isochron Scepter shape: one "Spoils" imprinted in exile, one still in the
+    /// library, and a cast copy of the imprinted card on the stack. Returns the
+    /// state and the copy's object id.
+    fn imprinted_copy_board() -> (GameState, ObjectId) {
+        let mut state = GameState::new_two_player(42);
+        state.deck_pools.push(PlayerDeckPool {
+            player: PlayerId(0),
+            current_main: std::sync::Arc::new(vec![deck_entry("Spoils", 2, None)]),
+            ..Default::default()
+        });
+        create_object(
+            &mut state,
+            CardId(40),
+            PlayerId(0),
+            "Spoils".to_string(),
+            Zone::Exile,
+        );
+        create_object(
+            &mut state,
+            CardId(41),
+            PlayerId(0),
+            "Spoils".to_string(),
+            Zone::Library,
+        );
+        let copy = create_object(
+            &mut state,
+            CardId(42),
+            PlayerId(0),
+            "Spoils".to_string(),
+            Zone::Stack,
+        );
+        state.objects.get_mut(&copy).unwrap().is_copy = true;
+        (state, copy)
+    }
+
+    fn spoils_left(state: &GameState) -> u32 {
+        known_remaining_deck_counts(state, PlayerId(0))
+            .get(&DeckCardKey::FaceName("Spoils".to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_cast_copy_is_not_a_deck_card() {
+        // CR 707.12: the copy was cast, not drawn from the deck, so only the
+        // imprinted card leaves a slot and the library copy stays counted —
+        // whether the copy is resolving (its entry parked in
+        // `resolving_stack_entry`) or still waiting on the stack.
+        let (mut resolving, copy) = imprinted_copy_board();
+        resolving.resolving_stack_entry = Some(spell_entry(ObjectId(70), copy, CardId(42)));
+        assert_eq!(spoils_left(&resolving), 1, "resolving copy");
+        assert_eq!(hidden_spoils(&resolving), 1, "resolving copy, hidden pool");
+
+        let (mut waiting, copy) = imprinted_copy_board();
+        waiting
+            .stack
+            .push_back(spell_entry(ObjectId(70), copy, CardId(42)));
+        assert_eq!(spoils_left(&waiting), 1, "copy on the stack");
+        assert_eq!(hidden_spoils(&waiting), 1, "copy on the stack, hidden pool");
+    }
+
+    /// Spoils faces `unknown_hidden_pool` leaves for P0, the second subtraction loop.
+    fn hidden_spoils(state: &GameState) -> usize {
+        unknown_hidden_pool(state, PlayerId(0), &HashSet::new())
+            .iter()
+            .filter(|face| face.name == "Spoils")
+            .count()
     }
 
     #[test]

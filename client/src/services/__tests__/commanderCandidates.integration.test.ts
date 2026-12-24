@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import init, { commanderCandidates, inferCommander, isCardCommanderEligibleForFormat, load_card_database } from "@wasm/engine";
-import { expandParsedDeck } from "../deckParser";
+import { detectAndParseDeck, expandParsedDeck, removeCommandersFromMain } from "../deckParser";
 
 const WASM_PATH = resolve(__dirname, "../../wasm/engine_wasm_bg.wasm");
 const CARD_DATA_PATH = resolve(__dirname, "../../../public/card-data.json");
@@ -14,7 +14,7 @@ describe.skipIf(!INPUTS_PRESENT)("commander candidates over the real engine", ()
   beforeAll(async () => {
     const module = await WebAssembly.compile(await readFile(WASM_PATH));
     await init({ module_or_path: module });
-    load_card_database(await readFile(CARD_DATA_PATH, "utf8"));
+    load_card_database(await readFile(CARD_DATA_PATH));
   }, 300_000);
 
   it("decodes both compositions, returns an empty array and rejects an invalid composition", () => {
@@ -52,6 +52,21 @@ describe.skipIf(!INPUTS_PRESENT)("commander candidates over the real engine", ()
     { name: "Relentless Rats", count: 58 },
     { name: "Swamp", count: 40 },
   ];
+
+  it("infers the printed Minstrel and declines the competing two-copy import", () => {
+    const name = "The Wandering Minstrel";
+    const unmarked = detectAndParseDeck(`Deck\n1 ${name} (FIN) 403 *F*\n50 Forest\n49 Island`);
+    const input = unmarked.main.map(({ name, count }) => ({ name, count }));
+    const answer = inferCommander(input);
+    expect(answer).toBe(name);
+    const promoted = removeCommandersFromMain({ ...unmarked, commander: [answer!] });
+    expect(promoted.commander).toEqual([{
+      name, sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil",
+    }]);
+    expect(JSON.stringify(promoted.main)).toBe('[{"count":50,"name":"Forest"},{"count":49,"name":"Island"}]');
+    const competing = detectAndParseDeck(`Deck\n1 ${name} (FIN) 403 *F*\n1 ${name} (FIN) 249\n49 Forest\n49 Island`);
+    expect(inferCommander(competing.main.map(({ name, count }) => ({ name, count })))).toBeNull();
+  });
 
   it("uses the selected Pauper Commander predicate for a counted deck", () => {
     const gollum = { name: "Gollum, Silent Slinker", count: 1 };

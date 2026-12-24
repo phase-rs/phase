@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Retain supplementary match registrations and use them for each game's constructed sticker setup"
+}

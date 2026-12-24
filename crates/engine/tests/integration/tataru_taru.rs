@@ -22,6 +22,7 @@
 //! the accept/decline branches behave as base — it does NOT assert whose hand the
 //! pool draws from.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -261,7 +262,7 @@ fn kuroki_scenario(seed: u64) -> (GameRunner, ObjectId) {
 
 fn plus_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

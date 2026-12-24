@@ -111,6 +111,7 @@ fn rottenmouth_viper_parses_sacrifice_additional_cost_and_reduction() {
     match parsed.additional_cost {
         Some(AdditionalCost::Optional {
             cost: AbilityCost::Sacrifice(ref cost),
+            printed_additional_cost_ordinal: None,
             repeatability: AdditionalCostRepeatability::Once,
         }) => {
             assert!(matches!(
@@ -120,7 +121,7 @@ fn rottenmouth_viper_parses_sacrifice_additional_cost_and_reduction() {
             ));
             assert_eq!(
                 cost.requirement,
-                SacrificeRequirement::count(u32::MAX),
+                SacrificeRequirement::Variable,
                 "any-number sacrifice must use MAX count"
             );
         }

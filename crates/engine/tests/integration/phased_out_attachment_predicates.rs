@@ -277,6 +277,7 @@ fn embercleave_attached_at_next_upkeep(phased: bool) -> bool {
     let state = runner.state();
     assert_eq!(state.objects[&blessing].attached_to, Some(bears.into()));
     assert!(protection_prevents_from(
+        state,
         &state.objects[&bears],
         &state.objects[&embercleave]
     ));

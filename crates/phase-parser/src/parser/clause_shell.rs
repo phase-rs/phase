@@ -62,6 +62,10 @@
 //! - `you may put ... {from among | of them | of those cards}` — Dig
 //!   keep-from-among grammar; generic `put it onto the battlefield` peels
 //!   through.
+//! - `you may activate ... any time you could cast an instant` — instant-timing
+//!   activation permission grant (Jace's Machinations / tagged-ability class);
+//!   unrelated `you may activate ...` grants (e.g. Comet's extra loyalty
+//!   activations) peel through.
 //!
 //! `search` and bare anaphoric `reveal`/`put` are intentionally NOT blocked
 //! — they peel cleanly and reach the generic optional-effect path.
@@ -81,6 +85,7 @@ use super::oracle_ir::ast::is_play_from_exile_lifetime_duration;
 use super::oracle_ir::context::ParseContext;
 use super::oracle_ir::effect_chain::RepeatCount;
 use super::oracle_nom::bridge::nom_on_lower;
+use super::oracle_util::TextPair;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, Duration, Effect, OpponentMayScope, PlayerFilter,
     PlayerScope, QuantityExpr,
@@ -404,20 +409,25 @@ fn try_peel_opponent_may_prefix(
     text: &str,
 ) -> Option<(Option<OpponentMayScope>, Option<PlayerFilter>, String)> {
     let lower = text.to_lowercase();
-    // CR 608.2d + CR 115.1: "target opponent may draw …" names the ANNOUNCED
-    // target opponent as the actor, not a controller-held optional that fans out
-    // to every opponent. Declining the peel lets the whole clause parse through
-    // the subject-predicate path, where `subject.rs` marks the clause optional and
-    // `assembly.rs` stamps `optional_player = TargetFilter::DeclaredPlayer { group }`
-    // from this same clause provenance — deliberately NOT a `player_scope`, which
-    // would rebind the whole chain's controller to the opponent's seat.
-    // Mirrors `is_specialized_you_may_phrase`: a dedicated body path needs the
-    // full surface form. The discriminator is evaluated on the WHOLE clause
-    // (the shared `targeted_opponent_may_player_action`), matching the subject
-    // witness and the assembly stamp so the three cannot drift; every other
-    // `target opponent may <verb>` shape (`may have you …`, `may sacrifice …`,
-    // …) fails it and peels exactly as before (M2, `draw`-only axis).
-    if super::oracle_effect::subject::targeted_opponent_may_player_action(&lower) {
+    // CR 608.2d + CR 115.1: "target opponent may draw / sacrifice …" names the
+    // ANNOUNCED target opponent as the actor, and the causative "target opponent
+    // may have <you | ~> …" names that same announced opponent as the decider.
+    // Neither is a controller-held optional that fans out to every opponent.
+    // Declining the peel lets the whole clause parse through the
+    // subject-predicate path, where `subject.rs` marks the clause optional and
+    // `assembly.rs` stamps `optional_player` from this same clause provenance
+    // (`DeclaredPlayer { group }` when the clause declares one, else `Opponent`,
+    // which the prompt resolver reads back as the announced target) —
+    // deliberately NOT a `player_scope`, which would rebind the whole chain's
+    // controller to the opponent's seat. Mirrors
+    // `is_specialized_you_may_phrase`: a dedicated body path needs the full
+    // surface form. The discriminator is evaluated on the WHOLE clause (the
+    // shared `classify_targeted_opponent_may`), matching the subject witness,
+    // the causative lowering and the assembly stamp so they cannot drift. Shape 3
+    // (`may pay …`, `may exile …`, `may choose …`) fails it
+    // and still peels to `player_scope: Opponent` through the
+    // `"target opponent may "` arm below.
+    if super::oracle_effect::subject::classify_targeted_opponent_may(&lower).is_some() {
         return None;
     }
     if let Some((_, rest)) = nom_on_lower(text, &lower, |i| {
@@ -736,7 +746,21 @@ pub(crate) fn is_specialized_you_may_phrase(rest_lower: &str) -> bool {
     // Body-shape sub-checks: only block when the body after the verb matches
     // a specialized shape; anaphoric/conjunctive forms peel through as generic
     // optional effects (CR 608.2d).
-    is_specialized_reveal_body(rest_lower) || is_specialized_put_body(rest_lower)
+    is_specialized_reveal_body(rest_lower)
+        || is_specialized_put_body(rest_lower)
+        || is_specialized_activate_body(rest_lower)
+}
+
+/// CR 606.3 + CR 304.5 + CR 602.5e + CR 608.2d: "you may activate ... any
+/// time you could cast an instant" grants a later activation-timing
+/// permission rather than an optional resolution-time choice; keep the
+/// surface intact and non-optional. Delegates to the shared nom parser after
+/// stripping any trailing duration so unrelated "you may activate ..."
+/// grants (e.g. Comet's extra loyalty activations) keep peeling unchanged.
+fn is_specialized_activate_body(rest_lower: &str) -> bool {
+    let (body, _) = strip_trailing_duration(rest_lower);
+    let tp = TextPair::new(body, body);
+    super::oracle_static::parse_activate_as_instant_permission_body(&tp, body).is_some()
 }
 
 /// CR 701.20 (Reveal): `reveal `-headed phrases are specialized ONLY when

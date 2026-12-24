@@ -17,15 +17,24 @@ on:
       - '.github/actions/**'
       - '.github/workflows/ci.yml'
       - '.github/workflows/deploy.yml'
+      - '.github/workflows/preview-server*.yml'
       - '.github/workflows/release.yml'
       - '.github/workflows/shell-release.yml'
   pull_request:
     branches: [main]
   merge_group:
 
+# Pull requests cancel their superseded run: only the newest head matters.
+# Pushes to main must not. A main run takes ~55 minutes and main merges more
+# often than that, so cancelling the run in flight meant almost no main run
+# ever finished: on 2026-12-08 every run after 09:00 was cancelled, and
+# deploy.yml, which deploys only a CI run that concluded `success`, skipped
+# every one of them. Queueing is bounded: the group keeps at most one pending
+# run, and a newer push replaces it, so main runs the run in flight plus the
+# newest commit (the same trade deploy.yml makes).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -146,6 +155,25 @@ jobs:
       - name: Localized card image fallback tests
         run: python3 scripts/lib/localized_image_fallback_tests.py
 
+      - name: R2 data upload helper tests
+        # The bounded-parallel manifest upload deploy.yml and release.yml share:
+        # every entry uploaded once, at most DATA_UPLOAD_JOBS at a time, and a
+        # missing required file, a duplicate entry, or a failed put fails the run.
+        run: python3 scripts/lib/upload_data_files_tests.py
+
+      - name: Localized card image shard tests
+        # The per-oracle locale art shards: manifest family, partition,
+        # all-or-nothing publish, and the generator's skip gate (skip when
+        # current, re-project without the bulk source, regenerate unstamped
+        # maps) and cold run.
+        run: python3 scripts/lib/localized_image_shards_tests.py
+
+      - name: Locale card-art shard guard tests
+        # deploy-cf.sh and build-selfhost-web.sh refuse a public dir holding a
+        # stale whole locale map; deploy-cf.sh, which serves the shards from its
+        # bundle, also refuses one missing a declared shard.
+        run: python3 scripts/lib/require_locale_art_shards_tests.py
+
       - name: Integration card fixture shard tests
         # The committed shards must equal the writer's output (sorted, one record
         # per line, each in its first-letter shard); needs no card-data export.
@@ -199,7 +227,7 @@ jobs:
         # packaging/desktop-platforms.txt is the published desktop platform set.
         # A platform shell-release.yml's build-shell matrix builds with no row
         # there ships a desktop whose ServerPlatform resolves no triple, so it can
-        # never fetch an engine; preview-server.yml's build and release.yml's
+        # never fetch an engine; preview-server-build.yml's build and release.yml's
         # build-server triples are held to the same file by equality, so a triple
         # published for no listed desktop is an error, not a harmless extra. The
         # enum half is native_engine.rs's own test, which runs at tag time in
@@ -235,9 +263,19 @@ jobs:
         # Keep Rust caches intact and reclaim only unused hosted-image payloads
         # before linking or extracting the test archive, and before
         # setup-rust-toolchain restores/saves Cargo state.
+        #
+        # The cleanup takes ~2 minutes in every Rust test job, so it runs only
+        # when space is short. The archive build is the largest user at ~50 GB;
+        # hosted runners start with 86-89 GB free.
         run: |
           echo "Disk before cleanup:"
           df -h /
+
+          free_gb=$(df --output=avail --block-size=1G / | tail -n 1 | tr -d ' ')
+          if [ "$free_gb" -ge 70 ]; then
+            echo "${free_gb} GB free; skipping cleanup."
+            exit 0
+          fi
 
           sudo rm -rf \
             /usr/local/lib/android \
@@ -270,10 +308,83 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Add swap for parallel test-binary compilation
+        id: swap
+        # Parallel test compilation can exceed the runner's 16 GB. Extra swap
+        # is best-effort so the memory-limited build can still run if it fails.
+        continue-on-error: true
+        run: |
+          cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
+          df -h /
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          free -h
+
+      - name: Limit archive build concurrency and memory
+        # Runners with built-in swap have also disappeared during compilation.
+        # Leave room for the runner agent by limiting the build on every host.
+        run: |
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          # Cap the build 2.5 GB below the machine's memory. If it needs more, the
+          # kernel kills a compiler instead of starving the runner, and the log survives.
+          cgroup=/sys/fs/cgroup/archive-build
+          sudo mkdir "$cgroup"
+          awk '/^MemTotal:/ { printf "%d\n", ($2 - 2500000) * 1024 }' /proc/meminfo | sudo tee "$cgroup/memory.max"
+          echo "BUILD_CGROUP=$cgroup" >> "$GITHUB_ENV"
+
+      - name: Record archive runner state
+        run: |
+          {
+            echo "swap step: ${{ steps.swap.outcome }}"
+            swapon --show
+            free -m
+            df -h /
+            lsblk
+            sudo dmsetup table
+            sudo dmsetup status
+            cat /sys/fs/cgroup/archive-build/memory.max
+            systemctl is-active systemd-oomd earlyoom
+            sudo dmesg | tail -n 40
+          } > "$RUNNER_TEMP/runner-state.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/runner-state.txt"
+
+      - name: Upload the runner state
+        # Uploaded before the build because a lost runner's log is gone.
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-build-runner-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-state.txt
+          retention-days: 7
+
       - name: Build test archive
+        id: test-archive
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
-        run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+        run: |
+          while sleep 15; do
+            echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
+          done &
+          sampler=$!
+          trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
+          echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
+          cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+
+      - name: Report memory and disk use from the archive build
+        # /proc/vmstat counts from boot, so print the change since just before the
+        # build. The counters cover the whole system: nonzero pswpout means pages
+        # were swapped out during the build, not that it would have failed without swap.
+        if: always() && steps.test-archive.outcome != 'skipped'
+        run: |
+          df -h /
+          free -h
+          awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
+            if (NR == FNR) before[$1] = $2
+            else print $1, $2 - before[$1]
+          }' "$RUNNER_TEMP/vmstat-before-build" /proc/vmstat
 
       - name: Build binaries launched by integration tests
         # `CARGO_BIN_EXE_*` embeds target/debug paths. Nextest's archive does
@@ -309,7 +420,7 @@ jobs:
           retention-days: 1
 
   rust-test:
-    name: Rust tests (shard ${{ matrix.shard }}/4)
+    name: Rust tests (shard ${{ matrix.shard }}/5)
     needs: rust-test-build
     runs-on: ubuntu-latest
     # A shard hit the 30-minute ceiling after over 10 minutes of archive setup;
@@ -337,6 +448,15 @@ jobs:
           tool: cargo-nextest
 
       - name: Download test archive
+        id: test-archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+
+      - name: Download test archive again if the first copy was cut off
+        # The action can stop partway through these large files and still pass.
+        # It sets download-path only once the whole file has arrived.
+        if: steps.test-archive.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nextest-archive
@@ -345,6 +465,14 @@ jobs:
         run: mkdir -p target
 
       - name: Download test runtime binaries
+        id: test-binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+
+      - name: Download test runtime binaries again if the first copy was cut off
+        if: steps.test-binaries.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-runtime-binaries
@@ -966,6 +1094,21 @@ jobs:
       - name: Install frozen client dependencies
         run: cd client && pnpm install --frozen-lockfile
 
+      - name: Restore Gradle dependencies
+        # Maven Central rate-limits the shared runner IPs (HTTP 429), which
+        # failed this job at random while it downloaded the same pinned
+        # artifacts every run. Cargo.lock is in the key because the Tauri
+        # plugins' own Gradle projects come from their crates. After a key
+        # change, restore-keys keeps everything that did not change.
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('client/src-tauri/gen/android/**/*.gradle*', 'client/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: gradle-android-
+
       - name: Build ARM64 debug APK through the project CLI
         run: |
           set -euo pipefail
@@ -979,6 +1122,17 @@ jobs:
             cd client
             "$NODE_BIN" "$TAURI_JS" android build --debug --target aarch64 --apk
           )
+
+      - name: Save Gradle dependencies
+        # Only main saves: pull requests and the merge queue can read main's
+        # caches but not each other's, so their copies would only use up quota.
+        if: github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Inspect ARM64 debug APK
         run: |
@@ -1134,7 +1288,8 @@ jobs:
   frontend:
     name: Frontend (lint, type-check, test)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A merge group reached the coverage report as the 15-minute limit expired.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1196,7 +1351,59 @@ jobs:
         run: cd client && pnpm test -- --run --coverage
 
   draft-match-wasm-proof:
+    # Runs on the engines browser-wasm builds, so it is skipped with that job
+    # everywhere but a push to main.
     name: Draft match proof (real WASM)
+    needs: browser-wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: cd client && pnpm install --frozen-lockfile
+
+      - name: Download WASM engines
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: browser-wasm-engines
+          path: client/src/wasm
+
+      - name: Require generated bindings
+        run: |
+          test -s client/src/wasm/draft_wasm.js
+          test -s client/src/wasm/draft_wasm_bg.wasm
+          test -s client/src/wasm/engine_wasm.js
+          test -s client/src/wasm/engine_wasm_bg.wasm
+
+      - name: Run isolated draft match proofs
+        run: pnpm exec vitest run --config vitest.integration.config.ts --pool=forks --isolate --coverage.enabled=false --reporter=verbose src/adapter/__tests__/setDraftMatchProof.integration.test.ts src/adapter/__tests__/cubeDraftMatchProof.integration.test.ts src/game/__tests__/waitingForIdentity.integration.test.ts src/game/__tests__/undoTerminalGame.integration.test.tsx src/adapter/__tests__/p2p-horde-seating.integration.test.ts src/adapter/__tests__/psychatogExileCountWasm.integration.test.ts
+        working-directory: client
+
+  browser-wasm:
+    # Builds the wasm-e2e engines once for every browser test shard and for
+    # draft-match-wasm-proof.
+    #
+    # Runs only on a push to main, where it gates the staging deploy; skipping it
+    # skips both dependents too. None of the three is a required check, so they
+    # cannot stop a merge, yet they were about half of each run's runner time. On
+    # 2026-12-23 pull requests held 55 of the 60 runner slots, 28 of them with
+    # browser shards, and merge queue groups waited so long for a runner that
+    # they hit the queue's 120-minute limit.
+    if: github.event_name == 'push'
+    name: Browser tests (build WASM)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -1214,21 +1421,13 @@ jobs:
         with:
           tool: wasm-bindgen-cli@0.2.121
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          version: 9
-
+      # build-wasm.sh reads each module's memory section with plain node.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: client/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: cd client && pnpm install --frozen-lockfile
 
       - name: Build both WASM engines
-        run: ./scripts/build-wasm.sh wasm-dev
+        run: ./scripts/build-wasm.sh wasm-e2e
 
       - name: Require generated bindings
         run: |
@@ -1237,33 +1436,38 @@ jobs:
           test -s client/src/wasm/engine_wasm.js
           test -s client/src/wasm/engine_wasm_bg.wasm
 
-      - name: Run isolated draft match proofs
-        run: pnpm exec vitest run --config vitest.integration.config.ts --pool=forks --isolate --coverage.enabled=false --reporter=verbose src/adapter/__tests__/setDraftMatchProof.integration.test.ts src/adapter/__tests__/cubeDraftMatchProof.integration.test.ts src/game/__tests__/waitingForIdentity.integration.test.ts
-        working-directory: client
+      - name: Upload WASM engines
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-wasm-engines
+          # build-wasm.sh writes all of its output here.
+          path: client/src/wasm
+          retention-days: 1
+          if-no-files-found: error
 
   browser-tests:
     # Every spec under client/e2e/ against the built client on the real WASM
-    # engines, served by `vite preview`. Set up like draft-match-wasm-proof and
-    # sharing its rust-wasm cache: both build the same wasm-dev engines.
-    name: Browser tests (real WASM)
+    # engines, served by `vite preview`. The suite runs on one worker, so it is
+    # split across nine shards: run whole, it grew past 30 minutes on top of the
+    # ~17-minute engine build and hit the job ceiling on every run. The first
+    # two-worker attempt timed out in a stack-review hover test; a retry passed.
+    # At six shards the suite (~170 test-minutes) left shards at 23-33 minutes,
+    # so most main runs timed out and skipped the staging deploy. At nine
+    # shards and ~190 test-minutes the split by test count leaves shards 1 and 9
+    # at 25-30+ minutes, which skipped every deploy again from 2026-12-20. A
+    # timeout here blocks the staging deploy, so shards get 45 minutes.
+    name: Browser tests (real WASM, shard ${{ matrix.shard }}/9)
+    needs: browser-wasm
     runs-on: ubuntu-latest
-    # The wasm-dev build is most of this job, as in draft-match-wasm-proof; the
-    # client build and the browser run add a few minutes on top.
-    timeout-minutes: 50
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
-        with:
-          target: wasm32-unknown-unknown
-          cache-shared-key: rust-wasm
-          rustflags: ""
-
-      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
-        with:
-          tool: wasm-bindgen-cli@0.2.121
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
@@ -1278,8 +1482,11 @@ jobs:
       - name: Install dependencies
         run: cd client && pnpm install --frozen-lockfile
 
-      - name: Build both WASM engines
-        run: ./scripts/build-wasm.sh wasm-dev
+      - name: Download WASM engines
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: browser-wasm-engines
+          path: client/src/wasm
 
       - name: Require generated bindings
         run: |
@@ -1298,13 +1505,18 @@ jobs:
         run: cd client && pnpm exec playwright install --only-shell chromium
 
       - name: Run browser tests
-        run: pnpm test:e2e
+        # --fully-parallel lets --shard split by test rather than by file:
+        # gameChromeScale.spec.ts alone takes ~14 minutes. No test depends on
+        # another (no serial describe; the one beforeAll builds a fixed save
+        # and may rerun), and the config's single worker still runs each
+        # shard's tests one at a time.
+        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/9
         working-directory: client
 
       - name: Upload browser test traces
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: browser-test-results
+          name: browser-test-results-shard-${{ matrix.shard }}
           path: client/test-results
           retention-days: 14

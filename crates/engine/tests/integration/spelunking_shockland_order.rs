@@ -392,6 +392,7 @@ fn legacy_save_restores_a_search_found_prompt_as_search_found_not_ordering() {
         },
         token_substitute: None,
         sacrifice_provenance: None,
+        destroy_provenance: None,
         candidates: vec![rid],
         search_found_candidates: vec![candidate],
         ordering_peers: Vec::new(),

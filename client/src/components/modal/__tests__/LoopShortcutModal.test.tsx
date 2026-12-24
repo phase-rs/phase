@@ -6,9 +6,11 @@ import type {
   InteractionChoice,
   InteractionChoiceId,
   InteractionId,
+  InteractionPresentationSurface,
   InteractionPreview,
   InteractionPreviewRequest,
   InteractionResponseSpec,
+  InteractionShortcutPeriod,
   InteractionShortcutPin,
   InteractionShortcutPoint,
   InteractionShortcutPreview,
@@ -33,17 +35,28 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutModal.tsx";
 
-// The pin route leaves through `dispatchInteraction`; the count-only route leaves through the
-// store's own `dispatch`. Both are observed by every routing row, so a regression in either
+// The pin route leaves through `dispatchInteraction`; the count-only route leaves through
+// `dispatchAction`. Both are observed by every routing row, so a regression in either
 // direction fires. The rest of the module is left ORIGINAL, so the preview seam the rows below
 // drive is the real implementation.
+const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
-  dispatchAction: vi.fn(),
+  dispatchAction: dispatchMock,
   dispatchInteraction: vi.fn(),
 }));
 
-const dispatchMock = vi.fn();
+const useManaSymbolImage = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useFixedVisualImage.ts", () => ({
+  useManaSymbolImage,
+}));
+
+useManaSymbolImage.mockImplementation((shard: string | null) => ({
+  src: shard ? `visual-pack://mana/${encodeURIComponent(shard)}` : null,
+  isLoading: false,
+  advanceFailedSource: vi.fn(),
+}));
 
 type ShortcutSpec = Extract<InteractionResponseSpec, { type: "shortcut" }>["data"];
 type ShortcutReplySpec = Extract<InteractionResponseSpec, { type: "shortcutReply" }>["data"];
@@ -352,7 +365,7 @@ function seed(
     waiting_for: waitingFor,
     ...overrides,
   });
-  setGameStoreForTest({ gameState, waitingFor, dispatch: dispatchMock, viewerInteraction });
+  setGameStoreForTest({ gameState, waitingFor, viewerInteraction });
 }
 
 describe("LoopShortcutModal", () => {
@@ -367,11 +380,18 @@ describe("LoopShortcutModal", () => {
     cleanup();
   });
 
-  // T1: the declare modal renders directly from the engine schema/certificate —
-  // win_kind, iteration_count, and the read-only ConvokeTaps count. A wrong field
-  // read renders a different/absent string and fails.
-  it("renders the offer summary from certificate + schema (T1)", () => {
-    seed(buildLoopShortcutWaitingFor({ schema: { points: [convokePoint] } }));
+  // T1: the declare modal renders directly from engine-published fields — the projected outcome,
+  // iteration_count, and the read-only ConvokeTaps count. A wrong field read renders a
+  // different/absent string and fails.
+  it("renders the offer summary from the published outcome + schema (T1)", () => {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { points: [convokePoint] } }),
+      {},
+      shortcutInteraction({
+        count: { type: "withoutEnd" },
+        outcome: { count: null, kind: "LethalDamage" },
+      }),
+    );
     render(<DeclareShortcutModal />);
 
     expect(screen.getByText("This loop reduces an opponent's life total to 0 or less.")).toBeInTheDocument();
@@ -720,30 +740,31 @@ describe("LoopShortcutModal", () => {
     expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
   });
 
-  // CR 732.2a: a certificate naming no outcome states none, and an outcome the engine decided at
-  // one count is stated beside that count only — on the picker and on a proposal alike.
-  it("states an outcome only at the count it is decided at", () => {
+  // CR 732.2a: the outcome line renders the ENGINE's projection for the selected ending and never
+  // the raw classification. The raw certificate below classifies lethal damage every time; only
+  // the published `outcome` decides what the dialog states.
+  it("states only the outcome the engine projects for the selected ending", () => {
     const lethal = "This loop reduces an opponent's life total to 0 or less.";
-    seed(
-      buildLoopShortcutWaitingFor({
-        certificate: { win_kind: undefined, unbounded: [] },
-        schema: { iteration_count: { Fixed: 2 } },
-      }),
-      {},
-      shortcutInteraction({ count: { type: "fixed", data: { min: 1, max: 2, suggested: 2 } } }),
-    );
+    const lethalOffer = buildLoopShortcutWaitingFor({
+      certificate: { win_kind: "LethalDamage" },
+      schema: { iteration_count: { Fixed: 2 } },
+    });
+    // A lethal classification the engine projects no outcome for — a crossing past what the
+    // offer can drive — states none, at any count.
+    seed(lethalOffer, {}, shortcutInteraction({ count: fixedCount(1, 2, 2) }));
     render(<DeclareShortcutModal />);
     expect(screen.getByText("Repeat at most 2 times.")).toBeInTheDocument();
     expect(screen.queryByText(/^This loop|comboShortcut\.winKind/)).toBeNull();
 
+    // Keyed to one count: stated beside that count only.
     cleanup();
     seed(
-      buildLoopShortcutWaitingFor({
-        certificate: { win_kind: "LethalDamage", win_kind_at: 2 },
-        schema: { iteration_count: { Fixed: 2 } },
-      }),
+      lethalOffer,
       {},
-      shortcutInteraction({ count: { type: "fixed", data: { min: 1, max: 2, suggested: 2 } } }),
+      shortcutInteraction({
+        count: fixedCount(1, 2, 2),
+        outcome: { count: 2, kind: "LethalDamage" },
+      }),
     );
     render(<DeclareShortcutModal />);
     expect(screen.getByText(lethal)).toBeInTheDocument();
@@ -752,18 +773,23 @@ describe("LoopShortcutModal", () => {
     fireEvent.change(countBox(), { target: { value: "2" } });
     expect(screen.getByText(lethal)).toBeInTheDocument();
 
-    for (const [declared, shown] of [
-      [2, true],
-      [1, false],
+    // The responder's dialog states exactly the outcome its spec carries — including the genuine
+    // lethal response to an `WithoutEnd` proposal, which names no explicit count.
+    for (const [count, outcome] of [
+      [{ Fixed: 2 }, "LethalDamage"],
+      [{ Fixed: 1 }, null],
+      ["WithoutEnd", "LethalDamage"],
     ] as const) {
       cleanup();
       seed(
         buildRespondToShortcutWaitingFor({
-          proposal: { count: { Fixed: declared }, win_kind: "LethalDamage", win_kind_at: 2 },
+          proposal: { count, win_kind: "LethalDamage", win_kind_at: 2 },
         }),
+        {},
+        respondInteraction({ outcome }),
       );
       render(<RespondToShortcutModal />);
-      expect(screen.queryByText(lethal) !== null).toBe(shown);
+      expect(screen.queryByText(lethal) !== null).toBe(outcome !== null);
     }
   });
 
@@ -772,7 +798,8 @@ describe("LoopShortcutModal", () => {
     seed(buildRespondToShortcutWaitingFor());
     render(<RespondToShortcutModal />);
 
-    expect(screen.getByText("This loop reduces an opponent's life total to 0 or less.")).toBeInTheDocument();
+    // No published reply spec means no projected outcome: the raw classification is not read.
+    expect(screen.queryByText("This loop reduces an opponent's life total to 0 or less.")).toBeNull();
     expect(screen.getByText("Repeat without end. If every player accepts, the game is a draw.")).toBeInTheDocument();
 
     // No published reply spec is the other member of "no range to name a place in": nothing to
@@ -1031,7 +1058,7 @@ describe("LoopShortcutModal", () => {
   // three lines unchanged and adds no declaration panel. Paired with the row above, the two are
   // a SWITCH.
   it("renders the base three lines and nothing else without a declared sequence", () => {
-    seed(buildRespondToShortcutWaitingFor(), {}, respondInteraction());
+    seed(buildRespondToShortcutWaitingFor(), {}, respondInteraction({ outcome: "LethalDamage" }));
     render(<RespondToShortcutModal />);
 
     expect(screen.getByText("This loop reduces an opponent's life total to 0 or less.")).toBeInTheDocument();
@@ -1375,6 +1402,41 @@ describe("LoopShortcutModal", () => {
     // satisfy this row.
     expect(submittedPins()[0].amounts).toHaveLength(2);
     expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  // CR 508.1b: a defender point is allocated like a targets point, under a title naming the
+  // shortcut's attack declarations; a targets point keeps its own title.
+  it.each([
+    ["defender", "Split the shortcut's attack declarations across defenders:"],
+    ["targets", "Split the repetitions across targets:"],
+  ] as const)("titles a %s allocation by its point kind", (kind, title) => {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      {},
+      shortcutInteraction(
+        {
+          count: fixedCount(1, 5, 5),
+          points: [targetsPoint(2, ["k4", "k5", "k6"], { kind })],
+          preview: [element(5, [amt("k4", 4), amt("k5", 1)])],
+        },
+        "session.0.1",
+        [seatCandidate("k4", 1), seatCandidate("k5", 2), seatCandidate("k6", 3)],
+      ),
+    );
+    render(<DeclareShortcutModal />);
+
+    expect(screen.getByText(title)).toBeTruthy();
+    fireEvent.click(confirmButton());
+    expect(submittedPins()).toEqual([
+      {
+        group: 2,
+        choiceIds: ["k4", "k5"],
+        amounts: [
+          { choiceId: "k4", amount: 4 },
+          { choiceId: "k5", amount: 1 },
+        ],
+      },
+    ]);
   });
 
   // P5-2: an authored distribution dispatches as authored, the per-seat LIFE lines go with it,
@@ -2297,7 +2359,6 @@ function seedPreviewOffer(store: StoreOverrides = {}) {
   setGameStoreForTest({
     gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: waitingFor }),
     waitingFor,
-    dispatch: dispatchMock,
     viewerInteraction: shortcutInteraction(
       {
         count: fixedCount(1, 5, 5),
@@ -2818,5 +2879,197 @@ describe("LoopShortcutModal — a proposal without end", () => {
       type: "RespondToShortcut",
       data: { response: "Accept" },
     });
+  });
+});
+
+describe("LoopShortcutModal period statement", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const object = (
+    role: "source" | "changed",
+    reference: string,
+    name: string | null,
+  ): InteractionPresentationSurface => ({
+    type: "object",
+    data: { role, index: null, reference, name, zone: "battlefield", controller: 0, power: null, tapped: null },
+  });
+
+  const statement: InteractionShortcutPeriod = {
+    entries: [{ family: "mana", player: null, amount: 1 }],
+    changes: [
+      { object: object("changed", "1", "Smaug the Impenetrable"), change: { type: "damageMarked", data: { amount: 1 } } },
+      { object: object("changed", "4", "Crazed Firecat"), change: { type: "counters", data: { counterType: "P1P1", amount: 2 } } },
+      { object: object("changed", "7", "Treasure"), change: { type: "remade" } },
+    ],
+    sources: [
+      object("source", "1", "Smaug the Impenetrable"),
+      object("source", "2", "Mayhem Devil"),
+      object("source", "7", "Treasure"),
+    ],
+  };
+
+  const colorCandidate: InteractionChoice = {
+    id: cid("k0"),
+    surfaces: [
+      { type: "summary", data: { code: "candidate" } },
+      { type: "mana", data: { role: "color", index: null, symbols: ["R"], restrictions: [] } },
+    ],
+    status: { type: "available" },
+  };
+
+  function renderPeriod(
+    period: InteractionShortcutPeriod | undefined,
+    points: InteractionShortcutPoint[] = [],
+    candidates: InteractionChoice[] = [],
+  ) {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      {},
+      shortcutInteraction({ count: fixedCount(1, 5, 5), points, period }, "session.0.1", candidates),
+    );
+    render(<DeclareShortcutModal />);
+  }
+
+  it("renders one repetition's statement and the recorded mana color", () => {
+    renderPeriod(statement, [{ ...readOnlyPoint(3, "manaColor"), candidateIds: [cid("k0")] }], [colorCandidate]);
+
+    expect(screen.getByText("One repetition:")).toBeInTheDocument();
+    expect(screen.getByText("1 mana")).toBeInTheDocument();
+    expect(screen.getByText("Smaug the Impenetrable: 1 damage marked")).toBeInTheDocument();
+    expect(screen.getByText("Crazed Firecat: 2 +1/+1 counters")).toBeInTheDocument();
+    expect(screen.queryByText(/P1P1/)).toBeNull();
+    expect(screen.getByText("Treasure is spent and made again")).toBeInTheDocument();
+    expect(screen.getByText("Made of:")).toBeInTheDocument();
+    for (const name of ["Smaug the Impenetrable", "Mayhem Devil", "Treasure"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("No net change.")).toBeNull();
+    expect(screen.getByText("Mana color:")).toBeInTheDocument();
+    expect(screen.getByAltText("R")).toBeInTheDocument();
+  });
+
+  it("states no net change only for an empty net change with no object changed", () => {
+    renderPeriod({ entries: [], changes: [], sources: statement.sources });
+    expect(screen.getByText("No net change.")).toBeInTheDocument();
+
+    cleanup();
+    renderPeriod({ entries: null, changes: [statement.changes[2]], sources: [] });
+    expect(screen.getByText("Treasure is spent and made again")).toBeInTheDocument();
+    expect(screen.queryByText("No net change.")).toBeNull();
+    expect(screen.queryByText("Made of:")).toBeNull();
+  });
+
+  it("labels an unnamed object by its published reference", () => {
+    renderPeriod({
+      entries: null,
+      changes: [{ object: object("changed", "9", null), change: { type: "remade" } }],
+      sources: [],
+    });
+    expect(screen.getByText("9 is spent and made again")).toBeInTheDocument();
+  });
+
+  it("renders nothing of a statement the engine did not publish", () => {
+    renderPeriod(undefined);
+    expect(screen.getByText("Repeat at most 5 times.")).toBeInTheDocument();
+    expect(screen.queryByText("One repetition:")).toBeNull();
+    expect(screen.queryByText("Mana color:")).toBeNull();
+  });
+
+  // The drain's count-one statement for its suggested seat, k4.
+  const drainPeriod: InteractionShortcutPeriod = {
+    entries: [
+      { family: "life", player: 0, amount: 2 },
+      { family: "life", player: 1, amount: -2 },
+    ],
+    changes: [],
+    sources: [],
+  };
+  const SUGGESTED_TARGETS = "One repetition, for the suggested targets:";
+
+  function renderCountOne(kind: InteractionShortcutPoint["kind"]) {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 7 } } }),
+      {},
+      shortcutInteraction(
+        {
+          count: fixedCount(1, 7, 1),
+          points: [targetsPoint(2, ["k4", "k5"], { kind })],
+          preview: [element(1, [amt("k4", 1)], drainPeriod.entries ?? [])],
+          period: drainPeriod,
+        },
+        "session.0.1",
+        [seatCandidate("k4", 1), seatCandidate("k5", 2)],
+      ),
+    );
+    render(<DeclareShortcutModal />);
+  }
+
+  function moveTheRepetitionToP3() {
+    fireEvent.change(allocationRow("P2"), { target: { value: "0" } });
+    fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+  }
+
+  it("labels the statement for the suggested targets once the split departs from them", () => {
+    renderCountOne("targets");
+    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "1");
+    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByText("One repetition:")).toBeInTheDocument();
+    expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+
+    moveTheRepetitionToP3();
+    expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
+    expect(screen.queryByText("One repetition:")).toBeNull();
+    expect(screen.getByText("2 life — P1")).toBeInTheDocument();
+    expect(screen.getByText("-2 life — P2")).toBeInTheDocument();
+  });
+
+  it("labels a defender split for the suggested defenders", () => {
+    renderCountOne("defender");
+    moveTheRepetitionToP3();
+    expect(screen.getByText("One repetition, for the suggested defenders:")).toBeInTheDocument();
+    expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+  });
+
+  it("leaves the engine's completion at an unsampled count unlabelled until the player edits it", async () => {
+    for (const entries of [[{ family: "life", player: 2, amount: -8 }], []] as const) {
+      cleanup();
+      const previewInteraction = vi.fn((request: InteractionPreviewRequest) =>
+        Promise.resolve({
+          ...answerWith(request, -8),
+          shortcutPreview: element(4, [amt("k4", 2), amt("k5", 2)], [...entries]),
+        } as InteractionPreview),
+      );
+      seedPreviewOffer({
+        adapter: { ...bareAdapter(), previewInteraction } as EngineAdapter,
+        viewerInteraction: shortcutInteraction(
+          {
+            count: fixedCount(1, 5, 5),
+            points: [targetsPoint(2, ["k4", "k5"])],
+            preview: [element(5, [amt("k4", 3), amt("k5", 2)], [{ family: "life", player: 1, amount: -2 }])],
+            period: drainPeriod,
+          },
+          "session.0.1",
+          [seatCandidate("k4", 1), seatCandidate("k5", 2)],
+        ),
+      } as StoreOverrides);
+      render(<DeclareShortcutModal />);
+
+      fireEvent.change(countBox(), { target: { value: "4" } });
+      await waitFor(() => expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "2"));
+      expect(previewInteraction).toHaveBeenCalledOnce();
+      expect(screen.queryAllByText("-8 life — P3")).toHaveLength(entries.length);
+      expect(screen.getByText("One repetition:")).toBeInTheDocument();
+      expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+      expect(screen.queryByText(/custom distribution/i)).toBeNull();
+
+      fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
+      fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+      expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
+      if (entries.length === 0) {
+        expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
+      }
+    }
   });
 });

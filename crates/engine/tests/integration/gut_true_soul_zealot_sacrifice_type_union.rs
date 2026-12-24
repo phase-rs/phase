@@ -1,6 +1,7 @@
 //! Gut's attack trigger must offer each independently determined sacrifice type.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
@@ -8,11 +9,13 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+/// Gut, True Soul Zealot — printed {2}{R}, Legendary Creature — Goblin Shaman,
+/// 2/2 (integration fixture `gut, true soul zealot`). Full printed Oracle text.
 const GUT: &str = "Whenever you attack, you may sacrifice another creature or an artifact. If you do, create a 4/1 black Skeleton creature token with menace that's tapped and attacking. (It can't be blocked except by two or more creatures.)\nChoose a Background (You can have a Background as a second commander.)";
 
 fn board(
@@ -22,6 +25,8 @@ fn board(
     scenario.at_phase(Phase::PreCombatMain);
     let gut = scenario
         .add_creature_from_oracle(P0, "Gut, True Soul Zealot", 2, 2, GUT)
+        .with_subtypes(vec!["Goblin", "Shaman"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
         .id();
     let attacker = scenario.add_creature(P0, "Ally", 2, 2).id();
     let fodder = scenario.add_creature(P0, "Fodder", 1, 1).id();
@@ -122,7 +127,13 @@ fn assert_printed_skeleton(runner: &GameRunner) {
     let tokens = skeletons(runner);
     assert_eq!(tokens.len(), 1, "the payment creates exactly one Skeleton");
     let token = &runner.state().objects[&tokens[0]];
-    assert_eq!((token.power, token.toughness), (Some(4), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(1))
+    );
     assert!(token.color.contains(&ManaColor::Black));
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Skeleton"));
@@ -218,18 +229,23 @@ fn declining_gut_sacrifice_skips_its_token() {
     );
 }
 
+/// CR 608.2d: an option with no legal sacrifice is never offered.
 #[test]
 fn gut_without_eligible_payment_cannot_create_a_skeleton() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let gut = scenario
         .add_creature_from_oracle(P0, "Gut, True Soul Zealot", 2, 2, GUT)
+        .with_subtypes(vec!["Goblin", "Shaman"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
         .id();
     let mut runner = scenario.build();
     declare_attack(&mut runner, gut);
-    decide_gut(&mut runner, gut, true);
     settle(&mut runner);
-    assert!(skeletons(&runner).is_empty(), "no payment means no token");
+    assert!(
+        skeletons(&runner).is_empty(),
+        "no legal sacrifice means no prompt and no token"
+    );
     assert_eq!(runner.state().objects[&gut].zone, Zone::Battlefield);
 }
 
@@ -275,6 +291,8 @@ fn another_optional_attack_trigger_does_not_pay_guts_if_you_do() {
     scenario.at_phase(Phase::PreCombatMain);
     let gut = scenario
         .add_creature_from_oracle(P0, "Gut, True Soul Zealot", 2, 2, GUT)
+        .with_subtypes(vec!["Goblin", "Shaman"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
         .id();
     let other = scenario
         .add_creature_from_oracle(

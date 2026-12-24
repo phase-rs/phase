@@ -6,6 +6,7 @@
 use engine::game::effects::counters::add_counter_with_replacement;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, Effect, ObjectScope, QuantityExpr, QuantityModification, QuantityRef,
@@ -48,7 +49,11 @@ fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -65,7 +70,7 @@ fn damage_marked(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .map(|obj| obj.damage_marked)
+        .map(|obj| obj.damage_marked(Reader::Outside))
         .unwrap_or(0)
 }
 
@@ -122,6 +127,7 @@ fn squirrel_spec() -> TokenSpec {
     TokenSpec {
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
         characteristics: TokenCharacteristics {
             display_name: "Squirrel".to_string(),
             power: Some(1),
@@ -143,6 +149,7 @@ fn squirrel_spec() -> TokenSpec {
         source_id: ObjectId(0),
         controller: P0,
         attach_to: engine::types::proposed_event::TokenHostRequest::NotRequested,
+        copied_face: None,
     }
 }
 
@@ -612,6 +619,7 @@ fn generic_demonstrative_does_not_read_previous_amassed_army() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Any,

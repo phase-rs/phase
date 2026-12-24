@@ -223,7 +223,11 @@ function topdeckChoiceState() {
 
 /** These prompts wrap each card in a plain button, so find it from the card's label. */
 function cardButton(name: string): HTMLElement {
-  return screen.getByLabelText(new RegExp(name)).closest("button")!;
+  const button = screen.getAllByLabelText(new RegExp(name))
+    .map((element) => element.closest("button"))
+    .find((candidate) => candidate !== null);
+  if (!button) throw new Error(`No selection button for ${name}`);
+  return button;
 }
 
 /** Whether the named card is drawn in the phone's grid, in a cell of its own, and not in a strip. */

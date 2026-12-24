@@ -2,7 +2,7 @@ use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
     AbilityCost, CastPermissionConstraint, CastingPermission, Duration, Effect, EffectError,
-    EffectKind, QuantityExpr, ResolutionCastWindow, ResolvedAbility,
+    EffectKind, LingeringCastBudget, QuantityExpr, ResolutionCastWindow, ResolvedAbility,
     SpellStackToGraveyardReplacement, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
@@ -141,6 +141,7 @@ fn tracked_set_cast_candidates(
         | TargetFilter::CostPaidObject
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -165,7 +166,7 @@ fn tracked_set_cast_candidates(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
@@ -196,6 +197,10 @@ fn tracked_set_cast_candidates(
     let mut scoped_ability = ability.clone();
     scoped_ability.set_unpinned_targets(deduped.iter().copied().map(TargetRef::Object).collect());
     let ctx = crate::game::filter::FilterContext::from_ability(&scoped_ability);
+    // CR 607.2a: a pile filter's direct ExiledBySource membership reads the link store once for this scan, not per candidate;
+    // nested quantity reads inside the filter (a Cmc threshold, OwnedLinkedExileCard) still look up per candidate, as on main.
+    let pile = crate::game::filter::scan_linked_pile(state, &bound, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     deduped
         .into_iter()
         .filter(|obj_id| crate::game::filter::matches_target_filter(state, *obj_id, &bound, &ctx))
@@ -602,7 +607,8 @@ fn open_private_zone_cast_selection(
     // gate to a `Fixed` on the stashed ability now, while the trigger context is
     // live, so the resume's finalize-time re-evaluation is correct.
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: ability.controller,
         cards: eligible,
@@ -633,7 +639,7 @@ fn open_private_zone_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
     Ok(())
 }
 
@@ -682,23 +688,116 @@ fn private_zone_pick_stash(
     (stash, stored_filter)
 }
 
-/// CR 608.2d: whether `card` could be cast right now by the immediate
-/// resolution cast `ability` describes, previewed on an isolated clone of the
-/// projection's flushed baseline. Shared by every resolution-time pick so a
-/// card the caster could not cast is never offered.
+/// CR 608.2d + CR 601.2b + CR 601.2h: whether `card` could be cast right now
+/// by the immediate resolution cast `ability` describes, previewed on an
+/// isolated clone of the projection's flushed baseline. Shared by every
+/// resolution-time pick so a card the caster could not cast is never offered.
+/// A required additional cost with no payable non-mana part cannot be paid, so
+/// the cast is impossible and the card is not offered; nor is one cast for an
+/// alternative cost, or for free, whose total mana can't be paid at the lowest X it
+/// allows (`spell_face_legality`). A printed mana cost is left to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    projection
-        .with_flushed_baseline(|baseline| private_resolution_cast_request(baseline, ability, card))
-        .is_some_and(|request| {
+    projection.with_flushed_baseline(|baseline| {
+        crate::game::casting_costs::resolution_required_residual_passes_before_targets(
+            baseline,
+            ability.controller,
+            card,
+        ) && private_resolution_cast_request(baseline, ability, card).is_some_and(|request| {
             projection
                 .spell_face_legality(ability.controller, card, &request)
                 .count()
                 != 0
         })
+    })
+}
+
+/// CR 608.2d: whether the immediate resolution cast `ability` describes could
+/// cast `card` right now, with the instruction's cap frozen as the cast will
+/// read it. Covers both free and paid (`FullCost`/`Alternative`) immediate
+/// casts; used by optional-effect feasibility probes and the paid single-card
+/// offer so an impossible cast is never offered. A free cast [`resolve`] makes now
+/// whatever the driver ([`free_cast_resolves_now`]) is judged as one made now.
+pub(crate) fn immediate_resolution_cast_is_possible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+) -> bool {
+    let mut stash = ability.clone();
+    snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
+    if free_cast_resolves_now(ability, state.objects.get(&card)) {
+        if let Effect::CastFromZone { driver, .. } = &mut stash.effect {
+            *driver = crate::types::ability::CastFromZoneDriver::DuringResolution;
+        }
+    }
+    let projection = crate::game::casting::ResolutionCastProjection::new(state);
+    resolution_cast_is_possible(&projection, &stash, card)
+}
+
+/// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
+/// for a Play instruction, plays it) as the ability resolves: the `DuringResolution`
+/// driver, and any instruction with no duration for a card in a graveyard. The one
+/// routing authority of [`resolve`] and the optional-effect feasibility probe.
+fn free_cast_resolves_now(
+    ability: &ResolvedAbility,
+    object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    let Effect::CastFromZone {
+        without_paying_mana_cost: true,
+        alt_ability_cost: None,
+        driver,
+        duration,
+        mode,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    let driver_free_cast = driver.is_during_resolution()
+        && !(mode.is_play()
+            && object.map(resolution_play_route)
+                == Some(ResolutionPlayRoute::LingeringFaceElection));
+    let immediate_graveyard_free_cast =
+        duration.is_none() && object.is_some_and(|object| object.zone == Zone::Graveyard);
+    driver_free_cast || immediate_graveyard_free_cast
+}
+
+/// CR 608.2d + CR 118.9d: whether `ability` would have its single bound `card` cast for
+/// free now, and that cast can't be made: no legal target, a prohibition, or a total cost
+/// (Sphere of Resistance) the player can't pay. The free casts [`resolve`] makes another
+/// way answer `false`: a window or a private pick filters its own cards, and a copy
+/// already on the stack isn't cast through a permission.
+pub(crate) fn single_free_cast_is_impossible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+) -> bool {
+    let (Effect::CastFromZone { target, driver, .. }, Some(object)) =
+        (&ability.effect, state.objects.get(&card))
+    else {
+        return false;
+    };
+    let looked_at_pick = object.zone == Zone::Library && target.references_exiled_by_source();
+    free_cast_resolves_now(ability, Some(object))
+        && driver.window_bounds().is_none()
+        && cast_slot_group(ability).is_empty()
+        && !looked_at_pick
+        && !is_stack_spell_copy(state, card)
+        && !immediate_resolution_cast_is_possible(state, ability, card)
+}
+
+/// CR 310.12b + CR 608.2c: the card a self-referential instruction ("you may cast it")
+/// binds when it has no object target: the ability's source (Suspend, a defeated Siege).
+pub(crate) fn self_ref_card(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+) -> Option<ObjectId> {
+    (matches!(target, TargetFilter::SelfRef) && ability.self_ref_is_current(state))
+        .then_some(ability.source_id)
 }
 
 /// CR 607.2a + CR 608.2g: Offer one card of the source's linked exile for a
@@ -740,7 +839,8 @@ fn open_linked_exile_cast_selection(
         return Ok(());
     }
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: ability.controller,
         cards: pool,
@@ -771,7 +871,7 @@ fn open_linked_exile_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
     Ok(())
 }
 
@@ -1068,7 +1168,7 @@ pub fn resolve(
                 crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. } => {
                     crate::game::casting::resolution_land_card_admission
                 }
-                crate::types::ability::CastFromZoneDriver::LingeringPermission
+                crate::types::ability::CastFromZoneDriver::LingeringPermission { .. }
                 | crate::types::ability::CastFromZoneDriver::DuringResolution => {
                     crate::game::casting::resolution_land_front_card_admission
                 }
@@ -1158,11 +1258,8 @@ pub fn resolve(
     // Siege defeat and Suspend self-cast triggers), fall back to the source
     // directly so the card can be cast during resolution rather than silently
     // staying in exile.
-    if target_ids.is_empty()
-        && matches!(target_filter, TargetFilter::SelfRef)
-        && ability.self_ref_is_current(state)
-    {
-        target_ids = vec![ability.source_id];
+    if target_ids.is_empty() {
+        target_ids.extend(self_ref_card(state, ability, target_filter));
     }
 
     if target_ids.is_empty() {
@@ -1265,9 +1362,10 @@ pub fn resolve(
     // armed by the resolution-cast cleanup marker).
     //
     // Nashi/Jeleva-style "you may cast [other] exiled cards" (target != source,
-    // `ExiledBySource` filter, or an `alt_ability_cost`) are also
+    // an `ExiledBySource` filter, or a stated duration) are also
     // `LingeringPermission`: the controller casts them during the granting
-    // effect's own priority window.
+    // effect's own priority window. A duration-free paid cast with a non-mana
+    // alternative cost (Amped Raptor) is `DuringResolution` and is offered below.
     //
     // CR 701.18b + CR 608.2g + CR 305.2a: a free, no-duration single-card PLAY
     // instruction (Hideaway's "you may play the exiled card without paying its
@@ -1283,18 +1381,13 @@ pub fn resolve(
     // (`ResolutionPlayRoute::LingeringFaceElection`) until a resolution-owned
     // land//land election exists (follow-up); with this gate suppressed it
     // falls past the paid branch (`!without_paying`) and the per-opponent
-    // fanout (`is_per_opponent_target_fanout`) to `grant_lingering_permissions`,
+    // fanout (`per_player_target_fanout_population`) to `grant_lingering_permissions`,
     // exactly as the lingering driver does.
     let single_card = single_resolution_card(&target_ids);
     let play_route = single_card
         .filter(|_| mode.is_play())
         .and_then(|id| state.objects.get(&id))
         .map(resolution_play_route);
-    let driver_free_cast = driver.is_during_resolution()
-        && without_paying
-        && alt_ability_cost.is_none()
-        && single_card.is_some()
-        && play_route != Some(ResolutionPlayRoute::LingeringFaceElection);
 
     // CR 608.2g: A targeted immediate free-cast of a card in a graveyard must
     // be driven DURING resolution — the controller chooses whether to cast as
@@ -1314,15 +1407,10 @@ pub fn resolve(
     //
     // `play_route` is never `LingeringFaceElection` here: this gate requires the
     // Graveyard, which `resolution_play_route` excludes from that route by
-    // construction.
-    let immediate_graveyard_free_cast = without_paying
-        && alt_ability_cost.is_none()
-        && duration.is_none()
-        && target_ids.len() == 1
-        && state
-            .objects
-            .get(&target_ids[0])
-            .is_some_and(|obj| obj.zone == Zone::Graveyard);
+    // construction. Both gates (`driver_free_cast` and `immediate_graveyard_free_cast`)
+    // live in `free_cast_resolves_now`.
+    let free_cast_now =
+        single_card.is_some_and(|id| free_cast_resolves_now(ability, state.objects.get(&id)));
 
     // CR 608.2g + CR 609.4b: paid during-resolution cast of a CHOSEN target. The
     // caster pays the real printed cost as the granting ability resolves; the mana
@@ -1361,9 +1449,16 @@ pub fn resolve(
         return open_linked_exile_cast_selection(state, ability, target_filter, target_ids, events);
     }
 
+    // CR 118.9: the paid offer also carries a non-mana alternative cost paid
+    // instead of the printed cost (Amped Raptor, The Infamous Cruelclaw,
+    // Bismuth Mindrender); a keyword-borrowed cost (The Face of Boe) is the
+    // hand pick's.
+    let paid_alternative_cost = alt_ability_cost
+        .as_ref()
+        .filter(|cost| !matches!(cost, AbilityCost::KeywordCostOfCastSpell { .. }));
     let paid_during_resolution_cast = !without_paying
         && driver.is_during_resolution()
-        && alt_ability_cost.is_none()
+        && (alt_ability_cost.is_none() || paid_alternative_cost.is_some())
         && duration.is_none()
         && target_ids.len() == 1
         && state.objects.get(&target_ids[0]).is_some_and(|o| {
@@ -1373,15 +1468,60 @@ pub fn resolve(
             )
         });
     if paid_during_resolution_cast {
-        // Mint before publishing the offer. The ID is cleanup authority, not a
-        // presentation detail of the selected card/source.
-        let offer_id = state.allocate_resolution_cast_offer_id();
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastFromZone,
             source_id: ability.source_id,
             subject: None,
         });
-        state.waiting_for = WaitingFor::CastOffer {
+        // CR 118.3 + CR 608.2g: an alternative cost the caster can't pay leaves
+        // no cast to offer; the card stays where it is. CR 709.3a: a cost that
+        // reads the spell's mana value is judged per electable face, so a split
+        // card is offered when a half it may cast from here is payable.
+        if paid_alternative_cost.is_some_and(|cost| {
+            !crate::game::casting::resolution_spell_face_mana_values(state, target_ids[0])
+                .into_iter()
+                .any(|mana_value| {
+                    crate::game::costs::can_pay(
+                        state,
+                        ability.controller,
+                        target_ids[0],
+                        &crate::game::casting_costs::concretize_spell_mana_value_cost(
+                            cost, mana_value,
+                        ),
+                        &crate::game::costs::PaymentScope::Activation {
+                            excluded_sources: &HashSet::new(),
+                            ability_index: None,
+                            grant_payment: None,
+                        },
+                    )
+                })
+        }) {
+            return Ok(());
+        }
+        // CR 118.9d + CR 601.2f: `ResolutionCastCost::Alternative` has no slot for
+        // an additional cost or a mana concession, so an offer pairing either with
+        // a non-mana alternative cost would cast for less than the card says. No
+        // printed card prints the pair; such an offer fails closed rather than
+        // dropping a cost.
+        if paid_alternative_cost.is_some()
+            && (additional_cost.is_some() || mana_spend_permission.is_some())
+        {
+            return Ok(());
+        }
+        // CR 608.2d + CR 305.1 + CR 601.2c: A player can't choose an option that's
+        // illegal or impossible. A land is never a spell, a spell with no legal target
+        // or under a casting prohibition/restriction cannot be cast — so no offer
+        // opens, the instruction casts nothing, and the chained "If you don't"
+        // directive runs from the decline path. Probe on the same resolution-cast
+        // projection the cast itself uses; paying the cost is judged at accept
+        // (this does not test mana affordability, matching every paid offer).
+        if !immediate_resolution_cast_is_possible(state, ability, target_ids[0]) {
+            return Ok(());
+        }
+        // Mint before publishing the offer. The ID is cleanup authority, not a
+        // presentation detail of the selected card/source.
+        let offer_id = state.allocate_resolution_cast_offer_id();
+        state.set_waiting_for(WaitingFor::CastOffer {
             player: ability.controller,
             kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast {
                 hit_card: target_ids[0],
@@ -1398,6 +1538,7 @@ pub fn resolve(
                 // CR 601.2b: "by paying {R}{R} in addition to its other costs"
                 // rides the offer and is charged on accept (Ogre Battlecaster).
                 additional_cost,
+                alternative_cost: paid_alternative_cost.cloned(),
                 cleanup: crate::types::ability::ResolutionCastCleanup {
                     source_id: ability.source_id,
                     offer_id: Some(offer_id),
@@ -1422,7 +1563,7 @@ pub fn resolve(
                         .map(Box::new),
                 },
             },
-        };
+        });
         return Ok(());
     }
 
@@ -1432,7 +1573,9 @@ pub fn resolve(
     // existing free-cast window as an exact pool: do not rescan graveyards and
     // do not substitute another card from the same opponent. The window's
     // re-offer pipeline casts selected spells one at a time without priority.
-    let is_per_opponent_fanout = crate::game::ability_utils::is_per_opponent_target_fanout(ability);
+    let is_per_opponent_fanout =
+        crate::game::ability_utils::per_player_target_fanout_population(ability)
+            == Some(&crate::types::ability::PlayerFilter::Opponent);
     let graveyard_destination = cast_from_zone_graveyard_destination(ability);
     // CR 608.2c + CR 611.2a: snapshot the gains-modifications rider from the
     // ORIGINAL ability — the clone's `sub_ability` is cleared below when the
@@ -1491,7 +1634,7 @@ pub fn resolve(
         );
     }
 
-    if driver_free_cast || immediate_graveyard_free_cast {
+    if free_cast_now {
         // CR 608.2g: both gates require `alt_ability_cost.is_none()`, so the
         // pre-targeted free-cast path never carries a borrowed keyword cost —
         // The Face of Boe (alt=Some) reaches the hand-pick path instead.
@@ -1601,6 +1744,10 @@ pub(crate) fn exiled_by_source_fallback_binding(
             .collect(),
     );
     let ctx = crate::game::filter::FilterContext::from_ability(&scoped_ability);
+    // CR 607.2a: a pile filter's direct ExiledBySource membership reads the link store once for this scan, not per candidate;
+    // nested quantity reads inside the filter (a Cmc threshold, OwnedLinkedExileCard) still look up per candidate, as on main.
+    let pile = crate::game::filter::scan_linked_pile(state, target_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     let linked_ids: Vec<_> = candidate_ids
         .iter()
         .copied()
@@ -1612,6 +1759,33 @@ pub(crate) fn exiled_by_source_fallback_binding(
                 && crate::game::filter::matches_target_filter(state, *id, target_filter, &ctx)
         })
         .collect();
+    // CR 607.2a + CR 608.2h: a free grant made by a resolving triggered ability
+    // keeps the pool main gives it — the pile as that trigger latched it. This
+    // deliberately does not widen the pool to cards the same resolution exiles:
+    // that is main's behaviour, a pre-existing gap relative to CR 607.2a, not a
+    // reading the rules require. The engine has no election seam between a free
+    // grant and a card's own cast-from-exile permission. Paid grants and
+    // non-trigger sources keep the live read.
+    let linked_ids: Vec<_> = match (&ability.effect, ability.trigger_source.as_ref()) {
+        (
+            Effect::CastFromZone {
+                without_paying_mana_cost: true,
+                ..
+            },
+            Some(source),
+        ) => {
+            let latched: HashSet<_> =
+                crate::game::players::linked_exile_pile_as_latched(state, source)
+                    .into_iter()
+                    .map(|snap| snap.exiled_id)
+                    .collect();
+            linked_ids
+                .into_iter()
+                .filter(|id| latched.contains(id))
+                .collect()
+        }
+        _ => linked_ids,
+    };
     // CR 701.20e + CR 608.2c: Look-then-cast chains (Kiora, Sovereign of
     // the Deep) leave the looked-at cards in the library. `Dig { keep_count:
     // 0 }` publishes them via `last_revealed_ids`, not exile links, but the
@@ -1766,7 +1940,7 @@ fn adopt_resolution_land_play_commit(
         | Some(crate::game::engine::LandPlayCommit::Entered)
         | Some(crate::game::engine::LandPlayCommit::Prevented) => {}
         Some(crate::game::engine::LandPlayCommit::AwaitingEntryChoice(waiting_for)) => {
-            state.waiting_for = *waiting_for;
+            state.set_waiting_for(*waiting_for);
         }
     }
 }
@@ -2164,16 +2338,27 @@ fn private_resolution_cast_request(
     // cost. A missing cost refuses the pick rather than silently becoming {0}.
     let cost = match alt_ability_cost {
         Some(AbilityCost::KeywordCostOfCastSpell { keyword }) => {
-            crate::game::keywords::effective_keyword_mana_cost(state, card, *keyword)
-                .map(|cost| crate::types::ability::ResolutionCastCost::AlternativeMana { cost })?
+            crate::game::keywords::effective_keyword_mana_cost(state, card, *keyword).map(
+                |cost| crate::types::ability::ResolutionCastCost::Alternative {
+                    cost: AbilityCost::Mana { cost },
+                },
+            )?
         }
+        // CR 118.9: any other alternative cost is paid in place of the mana
+        // cost (`elected_cast_alternative_ability_cost` reads it in every zone).
+        // CR 118.9d: `Alternative` carries no additional cost or mana concession,
+        // so a pick pairing either with it is refused rather than cast for less.
+        Some(cost) if additional_cost.is_none() && mana_spend_permission.is_none() => {
+            crate::types::ability::ResolutionCastCost::Alternative { cost: cost.clone() }
+        }
+        Some(_) => return None,
         // CR 601.2f + CR 609.4b: a paid pick (`open_linked_exile_cast_selection`)
         // pays the card's total cost; an any-type rider changes only how.
         None if !without_paying => crate::types::ability::ResolutionCastCost::FullCost {
             mana_spend_permission,
             additional_cost,
         },
-        _ => crate::types::ability::ResolutionCastCost::Free,
+        None => crate::types::ability::ResolutionCastCost::Free,
     };
     let constraint = constraint.or_else(|| effective_cast_from_zone_constraint(ability));
     // A private pick stays a spell-only election (CR 601.2): the land face of a
@@ -2327,6 +2512,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::LastCreated
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2348,7 +2534,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -2457,12 +2643,12 @@ fn freeze_cast_permission_constraint(
     if matches!(value, QuantityExpr::Fixed { .. }) {
         return Some(CastPermissionConstraint::ManaValue { comparator, value });
     }
+    // CR 107.1b: a negative cap stays negative (Ryan Sinclair reduced to -2
+    // power allows no spell, not mana value 0), so the signed value is frozen.
     let resolved = crate::game::quantity::resolve_quantity_with_targets(state, &value, ability);
     Some(CastPermissionConstraint::ManaValue {
         comparator,
-        value: QuantityExpr::Fixed {
-            value: resolved.max(0),
-        },
+        value: QuantityExpr::Fixed { value: resolved },
     })
 }
 
@@ -2571,9 +2757,9 @@ fn cast_stack_spell_copy_during_resolution(
     crate::game::casting_costs::commit_copy_cast(state, copy_id, ability.controller, events)
         .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
 
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: ability.controller,
-    };
+    });
     Ok(())
 }
 
@@ -2599,7 +2785,9 @@ fn cast_single_target_during_resolution(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let cost = match alt_mana_cost {
-        Some(cost) => crate::types::ability::ResolutionCastCost::AlternativeMana { cost },
+        Some(cost) => crate::types::ability::ResolutionCastCost::Alternative {
+            cost: AbilityCost::Mana { cost },
+        },
         None => crate::types::ability::ResolutionCastCost::Free,
     };
     // CR 601.2: a Cast policy never admits a land face.
@@ -2762,11 +2950,11 @@ fn cast_resolution_request_during_resolution(
     match initiation {
         crate::game::casting::ResolutionElectionInitiation::Cast(
             crate::game::casting::ResolutionCastInitiation::WaitingFor(waiting_for),
-        ) => state.waiting_for = *waiting_for,
+        ) => state.set_waiting_for(*waiting_for),
         crate::game::casting::ResolutionElectionInitiation::Cast(
             crate::game::casting::ResolutionCastInitiation::Rejected(cleanup),
         ) => {
-            state.waiting_for = crate::game::engine_resolution_choices::abort_resolution_cast(
+            let next = crate::game::engine_resolution_choices::abort_resolution_cast(
                 state,
                 ability.controller,
                 card,
@@ -2774,6 +2962,7 @@ fn cast_resolution_request_during_resolution(
                 events,
             )
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
+            state.set_waiting_for(next);
         }
         // CR 712.12 + CR 305.2a: the land face is the only legal face of a
         // Play election, so it is played as the instruction resolves.
@@ -2843,6 +3032,7 @@ pub(crate) fn graveyard_exile_rider_applies_to(
             Some(AbilityCondition::ZoneChangedThisWay {
                 filter,
                 destination: None,
+                arrival_controller: None,
             }) => crate::game::filter::matches_target_filter(
                 state,
                 obj_id,
@@ -3112,6 +3302,7 @@ fn record_lingering_permissions(
         duration,
         mana_spend_permission,
         cast_cost_modifier,
+        driver,
     ) = match &ability.effect {
         Effect::CastFromZone {
             mode,
@@ -3122,6 +3313,7 @@ fn record_lingering_permissions(
             duration,
             mana_spend_permission,
             cast_cost_modifier,
+            driver,
             ..
         } => (
             *mode,
@@ -3132,10 +3324,43 @@ fn record_lingering_permissions(
             duration.clone(),
             *mana_spend_permission,
             cast_cost_modifier.clone(),
+            *driver,
         ),
         _ => return Err(EffectError::MissingParam("CastFromZone".to_string())),
     };
     let constraint = freeze_cast_permission_constraint(state, ability, constraint);
+    // CR 608.2c + CR 611.2a: a normal-cost grant whose printed cap is exactly
+    // one cast ("you may cast a spell from among cards exiled with this
+    // enchantment") authorizes one cast across every card it stamps. One group
+    // per resolution, shared by the sibling permissions below. The id names no
+    // published tracked set: registering one would make it the highest id,
+    // which a later `TrackedSet { id: 0 }` anaphor in the same chain would
+    // mis-bind to.
+    //
+    // A grant that casts without paying carries no shared budget. The parser
+    // stamps `SharedSingleCast` only on a normal-cost grant (Serpent's Soul-Jar),
+    // so the `!without_paying` guard below is defensive: the engine offers no
+    // player election between a free grant and a pile card's own "you may cast
+    // this card from exile" permission (Eternal Scourge), so the cast elects the
+    // free grant's slot, and charging a shared group there would strip the rest
+    // of the pile. Left unbudgeted, the free grant keeps the base behaviour —
+    // every card in the pile stays castable through it, a known rules deviation
+    // from CR 608.2c, because the engine offers no election between the free
+    // grant and a pile card's own cast-from-exile permission. The
+    // `ExileWithAltAbilityCost` form (Nashi) stores no group: its permission
+    // carries no budget field.
+    let single_use_group = match driver {
+        crate::types::ability::CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        } if !without_paying => {
+            let group = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
+            state.next_tracked_set_id += 1;
+            Some(group)
+        }
+        crate::types::ability::CastFromZoneDriver::LingeringPermission { .. }
+        | crate::types::ability::CastFromZoneDriver::DuringResolution
+        | crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. } => None,
+    };
     let graveyard_replacement = cast_from_zone_graveyard_destination(ability);
     // CR 614.1c + CR 122.1: "the creature cast this way enters with a [counter]
     // counter on it" — recorded on the granted permission so the cast
@@ -3306,6 +3531,8 @@ fn record_lingering_permissions(
                     // prices the cast. CR 305.1 keeps it off the land-play
                     // companion built below.
                     cast_cost_modifier: cast_cost_modifier.clone(),
+                    single_use_group,
+                    alt_ability_cost: None,
                 }
             };
             // CR 611.2b: a host-bound lifetime must be evaluated once now —
@@ -3322,6 +3549,9 @@ fn record_lingering_permissions(
                 .lifetime()
                 .duration
                 .is_some_and(Duration::ends_when_host_leaves_play);
+            // CR 611.2a: each resolution generates its own effect. It mints its
+            // own budget group, so the permission a second activation writes
+            // differs from the first one's and both stay: two grants, two casts.
             if !obj.casting_permissions.contains(&permission) {
                 obj.casting_permissions.push(permission);
                 if host_bound {
@@ -3348,6 +3578,7 @@ fn record_lingering_permissions(
                 let play_duration = granted_duration.clone().unwrap_or(Duration::Permanent);
 
                 let play_permission = CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: play_duration,
@@ -3355,6 +3586,7 @@ fn record_lingering_permissions(
                     frequency: CastFrequency::Unlimited,
                     source_id: Some(ability.source_id),
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: Some(ability.controller),
                     mana_spend_permission,
                     card_filter: None,
@@ -3370,6 +3602,7 @@ fn record_lingering_permissions(
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: EtbTapState::Unspecified,
+                    play_window: None,
                 };
 
                 if !obj.casting_permissions.contains(&play_permission) {
@@ -3420,16 +3653,17 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         CardPlayMode, CastFromZoneDriver, CastPermissionConstraint, Comparator, ControllerRef,
-        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat,
+        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat, PtValue,
         PtValueScope, QuantityExpr, QuantityRef, ResolutionCastWindow, TargetChoiceTiming,
         TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::actions::GameAction;
-    use crate::types::card::LayoutKind;
-    use crate::types::card_type::CoreType;
+    use crate::types::card::{CardFace, LayoutKind};
+    use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::counter::CounterMatch;
     use crate::types::game_state::{ExileLink, ExileLinkKind, WaitingFor};
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
+    use crate::types::mana::ManaCostShard;
     use crate::types::player::PlayerId;
 
     fn make_test_state() -> GameState {
@@ -3466,6 +3700,7 @@ mod tests {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }]))
@@ -3499,11 +3734,12 @@ mod tests {
             "Negative power source".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(-3);
+        state.objects.get_mut(&source).unwrap().set_power(Some(-3));
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
         let source_power = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
@@ -3576,18 +3812,19 @@ mod tests {
                 "Dynamic filter source".to_string(),
                 Zone::Battlefield,
             );
-            state.objects.get_mut(&source).unwrap().power = Some(-3);
+            state.objects.get_mut(&source).unwrap().set_power(Some(-3));
             let spell = add_card_to_hand(&mut state, PlayerId(0), CardId(8_021));
             {
                 let object = state.objects.get_mut(&spell).unwrap();
                 object.card_types.core_types = vec![CoreType::Creature];
                 object.base_card_types = object.card_types.clone();
-                object.power = Some(-3);
-                object.base_power = Some(-3);
+                object.set_power(Some(-3));
+                object.set_copiable_base_power(Some(-3));
             }
             let source_power = || QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             let target =
@@ -3614,7 +3851,7 @@ mod tests {
                     alt_ability_cost: None,
                     constraint: None,
                     duration: None,
-                    driver: CastFromZoneDriver::LingeringPermission,
+                    driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
@@ -3656,7 +3893,11 @@ mod tests {
             // A positive mutation would make a live counter threshold 5; a
             // more-negative mutation would make a live P/T threshold -5. The
             // same paused policy must survive either hostile change.
-            state.objects.get_mut(&source).unwrap().power = Some(changed_source_power);
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .set_power(Some(changed_source_power));
             apply_as_current(&mut state, GameAction::SelectCards { cards: vec![spell] })
                 .expect("the frozen private policy must accept its selected spell after resume");
             assert_eq!(state.objects[&spell].zone, Zone::Stack);
@@ -3677,7 +3918,7 @@ mod tests {
             "Filter Source".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
         let tracked_id = TrackedSetId(17);
         let filter = TargetFilter::And {
@@ -3944,7 +4185,7 @@ mod tests {
                 assert_eq!(measurements.baseline_clones, 1);
                 assert_eq!(measurements.baseline_flushes, 1);
                 assert_eq!(measurements.candidate_clones, candidate_count);
-                assert_eq!(measurements.face_clones, candidate_count * face_count);
+                assert_eq!(measurements.face_clones, candidate_count * (face_count - 1));
                 assert_eq!(
                     measurements.projected_target_checks,
                     candidate_count * face_count
@@ -3959,11 +4200,11 @@ mod tests {
         }
     }
 
-    /// Keldon Flamesage's parsed attack trigger reaches its real optional
-    /// exile/cast path and preserves the parser's tracked-set provenance into
-    /// the MDFC face-choice policy.
+    /// Keldon Flamesage's parsed attack trigger reaches its real Dig choice and
+    /// optional cast, and freezes the kept card (the card exiled "from among
+    /// them") into the MDFC face-choice policy.
     #[test]
-    fn keldon_flamesage_parsed_trigger_reaches_modal_choice_with_tracked_policy() {
+    fn keldon_flamesage_parsed_trigger_reaches_modal_choice_with_kept_card_policy() {
         let mut state = make_test_state();
         let source = create_object(
             &mut state,
@@ -3976,8 +4217,8 @@ mod tests {
             let object = state.objects.get_mut(&source).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
             object.base_card_types = object.card_types.clone();
-            object.power = Some(4);
-            object.base_power = Some(4);
+            object.set_power(Some(4));
+            object.set_copiable_base_power(Some(4));
         }
         let spell = add_spell_mdfc(&mut state, Zone::Library);
         let parsed = crate::parser::oracle::parse_oracle_text(
@@ -4002,32 +4243,42 @@ mod tests {
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("parsed Keldon trigger must begin resolving");
-        for gate in 1..=2 {
-            match &state.waiting_for {
-                WaitingFor::OptionalEffectChoice
-                {
-                    player, source_id, ..
-                } => {
-                    assert_eq!(
-                        *player,
-                        PlayerId(0),
-                        "Keldon's optional gate {gate} must belong to its controller"
-                    );
-                    assert_eq!(
-                        *source_id, source,
-                        "Keldon's optional gate {gate} must belong to the parsed source"
-                    );
-                }
-                other => panic!(
-                    "expected Keldon's parsed optional gate {gate} before its face choice, got {other:?}"
-                ),
-            }
-            apply_as_current(
-                &mut state,
-                GameAction::DecideOptionalEffect { accept: true },
-            )
-            .expect("accepting Keldon's parsed optional gate must continue its trigger");
+        // CR 701.20e + CR 608.2c: the exile-from-among clause is the look's own
+        // kept selection; only the eligible instant/sorcery is selectable.
+        match &state.waiting_for {
+            WaitingFor::DigChoice {
+                selectable_cards, ..
+            } => assert_eq!(
+                *selectable_cards,
+                vec![spell],
+                "Keldon's Dig choice offers only the eligible MDFC"
+            ),
+            other => panic!("expected Keldon's parsed Dig choice, got {other:?}"),
         }
+        apply_as_current(&mut state, GameAction::SelectCards { cards: vec![spell] })
+            .expect("selecting Keldon's eligible card must continue its trigger");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+            "expected Keldon's parsed optional cast before its face choice, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.waiting_for.acting_player(),
+            Some(PlayerId(0)),
+            "Keldon's optional cast must belong to its controller"
+        );
+        assert_eq!(
+            state
+                .active_optional_effect_frame()
+                .map(|frame| frame.ability.source_id),
+            Some(source),
+            "Keldon's optional cast must belong to the parsed source"
+        );
+        apply_as_current(
+            &mut state,
+            GameAction::DecideOptionalEffect { accept: true },
+        )
+        .expect("accepting Keldon's parsed optional cast must continue its trigger");
         assert_eq!(
             state.objects[&spell].zone,
             Zone::Exile,
@@ -4057,31 +4308,12 @@ mod tests {
                 _ => None,
             })
             .expect("Keldon's modal election must retain its resolution cleanup policy");
-        let TargetFilter::TrackedSetFiltered {
-            id,
-            filter,
-            caused_by,
-        } = &cleanup.face_policy.filter
-        else {
-            panic!(
-                "Keldon's installed policy must retain its tracked-set filter, got {:?}",
-                cleanup.face_policy.filter
-            );
-        };
+        // CR 608.2c: "the exiled card" is the Dig's kept selection; the
+        // resolution-cast policy freezes that exact card.
         assert_eq!(
-            *id,
-            TrackedSetId(0),
-            "the parsed tracked-set sentinel is retained"
-        );
-        assert_eq!(
-            *caused_by,
-            Some(ThisWayCause::Exiled),
-            "the parsed exile cause is retained in the installed policy"
-        );
-        assert_eq!(
-            **filter,
-            TargetFilter::Any,
-            "Keldon's tracked-set membership is retained without an unrelated residual filter"
+            cleanup.face_policy.filter,
+            TargetFilter::SpecificObject { id: spell },
+            "Keldon's installed policy is restricted to the kept card"
         );
         apply_as_current(&mut state, GameAction::ChooseModalFace { back_face: true })
             .expect("the player must be able to cast Keldon's eligible back face");
@@ -4130,7 +4362,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4238,7 +4470,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4273,6 +4505,7 @@ mod tests {
                     duration: Duration::Permanent,
                     granted_to,
                     source_id: Some(ObjectId(999)),
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: None,
                     card_filter: None,
@@ -4301,7 +4534,7 @@ mod tests {
                 ),
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4350,7 +4583,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4396,7 +4629,7 @@ mod tests {
         *duration = Some(Duration::UntilEndOfTurn);
         assert_eq!(
             stashed_driver(timed_free_cast),
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "a timed free hand cast keeps its lingering driver"
         );
 
@@ -4407,7 +4640,7 @@ mod tests {
         *mode = CardPlayMode::Play;
         assert_eq!(
             stashed_driver(free_play),
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "a free hand play is not a resolution-time spell cast"
         );
 
@@ -4422,7 +4655,7 @@ mod tests {
         *without_paying_mana_cost = false;
         assert_eq!(
             stashed_driver(full_cost),
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "a full-cost hand cast keeps its lingering driver"
         );
 
@@ -4438,7 +4671,7 @@ mod tests {
         });
         assert_eq!(
             stashed_driver(alternative_cost),
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "an alternate-cost hand grant keeps its lingering driver"
         );
     }
@@ -4457,7 +4690,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: Some(Duration::UntilEndOfTurn),
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4511,7 +4744,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4594,7 +4827,7 @@ mod tests {
                     alt_ability_cost: None,
                     constraint: None,
                     duration: None,
-                    driver: CastFromZoneDriver::LingeringPermission,
+                    driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
@@ -4641,7 +4874,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -4701,7 +4934,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(7);
             obj.keywords.push(Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: MC::zero(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5113,7 +5346,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -5157,7 +5390,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -5193,7 +5426,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -5244,11 +5477,13 @@ mod tests {
             exiled_id: instant,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             exiled_id: creature,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let ability = ResolvedAbility::new(
@@ -5265,7 +5500,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -5313,6 +5548,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
         let active_set = TrackedSetId(1);
@@ -5405,7 +5641,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -5576,7 +5812,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(5);
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5604,7 +5840,7 @@ mod tests {
                         .properties(vec![
                             FilterProp::WithKeyword {
                                 value: Keyword::Suspend {
-                                    count: 0,
+                                    count: crate::types::keywords::SuspendCount::Fixed(0),
                                     cost: MC::zero(),
                                 },
                             },
@@ -5942,7 +6178,7 @@ mod tests {
                         filter: TargetFilter::Any,
                     },
                 }),
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -6005,7 +6241,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -6047,7 +6283,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -6193,6 +6429,7 @@ mod tests {
         let countered_this_way = AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Typed(TypedFilter::card()),
             destination: None,
+            arrival_controller: None,
         };
         let exile = parent_target_move(Zone::Exile);
         assert_eq!(
@@ -6228,7 +6465,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -6297,7 +6534,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: Some(constraint.clone()),
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -6372,6 +6609,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
             },
             vec![],
@@ -6400,6 +6638,392 @@ mod tests {
             source,
             PlayerId(0),
         )
+    }
+
+    /// Printed instant/sorcery face built from its verbatim Oracle text (runs
+    /// the real parser, not a hand-written stub ability).
+    fn printed_spell_face(
+        name: &str,
+        instant: bool,
+        mana_cost: ManaCost,
+        oracle_text: &str,
+    ) -> CardFace {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            name,
+            &[],
+            &[if instant { "Instant" } else { "Sorcery" }.to_string()],
+            &[],
+        );
+        CardFace {
+            name: name.to_string(),
+            mana_cost,
+            card_type: CardType {
+                core_types: vec![if instant {
+                    CoreType::Instant
+                } else {
+                    CoreType::Sorcery
+                }],
+                ..Default::default()
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            keywords: parsed.extracted_keywords,
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            additional_cost: parsed.additional_cost,
+            ..Default::default()
+        }
+    }
+
+    /// Printed basic land Island face with its verbatim Oracle text.
+    fn printed_island_face() -> CardFace {
+        let oracle_text = "({T}: Add {U}.)";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            "Island",
+            &[],
+            &["Land".to_string()],
+            &["Island".to_string()],
+        );
+        CardFace {
+            name: "Island".to_string(),
+            mana_cost: ManaCost::NoCost,
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Island".to_string()],
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..Default::default()
+        }
+    }
+
+    /// Printed Grizzly Bears: a 2/2 vanilla creature.
+    fn printed_grizzly_bears_face() -> CardFace {
+        CardFace {
+            name: "Grizzly Bears".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".to_string()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            ..Default::default()
+        }
+    }
+
+    fn add_printed_face_in_zone(
+        state: &mut GameState,
+        owner: PlayerId,
+        card_id: CardId,
+        face: &CardFace,
+        zone: Zone,
+    ) -> ObjectId {
+        let id = create_object(state, card_id, owner, face.name.clone(), zone);
+        crate::game::printed_cards::apply_card_face_to_object(
+            state.objects.get_mut(&id).expect("just created"),
+            face,
+        );
+        id
+    }
+
+    /// CR 608.2d + CR 305.1: the paid during-resolution offer never opens for a
+    /// printed land — Island is never cast as a spell — while the same shape
+    /// opens for printed Shock, which has a legal target (player P1). Reverting
+    /// the feasibility probe makes the Island case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_land() {
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_100),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let island_face = printed_island_face();
+        let island = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_101),
+            &island_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, island);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 305.1: a land card must never open a paid resolution cast offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&island].zone,
+            Zone::Graveyard,
+            "the uncastable land stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: printed Shock (instant, {R}) has a legal target, so
+        // the identical paid during-resolution shape opens the offer.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_102),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let shock_face = printed_spell_face(
+            "Shock",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            "Shock deals 2 damage to any target.",
+        );
+        let shock = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_103),
+            &shock_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, shock);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == shock
+            ),
+            "reach guard: a legal printed spell must open the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d: a targeted spell with no legal target is not offered; adding
+    /// the printed Grizzly Bears gives printed Murder a legal target, so the
+    /// same shape opens the offer. Reverting the feasibility probe makes the
+    /// empty-board case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_spell_without_legal_targets() {
+        let murder_face = printed_spell_face(
+            "Murder",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            },
+            "Destroy target creature.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_110),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_111),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 608.2d: a spell with no legal target must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&murder].zone,
+            Zone::Graveyard,
+            "the unoffered Murder stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is printed Grizzly Bears on the
+        // battlefield, which gives Murder a legal creature target.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_112),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_113),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(1),
+            CardId(9_114),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == murder
+            ),
+            "reach guard: with a legal creature target Murder opens the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d + CR 601.2b + CR 601.2h: a required additional cost with no
+    /// payable non-mana part is impossible to pay, so printed Village Rites
+    /// (sacrifice a creature) is not offered with no creature to sacrifice;
+    /// adding a P0-owned printed Grizzly Bears opens the paid offer.
+    /// Reverting the required-cost screen makes the empty-board case open
+    /// `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_unpayable_required_additional_cost() {
+        let village_rites_face = printed_spell_face(
+            "Village Rites",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            },
+            "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_120),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_121),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 601.2h + CR 608.2d: a spell whose required sacrifice has no legal creature must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&rites].zone,
+            Zone::Graveyard,
+            "the unoffered Village Rites stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is a P0-owned printed Grizzly Bears
+        // on the battlefield, which the caster can sacrifice.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_122),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_123),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_124),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == rites
+            ),
+            "reach guard: with a creature to sacrifice Village Rites opens the paid offer, got {:?}",
+            state.waiting_for
+        );
     }
 
     /// CR 608.2c + CR 611.2a (row 6.1): the paid during-resolution mint
@@ -6664,6 +7288,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
             },
             vec![],
@@ -6885,6 +7510,7 @@ mod tests {
                     exiled_id,
                     source_id: source,
                     kind: ExileLinkKind::TrackedBySource,
+                    supplier: None,
                 });
             }
             let active_set = TrackedSetId(1);
@@ -7131,7 +7757,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: Some(Duration::UntilEndOfTurn),
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -7176,6 +7802,7 @@ mod tests {
             exiled_id: land,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         let ability = ResolvedAbility::new(
             Effect::CastFromZone {
@@ -7272,6 +7899,7 @@ mod tests {
             exiled_id: land,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         assert_eq!(
             exiled_card_link_is_empty(&state, &unbound),
@@ -7311,7 +7939,7 @@ mod tests {
                 instruction(
                     source,
                     TargetFilter::ExiledBySource,
-                    CastFromZoneDriver::LingeringPermission,
+                    CastFromZoneDriver::PER_OBJECT_LINGERING,
                     vec![],
                 ),
             ),

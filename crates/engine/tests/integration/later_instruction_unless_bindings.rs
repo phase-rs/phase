@@ -12,13 +12,19 @@
 //!   - CR 608.2c: instructions are followed in the order written.
 //!   - CR 608.2h: information the effect needs is determined when the effect
 //!     is applied.
+//!   - CR 608.2n: an instant goes to its owner's graveyard as the final part
+//!     of its resolution.
+//!   - CR 701.17a: to mill a number of cards, a player puts that many cards
+//!     from the top of their library into their graveyard.
+//!   - CR 109.5: "your" in a triggered ability means the ability's controller.
 //!
 //! Each card gets the positive and the negative side of its own predicate, and
 //! each pair discriminates the specific binding the predicate needs:
 //!   - Muse Seeker: mana spent to cast the TRIGGERING spell (not the source).
 //!   - Shoreline Looter: graveyard size, reached through real combat damage and
 //!     the printed Threshold ability word (which must not become a positive
-//!     trigger gate).
+//!     trigger gate); read as the trigger resolves after the graveyard grows in
+//!     response (Mental Note), and only the controller's graveyard counts.
 //!   - Anthropological Mission: the quest counter placed earlier in the same
 //!     resolution counts (second-to-third counter transition).
 //!   - Splitskin Doll: "another" excludes the Doll itself (power 2).
@@ -28,15 +34,19 @@
 //! public action path, and followed by an empty stack at `Priority`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// A card already in hand, so every discard prompt offers a real choice: with
 /// only the freshly drawn card in hand the engine performs a forced discard
@@ -236,6 +246,10 @@ fn shoreline_combat(graveyard_cards: usize) -> GameRunner {
         .id();
     let filler: Vec<&str> = std::iter::repeat_n("Island", graveyard_cards).collect();
     scenario.with_graveyard(P0, &filler);
+    // CR 109.5: "your" on a triggered ability means its controller, so only
+    // P0's graveyard counts; seven cards in the opponent's graveyard must not
+    // waive the discard.
+    scenario.with_graveyard(P1, &["Island"; 7]);
     scenario.with_library_top(P0, &LIBRARY);
     scenario.with_cards_in_hand(P0, &[KEEPER]);
     let mut runner = scenario.build();
@@ -308,6 +322,112 @@ fn shoreline_looter_at_threshold_only_draws() {
     assert_eq!(graveyard_len(&runner), 7, "nothing was discarded");
 }
 
+/// Attack P1 with `looter` and stop at the first priority window that has the
+/// combat-damage trigger on the stack, before it resolves. Panics on any other
+/// prompt.
+fn attack_until_loot_trigger(runner: &mut GameRunner, looter: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(looter, AttackTarget::Player(P1))])
+        .expect("declare Shoreline Looter as an attacker");
+    for _ in 0..32 {
+        let stack_empty = runner.state().stack.is_empty();
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if !stack_empty => {
+                // CR 510.3a + CR 117.3a: the damage trigger is put on the stack
+                // and the active player then receives priority.
+                assert_eq!(player, P0, "the active player holds priority");
+                return;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority through combat");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blocks");
+            }
+            other => panic!("unexpected prompt before the loot trigger: {other:?}"),
+        }
+    }
+    panic!("the combat-damage trigger never reached the stack");
+}
+
+/// Four cards in the graveyard when the trigger goes on the stack. In response
+/// P0 casts Mental Note: it mills two (CR 701.17a), draws one, and then goes to
+/// the graveyard itself as the final part of its resolution (CR 608.2n), so the
+/// graveyard holds exactly seven when the trigger resolves.
+/// CR 603.5 + CR 608.2h: the "unless" is read at that point, so the trigger
+/// only draws.
+///
+/// The assertions reject each misreading: a gate read when the trigger goes on
+/// the stack (four cards) would discard; an intervening-if recheck (CR 603.4)
+/// would remove the trigger and skip its draw; Threshold read as a trigger gate
+/// would keep the trigger off the stack entirely; and "unless" applied to the
+/// whole ability would skip the draw.
+#[test]
+fn shoreline_looter_reads_the_graveyard_when_the_trigger_resolves() {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let looter = scenario
+        .add_creature_from_oracle(P0, "Shoreline Looter", 1, 1, SHORELINE_LOOTER)
+        .id();
+    let note = scenario.add_real_card(P0, "Mental Note", Zone::Hand, db);
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.with_graveyard(P0, &["Island"; 4]);
+    scenario.with_library_top(P0, &LIBRARY);
+    scenario.with_cards_in_hand(P0, &[KEEPER]);
+    let mut runner = scenario.build();
+    let p1_life = runner.life(P1);
+    let library_len = |runner: &GameRunner| runner.state().players[P0.0 as usize].library.len();
+    let library = library_len(&runner);
+
+    attack_until_loot_trigger(&mut runner, looter);
+    assert_eq!(runner.life(P1), p1_life - 1, "combat damage was dealt");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, looter);
+    assert_eq!(graveyard_len(&runner), 4, "below threshold as it triggers");
+    assert_eq!(hand_len(&runner), 2, "Keeper and Mental Note");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: island,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Island for blue in response");
+    {
+        let committed = runner.cast(note).commit();
+        assert_eq!(committed.state().stack.len(), 2);
+        assert_eq!(
+            committed.state().stack.front().unwrap().source_id,
+            looter,
+            "the loot trigger stays below Mental Note"
+        );
+    }
+
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the trigger is still pending"
+    );
+    assert_eq!(runner.state().objects[&note].zone, Zone::Graveyard);
+    assert_eq!(graveyard_len(&runner), 7, "four + two milled + Mental Note");
+    assert_eq!(hand_len(&runner), 2, "Keeper and Mental Note's draw");
+    assert_eq!(library_len(&runner), library - 3);
+
+    runner.resolve_top();
+    assert_settled(
+        &runner,
+        "Shoreline Looter, graveyard reached seven in response",
+    );
+    assert_eq!(hand_len(&runner), 3, "the trigger's draw is unconditional");
+    assert_eq!(library_len(&runner), library - 4);
+    assert_eq!(graveyard_len(&runner), 7, "nothing was discarded");
+}
+
 // ---------------------------------------------------------------------------
 // Anthropological Mission
 // ---------------------------------------------------------------------------
@@ -340,7 +460,7 @@ fn mission_runner(starting_counters: u32) -> (GameRunner, ObjectId, ObjectId) {
 
 fn quest_counters(runner: &GameRunner, mission: ObjectId) -> u32 {
     runner.state().objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .get(&quest())
         .copied()
         .unwrap_or(0)

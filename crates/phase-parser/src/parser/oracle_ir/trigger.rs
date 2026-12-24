@@ -105,35 +105,48 @@ pub(crate) struct TriggerIr {
 }
 
 impl TriggerIr {
-    /// Whether the body ends in the typed die-roll node that owns a result table.
-    pub(crate) fn has_terminal_roll_die(&self) -> bool {
+    /// CR 706.3b: Returns the effect chain that owns a terminal die roll in
+    /// this trigger, if any. For reflexive triggers, checks the reflexive
+    /// `effect_chain` first and then the parent instruction with the same
+    /// precedence as [`Self::has_terminal_roll_die`].
+    pub(crate) fn terminal_roll_die_chain(&self) -> Option<&EffectChainIr> {
         match &self.body {
-            Some(TriggerBody::EffectChain(chain)) => effect_chain_has_terminal_roll_die(chain),
+            Some(TriggerBody::EffectChain(chain)) => {
+                effect_chain_has_terminal_roll_die(chain).then_some(chain)
+            }
             // CR 706.3b: the table belongs to the printed die-roll instruction,
             // not the reflexive `WhenYouDo` body it creates. A modal reflexive
             // body contains only the mode marker, so looking there drops rows
             // for a parent such as "roll a d20. When you do, choose one".
             Some(TriggerBody::Reflexive(reflexive)) => {
-                effect_chain_has_terminal_roll_die(&reflexive.effect_chain)
-                    || match &reflexive.parent {
+                if effect_chain_has_terminal_roll_die(&reflexive.effect_chain) {
+                    Some(&reflexive.effect_chain)
+                } else {
+                    match &reflexive.parent {
                         ReflexiveParent::MayPay {
                             payment_chain: Some(chain),
                             ..
-                        } => effect_chain_has_terminal_roll_die(chain),
+                        } => effect_chain_has_terminal_roll_die(chain).then_some(chain),
                         ReflexiveParent::MayPay {
                             payment_chain: None,
                             ..
-                        } => false,
+                        } => None,
                         ReflexiveParent::Mandatory { instruction } => {
-                            effect_chain_has_terminal_roll_die(instruction)
+                            effect_chain_has_terminal_roll_die(instruction).then_some(instruction)
                         }
                     }
+                }
             }
             Some(TriggerBody::Modal(_))
             | Some(TriggerBody::Vote(_))
             | Some(TriggerBody::Pile(_))
-            | None => false,
+            | None => None,
         }
+    }
+
+    /// Whether the body ends in the typed die-roll node that owns a result table.
+    pub(crate) fn has_terminal_roll_die(&self) -> bool {
+        self.terminal_roll_die_chain().is_some()
     }
 }
 
@@ -239,7 +252,8 @@ pub(crate) struct ModalIr {
 /// `vote` is always an `Effect::Vote`; `pre_vote_choose` captures the one
 /// structural wrapper in this class (Truth or Consequences' random opponent
 /// choice). Lowering reconstructs that wrapper around the typed vote effect and
-/// then sends the root through ordinary trigger-chain lowering.
+/// then sends the root through ordinary trigger-chain lowering. `post_vote` is
+/// the instruction printed after the final per-choice clause, resolved after the tally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct VoteIr {
     #[serde(skip)]
@@ -247,6 +261,7 @@ pub(crate) struct VoteIr {
     source_text: String,
     vote: Effect,
     pre_vote_choose: Option<ChoiceType>,
+    post_vote: Option<AbilityDefinition>,
     actor: Option<ControllerRef>,
     in_trigger: bool,
 }
@@ -259,9 +274,15 @@ impl VoteIr {
             source_text: String::new(),
             vote,
             pre_vote_choose,
+            post_vote: None,
             actor: None,
             in_trigger: false,
         }
+    }
+
+    pub(crate) fn with_post_vote(mut self, post_vote: Option<AbilityDefinition>) -> Self {
+        self.post_vote = post_vote;
+        self
     }
 
     pub(crate) fn with_history(mut self, history: Vec<PendingHistory>) -> Self {
@@ -284,6 +305,7 @@ impl VoteIr {
     /// root definition. The nested vote definition is a continuation payload
     /// of the typed random-choice wrapper, not the trigger body itself.
     pub(crate) fn effect_chain(&self, kind: AbilityKind) -> EffectChainIr {
+        let post_vote = self.post_vote.clone().map(Box::new);
         let mut parsed = match &self.pre_vote_choose {
             Some(choice_type) => {
                 let mut root = parsed_clause(Effect::Choose {
@@ -292,10 +314,16 @@ impl VoteIr {
                     persist: true,
                     selection: TargetSelectionMode::Random,
                 });
-                root.sub_ability = Some(Box::new(AbilityDefinition::new(kind, self.vote.clone())));
+                let mut vote = AbilityDefinition::new(kind, self.vote.clone());
+                vote.sub_ability = post_vote;
+                root.sub_ability = Some(Box::new(vote));
                 root
             }
-            None => parsed_clause(self.vote.clone()),
+            None => {
+                let mut root = parsed_clause(self.vote.clone());
+                root.sub_ability = post_vote;
+                root
+            }
         };
         parsed.head_text = Some(String::new());
         parsed.history = self.history.clone();
@@ -334,7 +362,8 @@ impl VoteIr {
                 record
             })
             .collect();
-        let vote = AbilityDefinition::new(kind, self.vote);
+        let mut vote = AbilityDefinition::new(kind, self.vote);
+        vote.sub_ability = self.post_vote.map(Box::new);
         let value = match self.pre_vote_choose {
             Some(choice_type) => AbilityDefinition::new(
                 kind,
@@ -463,6 +492,9 @@ pub(crate) struct TriggerModifiers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum FirstTimeLimit {
-    EachTurn,
-    EachOpponentTurn,
+    Turn,
+    OpponentTurn,
+    /// "for the first time during each of your turns": the event's first
+    /// occurrence in its controller's own turn (CR 109.5 "your").
+    OwnTurn,
 }

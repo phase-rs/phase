@@ -21,6 +21,7 @@
 //! LOSS that the run reports as a WIN is Edgar's fixed result, which is what
 //! makes each runtime assertion revert-failing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_wins_first_coin_flip_set_each_turn;
 use engine::game::visibility::filter_state_for_viewer;
@@ -71,7 +72,6 @@ fn seed_for(outcomes: &[bool]) -> u64 {
 fn pin(state: &mut GameState, outcomes: &[bool]) {
     let seed = seed_for(outcomes);
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -79,7 +79,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()
@@ -211,7 +211,7 @@ fn cast_pinned(
 
 fn luck_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("luck".to_string()))
         .copied()
         .unwrap_or(0)
@@ -626,9 +626,9 @@ fn each_players_window_is_their_own() {
 
         let p1_hand = hand_size(&runner, P1);
         let first = activate_strongbox_pinned(&mut runner, P1, p1_first, L);
-        // Only the won flip's draw is asserted: Strongbox's "draw three cards"
-        // currently lowers outside the win branch (pre-existing), so a lost
-        // flip also draws and must not be pinned here.
+        // CR 705.2 + CR 608.2c: "draw three cards" belongs to the win outcome, so
+        // a lost flip draws nothing (ruling: "If you lose the flip, nothing
+        // happens.").
         let drawn_by_first = hand_size(&runner, P1) - p1_hand;
         let second = activate_strongbox_pinned(&mut runner, P1, p1_second, L);
         if with_edgar {
@@ -646,6 +646,7 @@ fn each_players_window_is_their_own() {
                 "control: no static, no fix"
             );
             assert_eq!(runner.state().objects[&p1_first].zone, Zone::Battlefield);
+            assert_eq!(drawn_by_first, 0, "a lost flip draws nothing");
         }
         assert_eq!(flips(&second.events), vec![(P1, L)], "edgar={with_edgar}");
         assert_eq!(runner.state().objects[&p1_second].zone, Zone::Battlefield);
@@ -687,6 +688,16 @@ fn ral_zarek_ultimate_is_one_fixed_set() {
         vec![(P0, W); 5],
         "all five coins of the set are won"
     );
+    // CR 705.3: the indicated result grants the win even though Ral only reads the face.
+    for event in outcome.events() {
+        if matches!(event, GameEvent::CoinFlipped { .. }) {
+            let wire = serde_json::to_value(event).expect("serialize a settled coin flip");
+            assert_eq!(
+                wire["data"]["reading"],
+                serde_json::json!({"type": "FaceOnly", "face": "Heads", "result": "Won"})
+            );
+        }
+    }
     assert_eq!(runner.state().extra_turns.len(), 5, "five extra turns");
     assert_eq!(
         luck_counters(&runner, chance),
@@ -898,13 +909,13 @@ fn a_fixed_flip_consumes_the_same_rng_as_an_unfixed_one() {
             let cast = runner.cast(stitch).commit();
             drop(cast);
             pin(runner.state_mut(), &[L]);
-            let before = runner.state().rng_word_pos;
+            let before = runner.state().rng.high_water();
             let expected = if with_edgar { W } else { L };
             assert_eq!(
                 flips(&drive_to_rest(&mut runner).events),
                 vec![(P0, expected)]
             );
-            runner.state().rng_word_pos - before
+            runner.state().rng.high_water() - before
         })
         .collect();
     assert_eq!(positions[0], positions[1], "same draw consumption");

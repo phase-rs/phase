@@ -55,6 +55,7 @@ pub fn resolve(
 mod tests {
     use super::*;
     use crate::game::layers::evaluate_layers;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::TargetRef;
     use crate::types::card_type::CoreType;
@@ -71,10 +72,10 @@ mod tests {
     ) -> ObjectId {
         let id = create_object(state, CardId(0), owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.card_types.core_types.push(CoreType::Creature);
         id
     }
@@ -108,10 +109,10 @@ mod tests {
         evaluate_layers(&mut state);
 
         // Source switched 1/4 → 4/1.
-        assert_eq!(state.objects[&source].power, Some(4));
-        assert_eq!(state.objects[&source].toughness, Some(1));
+        assert_eq!(state.objects[&source].power(Reader::Outside), Some(4));
+        assert_eq!(state.objects[&source].toughness(Reader::Outside), Some(1));
         // Other unchanged.
-        assert_eq!(state.objects[&other].power, Some(5));
-        assert_eq!(state.objects[&other].toughness, Some(2));
+        assert_eq!(state.objects[&other].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&other].toughness(Reader::Outside), Some(2));
     }
 }

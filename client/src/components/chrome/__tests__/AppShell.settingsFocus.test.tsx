@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
+import { DeckBuilderPage } from "../../../pages/DeckBuilderPage";
 import { AppShell } from "../AppShell";
 
 vi.mock("../../../hooks/useChangelog", () => ({
@@ -33,12 +34,12 @@ vi.mock("../SocialBar", () => ({ SocialBar: () => null }));
 vi.mock("../TabBar", () => ({ TabBar: () => null }));
 vi.mock("../VolumeControl", () => ({ VolumeControl: () => null }));
 
-function renderShell() {
+function renderShell(page = <div>Decks page</div>) {
   render(
     <MemoryRouter initialEntries={["/decks"]}>
       <Routes>
         <Route element={<AppShell />}>
-          <Route path="/decks" element={<div>Decks page</div>} />
+          <Route path="/decks" element={page} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -68,6 +69,30 @@ async function closeSettings(): Promise<void> {
 
 describe("AppShell settings focus restoration", () => {
   afterEach(cleanup);
+
+  it("opens Data from the deck search row and returns focus to Sleeve", async () => {
+    const { chromeSettings } = renderShell(<DeckBuilderPage />);
+    const search = screen.getByRole("button", { name: "Search" });
+    const sleeve = screen.getByRole("button", { name: "Sleeves" });
+    expect(search.nextElementSibling).toContainElement(sleeve);
+    const deckPanel = screen.getByRole("tabpanel", { name: /deck/i });
+    expect(deckPanel).toContainElement(sleeve);
+
+    fireEvent.click(sleeve);
+    const picker = screen.getByRole("dialog", { name: "Deck sleeve" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Upload custom images in Settings → Data" }));
+    expect(picker).not.toBeInTheDocument();
+
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    expect(within(settings).getByRole("region", { name: "Custom sleeves" })).toBeInTheDocument();
+    await closeSettings();
+    expect(sleeve).toHaveFocus();
+
+    fireEvent.click(chromeSettings);
+    expect(screen.queryByRole("region", { name: "Custom sleeves" })).not.toBeInTheDocument();
+    await closeSettings();
+    expect(chromeSettings).toHaveFocus();
+  });
 
   it("returns the controlled modal to the Rail launcher", async () => {
     const { railSettings, chromeSettings } = renderShell();

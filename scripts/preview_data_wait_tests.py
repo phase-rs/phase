@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Tests for the preview manifest's wait on the data files it names.
 
-preview-server.yml's `publish` job signs the desktop preview manifest, and that
+preview-server-publish.yml's `publish` job signs the desktop preview manifest, and that
 manifest entry names two content-addressed data objects that a job of the
 calling workflow uploads. The deploy caller orders that upload ahead of the
-whole preview-server workflow with a `needs:` edge; a manual dispatch has no
+signing job with a `needs:` edge; a manual dispatch has no
 such edge, so `publish` waits until both URLs are served before it signs
 anything.
 
@@ -34,8 +34,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/wait-for-preview-data.sh"
-PREVIEW_SERVER_WORKFLOW = ROOT / ".github/workflows/preview-server.yml"
-DEPLOY_WORKFLOW = ROOT / ".github/workflows/deploy.yml"
+WORKFLOWS = ROOT / ".github/workflows"
+BUILD_WORKFLOW = WORKFLOWS / "preview-server-build.yml"
+PUBLISH_WORKFLOW = WORKFLOWS / "preview-server-publish.yml"
+MANUAL_WORKFLOW = WORKFLOWS / "preview-server.yml"
+DEPLOY_WORKFLOW = WORKFLOWS / "deploy.yml"
 
 CARD_DATA = "card-data.json"
 DRAFT_POOLS = "draft-pools.json"
@@ -230,21 +233,23 @@ class PublishWiringTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.preview = yaml.safe_load(PREVIEW_SERVER_WORKFLOW.read_text(encoding="utf-8"))
+        cls.publication = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"))
+        cls.build = yaml.safe_load(BUILD_WORKFLOW.read_text(encoding="utf-8"))
+        cls.manual = yaml.safe_load(MANUAL_WORKFLOW.read_text(encoding="utf-8"))
         cls.deploy = yaml.safe_load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"))
 
     def bound_once(self, variable: str, scope: str) -> None:
         scopes = [
             name
-            for name, env in _env_scopes(self.preview)
+            for name, env in _env_scopes(self.publication)
             if isinstance(env, dict) and variable in env
         ]
         self.assertEqual(scopes, [scope], f"{variable} must be bound only at {scope}")
-        for run in _run_strings(self.preview):
+        for run in _run_strings(self.publication):
             self.assertNotRegex(run, rf"\b{variable}=", f"a run step rebinds {variable}")
 
     def wait_and_sign(self) -> tuple[list[dict], int, int]:
-        steps = self.preview["jobs"]["publish"]["steps"]
+        steps = self.publication["jobs"]["publish"]["steps"]
         waits = [
             index
             for index, step in enumerate(steps)
@@ -263,7 +268,7 @@ class PublishWiringTests(unittest.TestCase):
         # the workflow. `commit` is a required input, so there is no fallback.
         checkouts = [
             step.get("with") or {}
-            for step in self.preview["jobs"]["publish"]["steps"]
+            for step in self.publication["jobs"]["publish"]["steps"]
             if "actions/checkout@" in str(step.get("uses", ""))
         ]
         self.assertEqual(len(checkouts), 1, "publish must check out exactly once")
@@ -276,8 +281,8 @@ class PublishWiringTests(unittest.TestCase):
         # publish proceed past an unavailable-data failure.
         self.assertEqual(set(wait), {"name", "if", "run"})
         self.assertEqual(wait.get("if"), GATE_IF)
-        self.assertNotIn("defaults", self.preview)
-        self.assertNotIn("defaults", self.preview["jobs"]["publish"])
+        self.assertNotIn("defaults", self.publication)
+        self.assertNotIn("defaults", self.publication["jobs"]["publish"])
 
     def test_no_step_after_the_wait_overrides_its_failure(self) -> None:
         steps, wait_index, _ = self.wait_and_sign()
@@ -300,7 +305,7 @@ class PublishWiringTests(unittest.TestCase):
         for variable in sorted(variables):
             with self.subTest(variable=variable):
                 self.bound_once(variable, "jobs.publish.env")
-                value = str((self.preview["jobs"]["publish"].get("env") or {}).get(variable, ""))
+                value = str((self.publication["jobs"]["publish"].get("env") or {}).get(variable, ""))
                 self.assertTrue(value.startswith(STAGING_PREFIX), f"{variable} is {value!r}")
 
         block = re.search(r"data: \[(.*?)\n\s*\]", sign_run, re.S)
@@ -326,15 +331,15 @@ class PublishWiringTests(unittest.TestCase):
     def test_the_gate_publishes_no_deadline_for_the_wait_to_inherit(self) -> None:
         # Readiness comes from the caller's job graph and from the wait's own
         # clock; a gate timestamp would be aged by everything in between.
-        gate = self.preview["jobs"]["gate"]
+        gate = self.build["jobs"]["gate"]
         self.assertEqual(set(gate.get("outputs") or {}), {"already_published"})
-        for run in _run_strings(self.preview):
+        for run in _run_strings(self.build) + _run_strings(self.publication):
             self.assertNotRegex(run, r"data_deadline_epoch")
 
-    def publish(self, contract: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    def publish(self, contract: str, attempt: int = 1) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Runs the shipped publish step over a checkout holding `contract`, and
         returns it with every upload the step managed to make."""
-        runs = [run for run in _run_strings(self.preview) if "binaries=(" in run]
+        runs = [run for run in _run_strings(self.publication) if "binaries=(" in run]
         self.assertEqual(len(runs), 1, "one step must list the binaries to publish")
         with tempfile.TemporaryDirectory() as tmp:
             work, stubs, log = Path(tmp, "work"), Path(tmp, "bin"), Path(tmp, "uploads")
@@ -345,16 +350,17 @@ class PublishWiringTests(unittest.TestCase):
                 # sudo and apt-get fall off the end of the stub and exit 0.
                 (stubs / command).write_text(COMMAND_STUB, encoding="utf-8")
                 (stubs / command).chmod(0o755)
-            for entry in self.preview["jobs"]["build"]["strategy"]["matrix"]["include"]:
+            for entry in self.build["jobs"]["build"]["strategy"]["matrix"]["include"]:
                 artifact = work / "artifacts" / entry["triple"]
                 artifact.mkdir(parents=True)
                 binary = f"phase-server-{entry['triple']}{entry['extension']}"
                 (artifact / binary).write_text(entry["triple"], encoding="utf-8")
-            env = {name: name.lower() for name in self.preview["jobs"]["publish"]["env"]}
+            env = {name: name.lower() for name in self.publication["jobs"]["publish"]["env"]}
             result = subprocess.run(
-                ["bash", "-c", runs[0]],
+                ["bash", "-c", self.publication["jobs"]["publish"]["steps"][0]["run"] + "\n" + runs[0]],
                 cwd=work,
-                env={**env, "PATH": f"{stubs}:{os.environ['PATH']}", "TMPDIR": tmp,
+                env={**env, "PATH": f"{stubs}:{os.environ['PATH']}", "TMPDIR": tmp, "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(work / "outputs"),
+                     "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": str(attempt),
                      "BUCKET": str(Path(tmp, "bucket")), "UPLOAD_LOG": str(log)},
                 capture_output=True,
                 text=True,
@@ -376,11 +382,21 @@ class PublishWiringTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         built = sorted(
             entry["triple"]
-            for entry in self.preview["jobs"]["build"]["strategy"]["matrix"]["include"]
+            for entry in self.build["jobs"]["build"]["strategy"]["matrix"]["include"]
         )
         self.assertEqual(self.printed_set(result.stdout, "desktop-platforms.txt"), built)
         self.assertEqual(self.printed_set(result.stdout, "this job publishes"), built)
         self.assertIn("put phase-rs-data/desktop/preview-server.json", uploads)
+
+    def test_republishing_one_fingerprint_uses_fresh_immutable_objects(self) -> None:
+        published = []
+        for attempt in (1, 2):
+            result, uploads = self.publish(CONTRACT.read_text(encoding="utf-8"), attempt)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            objects = {key for key in uploads if key.startswith("put phase-rs-data/desktop/preview-server/")}
+            self.assertEqual(len(objects), 8)
+            published.append(objects)
+        self.assertTrue(published[0].isdisjoint(published[1]))
 
     def test_a_listed_triple_publish_does_not_carry_stops_before_publication(self) -> None:
         # A triple this job builds and the contract lists, absent from the step's
@@ -415,9 +431,72 @@ class PublishWiringTests(unittest.TestCase):
             if all(put in str(step.get("run", "")) for put in MANIFEST_DATA_PUTS)
         }
         self.assertEqual(uploaders, {"card-data"}, f"manifest data is uploaded by {uploaders}")
-        self.assertIn(
-            "card-data", needs("preview-server"), f"preview-server needs {needs('preview-server')}"
-        )
+        jobs = self.deploy["jobs"]
+        self.assertEqual(needs("build-preview-server"), {"deploy-gate", "preview-inputs"})
+        self.assertEqual(needs("preview-server"), {"preview-inputs", "build-preview-server", "card-data"})
+        self.assertNotIn("if", jobs["preview-server"])
+        for consumer in ("build-pages", "push-server-image"):
+            self.assertIn("preview-server", needs(consumer))
+            self.assertNotIn("if", jobs[consumer])
+
+        for caller, build_id, publish_id in (
+            (jobs, "build-preview-server", "preview-server"),
+            (self.manual["jobs"], "build", "publish"),
+        ):
+            build, publish = caller[build_id], caller[publish_id]
+            self.assertEqual(build["uses"], f"./.github/workflows/{BUILD_WORKFLOW.name}")
+            self.assertEqual(publish["uses"], f"./.github/workflows/{PUBLISH_WORKFLOW.name}")
+            self.assertEqual(publish["with"], {
+                **build["with"],
+                "already_published": "${{ needs." + build_id + ".outputs.already_published == 'true' }}",
+            })
+            self.assertNotIn("secrets", build)
+        self.assertEqual(self.manual["jobs"]["publish"]["needs"], "build")
+
+    def test_published_fingerprint_completes_without_entering_the_manifest_lock(self) -> None:
+        # PyYAML reads the unquoted workflow key "on" as True.
+        output = self.build[True]["workflow_call"]["outputs"]["already_published"]
+        self.assertEqual(output["value"], "${{ jobs.gate.outputs.already_published }}")
+        hit = self.publication["jobs"]["already-published"]
+        sign = self.publication["jobs"]["publish"]
+        self.assertEqual(hit["if"], "inputs.already_published")
+        self.assertNotIn("concurrency", hit)
+        self.assertNotIn("concurrency", self.publication)
+        rebuild = self.publication["jobs"]["rebuild"]
+        self.assertEqual(rebuild["needs"], "already-published")
+        self.assertEqual(rebuild["if"], "needs.already-published.outputs.present == 'false'")
+        self.assertEqual(rebuild["uses"], f"./.github/workflows/{BUILD_WORKFLOW.name}")
+        self.assertIs(rebuild["with"]["force_build"], True)
+        self.assertEqual(sign["needs"], "rebuild")
+        self.assertEqual(sign["if"], "${{ !cancelled() && (!inputs.already_published || needs.rebuild.result == 'success') }}")
+        self.assertEqual(sign["concurrency"]["queue"], "max")
+        self.assertEqual(sign["concurrency"]["group"], "preview-server-manifest")
+
+    def test_cache_hit_requires_the_fingerprint_after_data_publication(self) -> None:
+        step, = self.publication["jobs"]["already-published"]["steps"]
+        self.assertEqual(step["env"]["FINGERPRINT"], "${{ inputs.fingerprint }}")
+        self.assertEqual(step, self.publication["jobs"]["publish"]["steps"][0])
+        self.assertIn("api.cloudflare.com", step["run"])
+        script = 'curl() { echo "$MANIFEST" > "$RUNNER_TEMP/preview-server-previous.json"; echo "$HTTP"; }\n' + step["run"]
+        for fingerprint, http, expected in (
+            ("retained", "200", "true"), ("evicted", "200", "false"),
+            ("retained", "404", "false"), ("retained", "503", None),
+        ):
+            with self.subTest(fingerprint=fingerprint, http=http), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "FINGERPRINT": fingerprint, "MANIFEST": '{"fingerprints":{"retained":{}}}',
+                         "HTTP": http, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": tmp,
+                         "CLOUDFLARE_API_TOKEN": "test", "CLOUDFLARE_ACCOUNT_ID": "test"},
+                    capture_output=True, text=True,
+                )
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"already_published={expected}")
 
 
 if __name__ == "__main__":

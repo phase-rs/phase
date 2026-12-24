@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Persist selected unpreventable-damage counter riders and their batch observer policy across choices."
+}

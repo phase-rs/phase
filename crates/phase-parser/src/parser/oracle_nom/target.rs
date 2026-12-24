@@ -5,7 +5,7 @@
 
 use nom::branch::alt;
 use nom::bytes::complete::tag;
-use nom::character::complete::{satisfy, space1};
+use nom::character::complete::{one_of, satisfy, space1};
 use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, success, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, terminated};
@@ -15,6 +15,7 @@ use super::bridge::nom_on_lower;
 use super::error::{oracle_err, OracleError, OracleResult};
 use super::primitives::{parse_color, parse_number, scan_preceded};
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     Comparator, ControllerRef, FilterProp, StackAbilityKind, TargetFilter, TypeFilter, TypedFilter,
 };
@@ -213,6 +214,8 @@ pub(crate) enum ControllerTense {
 pub(crate) enum PlayerAnaphor {
     /// "that player".
     ThatPlayer,
+    /// "that opponent", with no context-free controller seed.
+    ThatOpponent,
     /// "they".
     They,
     /// "its controller" / "their controller".
@@ -273,11 +276,31 @@ fn controller_verb_plural(input: &str) -> OracleResult<'_, ControllerTense> {
     .parse(input)
 }
 
+fn demonstrative_controller_subject(input: &str) -> OracleResult<'_, ControllerSubject> {
+    map(
+        preceded(
+            tag("that "),
+            alt((
+                value(PlayerAnaphor::ThatPlayer, tag("player")),
+                value(PlayerAnaphor::ThatOpponent, tag("opponent")),
+            )),
+        ),
+        ControllerSubject::Anaphoric,
+    )
+    .parse(input)
+}
+
 fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubject> {
     alt((
         value(
             ControllerSubject::Direct(ControllerRef::Opponent),
             tag("an opponent"),
+        ),
+        // CR 102.2 / CR 102.3: Opponents exclude the ability controller
+        // and, in team games, that player's teammates.
+        value(
+            ControllerSubject::Direct(ControllerRef::Opponent),
+            tag("each opponent"),
         ),
         // CR 109.4 + CR 115.1: "target player controls" names the player chosen
         // as a target of the enclosing ability; the consumer surfaces a
@@ -301,7 +324,9 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
         // attacking, resolved per attacker by
         // `combat::defending_player_for_attacker`.
         value(
-            ControllerSubject::Direct(ControllerRef::DefendingPlayer),
+            ControllerSubject::Direct(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             tag("defending player"),
         ),
         // CR 303.4b + CR 702.5a: the player the source Aura is attached to
@@ -324,10 +349,7 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
                 ),
             )),
         ),
-        value(
-            ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer),
-            tag("that player"),
-        ),
+        demonstrative_controller_subject,
         value(
             ControllerSubject::Anaphoric(PlayerAnaphor::ItsController),
             terminated(alt((tag("its"), tag("their"))), tag(" controller")),
@@ -376,13 +398,13 @@ pub(crate) fn parse_controller_phrase(input: &str) -> OracleResult<'_, Controlle
                 },
                 tag("you don't control"),
             ),
-            value(
-                ControllerPhrase {
-                    subject: ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer),
+            map(
+                preceded(tag("controlled by "), demonstrative_controller_subject),
+                |subject| ControllerPhrase {
+                    subject,
                     form: ControllerForm::Passive,
                     tense: ControllerTense::Present,
                 },
-                preceded(tag("controlled by "), tag("that player")),
             ),
             map(
                 (plural_controller_subject, controller_verb_plural),
@@ -518,7 +540,7 @@ pub(crate) fn admits_type_phrase_controller(controller: &ControllerRef) -> bool 
         | ControllerRef::Opponent
         | ControllerRef::TargetPlayer
         | ControllerRef::TargetOpponent
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::EnchantedPlayer
         | ControllerRef::ActivePlayer => true,
         // The chosen player is excluded from the SHARED set: the folding
@@ -625,21 +647,34 @@ pub fn parse_cost_self_reference(input: &str) -> OracleResult<'_, TargetFilter> 
 }
 
 /// Which grammar position a cost phrase was written in. The same words name
-/// different objects on the two channels, so the cost grammar takes the
+/// different objects depending on the owner, so the cost grammar takes the
 /// channel as an explicit parameter instead of guessing from the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CostChannel {
-    /// A cost the source's own text imposes: the activation cost (everything
-    /// before the colon, CR 602.1a) and the source's additional, alternative
-    /// and keyword costs. A bare "it" leg appears in 21 printed source costs:
+    /// Everything before the colon of an activated ability (CR 602.1a).
+    ActivatedAbility,
+    /// The source's additional, alternative, and keyword costs.
+    /// This and `ActivatedAbility` share the source-relative reading of bare
+    /// "it". A bare "it" leg appears in 21 printed source costs:
     /// the 16 pre-colon lines (13 "… and sacrifice it", 2 "… and exile it",
     /// Magosi, the Waterveil's "… and return it to its owner's hand"), each of
     /// which names the source first, and CR 113.7 makes that object the
     /// ability's source, so the following "it" names the source; and the five
     /// "behold <quality> and exile it" additional costs, whose "it" is the
     /// beheld card and which `parse_behold_cost` consumes whole before any leg
-    /// arm runs (see [`parse_cost_self_reference_for`]).
+    /// arm runs (see [`parse_cost_self_reference_for`]). The five behold lines
+    /// are also the source's additional cost: `parse_additional_cost_line`
+    /// reads them on [`Self::SpellAdditionalCost`], which shares this channel's
+    /// pronoun rule.
     SourceCost,
+    /// A cost the source's own text imposes as an *additional cost to cast a
+    /// spell* (CR 118.8): the body of an "As an additional cost to cast this
+    /// spell, …" line, read by `oracle_casting::parse_additional_cost_line`.
+    /// A variable "Exile X <type> cards from your graveyard" leg is the
+    /// announced-X marker `EXILE_COST_X` (CR 107.3a + CR 601.2b). Sacrifice
+    /// costs on this channel can carry a positive minimum (CR 118.8).
+    /// Every pronoun rule is identical to `SourceCost` and `ActivatedAbility`.
+    SpellAdditionalCost,
     /// An optional payment a resolving ability's own instruction offers
     /// (CR 118.12), including the reflexive form "you may <cost>. When you do,
     /// …" (CR 603.12). Callers:
@@ -663,29 +698,33 @@ pub(crate) enum CostChannel {
 
 /// [`parse_cost_self_reference`] plus the channel-dependent bare pronoun "it".
 ///
-/// On [`CostChannel::SourceCost`] a bare "it" → `SelfRef`: "Remove three quest
-/// counters from this enchantment and sacrifice **it**" (Ior Ruin Expedition)
-/// and "Remove X time counters from this artifact and exile **it**" (Hourglass
-/// of the Lost) name the source, then say "it". The class is named by
-/// predicate, not by count: a printed cost leg whose object phrase is the bare
-/// pronoun `it` — `\b(sacrifice|exile)\s+it\b` in the pre-colon cost clause.
+/// On [`CostChannel::SourceCost`], [`CostChannel::ActivatedAbility`], and
+/// [`CostChannel::SpellAdditionalCost`] a bare "it" → `SelfRef`: "Remove three
+/// quest counters from this enchantment and sacrifice **it**" (Ior Ruin
+/// Expedition) and "Remove X time counters from this artifact and exile **it**"
+/// (Hourglass of the Lost) name the source, then say "it". The class is named
+/// by predicate, not by count: a printed cost leg whose object phrase is the
+/// bare pronoun `it` — `\b(sacrifice|exile)\s+it\b` in the pre-colon cost
+/// clause.
 /// On [`CostChannel::ResolutionPayment`] the pronoun is not recognized, so the
 /// phrase falls through exactly as it did before the channel existed. The
-/// granter placeholder is tried first on both channels (CR 201.5a).
+/// granter placeholder is tried first on every channel (CR 201.5a).
 ///
 /// Out of scope — `behold <quality> and exile it` (Champion of the Clachan,
 /// Champion of the Path, Champion of the Weird, Champions of the Perfect,
 /// Champions of the Shoal): the pronoun there is the BEHELD card, and
 /// `oracle_casting::parse_additional_cost_line` passes the whole clause to
-/// `parse_single_cost`, whose `parse_behold_cost` arm consumes it as
-/// `BeholdCostAction::ExileChosen` before any leg arm runs, so this combinator
-/// never sees it.
+/// `parse_single_cost_in` on [`CostChannel::SpellAdditionalCost`], whose
+/// `parse_behold_cost` arm consumes it as `BeholdCostAction::ExileChosen`
+/// before any leg arm runs, so this combinator never sees it.
 pub(crate) fn parse_cost_self_reference_for(
     input: &str,
     channel: CostChannel,
 ) -> OracleResult<'_, TargetFilter> {
     match channel {
-        CostChannel::SourceCost => {
+        CostChannel::SourceCost
+        | CostChannel::ActivatedAbility
+        | CostChannel::SpellAdditionalCost => {
             alt((parse_cost_self_reference, parse_it_self_reference)).parse(input)
         }
         CostChannel::ResolutionPayment => parse_cost_self_reference(input),
@@ -835,7 +874,13 @@ pub fn parse_attacking_player_event_ref(input: &str) -> OracleResult<'_, TargetF
 /// CR 506.3d + CR 508.1: "that opponent" inside an attack trigger's effect —
 /// the opponent being attacked in the triggering event.
 pub fn parse_attacked_opponent_event_ref(input: &str) -> OracleResult<'_, TargetFilter> {
-    value(TargetFilter::DefendingPlayer, tag("that opponent")).parse(input)
+    value(
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+        tag("that opponent"),
+    )
+    .parse(input)
 }
 
 /// CR 506.3 + CR 115.10a: "the player or planeswalker it's attacking" and its
@@ -896,8 +941,18 @@ pub fn parse_event_context_ref(input: &str) -> OracleResult<'_, TargetFilter> {
         parse_attacked_opponent_event_ref,
         value(TargetFilter::TriggeringPlayer, tag("that player")),
         // CR 506.3d: "defending player" / "the defending player"
-        value(TargetFilter::DefendingPlayer, tag("the defending player")),
-        value(TargetFilter::DefendingPlayer, tag("defending player")),
+        value(
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("the defending player"),
+        ),
+        value(
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("defending player"),
+        ),
         // CR 506.2 + CR 109.4: "the attacking player" on a DamageReceived
         // trigger — the controller of the creature that dealt combat damage
         // (Contested Game Ball). Distinct from "that attacking player" (an
@@ -908,12 +963,29 @@ pub fn parse_event_context_ref(input: &str) -> OracleResult<'_, TargetFilter> {
             TargetFilter::TriggeringSourceController,
             tag("the attacking player"),
         ),
-        // CR 608.2k: "the player" in trigger context is synonymous with
+        // CR 608.2c: "the player" in trigger context is synonymous with
         // "that player" — anaphoric reference to the triggering player.
         // Ordered after "the defending player" so longest-match-first is
         // preserved for the specific defending-player phrasing.
-        value(TargetFilter::TriggeringPlayer, tag("the player")),
+        parse_the_player_anaphor,
     ))
+    .parse(input)
+}
+
+/// Matches "the player" as the anaphor for the player a trigger names.
+pub fn parse_the_player_anaphor(input: &str) -> OracleResult<'_, TargetFilter> {
+    value(TargetFilter::TriggeringPlayer, tag("the player")).parse(input)
+}
+
+/// CR 608.2c: a clause-final "the player" damage recipient inside a triggered
+/// ability is the anaphor for the player the trigger named; a longer phrase
+/// ("the player or planeswalker …", "the player who …") is a different noun
+/// phrase and is left to its own parser.
+pub fn parse_the_player_recipient(input: &str) -> OracleResult<'_, TargetFilter> {
+    terminated(
+        parse_the_player_anaphor,
+        peek(alt((value((), eof), value((), one_of(".,;"))))),
+    )
     .parse(input)
 }
 
@@ -1757,6 +1829,10 @@ mod tests {
         let (rest2, c2) = parse_controller_suffix("an opponent controls").unwrap();
         assert_eq!(c2, ControllerRef::Opponent);
         assert_eq!(rest2, "");
+
+        let (rest3, c3) = parse_controller_suffix("each opponent controls").unwrap();
+        assert_eq!(c3, ControllerRef::Opponent);
+        assert_eq!(rest3, "");
     }
 
     /// The type-phrase suffix is the direct, present-tense projection of
@@ -1779,12 +1855,16 @@ mod tests {
             ("you don't control", ControllerRef::Opponent, ""),
             (
                 "defending player controls",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 "",
             ),
             (
                 "defending player controls and ",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 " and ",
             ),
             (
@@ -1860,6 +1940,10 @@ mod tests {
                 direct(ControllerRef::Opponent, Singular, Present),
             ),
             (
+                "each opponent controls",
+                direct(ControllerRef::Opponent, Singular, Present),
+            ),
+            (
                 "target player controls",
                 direct(ControllerRef::TargetPlayer, Singular, Present),
             ),
@@ -1869,7 +1953,13 @@ mod tests {
             ),
             (
                 "defending player controls",
-                direct(ControllerRef::DefendingPlayer, Singular, Present),
+                direct(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    },
+                    Singular,
+                    Present,
+                ),
             ),
             (
                 "enchanted player controls",
@@ -2173,7 +2263,12 @@ mod tests {
 
         let (rest3, f3) = parse_event_context_ref("defending player").unwrap();
         assert_eq!(rest3, "");
-        assert_eq!(f3, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f3,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         let (rest4, f4) = parse_event_context_ref("that spell is countered").unwrap();
         assert_eq!(rest4, " is countered");
@@ -2188,7 +2283,12 @@ mod tests {
         // "the defending player" still wins over "the player" (longest-match).
         let (rest6, f6) = parse_event_context_ref("the defending player gains").unwrap();
         assert_eq!(rest6, " gains");
-        assert_eq!(f6, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f6,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         // CR 506.2: attack-trigger actor anaphor (Ellie, Breena).
         let (rest7, f7) = parse_event_context_ref("that attacking player creates").unwrap();
@@ -2198,7 +2298,12 @@ mod tests {
         // CR 506.3d: attacked opponent anaphor in token-enter-attacking clauses.
         let (rest8, f8) = parse_event_context_ref("that opponent.").unwrap();
         assert_eq!(rest8, ".");
-        assert_eq!(f8, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f8,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         let (rest9, f9) = parse_event_context_ref("that permanent").unwrap();
         assert_eq!(rest9, "");
@@ -2206,6 +2311,33 @@ mod tests {
 
         assert!(parse_event_context_ref("that permanent or player").is_err());
         assert!(parse_event_context_ref("that permanent or a player").is_err());
+    }
+
+    /// CR 608.2c: the clause-final "the player" recipient accepts the bare
+    /// anaphor at a clause boundary and declines a longer noun phrase that
+    /// merely starts with it.
+    #[test]
+    fn the_player_recipient_is_clause_final() {
+        for (text, rest) in [
+            ("the player", ""),
+            ("the player.", "."),
+            (
+                "the player, where X is the number of Islands",
+                ", where X is the number of Islands",
+            ),
+        ] {
+            assert_eq!(
+                parse_the_player_recipient(text).unwrap(),
+                (rest, TargetFilter::TriggeringPlayer),
+                "{text}"
+            );
+        }
+        for text in [
+            "the player or planeswalker it's attacking",
+            "the player who cast it",
+        ] {
+            assert!(parse_the_player_recipient(text).is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -41,24 +41,29 @@
 //! (`self_cost_value.rs`) fetches the activated ability and turns these
 //! predicates into a `PolicyVerdict`.
 
+use super::stack_awareness::StackForecast;
 use engine::game::effects::counters::{preview_counter_addition, CounterAdditionPreview};
 use engine::game::effects::draw::{preview_draw_delivery, DrawDeliveryPreview};
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::battlefield_active_triggers;
 use engine::game::game_object::GameObject;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::players;
 use engine::game::quantity::resolve_quantity;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, CostCategory, Effect, QuantityExpr, TargetFilter,
+    effect_parent_ref_slots, filter_grammar_any, mass_population_target, AbilityCondition,
+    AbilityCost, AbilityDefinition, CostCategory, DestinationConstraint, Effect, FilterGrammarNode,
+    FilterProp, QuantityExpr, TargetFilter, TriggerDefinition, EXILE_COST_ANY_NUMBER,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::game_state::GameState;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::player::PlayerId;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::ability_chain::collect_chain_effects;
+use crate::ability_chain::{collect_chain_effects, collect_scoped_nodes, AbilityScope};
 use crate::config::PolicyPenalties;
 use crate::eval::board_stats;
 use crate::features::landfall::ability_searches_library_for_land;
@@ -224,11 +229,23 @@ pub(crate) fn real_self_cost(
         // `Exile.count` is a plain `u32` here, so multiply directly —
         // `resolve_quantity` takes a `&QuantityExpr` and does not apply. Hand
         // exile is priced as a discard; graveyard exile is cheap.
-        AbilityCost::Exile { count, zone, .. } => match zone {
-            Some(Zone::Graveyard) => (*count as f64) * penalties.self_cost_exile_graveyard_per_card,
-            Some(Zone::Hand) => (*count as f64) * penalties.self_cost_discard_per_card,
-            _ => 0.0,
-        },
+        AbilityCost::Exile { count, zone, .. } => {
+            // CR 601.2b + CR 602.2b: the any-number sentinel (March cycle,
+            // Gorex) chooses its count at payment time, so the compact value
+            // is not a literal count — price the marginal unit (one card),
+            // mirroring `sacrifice_leaf_cost`'s cheapest-single pricing for
+            // count-open sacrifice costs.
+            let cards = if *count == EXILE_COST_ANY_NUMBER {
+                1.0
+            } else {
+                *count as f64
+            };
+            match zone {
+                Some(Zone::Graveyard) => cards * penalties.self_cost_exile_graveyard_per_card,
+                Some(Zone::Hand) => cards * penalties.self_cost_discard_per_card,
+                _ => 0.0,
+            }
+        }
         AbilityCost::Composite { costs } => costs
             .iter()
             .map(|c| real_self_cost(state, ai_player, source_id, c, penalties))
@@ -363,6 +380,48 @@ fn sacrifice_leaf_cost(
     }
 }
 
+/// CR 608.2k: whether the payoff reads the permanent sacrificed for its cost, so
+/// that what the ability is worth depends on which one is chosen.
+///
+/// Wider than `Effect::references_cost_paid_object`, which leaves out search
+/// filters, mass populations, copy sources and token power/toughness.
+pub(crate) fn payoff_reads_cost_paid_object(ability: &AbilityDefinition) -> bool {
+    let filter_reads = |filter: &TargetFilter| {
+        filter_grammar_any(filter, &|node| match node {
+            FilterGrammarNode::Filter(filter) => matches!(filter, TargetFilter::CostPaidObject),
+            FilterGrammarNode::Prop(
+                FilterProp::Cmc { value, .. }
+                | FilterProp::PtComparison { value, .. }
+                | FilterProp::Counters { count: value, .. },
+            ) => value.references_cost_paid_object(),
+            FilterGrammarNode::Prop(_) | FilterGrammarNode::Player(_) => false,
+        })
+    };
+    collect_scoped_nodes(ability, AbilityScope::Potential)
+        .into_iter()
+        .any(|node| {
+            let effect = &*node.effect;
+            let mut quantity_reads = false;
+            effect.for_each_quantity_expr(&mut |quantity| {
+                quantity_reads |= quantity.references_cost_paid_object();
+            });
+            let searched = match effect {
+                Effect::SearchLibrary { filter, .. } | Effect::Seek { filter, .. } => Some(filter),
+                _ => None,
+            };
+            quantity_reads
+                || node
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::references_cost_paid_object)
+                || effect_parent_ref_slots(effect)
+                    .into_iter()
+                    .chain(mass_population_target(effect))
+                    .chain(searched)
+                    .any(filter_reads)
+        })
+}
+
 /// Outcome of pricing an in-scope self-cost ability's payoff chain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum BenefitAppraisal {
@@ -446,14 +505,15 @@ impl EffectTriviality {
 /// Complements the off-ability synergy check in [`synergy_justifies_self_cost`]
 /// — this one measures the ability's *intrinsic* payoff.
 pub(crate) fn appraise_benefit(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
     penalties: &PolicyPenalties,
 ) -> BenefitAppraisal {
+    let state = stack.state();
     let effects = collect_chain_effects(ability);
-    let classified = classify_effects(state, ai_player, source_id, ability, &effects);
+    let classified = classify_effects(stack, ai_player, source_id, ability, &effects);
     let mut total = 0.0;
     let mut any_nontrivial = false;
     let mut any_unmodeled = false;
@@ -594,12 +654,13 @@ fn effect_benefit_value(
 /// Classify a chain's effects in order, preserving the per-effect recipient
 /// prediction and opponent-draw churn budget.
 fn classify_effects<'a>(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
     effects: &[&'a Effect],
 ) -> Vec<(&'a Effect, RecipientClass, EffectTriviality)> {
+    let state = stack.state();
     let recipients = recipient_classes(state, ai_player, source_id, ability, effects);
     let mut context = BenefitClassificationContext::default();
     effects
@@ -608,7 +669,7 @@ fn classify_effects<'a>(
         .zip(recipients)
         .map(|(effect, recipient)| {
             let triviality = effect_triviality(
-                state,
+                stack,
                 ai_player,
                 source_id,
                 ability,
@@ -630,10 +691,16 @@ pub(crate) fn chain_effect_trivialities(
     ability: &AbilityDefinition,
 ) -> Vec<EffectTriviality> {
     let effects = collect_chain_effects(ability);
-    classify_effects(state, ai_player, source_id, ability, &effects)
-        .into_iter()
-        .map(|(_, _, triviality)| triviality)
-        .collect()
+    classify_effects(
+        &mut StackForecast::new(state),
+        ai_player,
+        source_id,
+        ability,
+        &effects,
+    )
+    .into_iter()
+    .map(|(_, _, triviality)| triviality)
+    .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,14 +713,14 @@ pub(crate) enum ResidualVerdict {
 /// Classifies residual effects at X=0. The caller removes X-scaled effects
 /// before calling, so an omitted X draw cannot contribute opponent-discard churn.
 pub(crate) fn residual_effects_at_x_zero(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
     effects: &[&Effect],
 ) -> ResidualVerdict {
     let mut verdict = ResidualVerdict::TrivialAtXZero;
-    for (_, _, triviality) in classify_effects(state, ai_player, source_id, ability, effects) {
+    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects) {
         match triviality {
             EffectTriviality::Trivial => {}
             EffectTriviality::Unmodeled => return ResidualVerdict::Unknown,
@@ -849,13 +916,14 @@ fn is_self_scoped_save_effect(effect: &Effect) -> bool {
 /// which then fall through to the threat check — and if the classifier is later
 /// taught to preview a dodge exactly, this arm picks that up with no change.
 fn save_shape_triviality(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     effect: &Effect,
 ) -> EffectTriviality {
+    let state = stack.state();
     EffectTriviality::from_is_trivial(
-        match self_protection_effect_payoff(state, ai_player, source_id, effect) {
+        match self_protection_effect_payoff(stack, ai_player, source_id, effect) {
             Some(has_payoff) => !has_payoff,
             None => !any_immediate_threat(state, ai_player),
         },
@@ -865,7 +933,7 @@ fn save_shape_triviality(
 /// Whether a single effect carries a meaningful immediate advantage, and
 /// whether this module models it at all.
 fn effect_triviality(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
@@ -873,6 +941,7 @@ fn effect_triviality(
     recipient: RecipientClass,
     context: &mut BenefitClassificationContext,
 ) -> EffectTriviality {
+    let state = stack.state();
     match effect {
         Effect::Draw { count, .. } => match recipient {
             RecipientClass::OpponentOnly => {
@@ -930,7 +999,7 @@ fn effect_triviality(
         // above the two removal arms below, which `Bounce` and
         // `ChangeZone { destination: Exile }` would otherwise match.
         effect if is_self_scoped_save_effect(effect) => {
-            save_shape_triviality(state, ai_player, source_id, effect)
+            save_shape_triviality(stack, ai_player, source_id, effect)
         }
         // Removal is non-trivial when a worthwhile opponent creature can be hit.
         Effect::Destroy { target, .. } | Effect::Bounce { target, .. } => {
@@ -985,7 +1054,7 @@ fn effect_triviality(
         ),
         // A self-protection grant is only worth a cost when a threat is live.
         effect if is_self_protection_effect(effect) => {
-            save_shape_triviality(state, ai_player, source_id, effect)
+            save_shape_triviality(stack, ai_player, source_id, effect)
         }
         // No modeled board impact at all — the honest third answer.
         // CR 707.2 + CR 202.3: a token that's a copy of a creature card chosen
@@ -1241,4 +1310,70 @@ pub(crate) fn count_death_triggers_on_board(
         .filter(|obj: &&GameObject| obj.controller == player && obj.zone == Zone::Battlefield)
         .filter(|obj| death_trigger_names.iter().any(|name| name == &obj.name))
         .count()
+}
+
+/// CR 603.6c + CR 603.10a: whether sacrificing `cards` fires a trigger that
+/// `player` controls and that sacrificing `instead_of` would not. This reads the
+/// live permanents, so it covers a permanent's own death trigger, the ones
+/// keywords such as undying install, an attached Equipment's, and observers the
+/// deck census does not count. An intervening "if" is not checked, so a trigger
+/// that would fail it still counts.
+pub(crate) fn sacrifice_fires_extra_trigger(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    instead_of: &[ObjectId],
+) -> bool {
+    battlefield_active_triggers(state)
+        .filter(|(source, _)| source.controller == player)
+        .any(|(source, active)| {
+            let ctx = FilterContext::from_source(state, source.id);
+            let fires = |cards: &[ObjectId]| {
+                cards
+                    .iter()
+                    .any(|&id| trigger_sees_sacrifice(state, active.definition, id, &ctx))
+            };
+            fires(cards) && !fires(instead_of)
+        })
+}
+
+/// CR 701.21a: a sacrifice is the sacrifice event itself and a move from the
+/// battlefield to the graveyard.
+fn trigger_sees_sacrifice(
+    state: &GameState,
+    trigger: &TriggerDefinition,
+    sacrificed: ObjectId,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let sees = |filter: Option<&TargetFilter>| {
+        filter.is_none_or(|filter| matches_target_filter(state, sacrificed, filter, ctx))
+    };
+    let from = Some(Zone::Battlefield);
+    let reaches = |destination: Option<Zone>, constraint: &DestinationConstraint| {
+        destination.is_none_or(|zone| zone == Zone::Graveyard)
+            && constraint.matches_from(&Some(Zone::Graveyard))
+    };
+    match trigger.mode {
+        TriggerMode::Sacrificed | TriggerMode::SacrificedOnce => sees(trigger.valid_card.as_ref()),
+        TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll
+            if !trigger.zone_change_clauses.is_empty() =>
+        {
+            trigger.zone_change_clauses.iter().any(|clause| {
+                clause.origin.matches_from(&from)
+                    && reaches(clause.destination, &clause.destination_constraint)
+                    && sees(clause.valid_card.as_ref())
+            })
+        }
+        TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll | TriggerMode::LeavesBattlefield => {
+            let leaves = if trigger.origin_zones.is_empty() {
+                trigger.origin.is_none() || trigger.origin == from
+            } else {
+                trigger.origin_zones.contains(&Zone::Battlefield)
+            };
+            leaves
+                && reaches(trigger.destination, &trigger.destination_constraint)
+                && sees(trigger.valid_card.as_ref())
+        }
+        _ => false,
+    }
 }

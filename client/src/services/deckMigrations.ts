@@ -15,7 +15,7 @@
  * a user-initiated change. Subsequent reads return the (now persisted)
  * repaired form straight from localStorage with no side effect.
  */
-import { repairParsedDeck, type ParsedDeck } from "./deckParser";
+import { isCommanderEntryArray, repairParsedDeck, type ParsedDeck } from "./deckParser";
 import {
   captureSavedDeck,
   listSavedDeckNames,
@@ -52,10 +52,12 @@ function isNullableStringArray(v: unknown): boolean {
 function isRepairableDeckRecord(value: unknown): value is ParsedDeck & Record<string, unknown> {
   if (!isObject(value)) return false;
   if (!isNameEntryArray(value.main) || !isNameEntryArray(value.sideboard)) return false;
-  if (!isNullableStringArray(value.commander)) return false;
+  if (value.commander != null && !isCommanderEntryArray(value.commander)) return false;
   if (!isNullableStringArray(value.signature_spell)) return false;
   if (!isNullableStringArray(value.planar_deck)) return false;
   if (!isNullableStringArray(value.scheme_deck)) return false;
+  if (!isNullableStringArray(value.attraction_deck)) return false;
+  if (!isNullableStringArray(value.contraption_deck)) return false;
   if (!isNullableStringArray(value.sticker_sheets)) return false;
   if (value.companion !== undefined && value.companion !== null && typeof value.companion !== "string") return false;
   return true;

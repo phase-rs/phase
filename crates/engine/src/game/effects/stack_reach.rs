@@ -1,6 +1,7 @@
 //! CR 608.2c + CR 405.5: which objects and players each node of a pending stack
 //! entry will act on when that entry resolves.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 
 use crate::game::ability_utils::{
@@ -12,9 +13,11 @@ use crate::game::replacement::{
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
-    AbilityCondition, Effect, EffectOutcomeSignal, EffectScope, FilterProp, ObjectScope,
-    ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter, TargetRef, TypedFilter,
+    AbilityCondition, AbilityTag, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope,
+    FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter,
+    TargetRef, TypedFilter,
 };
+use crate::types::counter::CounterType;
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -24,12 +27,28 @@ use crate::types::zones::Zone;
 
 /// One node of a stack entry's chain and the objects and players its resolver
 /// acts on.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NodeReach<'a> {
     /// The node as it sits on the stack.
     pub node: &'a ResolvedAbility,
     /// What the node's resolver acts on (see [`stack_entry_node_reach`]).
     pub acted_on: Vec<TargetRef>,
+    /// CR 608.2h: the bound dealer’s live or last-known characteristics.
+    pub damage_source: Option<DamageContextSnapshot>,
+    /// Amounts bound by the performed damage instruction.
+    pub damage_shares: Vec<(TargetRef, u32)>,
+}
+
+impl NodeReach<'_> {
+    /// CR 601.2d: known damage before replacement and prevention, if any.
+    pub fn damage_to(&self, target: &TargetRef) -> Option<u32> {
+        if !self.acted_on.contains(target) {
+            return None;
+        }
+        self.damage_shares
+            .iter()
+            .find_map(|(recipient, amount)| (recipient == target).then_some(*amount))
+    }
 }
 
 /// CR 608.2c: each node of `entry`'s chain (the node, then its `sub_ability`
@@ -55,6 +74,47 @@ pub struct NodeReach<'a> {
 /// `pub` so `phase-ai`'s stack readers ask the engine which objects a pending
 /// node acts on instead of re-deriving the resolvers' binding.
 pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> Vec<NodeReach<'a>> {
+    stack_entry_node_reach_gated(state, entry, ReplacementGate::Applies)
+}
+
+/// Whether a replacement effect that may apply to a node's proposed event makes it answer
+/// nothing (CR 614.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplacementGate {
+    /// A node a replacement may apply to answers nothing.
+    Applies,
+    /// A node answers what its resolver acts on whatever replacement may apply.
+    ReadThrough,
+}
+
+/// [`stack_entry_node_reach`] with the replacement gate `gate`.
+pub(crate) fn stack_entry_node_reach_gated<'a>(
+    state: &GameState,
+    entry: &'a StackEntry,
+    gate: ReplacementGate,
+) -> Vec<NodeReach<'a>> {
+    entry_reach(state, entry, gate, None)
+}
+
+impl super::deal_damage::CombatDamageForecast<'_> {
+    /// The entry binds its own resolution context, but no instruction has
+    /// changed the functioning objects when the replacement gate runs.
+    pub fn stack_reach<'a>(&mut self, entry: &'a StackEntry) -> Vec<NodeReach<'a>> {
+        entry_reach(
+            self.original(),
+            entry,
+            ReplacementGate::Applies,
+            Some(self.prepare()),
+        )
+    }
+}
+
+fn entry_reach<'a, 'board>(
+    state: &'board GameState,
+    entry: &'a StackEntry,
+    gate: ReplacementGate,
+    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'board>>,
+) -> Vec<NodeReach<'a>> {
     let Some(root) = entry.ability() else {
         return Vec::new();
     };
@@ -66,13 +126,30 @@ pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> V
         .position(|e| e.id == entry.id)
         .map(|index| state.stack.iter().skip(index + 1).map(|e| e.id).collect())
         .unwrap_or_default();
-    let (board, prepared) = match resolution_board(state, entry, root) {
+    let (mut board, prepared) = match resolution_board(state, entry, root) {
         Some((board, prepared)) => (Some(board), Cow::Owned(prepared)),
         None => (None, Cow::Borrowed(root)),
     };
+    // An independent entry shares lazy static discovery across all its damage
+    // events. Only a caller with a prepared board can also seed the index.
+    let local;
+    let replacements = match replacements {
+        Some(shared) => {
+            if let Some(board) = &mut board {
+                shared.seed_index(board);
+            }
+            shared
+        }
+        None => {
+            local = crate::game::replacement::PreparedDamageReplacements::new(state);
+            &local
+        }
+    };
     let walk = Walk {
+        replacements,
         root: &prepared,
         resolves_first: &resolves_first,
+        gate,
     };
     let mut reaches = Vec::new();
     walk.push_node(
@@ -178,11 +255,13 @@ impl Written {
     }
 }
 
-struct Walk<'w> {
+struct Walk<'w, 'board> {
+    replacements: &'w crate::game::replacement::PreparedDamageReplacements<'board>,
     /// The root as `resolution_board` rewrote it. The chain resolver copies its
     /// `context` to every later instruction (`apply_parent_chain_context`).
     root: &'w ResolvedAbility,
     resolves_first: &'w [ObjectId],
+    gate: ReplacementGate,
 }
 
 /// Whether a node's own instruction runs.
@@ -194,7 +273,7 @@ enum Runs {
     No,
 }
 
-impl Walk<'_> {
+impl Walk<'_, '_> {
     /// `prepared` is `node` as `resolution_board` rewrote it, and `bound` is
     /// `prepared` holding the targets it resolves with: its own, or the ones its
     /// parent hands it.
@@ -242,6 +321,9 @@ impl Walk<'_> {
             }
             _ => Vec::new(),
         };
+        let damage_source = board
+            .filter(|_| !acted_on.is_empty())
+            .and_then(|board| super::deal_damage::bound_stack_damage_source(board, &performed));
         let written = board.and_then(|board| {
             instruction_writes(board, &performed, &acted_on, &before.written)
                 .map(|own| before.written.clone().and(own))
@@ -254,6 +336,8 @@ impl Walk<'_> {
         };
         reaches.push(NodeReach {
             node,
+            damage_source: if swapped { None } else { damage_source },
+            damage_shares: super::deal_damage::pending_damage_shares(&performed, &own),
             acted_on: own,
         });
         for (edge, child) in node.child_links() {
@@ -277,7 +361,12 @@ impl Walk<'_> {
                 // nodes below it are not answered.
                 reaches.push(NodeReach {
                     node: child,
+                    damage_shares: super::deal_damage::pending_damage_shares(
+                        &performed,
+                        &instead_answer,
+                    ),
                     acted_on: instead_answer.clone(),
+                    damage_source,
                 });
                 push_unanswered_below(child, reaches);
                 continue;
@@ -291,6 +380,8 @@ impl Walk<'_> {
                 reaches.push(NodeReach {
                     node: child,
                     acted_on: Vec::new(),
+                    damage_source: None,
+                    damage_shares: Vec::new(),
                 });
                 push_unanswered_below(child, reaches);
                 continue;
@@ -390,10 +481,14 @@ impl Walk<'_> {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
             })
             .collect();
-        if replacement_may_apply(board, bound, &acted_on) {
-            return Vec::new();
+        match self.gate {
+            ReplacementGate::Applies
+                if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
+            {
+                Vec::new()
+            }
+            ReplacementGate::Applies | ReplacementGate::ReadThrough => acted_on,
         }
-        acted_on
     }
 }
 
@@ -403,6 +498,8 @@ fn push_unanswered_below<'a>(node: &'a ResolvedAbility, reaches: &mut Vec<NodeRe
         reaches.push(NodeReach {
             node: child,
             acted_on: Vec::new(),
+            damage_source: None,
+            damage_shares: Vec::new(),
         });
         push_unanswered_below(child, reaches);
     }
@@ -693,6 +790,7 @@ fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    replacements: &crate::game::replacement::PreparedDamageReplacements<'_>,
 ) -> bool {
     let hidden_move_replaced =
         non_mill_library_edge_destination(&bound.effect).is_some_and(|destination| {
@@ -703,7 +801,11 @@ fn replacement_may_apply(
         });
     hidden_move_replaced
         || proposed_events(board, bound, acted_on).iter().any(|event| {
-            !find_applicable_replacements(board, event, replacement_registry()).is_empty()
+            if matches!(event, ProposedEvent::Damage { .. }) {
+                replacements.resolution_has_replacement(board, event)
+            } else {
+                !find_applicable_replacements(board, event, replacement_registry()).is_empty()
+            }
         })
 }
 
@@ -896,6 +998,25 @@ fn proposed_events(
         source_incarnation: None,
         applied: Default::default(),
     };
+    let add_counters = |counter_type: &CounterType, ability_tag: Option<AbilityTag>| {
+        objects
+            .iter()
+            .map(|id| ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    actor: bound.controller,
+                    object_id: *id,
+                    counter_type: counter_type.clone(),
+                    // CR 614.16: `PutCounter` / `MultiplyCounter` are
+                    // resolving-effect instructions (`Other` would
+                    // misclassify this reach candidate as cost/TBA).
+                    cause: CounterCause::ResolvingEffect,
+                    ability_tag,
+                },
+                count: 1,
+                applied: Default::default(),
+            })
+            .collect::<Vec<_>>()
+    };
     let moves = |destinations: &[Zone]| -> Vec<ProposedEvent> {
         objects
             .iter()
@@ -967,6 +1088,7 @@ fn proposed_events(
                 player_id: object.owner,
                 object_id: object.id,
                 source_id: source,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: Default::default(),
@@ -977,6 +1099,31 @@ fn proposed_events(
             .map(|player_id| ProposedEvent::LifeLoss {
                 player_id,
                 amount: 1,
+                applied: Default::default(),
+                damage_source: Default::default(),
+            })
+            .collect(),
+        // CR 614.1a: "instead" effects may replace the gain (Boon Reflection,
+        // Tainted Remedy).
+        Effect::GainLife { .. } => players
+            .map(|player_id| ProposedEvent::LifeGain {
+                player_id,
+                amount: 1,
+                applied: Default::default(),
+                damage_source: Default::default(),
+            })
+            .collect(),
+        // CR 614.1a: the energy placement `energy::add_energy_core` proposes,
+        // which counter "instead" effects may replace (Lae'zel, Vlaakith's
+        // Champion; Vorinclex, Monstrous Raider).
+        Effect::GainEnergy { .. } => players
+            .map(|player_id| ProposedEvent::AddCounter {
+                placement: CounterPlacement::Energy {
+                    actor: bound.controller,
+                    player_id,
+                    cause: CounterCause::ResolvingEffect,
+                },
+                count: 1,
                 applied: Default::default(),
             })
             .collect(),
@@ -997,31 +1144,19 @@ fn proposed_events(
                 applied: Default::default(),
             })
             .collect(),
-        Effect::PutCounter { counter_type, .. } | Effect::MultiplyCounter { counter_type, .. } => {
-            objects
-                .iter()
-                .map(|id| ProposedEvent::AddCounter {
-                    placement: CounterPlacement::Object {
-                        actor: bound.controller,
-                        object_id: *id,
-                        counter_type: counter_type.clone(),
-                        // CR 614.16: `PutCounter` / `MultiplyCounter` are
-                        // resolving-effect instructions (`Other` would
-                        // misclassify this reach candidate as cost/TBA).
-                        cause: CounterCause::ResolvingEffect,
-                    },
-                    count: 1,
-                    applied: Default::default(),
-                })
-                .collect()
+        // CR 702.43a: mirror the PutCounter resolver's origin stamp (counters.rs::resolved_counter_additions) so an origin-gated replacement (Zabaz) is seen as possibly applying.
+        Effect::PutCounter { counter_type, .. } => {
+            add_counters(counter_type, bound.context.ability_tag)
         }
+        // its resolver is not the PutCounter producer; no origin.
+        Effect::MultiplyCounter { counter_type, .. } => add_counters(counter_type, None),
         Effect::RemoveCounter { counter_type, .. } => objects
             .iter()
             .filter_map(|id| board.objects.get(id))
             .flat_map(|object| {
                 let kinds: Vec<_> = match counter_type {
                     Some(kind) => vec![kind.clone()],
-                    None => object.counters.keys().cloned().collect(),
+                    None => object.counters(Reader::Ability).keys().cloned().collect(),
                 };
                 kinds
                     .into_iter()
@@ -1163,6 +1298,16 @@ fn node_acted_on(
                 .map(TargetRef::Player)
                 .collect()
         }
+        // CR 119.3: the player whose life total the gain adjusts.
+        Effect::GainLife { player, .. } => {
+            super::life::resolve_life_loss_target(state, bound, Some(player))
+                .into_iter()
+                .map(TargetRef::Player)
+                .collect()
+        }
+        // CR 107.14 + CR 122.1: `energy::resolve_gain` puts the energy counters
+        // on the controller.
+        Effect::GainEnergy { .. } => vec![TargetRef::Player(bound.controller)],
         Effect::Mill { target, .. } => super::resolve_player_for_context_ref(state, bound, target)
             .into_iter()
             .map(TargetRef::Player)

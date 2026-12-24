@@ -1,9 +1,11 @@
 import { useTranslation } from "react-i18next";
 
-import type { GameAction, ManaCost } from "../../adapter/types.ts";
+import type { GameAction, ManaCost, SerializedAbilityCost } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
+import { describeAlternativeCastCost } from "./describeAdditionalCost.ts";
 import { DialogShell } from "./DialogShell.tsx";
 
 /**
@@ -15,7 +17,7 @@ import { DialogShell } from "./DialogShell.tsx";
 export function CascadeChoiceModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "CastOffer") return null;
   const kind = waitingFor.data.kind;
@@ -44,7 +46,9 @@ export function CascadeChoiceModal() {
   // the copy differs from the free Cascade/Ripple/Discover casts. The offer
   // may carry a payment concession (CR 609.4b: Quistis Trepe, Tinybones the
   // Pickpocket) and an additional cost (CR 601.2b: Ogre Battlecaster); both
-  // are named when present. No misses to count.
+  // are named when present. A non-mana alternative cost (CR 118.9: Amped
+  // Raptor's energy) replaces the mana cost, so the copy names it instead and
+  // does not say where the card is. No misses to count.
   if (kind.type === "GraveyardPaidCast") {
     return (
       <CascadeChoiceContent
@@ -54,6 +58,7 @@ export function CascadeChoiceModal() {
         promptKind="GraveyardPaidCast"
         manaSpendPermission={kind.mana_spend_permission}
         additionalCost={kind.additional_cost}
+        alternativeCost={kind.alternative_cost}
         dispatch={dispatch}
       />
     );
@@ -93,6 +98,7 @@ function CascadeChoiceContent({
   sourceMv,
   manaSpendPermission,
   additionalCost,
+  alternativeCost,
   dispatch,
 }: {
   actionType: "CascadeChoice" | "DiscoverChoice" | "RippleChoice" | "GraveyardPaidCastChoice";
@@ -107,6 +113,8 @@ function CascadeChoiceContent({
   manaSpendPermission?: "AnyTypeOrColor" | "AnyColor";
   // CR 601.2b: an additional mana cost paid on top of the printed cost.
   additionalCost?: ManaCost;
+  // CR 118.9: a non-mana alternative cost paid instead of the mana cost.
+  alternativeCost?: SerializedAbilityCost;
   dispatch: (action: GameAction) => Promise<unknown>;
 }) {
   const { t } = useTranslation("game");
@@ -125,6 +133,7 @@ function CascadeChoiceContent({
   const paidExtra = extraCostText
     ? t("cascadeChoice.paidExtraFragment", { extra: extraCostText })
     : "";
+  const altCostText = alternativeCost ? describeAlternativeCastCost(alternativeCost, t) : "";
   const paidSubtitleConcession =
     manaSpendPermission === "AnyTypeOrColor"
       ? t("cascadeChoice.paidAnyTypeSubtitleFragment")
@@ -150,7 +159,12 @@ function CascadeChoiceContent({
             name: obj.name,
             total: missCount + 1,
           })
-        : promptKind === "GraveyardPaidCast"
+        : promptKind === "GraveyardPaidCast" && altCostText
+          ? t("cascadeChoice.subtitleAlternativePaid", {
+              name: obj.name,
+              cost: altCostText,
+            })
+          : promptKind === "GraveyardPaidCast"
           ? t("cascadeChoice.subtitleGraveyardPaid", {
               name: obj.name,
               extra: paidExtra,
@@ -168,6 +182,8 @@ function CascadeChoiceContent({
           ? t("cascadeChoice.cascadeEyebrow")
           : promptKind === "Ripple"
             ? t("cascadeChoice.rippleEyebrow")
+            : promptKind === "GraveyardPaidCast" && altCostText
+              ? t("cascadeChoice.alternativePaidEyebrow")
             : promptKind === "GraveyardPaidCast"
               ? t("cascadeChoice.graveyardPaidEyebrow")
               : t("cascadeChoice.discoverEyebrow")
@@ -190,7 +206,11 @@ function CascadeChoiceContent({
             {t("cascadeChoice.castNamed", { name: obj.name })}
           </span>
           <span className="ml-2 text-xs text-slate-400">
-            {promptKind === "GraveyardPaidCast"
+            {promptKind === "GraveyardPaidCast" && altCostText
+              ? t("cascadeChoice.castAlternativeSuffix", {
+                  cost: altCostText,
+                })
+              : promptKind === "GraveyardPaidCast"
               ? t("cascadeChoice.castPaidSuffix", {
                   extra: paidExtra,
                   concession: paidSuffixConcession,
@@ -215,6 +235,8 @@ function CascadeChoiceContent({
           <span className="ml-2 text-xs text-slate-400">
             {promptKind === "Discover"
               ? t("cascadeChoice.discoverDeclineSuffix")
+              : promptKind === "GraveyardPaidCast" && altCostText
+                ? t("cascadeChoice.alternativePaidDeclineSuffix")
               : promptKind === "GraveyardPaidCast"
                 ? t("cascadeChoice.graveyardPaidDeclineSuffix")
                 : t("cascadeChoice.cascadeDeclineSuffix")}

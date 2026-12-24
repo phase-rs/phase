@@ -31,6 +31,7 @@
 //!   - CR 707.2: a copy effect copies the source's copiable values.
 //!   - CR 707.10: counters on the original are not part of copiable values.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, Duration, Effect, TargetFilter, TypeFilter,
@@ -77,10 +78,10 @@ fn convert_to_land(runner: &mut engine::game::scenario::GameRunner, id: ObjectId
         .core_types
         .retain(|t| *t != CoreType::Creature);
     obj.card_types.core_types.push(CoreType::Land);
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     obj.base_card_types = obj.card_types.clone();
 }
 
@@ -189,7 +190,7 @@ fn thespians_stage_copies_dark_depths_then_state_trigger_creates_marit_lage() {
     // Sanity: Depths has 10 ice counters, Stage has 0.
     assert_eq!(
         runner.state().objects[&depths]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".to_string()))
             .copied()
             .unwrap_or(0),
@@ -198,7 +199,7 @@ fn thespians_stage_copies_dark_depths_then_state_trigger_creates_marit_lage() {
     );
     assert_eq!(
         runner.state().objects[&stage]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".to_string()))
             .copied()
             .unwrap_or(0),
@@ -277,12 +278,12 @@ fn thespians_stage_copies_dark_depths_then_state_trigger_creates_marit_lage() {
     assert_eq!(token.controller, P0);
     assert_eq!(token.zone, Zone::Battlefield);
     assert_eq!(
-        token.power,
+        token.power(Reader::Outside),
         Some(20),
         "Marit Lage must be 20/20 (got {:?})",
-        token.power
+        token.power(Reader::Outside)
     );
-    assert_eq!(token.toughness, Some(20));
+    assert_eq!(token.toughness(Reader::Outside), Some(20));
     assert!(
         token.card_types.core_types.contains(&CoreType::Creature),
         "Marit Lage must be a Creature, got {:?}",

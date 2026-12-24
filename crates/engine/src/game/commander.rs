@@ -169,11 +169,13 @@ pub fn commander_eligible_for_zone_return(state: &GameState) -> Option<(ObjectId
 /// commanders combine (CR 702.124c).
 ///
 /// Source of truth, in order:
-/// 1. The registered deck pool's `current_commander` faces, read by
-///    [`registered_commander_color_identity`] (CR 903.4a: identity is
-///    established for the card as the game began, and includes back faces per
-///    CR 903.4d). A registered colorless commander is authoritative: its empty
-///    union is returned as `Some(vec![])` rather than falling through.
+/// 1. The registered deck pool's `current_commander` faces and its latched
+///    `commander_chosen_colors`, read by [`registered_commander_color_identity`]
+///    (CR 903.4a: identity is established for the card as the game began, and
+///    includes back faces per CR 903.4d; CR 903.4b: it includes a color a
+///    commander chose before the game began). A registered colorless commander
+///    is authoritative: its empty union is returned as `Some(vec![])` rather
+///    than falling through.
 /// 2. When no pool with a non-empty `current_commander` is registered for `player`
 ///    (scenarios, tests, and every seat of a game without commanders), the printed
 ///    `base_color` and `base_mana_cost` of `is_commander` objects owned by `player`.
@@ -218,12 +220,14 @@ pub fn defined_commander_color_identity(
 /// with a non-empty `current_commander` is registered for `player`.
 ///
 /// It reads the pool's `current_commander` (this game's commanders), not its
-/// `registered_commander`.
+/// `registered_commander`, plus the colors those commanders chose before the
+/// game began (CR 903.4b), which `load_decks` latched in the pool's
+/// `commander_chosen_colors`.
 ///
 /// This is source 1 of [`defined_commander_color_identity`], which tries it
-/// first. It reads only the registered card faces, never a game object, so a
-/// commander's current zone, face, or a viewer projection's redaction of it
-/// cannot change the answer.
+/// first. It reads only the registered card faces and the latch, never a game
+/// object, so a commander's current zone, face, or a viewer projection's
+/// redaction of it cannot change the answer.
 pub fn registered_commander_color_identity(
     state: &GameState,
     player: PlayerId,
@@ -237,6 +241,12 @@ pub fn registered_commander_color_identity(
         for color in card_face_color_identity(&entry.card) {
             push_identity_color(&mut identity, color);
         }
+    }
+    // CR 903.4b: a color a commander chose before the game began is part of its color
+    // identity throughout the game, even as it changes zones; latched when the decks loaded
+    // (CR 903.4a).
+    for &color in &pool.commander_chosen_colors {
+        push_identity_color(&mut identity, color);
     }
     Some(identity)
 }
@@ -1870,6 +1880,7 @@ mod tests {
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],

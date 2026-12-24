@@ -15,6 +15,7 @@
 //! including replacements already applied and its own static abilities) +
 //! CR 614.12a (an as-enters choice is made before the permanent enters).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ChosenAttribute, ContinuousModification, Effect, StaticDefinition, TargetFilter, TypedFilter,
@@ -83,7 +84,7 @@ fn cast_and_choose(runner: &mut GameRunner, id: ObjectId, chosen: &str) -> usize
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

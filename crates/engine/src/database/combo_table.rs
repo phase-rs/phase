@@ -192,9 +192,10 @@ pub enum ComboCardinality {
     More,
 }
 
-/// Which cardinality reading an early-combo floor accepts.
+/// Which cardinality reading the retired early-game combo floor accepted.
 ///
-/// This is a named constant on a floor row, never a runtime tunable.
+/// Retained because legacy `ComboFloorTrigger::EarlyTwoCard` payloads carry it; no
+/// current floor row uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EarlyComboReading {
@@ -425,6 +426,7 @@ impl ResolvedComboDeck {
             combo_declaration: _,
             // Display-only owner choices (CR 203.1 + CR 206.1); never a bracket input.
             printings: _,
+            sleeve: _,
         } = deck;
         let _ = (
             sideboard,

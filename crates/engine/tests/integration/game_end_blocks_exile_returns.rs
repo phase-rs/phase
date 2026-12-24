@@ -44,12 +44,13 @@ const FLAME_RIFT: &str = "Flame Rift deals 4 damage to each player.";
 /// creature is put back onto the battlefield of a finished game.
 #[test]
 fn terminal_result_runs_no_exile_return_after_the_game_ending_sweep() {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    // CR 704.5a: exactly lethal for the caster only, so the result is a win for
-    // P1 and P1's own exiled card is never swept by CR 800.4a.
+    // CR 704.5a: lethal for P0 and P2, so the result is a win for
+    // P1 and the game ends in multiplayer where CR 800.4a sweeps the board.
     scenario.with_life(P0, 4);
     scenario.with_life(P1, 20);
+    scenario.with_life(engine::types::player::PlayerId(2), 4);
 
     let auracite = {
         let mut auracite = scenario.add_creature_to_hand(P0, "White Auracite", 0, 0);
@@ -180,7 +181,7 @@ const OPT: &str = "Scry 1.\nDraw a card.";
 /// exiled creature is put back onto the battlefield of a finished game.
 #[test]
 fn terminal_result_runs_no_exile_return_while_a_replacement_prompt_owns_the_wait() {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
     let auracite = {

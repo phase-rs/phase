@@ -7,6 +7,7 @@
 //! > tokens, then lose that much life.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{DamageKindFilter, Effect, EffectKind, TargetFilter, TargetRef};
@@ -220,6 +221,7 @@ fn kain_resolve_chain_transfers_control_from_damage_dealt_event() {
         is_combat: true,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     });
 
     let resolved = build_resolved_from_def(execute, kain, PlayerId(0));
@@ -304,6 +306,7 @@ fn kain_stack_trigger_resolution_transfers_control_and_rewards_attacker() {
         is_combat: true,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     };
     process_triggers(&mut state, &[event]);
     drain_order_triggers_with_identity(&mut state);
@@ -700,7 +703,7 @@ fn kain_phased_out_before_trigger_resolves_pays_no_rider() {
     let obj = &runner.state().objects[&kain];
     assert!(obj.is_phased_out() && obj.zone == Zone::Battlefield);
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(1)

@@ -157,7 +157,10 @@ describe("SearchChoice modal", () => {
       fireEvent.click(screen.getByLabelText(new RegExp(`Card ${id}$`)).closest("button")!);
     }
 
-    expect(screen.getByLabelText(/Card 46$/).closest("button")).toHaveTextContent("Top");
+    const selectedCard = screen.getAllByLabelText(/Card 46$/)
+      .map((element) => element.closest("button"))
+      .find((button) => button !== null);
+    expect(selectedCard).toHaveTextContent("Top");
     expect(screen.getByText("Top")).toBeInTheDocument();
     expect(screen.getByText("2nd")).toBeInTheDocument();
     expect(screen.getByText("3rd")).toBeInTheDocument();

@@ -23,7 +23,7 @@
 
 use super::doc::OracleItemId;
 use crate::types::{
-    ability::{AbilityCondition, ChosenSubtypeKind, TargetFilter},
+    ability::{AbilityCondition, ChosenSubtypeKind, QuantityExpr, TargetFilter},
     card_type::CoreType,
 };
 
@@ -31,11 +31,9 @@ use crate::types::{
 /// and applied by id during lowering. Closed set.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum DocumentRelationIr {
-    /// CR 607.1 + CR 607.2a + CR 406.6: A two-trigger exile/return design. An
-    /// ETB "exile ..." trigger (`etb_exile`) is linked to an LTB "return the
-    /// exiled card(s)" trigger (`ltb_return`). Covers both the single-target
-    /// class (Journey to Nowhere, Oblivion Ring) and the mass-exile class
-    /// (Worldgorger Dragon's "exile all other permanents you control").
+    /// CR 607.1 + CR 607.2a + CR 406.6: an ETB exile can supply an LTB
+    /// return (Journey to Nowhere, Worldgorger Dragon) or an activated copy
+    /// of "the exiled card" (Prototype Portal, Soul Foundry).
     ///
     /// `outcome` records how the pair is applied. An unmodified LTB return is
     /// `ReturnsExiledBySource`: applying it rewrites the LTB into a return of
@@ -46,10 +44,11 @@ pub(crate) enum DocumentRelationIr {
     /// unsupported through `Effect::unimplemented` and coverage reports the gap.
     /// See `trigger_is_ltb_return_shape` and
     /// `change_zone_return_has_no_entry_modifiers` in `parser/oracle.rs`.
-    EtbExileLtbReturn {
-        etb_exile: OracleItemId,
-        ltb_return: OracleItemId,
-        outcome: LinkedReturnOutcome,
+    LinkedExile {
+        /// Absent when the definite copy operand lacks a unique printed supplier.
+        supplier: Option<OracleItemId>,
+        consumer: OracleItemId,
+        outcome: LinkedExileOutcome,
     },
     /// CR 102.1 + CR 608.2c: A mass-`MustAttack` coerce clause over
     /// the active player (`coerce`, Siren's Call) pairs with a sibling delayed
@@ -94,13 +93,13 @@ pub(crate) enum DocumentRelationIr {
     LinkedChoice(LinkedChoiceKind),
 }
 
-/// CR 607.1: How a detected ETB-exile / LTB-return pair is applied during
-/// lowering. Parameterizes `EtbExileLtbReturn` rather than adding a sibling
-/// relation variant (see the module doc): both outcomes describe the same
-/// linked-ability pair, differing only in whether the emitted return can carry
-/// the printed return.
+/// CR 607.1: the operation on cards previously exiled by the paired ability.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(crate) enum LinkedReturnOutcome {
+pub(crate) enum LinkedExileOutcome {
+    /// CR 607.3: copy each card still in exile from the selected ETB.
+    DefiniteCopy {
+        defined_x: Option<Box<QuantityExpr>>,
+    },
     /// CR 607.2a + CR 607.3: The LTB return is unmodified. Applying the relation
     /// rewrites the LTB into a return of every card exiled by this source.
     ReturnsExiledBySource,

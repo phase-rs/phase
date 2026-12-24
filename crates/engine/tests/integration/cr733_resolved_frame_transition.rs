@@ -55,13 +55,16 @@ fn coin_flip_frame() -> ResolutionFrame {
 
 fn optional_effect_frame(state: &GameState) -> ResolutionFrame {
     ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+        completed_look: Default::default(),
         parked_poll: None,
         ability: pending_continuation(state).chain,
         trigger_event: None,
         trigger_events: Vec::new(),
         trigger_match_count: None,
+        damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
+        prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
     })
 }
 
@@ -166,13 +169,16 @@ fn optional_effect_frame_cannot_survive_into_search_choice_parent_insertion() {
     state
         .resolution_stack
         .push_inner(ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: optional_ability,
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
         }));
     state.waiting_for = WaitingFor::SearchChoice {
         player: PlayerId(0),
@@ -207,6 +213,7 @@ fn direct_choice_install_rejects_a_second_optional_owner_atomically() {
     let first_prompt = WaitingFor::OptionalEffectChoice {
         player: PlayerId(0),
         source_id: ObjectId(100),
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         may_trigger_key: None,
@@ -226,6 +233,7 @@ fn direct_choice_install_rejects_a_second_optional_owner_atomically() {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(101),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -361,6 +369,35 @@ fn post_replacement_drain() -> PostReplacementDrain {
     )))
 }
 
+#[test]
+fn private_look_is_live_only_in_the_frame_that_owns_it() {
+    use engine::types::display_only::DisplayOnly;
+    use engine::types::resolution::LookEvidence;
+    let look = DisplayOnly::new(Some(LookEvidence {
+        library: PlayerId(0),
+        count: 3,
+    }));
+    for field in ["pending_look", "predecessor_look"] {
+        let mut state = GameState::new_two_player(100);
+        state.resolution_stack.push_inner(multi_draw_frame());
+        let mut pending = pending_continuation(&state);
+        if field == "pending_look" {
+            pending.pending_look = look;
+        } else {
+            pending.predecessor_look = look;
+        }
+        state
+            .insert_ability_continuation_parent_of_active(pending)
+            .unwrap();
+        assert!(serde_json::to_string(&frames(&state))
+            .unwrap()
+            .contains(field));
+        let journal = serde_json::to_string(&state.resolved_rules_journal).unwrap();
+        assert!(journal.contains("InsertParentOfActive"));
+        assert!(!journal.contains(field));
+    }
+}
+
 /// The only two production parent-insertion callers now use the resolved
 /// command boundary, retain their exact adjacency, and journal that insertion.
 #[test]
@@ -469,6 +506,7 @@ fn parking_beneath_a_live_prompt_journals_its_operand_and_replays_to_the_same_st
     state.waiting_for = WaitingFor::OpponentMayChoice {
         player: PlayerId(1),
         source_id: ObjectId(7),
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         remaining: Vec::new(),
@@ -537,6 +575,7 @@ fn parking_beneath_a_live_prompt_journals_its_operand_and_replays_to_the_same_st
     replayed.waiting_for = WaitingFor::OpponentMayChoice {
         player: PlayerId(1),
         source_id: ObjectId(7),
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         remaining: Vec::new(),

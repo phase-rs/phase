@@ -25,6 +25,7 @@
 //! before a player would receive priority, CR 704.3), and if it is not cast the
 //! next SBA check removes it rather than leaving a stray object behind.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -578,7 +579,7 @@ fn add_war_doctor(scenario: &mut GameScenario) -> ObjectId {
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)
@@ -1430,7 +1431,7 @@ fn an_independent_later_cast_clause_keeps_its_own_target_and_window() {
         );
         assert_eq!(
             *driver,
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "an independent cast clause keeps its window"
         );
     }
@@ -1486,6 +1487,7 @@ fn grant_exile_cast(runner: &mut GameRunner, card: ObjectId) {
         .expect("the exiled card exists")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -1493,6 +1495,7 @@ fn grant_exile_cast(runner: &mut GameRunner, card: ObjectId) {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1502,6 +1505,7 @@ fn grant_exile_cast(runner: &mut GameRunner, card: ObjectId) {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 

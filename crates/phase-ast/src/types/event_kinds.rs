@@ -91,6 +91,13 @@ pub enum PlayerActionKind {
     /// drawing player once; a draw that delivered no card (empty library, or every
     /// unit replaced away) emits nothing because that player did not draw.
     Draw,
+    /// CR 701.9a: A player actually discarded at least one card.
+    Discard,
+    /// A player chose one or more modes for a spell or ability. The
+    /// face-a-dilemma rule (absent from the pinned rules edition) counts one
+    /// action per mode-choice announcement, not per mode. CR 700.2a, CR 700.2b,
+    /// and CR 700.2e govern who chooses the modes.
+    FaceDilemma,
 }
 
 /// CR 701.30d: Result of a clash — whether the controller won, lost, or tied.

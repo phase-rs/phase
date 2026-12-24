@@ -1,7 +1,8 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    ChoiceAssignmentSide, ContinuousModification, Duration, Effect, EffectError, EffectKind,
-    ObjectPlayerAssignment, ResolvedAbility, TargetFilter, TargetRef,
+    give_control_recipient_slot_filter, ChoiceAssignmentSide, ContinuousModification, Duration,
+    Effect, EffectError, EffectKind, ObjectPlayerAssignment, ResolvedAbility, TargetFilter,
+    TargetRef,
 };
 use crate::types::events::{
     ControlChangeEvidence, ControlChangeInstructionCapture, ControlChangeObservation, GameEvent,
@@ -280,6 +281,7 @@ pub fn resolve(
                 duration_subject: matches!(duration, Duration::ForAsLongAs { .. })
                     .then_some(recipient),
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
         if installed.is_none() {
@@ -547,10 +549,72 @@ fn give_control_recipient<'a>(
         }
     }) {
         pid
+    } else if give_control_recipient_slot_filter(&ability.effect).is_some() {
+        // CR 608.2b: an announced recipient that did not survive validation is
+        // simply absent — never fall back to re-deriving one (ruling: Iroh
+        // #27). Every gate-shaped node announces at Stack timing, so
+        // no-player-in-targets implies pruned, never unannounced; all non-Stack
+        // GiveControl resolutions are gate-`None` (Risky Move's coin branch,
+        // Burning Cinder Fury, Khârn). The swallowed-error policy then skips
+        // the handoff while the chain continues (Jon-style unconditional
+        // follow-ups still run). Non-declared recipients keep the exact
+        // fallback below.
+        return Err(EffectError::MissingParam(
+            "GiveControl announced recipient illegal".to_string(),
+        ));
     } else {
         unique_recipient_from_filter(state, recipient, ability)?
     };
     Ok(ControlRecipient::Single(recipient_id))
+}
+
+/// CR 608.2d: "The player can't choose an option that's illegal or impossible."
+/// Returns `true` when an optional `GiveControl` (`you may have <recipient>
+/// gain control of <object>`) cannot transfer control of any live phased-in
+/// battlefield object to its required recipient at resolution:
+/// - `TargetFilter::Opponent` without an explicit stack-target slot (`Vislor
+///   Turlough`) defers recipient disambiguation to `resolve_give` as long as
+///   at least one opponent is alive, so multiplayer ambiguity still offers the
+///   choice (`R17`).
+/// - Otherwise (`Iroh`, `Assault Suit`, `Slicer`, `Tahngarth`), the recipient
+///   must resolve to a living player (`CR 800.4a` / `CR 608.2b` partial pruning).
+/// - Every path requires at least one live, phased-in battlefield object
+///   (`CR 702.26b`) yielded by `give_control_object_targets`.
+pub(crate) fn optional_give_control_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let Effect::GiveControl { target, recipient } = &ability.effect else {
+        return false;
+    };
+
+    let recipient_ok = if give_control_recipient_slot_filter(&ability.effect).is_none()
+        && matches!(recipient, TargetFilter::Opponent)
+    {
+        crate::game::players::opponents(state, ability.controller)
+            .into_iter()
+            .any(|pid| crate::game::players::is_alive(state, pid))
+    } else {
+        match give_control_recipient(state, ability, recipient) {
+            Ok(ControlRecipient::Single(pid)) => crate::game::players::is_alive(state, pid),
+            Ok(ControlRecipient::PerObject(entries)) => entries
+                .iter()
+                .any(|entry| crate::game::players::is_alive(state, entry.player)),
+            Err(_) => false,
+        }
+    };
+    if !recipient_ok {
+        return true;
+    }
+
+    !give_control_object_targets(state, ability, target)
+        .into_iter()
+        .any(|id| {
+            state
+                .objects
+                .get(&id)
+                .is_some_and(|obj| obj.zone == Zone::Battlefield && !obj.is_phased_out())
+        })
 }
 
 /// CR 110.2: Give control of target permanent to a specified recipient player.
@@ -829,6 +893,7 @@ fn mark_echo_due_for_new_controller(state: &mut GameState, obj_id: ObjectId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{ControllerRef, Effect, TargetFilter, TargetRef, TypedFilter};
     use crate::types::format::FormatConfig;
@@ -951,10 +1016,10 @@ mod tests {
             let o = state.objects.get_mut(&target).unwrap();
             o.card_types.core_types = vec![CoreType::Creature];
             o.base_card_types = o.card_types.clone();
-            o.power = Some(2);
-            o.toughness = Some(2);
-            o.base_power = Some(2);
-            o.base_toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
+            o.set_copiable_base_power(Some(2));
+            o.set_copiable_base_toughness(Some(2));
         }
 
         let def = parse_trigger_line(
@@ -975,7 +1040,10 @@ mod tests {
 
         let obj = &state.objects[&target];
         assert_eq!(
-            obj.counters.get(&CounterType::Shield).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Shield)
+                .copied()
+                .unwrap_or(0),
             1,
             "a shield counter must be placed on the target"
         );
@@ -989,7 +1057,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .expect("target remains on battlefield")
-            .counters
+            .counters_mut(Reader::Outside)
             .remove(&CounterType::Shield);
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
@@ -1277,7 +1345,10 @@ mod tests {
     /// CR 608.2d + CR 613.1b: When an untargeted "opponent gains control"
     /// effect has exactly one legal recipient, the resolver may derive that
     /// recipient from game state. This covers two-player Khârn continuations,
-    /// whose inherited target list carries only the damaged object.
+    /// whose inherited target list carries only the damaged object. The
+    /// recipient uses the post-c1 bare-`Opponent` untargeted encoding (a
+    /// declared `Typed{Opponent}` with no announced player fails closed in
+    /// the resolver guard instead).
     #[test]
     fn give_control_derives_single_opponent_recipient() {
         let mut state = GameState::new_two_player(42);
@@ -1298,9 +1369,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
                 target: TargetFilter::ParentTarget,
-                recipient: TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::Opponent),
-                ),
+                recipient: TargetFilter::Opponent,
             },
             vec![TargetRef::Object(target_id)],
             source,
@@ -1347,6 +1416,7 @@ mod tests {
         );
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, event_context_target)],
+            blocker_incarnations: Vec::new(),
         });
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
@@ -1380,7 +1450,9 @@ mod tests {
     /// CR 608.2d: If several opponents are legal for an untargeted recipient
     /// choice, resolving by iteration order would make a choice the player never
     /// made. The resolver fails closed until a proper resolution-time choice is
-    /// available.
+    /// available. The recipient uses the post-c1 bare-`Opponent` untargeted
+    /// encoding (a declared `Typed{Opponent}` with no announced player fails
+    /// closed in the resolver guard instead, with its own message).
     #[test]
     fn give_control_rejects_ambiguous_opponent_recipient() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
@@ -1401,9 +1473,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
                 target: TargetFilter::ParentTarget,
-                recipient: TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::Opponent),
-                ),
+                recipient: TargetFilter::Opponent,
             },
             vec![TargetRef::Object(target_id)],
             source,
@@ -1983,6 +2053,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
@@ -2062,6 +2133,7 @@ then lose that much life.";
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         let resolved = build_resolved_from_def(execute, kain, PlayerId(0));

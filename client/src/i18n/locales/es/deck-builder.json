@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Mazos suplementarios",
+    "section": "Sección",
+    "attraction_deck": "Atracciones",
+    "contraption_deck": "Artilugios",
+    "sticker_sheets": "Hojas de pegatinas",
+    "chooseEntry": "Elige una entrada",
+    "add": "Añadir"
+  },
   "search": {
     "title": "Buscar",
     "subtitle": "Añade cartas a la lista actual.",
@@ -74,6 +83,9 @@
     "saveMine": "Guardar mi versión"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Foil grabado",
+    "finishSurge": "Surge foil",
     "moveToSideboard": "Mover un/a {{name}} al banquillo",
     "moveToMain": "Mover un/a {{name}} al mazo principal",
     "removeOne": "Quitar un/a {{name}}",
@@ -88,6 +100,8 @@
     "unsupportedExpand_other": "{{count}} mecánicas no compatibles; expandir detalles",
     "unsupportedTitle_one": "{{count}} mecánica no compatible — haz clic para expandir",
     "unsupportedTitle_other": "{{count}} mecánicas no compatibles — haz clic para expandir",
+    "unsupportedReasonsHeading": "Por qué esta carta no es compatible",
+    "parseItemUnsupported": "No compatible",
     "moveToTarget": "Mover un/a {{name}} a {{target}}"
   },
   "grid": {
@@ -259,6 +273,10 @@
     "restricted": "Restringida",
     "notLegal": "No legal"
   },
+  "finish": {
+    "label": "Acabado",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Elegir ilustración…",
     "noAlternates": "Sin impresiones alternativas",
@@ -304,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} permite hasta {{allowed}}; este mazo tiene {{observed}}.",
         "cardRuleNone": "B{{tier}} no permite ninguna; este mazo tiene {{observed}}.",
-        "comboStandalone": "B1 y B2 no permiten combos infinitos de dos cartas intencionados.",
+        "comboStandalone": "B1–B3 no permiten combos de dos cartas que generen un bucle, un bloqueo o una victoria.",
         "comboEarly": "B3 solo permite combos de dos cartas si se arman tarde (más de {{ceiling}} de maná).",
         "ownerAnswer": "phase no puede comprobar esta respuesta; usa lo que indicaste. Cámbiala en la pregunta de combos de arriba."
       },
@@ -333,6 +351,7 @@
     "addCommander": "Añade un comandante para ver tu estimación de nivel.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Negación masiva de tierras",
       "extraTurns": "Turnos extra",
       "efficientTutors": "Tutores eficientes"
@@ -387,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinito de dos cartas",
-    "question": "¿Combo infinito intencional de dos cartas?",
+    "ariaLabel": "Combo de dos cartas que genera un bucle, un bloqueo o una victoria",
+    "question": "¿Combo intencional de dos cartas que genera un bucle, un bloqueo o una victoria?",
     "undeclared": "Sin respuesta",
     "noneIntended": "Ninguno intencional",
-    "intended": "Intencional",
-    "windowAriaLabel": "¿Cuándo puede montarse?",
-    "windowUnstated": "Sin especificar",
-    "windowEarly": "Juego temprano",
-    "windowLate": "Solo juego tardío"
+    "intended": "Intencional"
   },
   "warnings": {
     "commanderCount": "El mazo tiene {{count}} cartas (necesita exactamente {{expected}})",

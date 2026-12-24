@@ -321,7 +321,7 @@ vi.mock("../services/scryfall", async (importOriginal) => {
     isCardImageFlipLayoutSync: vi.fn(() => false),
     isCardImageRotatedSync: vi.fn(() => false),
     isLocaleArtReady: vi.fn(() => true),
-    loadLocaleArt: vi.fn(async () => new Map()),
+    loadLocaleArt: vi.fn(async () => undefined),
     loadPrintingsData: vi.fn(async () => null),
     loadScryfallData: vi.fn(async () => null),
     manaSymbolSourceUrl: vi.fn(() => "data:,mana"),
@@ -586,11 +586,11 @@ describe("offline local play integration", () => {
       await user.click(candidate);
       await waitFor(() => expect(commanderCandidates).toHaveBeenLastCalledWith({
         main_deck: [name], commander: [name], selected_format: "Commander",
-        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], sticker_sheets: [],
+        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], attraction_deck: [], contraption_deck: [], sticker_sheets: [],
       }, "commanders-outside"));
       expect(commanderCandidates).toHaveBeenCalledWith({
         main_deck: [name, name], commander: [], selected_format: "Commander",
-        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], sticker_sheets: [],
+        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], attraction_deck: [], contraption_deck: [], sticker_sheets: [],
       }, "commanders-outside");
       expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
     } finally {

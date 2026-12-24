@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import type { Keyword } from "../../adapter/types";
+import { SUPPORTED_LNGS, type SupportedLng } from "../../i18n/resources";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import payloadWire from "../../test/fixtures/keyword-payload-wire.json";
 import { SHARD_ABBREVIATION } from "../costLabel";
 import {
+  compareKeywords,
   formatKeywordManaCost,
   getKeywordDetail,
   getKeywordDisplayText,
   getKeywordName,
   getKeywordReminderText,
-  isGrantedKeyword,
-  sortKeywords,
 } from "../keywordProps";
 
 describe("getKeywordName", () => {
@@ -117,8 +118,235 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail({ Protection: { Color: "Black" } })).toBe("from black");
     expect(getKeywordDetail({ Protection: "Multicolored" })).toBe("from multicolored");
     expect(getKeywordDetail({ Protection: "ChosenColor" })).toBe("from chosen color");
+    expect(getKeywordDetail({ Protection: "RingBearers" })).toBe("from Ring-bearers");
     expect(getKeywordDetail({ Protection: { CardType: "Instant" } })).toBe("from instants");
     expect(getKeywordDetail({ Protection: { Quality: "Dragons" } })).toBe("from Dragons");
+    // A typed quality prints as the noun phrase it was lowered from.
+    const typed = (properties: unknown[], type_filters: unknown[], controller: unknown = null) => ({
+      Protection: { Filter: { type: "Typed", type_filters, controller, properties } },
+    });
+    expect(getKeywordDetail(typed([], ["Creature", { Non: { Subtype: "Spirit" } }]))).toBe(
+      "from non-Spirit creatures",
+    );
+    expect(getKeywordDetail(typed([], ["Creature", { Subtype: "God" }]))).toBe(
+      "from God creatures",
+    );
+    expect(
+      getKeywordDetail(typed([{ type: "HasSupertype", value: "Legendary" }], ["Creature"])),
+    ).toBe("from legendary creatures");
+    expect(getKeywordDetail(typed([{ type: "HasSupertype", value: "Snow" }], []))).toBe(
+      "from snow",
+    );
+    // CR 105: colors, negated colors, and negated supertypes print as words.
+    expect(
+      getKeywordDetail(typed([{ type: "HasColor", color: "White" }], ["Creature"])),
+    ).toBe("from white creatures");
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            { type: "NotColor", color: "White" },
+            { type: "NotSupertype", value: "Legendary" },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("from nonwhite nonlegendary creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "Not", prop: { type: "HasSupertype", value: "Legendary" } }], ["Creature"])),
+    ).toBe("from nonlegendary creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "Not", prop: { type: "HasColor", color: "Black" } }], ["Creature"])),
+    ).toBe("from nonblack creatures");
+    // A disjunction prints its members' words.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "AnyOf",
+              props: [
+                { type: "HasColor", color: "White" },
+                { type: "HasColor", color: "Blue" },
+              ],
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("from white or blue creatures");
+    // CR 105: color-count props print as the color-set-size words the parser lowers.
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "GE", count: 1 }], ["Creature"])),
+    ).toBe("from colored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "GE", count: 2 }], ["Creature"])),
+    ).toBe("from multicolored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 1 }], ["Creature"])),
+    ).toBe("from monocolored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 0 }], ["Creature"])),
+    ).toBe("from colorless creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 3 }], ["Creature"])),
+    ).toBe("from 3-colored creatures");
+    expect(getKeywordDetail(typed([], ["Creature"], "Opponent"))).toBe(
+      "from creatures your opponents control",
+    );
+    // A mana-value filter has no printed form here.
+    expect(
+      getKeywordDetail(
+        typed([{ type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } }], []),
+      ),
+    ).toBe("");
+    // An unprintable property makes the whole filter print nothing.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            { type: "HasColor", color: "White" },
+            { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // Negation only has a printed form over a supertype or color.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "Not",
+              prop: { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // A disjunction with one unprintable member has no printed form.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "AnyOf",
+              props: [
+                { type: "HasColor", color: "White" },
+                { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+              ],
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // A type line with no single printed word (an AnyOf member) is not dropped:
+    // the Rust renderer prints the bare keyword for the same filter.
+    expect(
+      getKeywordDetail(
+        typed([{ type: "HasSupertype", value: "Legendary" }], [{ AnyOf: ["Artifact", "Creature"] }]),
+      ),
+    ).toBe("");
+    // A malformed type-filter entry prints nothing instead of throwing.
+    expect(getKeywordDetail(typed([], [null]))).toBe("");
+    // An empty AnyOf property has no word.
+    expect(getKeywordDetail(typed([{ type: "AnyOf", props: [] }], ["Creature"]))).toBe("");
+    // Only the color-count shapes the parser lowers have a printed form.
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "LE", count: 1 }], ["Creature"])),
+    ).toBe("");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 5 }], ["Creature"])),
+    ).toBe("from 5-colored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "NE", count: 0 }], ["Creature"])),
+    ).toBe("");
+  });
+
+  it.each([
+    ["Angelic Curator", "artifacts"],
+    ["Banescale Serpent", "instants"],
+    ["Baneslayer Angel", "demons"],
+    ["Sword of Wealth and Power", "sorceries"],
+    ["Nath's Buffoon", "elves"],
+    ["Taught by Bruce Tarl", "oxen"],
+    ["Azorius First-Wing", "enchantments"],
+    ["Horizon Drake", "lands"],
+    ["Greensleeves, Maro-Sorcerer", "planeswalkers"],
+    ["The Multifaceted Phyrexian", "elk"],
+    ["Shoreline Raider", "kavu"],
+    ["Kitsune Riftwalker", "arcane"],
+    ["Collectigull", "common"],
+    ["Tsabo Tavoc", "legendary creatures"],
+    ["Notorious Sliver War", "creatures with two or more creature types"],
+    ["Crypsis", "creatures your opponents control"],
+    ["Earnest Fellowship", "each of its colors"],
+  ] as const)("prints %s's Protection from %s as the engine provides it", (_cardName, value) => {
+    expect(getKeywordDetail({ Protection: { CardType: value } })).toBe(`from ${value}`);
+    expect(getKeywordDisplayText({ Protection: { CardType: value } })).toBe(`Protection from ${value}`);
+  });
+
+  it.each([
+    ["artifact", "artifacts"],
+    ["creature", "creatures"],
+    ["enchantment", "enchantments"],
+    ["instant", "instants"],
+    ["sorcery", "sorceries"],
+    ["planeswalker", "planeswalkers"],
+    ["land", "lands"],
+  ] as const)("pluralizes the chosen card type %s to %s", (singular, plural) => {
+    expect(getKeywordDetail({ Protection: { CardType: singular } })).toBe(`from ${plural}`);
+    expect(getKeywordDisplayText({ Protection: { CardType: singular } })).toBe(`Protection from ${plural}`);
+  });
+
+  it.each(SUPPORTED_LNGS)("localizes typed protection grammar with the real %s catalog", (language) => {
+    // Ronom Hulk: "Protection from snow".
+    // No printed fixture uses these AnyOf/controller payloads: they exercise
+    // display building blocks, not newly supported cards. Nearest color route:
+    // Sword of Truth and Justice, "Equipped creature gets +2/+2 and has
+    // protection from white and from blue." That is two separate protections,
+    // not AnyOf (CR 702.16g).
+    const expected: Record<SupportedLng, readonly [string, string, string, string]> = {
+      en: ["from snow", "from white or blue creatures", "from creatures you control", "from creatures your opponents control"],
+      es: ["contra snow", "contra white o blue creatures", "contra creatures que controlas", "contra creatures que controlan tus oponentes"],
+      fr: ["contre snow", "contre white ou blue creatures", "contre creatures que vous contrôlez", "contre creatures que vos adversaires contrôlent"],
+      de: ["vor snow", "vor white oder blue creatures", "vor creatures, die du kontrollierst", "vor creatures, die deine Gegner kontrollieren"],
+      it: ["da snow", "da white o blue creatures", "da creatures che controlli", "da creatures che i tuoi avversari controllano"],
+      pt: ["contra snow", "contra white ou blue creatures", "contra creatures que você controla", "contra creatures que seus oponentes controlam"],
+      pl: ["przed snow", "przed white lub blue creatures", "przed creatures pod twoją kontrolą", "przed creatures pod kontrolą twoich przeciwników"],
+      ja: ["snowからの", "whiteまたはblue creaturesからの", "あなたがコントロールするcreaturesからの", "対戦相手がコントロールするcreaturesからの"],
+      zh: ["反snow", "反white或blue creatures", "反由你操控的creatures", "反由对手操控的creatures"],
+    };
+    const typed = (properties: unknown[], type_filters: unknown[], controller: unknown = null) => ({
+      Protection: { Filter: { type: "Typed", type_filters, controller, properties } },
+    });
+    const previous = usePreferencesStore.getState().language;
+    try {
+      usePreferencesStore.getState().setLanguage(language);
+      const [snow, colors, yours, opponents] = expected[language];
+      expect(getKeywordDetail(typed([{ type: "HasSupertype", value: "Snow" }], []))).toBe(snow);
+      expect(getKeywordDetail(typed([{
+        type: "AnyOf",
+        props: [{ type: "HasColor", color: "White" }, { type: "HasColor", color: "Blue" }],
+      }], ["Creature"]))).toBe(colors);
+      expect(getKeywordDetail(typed([], ["Creature"], "You"))).toBe(yours);
+      expect(getKeywordDetail(typed([], ["Creature"], "Opponent"))).toBe(opponents);
+      expect(getKeywordDetail(typed([], [], "You"))).toBe("");
+      expect(getKeywordDetail(typed([], [], "Opponent"))).toBe("");
+      expect(getKeywordDetail(typed([], [], null))).toBe("");
+      expect(getKeywordDetail(typed([], ["Creature"], "Controller"))).toBe("");
+      expect(getKeywordDetail(typed([{ type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } }], []))).toBe("");
+      expect(getKeywordDetail(typed([], [null]))).toBe("");
+      expect(getKeywordDetail(typed([{
+        type: "AnyOf",
+        props: [{ type: "HasColor", color: "White" }, { type: "Tapped" }],
+      }], ["Creature"]))).toBe("");
+    } finally {
+      usePreferencesStore.getState().setLanguage(previous);
+    }
   });
 
   it("formats Ward variants (adjacently-tagged serde)", () => {
@@ -151,6 +379,37 @@ describe("getKeywordDetail", () => {
   });
 });
 
+describe("getKeywordDetail for object-shaped numeric keywords", () => {
+  it("prints the number or X for Bloodthirst, never an object", () => {
+    expect(getKeywordDetail({ Bloodthirst: { type: "Fixed", data: 2 } })).toBe("2");
+    expect(getKeywordDetail({ Bloodthirst: { type: "X" } })).toBe("X");
+  });
+
+  it("formats Devour's simple qualities and leaves compound filters unnamed", () => {
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Creature" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 1, quality: { Subtype: "Goblin" } } })).toBe("Goblin 1");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: "Artifact" } } })).toBe("nonartifact 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: { Subtype: "Food" } } } })).toBe("non-Food 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { AnyOf: ["Artifact", "Land"] } } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Any" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: 2 })).toBe("2");
+  });
+
+  it("prints the number for the later u32 keywords", () => {
+    for (const name of ["Afflict", "StartingIntensity", "Frenzy", "Ripple", "Teamwork", "Casualty", "Discover"]) {
+      expect(getKeywordDetail({ [name]: 3 })).toBe("3");
+    }
+  });
+
+  it("renders Hexproof from through the protection wording and string payloads as text", () => {
+    expect(getKeywordDetail({ HexproofFrom: { type: "Color", data: "Blue" } })).toBe("from blue");
+    expect(getKeywordDetail({ HexproofFrom: { type: "ChosenColor" } })).toBe("from chosen color");
+    expect(getKeywordDetail({ Offering: "Goblin" })).toBe("Goblin");
+    expect(getKeywordDetail({ Champion: "Elf" })).toBe("Elf");
+    expect(getKeywordDetail({ BandsWithOther: "Legend" })).toBe("Legend");
+  });
+});
+
 describe("getKeywordDisplayText", () => {
   it("combines name and detail", () => {
     expect(getKeywordDisplayText({ Equip: { type: "Cost", shards: [], generic: 3 } })).toBe("Equip {3}");
@@ -161,6 +420,26 @@ describe("getKeywordDisplayText", () => {
       } as unknown as Keyword),
     ).toBe("Crew 3");
     expect(getKeywordDisplayText({ Firebending: { type: "Fixed", value: 2 } })).toBe("Firebending 2");
+  });
+
+  it.each([
+    { card: "Feasting Hobbit", quality: { Subtype: "Food" }, n: 3, text: "Devour Food 3" },
+    { card: "Caprichrome", quality: "Artifact", n: 1, text: "Devour artifact 1" },
+    { card: "Mycoloth", quality: "Creature", n: 2, text: "Devour 2" },
+  ])("renders $card's $text as printed", ({ quality, n, text }) => {
+    expect(getKeywordDisplayText({ Devour: { n, quality } })).toBe(text);
+  });
+
+  it.each<{ keyword: Keyword; text: string }>([
+    { keyword: { HexproofFrom: { type: "CardType", data: "instants" } }, text: "Hexproof from instants" },
+    { keyword: { HexproofFrom: { type: "Color", data: "Black" } }, text: "Hexproof from black" },
+    { keyword: { HexproofFrom: { type: "Color", data: "White" } }, text: "Hexproof from white" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "Planeswalkers" } }, text: "Hexproof from planeswalkers" },
+    { keyword: { HexproofFrom: { type: "ChosenColor" } }, text: "Hexproof from chosen color" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "" } }, text: "Hexproof From" },
+  ])("renders $text without changing the printed/granted name", ({ keyword, text }) => {
+    expect(getKeywordDisplayText(keyword)).toBe(text);
+    expect(getKeywordName(keyword)).toBe("Hexproof From");
   });
 
   it("returns just name for simple keywords", () => {
@@ -189,32 +468,16 @@ describe("getKeywordReminderText", () => {
   });
 });
 
-describe("isGrantedKeyword", () => {
-  it("returns true when keyword is not in base", () => {
-    expect(isGrantedKeyword("Flying", ["Deathtouch"])).toBe(true);
-  });
-
-  it("returns false when keyword is in base", () => {
-    expect(isGrantedKeyword("Flying", ["Flying", "Deathtouch"])).toBe(false);
-  });
-
-  it("compares by name for parameterized keywords", () => {
-    const current: Keyword = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
-    const base: Keyword[] = [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 1 } } }];
-    expect(isGrantedKeyword(current, base)).toBe(false);
-  });
-});
-
-describe("sortKeywords", () => {
+describe("compareKeywords", () => {
   it("sorts combat keywords first", () => {
     const keywords: Keyword[] = ["Haste", "Deathtouch", "Flying"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Flying", "Deathtouch", "Haste"]);
   });
 
   it("sorts non-priority keywords alphabetically", () => {
     const keywords: Keyword[] = ["Prowess", "Changeling", "Ascend"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Ascend", "Changeling", "Prowess"]);
   });
 });
@@ -306,12 +569,16 @@ describe("keyword detail over the engine's keyword payload golden", () => {
     };
     const isType = (type: string) => (kw: Keyword) =>
       (payloadOf(kw) as { type?: string }).type === type;
-    expect(detailOf("Suspend")).toBe("Suspend 2—{1}{R}");
+    const suspends = (type: string) => (kw: Keyword) =>
+      (payloadOf(kw) as { count: { type: string } }).count.type === type;
+    expect(detailOf("Suspend", suspends("Fixed"))).toBe("Suspend 2—{1}{R}");
+    expect(detailOf("Suspend", suspends("X"))).toBe("Suspend X—{3}{X}{R}");
     expect(detailOf("Awaken")).toBe("Awaken 4—{5}{W}{W}{W}");
     expect(detailOf("Reinforce")).toBe("Reinforce 3—{2}{G}");
     expect(detailOf("Impending")).toBe("Impending 4—{2}{W}");
     expect(detailOf("Splice")).toBe("Splice onto Arcane {1}{U}");
     expect(detailOf("Prototype")).toBe("Prototype {1}{U} — 2/3");
+    expect(detailOf("Devour")).toBe("Devour artifact 3");
     expect(detailOf("Ward", isType("Compound"))).toBe("Ward {2}, pay 2 life");
     expect(detailOf("Ward", isType("Waterbend"))).toBe("Ward waterbend {4}");
     expect(detailOf("Blitz", isType("NonMana"))).toBe("Blitz Pay 3 life");

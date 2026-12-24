@@ -77,10 +77,10 @@ fn equip_and_layer(
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec!["Equipment".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         obj.attached_to = Some(AttachTarget::Object(host));
         obj.static_definitions.push(grant_static.clone());
         Arc::make_mut(&mut obj.base_static_definitions).push(grant_static);
@@ -147,10 +147,10 @@ fn deconstruction_hammer_sacrifice_hits_the_equipment_not_the_host() {
             let v = runner.state_mut().objects.get_mut(&victim).unwrap();
             v.card_types.core_types = vec![CoreType::Artifact];
             v.base_card_types = v.card_types.clone();
-            v.power = None;
-            v.toughness = None;
-            v.base_power = None;
-            v.base_toughness = None;
+            v.set_power(None);
+            v.set_toughness(None);
+            v.set_copiable_base_power(None);
+            v.set_copiable_base_toughness(None);
         }
         runner
     };
@@ -252,7 +252,8 @@ fn the_dominion_bracelet_exile_hits_the_bracelet_reduction_reads_the_host() {
         reduction.count,
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
-                scope: ObjectScope::Source
+                scope: ObjectScope::Source,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             }
         },
         "the reduction reads the equipped creature's power (host) — untouched third channel"
@@ -1468,6 +1469,7 @@ fn torrent_of_lava_damage_source_channel_not_masked() {
 mod object_scope_reads {
     use engine::game::game_object::ObjectIncarnationRefExt;
     use engine::game::layers::evaluate_layers;
+    use engine::game::object_reads::Reader;
     use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets};
     use engine::game::scenario::{GameScenario, P0};
     use engine::game::zones::move_to_zone;
@@ -1562,7 +1564,7 @@ mod object_scope_reads {
 
     fn host_pt(state: &GameState, host: ObjectId) -> (Option<i32>, Option<i32>) {
         let obj = &state.objects[&host];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     }
 
     fn current(state: &GameState, id: ObjectId) -> ObjectScope {
@@ -1576,7 +1578,13 @@ mod object_scope_reads {
 
         assert_eq!(host_pt(&state, host), (Some(3), Some(3)));
         let read = |q| resolve_quantity(&state, &qty(q), P0, host);
-        assert_eq!(read(QuantityRef::Power { scope: g0 }), 2);
+        assert_eq!(
+            read(QuantityRef::Power {
+                scope: g0,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
+            }),
+            2
+        );
         assert_eq!(read(QuantityRef::ObjectManaValue { scope: g0 }), 4);
         assert_eq!(read(QuantityRef::ObjectColorCount { scope: g0 }), 2);
         assert_eq!(
@@ -1604,13 +1612,28 @@ mod object_scope_reads {
             3
         );
         assert_eq!(
-            resolve_quantity_with_targets(&state, &qty(QuantityRef::Power { scope: g0 }), &ability),
+            resolve_quantity_with_targets(
+                &state,
+                &qty(QuantityRef::Power {
+                    scope: g0,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
+                }),
+                &ability
+            ),
             2
         );
 
         let g_gy = current(&state, granter);
         assert_eq!(
-            resolve_quantity(&state, &qty(QuantityRef::Power { scope: g_gy }), P0, host),
+            resolve_quantity(
+                &state,
+                &qty(QuantityRef::Power {
+                    scope: g_gy,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
+                }),
+                P0,
+                host
+            ),
             2
         );
     }
@@ -1625,7 +1648,7 @@ mod object_scope_reads {
             .objects
             .get_mut(&granter)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(slime(), 5);
         recompute(&mut state);
         let returned = current(&state, granter);
@@ -1692,6 +1715,7 @@ mod object_scope_reads {
 
 mod concretizer_seams {
     use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::game::object_reads::Reader;
     use std::sync::Arc;
 
     use engine::game::combat::{can_block_pair, AttackTarget};
@@ -1813,10 +1837,10 @@ mod concretizer_seams {
         obj.card_types.core_types = vec![core];
         obj.card_types.subtypes = vec![subtype.to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         obj.static_definitions.push(grant.clone());
         Arc::make_mut(&mut obj.base_static_definitions).push(grant);
         attach_to(st, granter, host);
@@ -1827,10 +1851,10 @@ mod concretizer_seams {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
 
     fn pass_to_declare_attackers(runner: &mut GameRunner) {
@@ -2001,7 +2025,10 @@ mod concretizer_seams {
         assert_ne!(trainings[0], host);
         activate(&mut runner, host, idx[0], Some(raider));
         runner.advance_until_stack_empty();
-        assert_eq!(runner.state().objects[&raider].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&raider].damage_marked(Reader::Outside),
+            2
+        );
     }
 
     #[test]
@@ -2011,11 +2038,11 @@ mod concretizer_seams {
         assert_eq!(idx.len(), 2, "one granted ability per granter");
         let mut dealt = Vec::new();
         for i in idx {
-            let before = runner.state().objects[&raider].damage_marked;
+            let before = runner.state().objects[&raider].damage_marked(Reader::Outside);
             runner.state_mut().objects.get_mut(&host).unwrap().tapped = false;
             activate(&mut runner, host, i, Some(raider));
             runner.advance_until_stack_empty();
-            dealt.push(runner.state().objects[&raider].damage_marked - before);
+            dealt.push(runner.state().objects[&raider].damage_marked(Reader::Outside) - before);
         }
         dealt.sort_unstable();
         assert_eq!(dealt, vec![2, 3]);
@@ -2034,7 +2061,10 @@ mod concretizer_seams {
             &mut Vec::new(),
         );
         runner.advance_until_stack_empty();
-        assert_eq!(runner.state().objects[&raider].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&raider].damage_marked(Reader::Outside),
+            2
+        );
     }
 
     fn add_gutter_grime(scenario: &mut GameScenario, slime: u32) -> ObjectId {
@@ -2134,7 +2164,13 @@ mod concretizer_seams {
         let tokens = oozes(runner.state());
         assert_eq!(tokens.len(), 1);
         let token = &runner.state().objects[&tokens[0]];
-        assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3))
+        );
         assert_ne!(tokens[0], gg);
     }
 
@@ -2158,7 +2194,10 @@ mod concretizer_seams {
         for &t in &tokens {
             let st = runner.state();
             assert_eq!(
-                (st.objects[&t].power, st.objects[&t].toughness),
+                (
+                    st.objects[&t].power(Reader::Outside),
+                    st.objects[&t].toughness(Reader::Outside)
+                ),
                 (Some(3), Some(3))
             );
             assert!(st.objects[&t]
@@ -2172,11 +2211,11 @@ mod concretizer_seams {
             .objects
             .get_mut(&gg)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(counter("slime"), 4);
         relayer(runner.state_mut());
         for &t in &tokens {
-            assert_eq!(runner.state().objects[&t].power, Some(4));
+            assert_eq!(runner.state().objects[&t].power(Reader::Outside), Some(4));
         }
     }
 
@@ -2192,7 +2231,7 @@ mod concretizer_seams {
         runner.advance_until_stack_empty();
         let mut sizes: Vec<_> = oozes(runner.state())
             .iter()
-            .map(|id| runner.state().objects[id].power)
+            .map(|id| runner.state().objects[id].power(Reader::Outside))
             .collect();
         sizes.sort();
         assert_eq!(sizes, vec![Some(3), Some(6)]);
@@ -2213,7 +2252,7 @@ mod concretizer_seams {
             st.objects
                 .get_mut(&gg)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(counter("slime"), 4);
         }
         let events = resolve_stack(&mut runner);
@@ -2246,17 +2285,29 @@ mod concretizer_seams {
         assert_eq!(tokens.len(), 1);
         assert_ne!(tokens[0], gg);
         let token = &runner.state().objects[&tokens[0]];
-        assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3))
+        );
         runner
             .state_mut()
             .objects
             .get_mut(&gg)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(counter("slime"), 4);
         relayer(runner.state_mut());
         let token = &runner.state().objects[&tokens[0]];
-        assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(4))
+        );
     }
 
     #[test]
@@ -2269,7 +2320,10 @@ mod concretizer_seams {
         let mut runner = kill_victim_to_triggers(scenario, victim, bolt);
         runner.advance_until_stack_empty();
         let token = oozes(runner.state())[0];
-        assert_eq!(runner.state().objects[&token].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&token].power(Reader::Outside),
+            Some(3)
+        );
         {
             let st = runner.state_mut();
             move_to_zone(st, gg, Zone::Exile, &mut Vec::new());
@@ -2277,11 +2331,14 @@ mod concretizer_seams {
             st.objects
                 .get_mut(&gg)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(counter("slime"), 4);
         }
         relayer(runner.state_mut());
-        assert_eq!(runner.state().objects[&token].power, Some(0));
+        assert_eq!(
+            runner.state().objects[&token].power(Reader::Outside),
+            Some(0)
+        );
     }
 
     #[test]
@@ -2294,10 +2351,16 @@ mod concretizer_seams {
         let mut runner = kill_victim_to_triggers(scenario, victim, bolt);
         runner.advance_until_stack_empty();
         let token = oozes(runner.state())[0];
-        assert_eq!(runner.state().objects[&token].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&token].power(Reader::Outside),
+            Some(3)
+        );
         move_to_zone(runner.state_mut(), gg, Zone::Graveyard, &mut Vec::new());
         relayer(runner.state_mut());
-        assert_eq!(runner.state().objects[&token].power, Some(0));
+        assert_eq!(
+            runner.state().objects[&token].power(Reader::Outside),
+            Some(0)
+        );
     }
 
     fn charge_power_grant() -> StaticDefinition {
@@ -2343,8 +2406,8 @@ mod concretizer_seams {
             charge_power_grant(),
         );
         let st = runner.state();
-        assert_eq!(st.objects[&host].power, Some(3));
-        assert_eq!(st.objects[&other_host].power, Some(5));
+        assert_eq!(st.objects[&host].power(Reader::Outside), Some(3));
+        assert_eq!(st.objects[&other_host].power(Reader::Outside), Some(5));
         let (installed, stamp) = st.objects[&host]
             .static_definitions
             .as_slice()
@@ -2564,8 +2627,18 @@ mod concretizer_seams {
         activate(&mut runner, host, index, None);
         runner.advance_until_stack_empty();
         let st = runner.state();
-        assert_eq!(st.objects[&hp].counters.get(&counter("task")), Some(&1));
-        assert_eq!(st.objects[&host].counters.get(&counter("task")), Some(&1));
+        assert_eq!(
+            st.objects[&hp]
+                .counters(Reader::Outside)
+                .get(&counter("task")),
+            Some(&1)
+        );
+        assert_eq!(
+            st.objects[&host]
+                .counters(Reader::Outside)
+                .get(&counter("task")),
+            Some(&1)
+        );
         assert_eq!(st.objects[&hp].zone, Zone::Battlefield);
 
         runner.state_mut().objects.get_mut(&host).unwrap().tapped = false;
@@ -3047,7 +3120,12 @@ mod concretizer_seams {
             st.objects[&hp].attached_to,
             Some(AttachTarget::Object(host))
         );
-        assert_eq!(st.objects[&hp].counters.get(&counter("task")), Some(&4));
+        assert_eq!(
+            st.objects[&hp]
+                .counters(Reader::Outside)
+                .get(&counter("task")),
+            Some(&4)
+        );
         for remaining in [3, 2, 1] {
             runner.state_mut().objects.get_mut(&host).unwrap().tapped = false;
             let index = runner.state().objects[&host].abilities.len() - 1;
@@ -3055,7 +3133,9 @@ mod concretizer_seams {
             runner.advance_until_stack_empty();
             let st = runner.state();
             assert_eq!(
-                st.objects[&hp].counters.get(&counter("task")),
+                st.objects[&hp]
+                    .counters(Reader::Outside)
+                    .get(&counter("task")),
                 Some(&remaining)
             );
             assert_eq!(st.objects[&hp].zone, Zone::Battlefield);
@@ -3110,8 +3190,18 @@ mod concretizer_seams {
         );
         runner.advance_until_stack_empty();
         let st = runner.state();
-        assert_eq!(st.objects[&hk].counters.get(&counter("aim")), None);
-        assert_eq!(st.objects[&host].counters.get(&counter("aim")), Some(&1));
+        assert_eq!(
+            st.objects[&hk]
+                .counters(Reader::Outside)
+                .get(&counter("aim")),
+            None
+        );
+        assert_eq!(
+            st.objects[&host]
+                .counters(Reader::Outside)
+                .get(&counter("aim")),
+            Some(&1)
+        );
         assert!(st.objects[&host].tapped);
         assert!(st.stack.is_empty());
     }
@@ -3156,8 +3246,18 @@ mod concretizer_seams {
             let st = runner.state();
             assert!(st.objects[&pole].tapped);
             assert!(st.objects[&host].tapped);
-            assert_eq!(st.objects[&pole].counters.get(&counter("bait")), Some(&1));
-            assert_eq!(st.objects[&host].counters.get(&counter("bait")), None);
+            assert_eq!(
+                st.objects[&pole]
+                    .counters(Reader::Outside)
+                    .get(&counter("bait")),
+                Some(&1)
+            );
+            assert_eq!(
+                st.objects[&host]
+                    .counters(Reader::Outside)
+                    .get(&counter("bait")),
+                None
+            );
         }
     }
 
@@ -3244,10 +3344,17 @@ mod concretizer_seams {
         let st = runner.state();
         assert_eq!(st.players[1].life, life - 2);
         assert_eq!(
-            st.objects[&sp].counters.get(&CounterType::Loyalty),
+            st.objects[&sp]
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty),
             Some(&3)
         );
-        assert_eq!(st.objects[&host].counters.get(&CounterType::Loyalty), None);
+        assert_eq!(
+            st.objects[&host]
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty),
+            None
+        );
     }
 
     #[test]
@@ -3268,7 +3375,7 @@ mod concretizer_seams {
         assert_damage_dealt(&events, attacker, TargetRef::Object(grothama), 3, false);
         assert_damage_dealt(&events, grothama, TargetRef::Object(attacker), 10, false);
         assert_eq!(st.objects[&grothama].zone, Zone::Battlefield);
-        assert_eq!(st.objects[&grothama].damage_marked, 3);
+        assert_eq!(st.objects[&grothama].damage_marked(Reader::Outside), 3);
         assert_eq!(st.objects[&attacker].zone, Zone::Graveyard);
     }
 
@@ -3515,6 +3622,7 @@ mod granter_stamp {
     use engine::game::game_object::ObjectIncarnationRefExt;
     use engine::game::layers::evaluate_layers;
     use engine::game::mana_abilities::can_activate_mana_ability_now;
+    use engine::game::object_reads::Reader;
     use engine::game::quantity::resolve_quantity_with_targets;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::targeting::resolved_targets;
@@ -3611,7 +3719,7 @@ mod granter_stamp {
         st.objects
             .get_mut(&host)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         for &fb in &granters {
             attach_to(st, fb, host);
@@ -3650,14 +3758,16 @@ mod granter_stamp {
 
     fn p1p1(b: &Board, id: ObjectId) -> u32 {
         b.runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
     }
 
     fn power(b: &Board) -> i32 {
-        b.runner.state().objects[&b.host].power.unwrap()
+        b.runner.state().objects[&b.host]
+            .power(Reader::Outside)
+            .unwrap()
     }
 
     fn hand(b: &Board) -> usize {
@@ -3876,6 +3986,7 @@ mod granter_stamp {
         });
         let power = q(QuantityRef::Power {
             scope: ObjectScope::GrantingObject,
+            target_slot: engine::types::ability::PowerTargetSlot::Derived,
         });
         let mana_value = q(QuantityRef::ObjectManaValue {
             scope: ObjectScope::GrantingObject,
@@ -4362,7 +4473,10 @@ mod granter_stamp {
 
     fn token_pt(runner: &GameRunner, ooze: ObjectId) -> (Option<i32>, Option<i32>) {
         let token = &runner.state().objects[&ooze];
-        (token.power, token.toughness)
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside),
+        )
     }
 
     fn token_stamps(runner: &GameRunner, ooze: ObjectId) -> Vec<Option<ObjectIncarnationRef>> {
@@ -4406,7 +4520,7 @@ mod granter_stamp {
         st.objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), n);
         relayer(st);
     }
@@ -4726,7 +4840,13 @@ mod granter_stamp {
             .iter()
             .map(|id| &st.objects[id])
             .filter(|o| o.name == "Angel" || o.name == "Spirit")
-            .map(|o| (o.name.clone(), o.power, o.toughness))
+            .map(|o| {
+                (
+                    o.name.clone(),
+                    o.power(Reader::Outside),
+                    o.toughness(Reader::Outside),
+                )
+            })
             .collect();
         assert_eq!(tokens, vec![("Angel".to_string(), Some(3), Some(3))]);
     }
@@ -4919,6 +5039,7 @@ mod granter_stamp {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: PlayFromExileProvenance::Impulse,
                 duration: Duration::UntilEndOfTurn,
                 granted_to: P0,
@@ -4926,6 +5047,7 @@ mod granter_stamp {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -4935,6 +5057,7 @@ mod granter_stamp {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             });
         let card_id = runner.state().objects[&fumes].card_id;
         runner
@@ -5178,7 +5301,10 @@ mod granter_stamp {
         let after = blink(&mut b, fb);
         assert_ne!(before, after);
         assert_eq!(installed_stamps(&b), vec![Some(after)]);
-        assert_eq!(b.runner.state().objects[&b.host].power, Some(2));
+        assert_eq!(
+            b.runner.state().objects[&b.host].power(Reader::Outside),
+            Some(2)
+        );
     }
 
     #[test]
@@ -5423,12 +5549,12 @@ mod granter_stamp {
         st.objects
             .get_mut(&b.granters[0])
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), granter);
         st.objects
             .get_mut(&b.host)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), host);
         relayer(st);
         b
@@ -5501,7 +5627,7 @@ mod granter_stamp {
         st.objects
             .get_mut(&fb)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
         relayer(st);
         assert_eq!(power(&b), 3);
@@ -5578,6 +5704,7 @@ mod granter_stamp {
     mod bound_granter {
         use super::*;
         use engine::game::game_object::ObjectIncarnationRefExt;
+        use engine::game::object_reads::Reader;
         use engine::types::game_state::{AutoMayChoice, MayTriggerAutoChoiceScope};
         use engine::types::keywords::KeywordKind;
 
@@ -5760,7 +5887,7 @@ mod granter_stamp {
             st.objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(charge(), n);
             relayer(st);
         }
@@ -5768,9 +5895,15 @@ mod granter_stamp {
         #[test]
         fn printed_static_grant_does_not_follow_a_blinked_source() {
             let (mut runner, src, host) = printed_grant_board(PRINTED_PT_GRANT);
-            assert_eq!(runner.state().objects[&host].power, Some(3));
+            assert_eq!(
+                runner.state().objects[&host].power(Reader::Outside),
+                Some(3)
+            );
             blink_with_charge(&mut runner, src, 5);
-            assert_eq!(runner.state().objects[&host].power, Some(0));
+            assert_eq!(
+                runner.state().objects[&host].power(Reader::Outside),
+                Some(0)
+            );
         }
 
         #[test]
@@ -5952,7 +6085,7 @@ mod granter_stamp {
 
         fn keyword_counters(b: &Board, id: ObjectId, kind: KeywordKind) -> u32 {
             b.runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(kind))
                 .copied()
                 .unwrap_or(0)
@@ -6145,8 +6278,8 @@ mod granter_stamp {
                 let st = runner.state();
                 assert_eq!(
                     (
-                        st.objects[&fb].damage_marked,
-                        st.objects[&host].damage_marked
+                        st.objects[&fb].damage_marked(Reader::Outside),
+                        st.objects[&host].damage_marked(Reader::Outside)
                     ),
                     damage,
                     "prompted={prompted}"

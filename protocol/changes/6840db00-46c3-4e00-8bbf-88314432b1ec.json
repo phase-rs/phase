@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CR 903.4b deck-fixed pre-game color choice (phase-rs/phase#7639). CardFace gains the optional pregame_color_choice marker (Clara Oswald, The Prismatic Piper, Faceless One), and PlayerDeckPool gains commander_chosen_colors: the colors those commanders' starting deck fixes, with the companion when one choice covers both, latched at deck load and read by the commanders' color identity for the whole game; the companion check applies the same rule. A previous full-game or P2P peer silently drops both fields: it derives a smaller commander color identity, so Command Tower and Arcane Signet stop offering the chosen color, and its companion reveal refuses a companion the choice admits (silent capability loss; defaults alone do not establish compatibility), so first contact must refuse the skew. No lobby, draft or directory carrier names either type, so only full and wire move."
+}

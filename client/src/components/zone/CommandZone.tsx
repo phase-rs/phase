@@ -1,3 +1,5 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -6,6 +8,7 @@ import { dispatchAction } from "../../game/dispatch.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -147,7 +150,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
   // identity is always resolved per-object below, never from this representative.
   const emblem = group.members[0];
   const imageLookup = cardImageLookup(emblem);
-  const { src: artSrc, advanceFailedSource } = useCardImage(imageLookup.name, {
+  const { src: artSrc, advanceFailedSource, ownerFace } = useCardImage(imageLookup.name, {
     size: "art_crop",
     faceIndex: imageLookup.faceIndex,
     oracleId: imageLookup.oracleId,
@@ -167,6 +170,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
   const canActForWaitingState = useCanActForWaitingState();
+  const { priorityPauseLit } = useStateDisplay();
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   // THE single authority. `emblemActions.length > 0` had NEITHER a WaitingFor
   // gate nor a seat gate, so an opponent's chip was clickable from this viewer's
@@ -230,7 +234,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
       // column) within the support column so its tooltip paints on top.
       className={`group relative select-none drop-shadow-[0_3px_5px_rgba(0,0,0,0.6)] hover:z-50 ${
         isActivatable
-          ? "cursor-pointer rounded-[6px] ring-1 ring-amber-300/70 hover:ring-2 hover:ring-amber-200"
+          ? `command-emblem-action cursor-pointer rounded-[6px] ${priorityPauseLit ? "ring-1 ring-amber-300/70 hover:ring-2 hover:ring-amber-200" : ""}`
           : ""
       }`}
       style={{
@@ -255,6 +259,11 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
           : undefined
       }
     >
+      <AbilityChoiceRing
+        objectId={activeMember?.id}
+        coveredIds={group.members.map((member) => member.id)}
+        radiusClass="rounded-[6px]"
+      />
       {/* No-delay custom hover tooltip — the chip is too small to show "where
           it came from" and "what it does" inline. A tap on an activatable chip
           activates it, so only an inert chip opens its tooltip on a tap. */}
@@ -277,7 +286,9 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
       <div className="absolute inset-0 rounded-[5px] border border-black bg-[#151515] p-[2px]">
         <div className="relative h-full w-full overflow-hidden rounded-[3px] border border-amber-500/40 bg-gradient-to-b from-amber-700 via-amber-900 to-stone-950">
           {artSrc ? (
-            <img
+            <CardFoilImage
+              ownerFace={ownerFace}
+              foilObjectId={emblem.id}
               src={artSrc}
               alt={group.sourceName ?? label}
               draggable={false}
@@ -297,7 +308,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
               <RichLabel
                 text={group.description}
                 size="xs"
-                className={`relative z-10 px-1 text-center leading-tight text-amber-50/90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
+                className={`game-scaled-chrome relative z-10 px-1 text-center leading-tight text-amber-50/90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
                   isCompactHeight ? "line-clamp-2 text-[6px]" : "line-clamp-3 text-[7px]"
                 }`}
               />
@@ -306,7 +317,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
 
           {/* "Emblem" ribbon along the bottom — always visible so the chip is
               identifiable regardless of the underlying art. */}
-          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/60 to-transparent px-1 pb-[2px] pt-[6px]">
+          <div className="game-scaled-chrome absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/60 to-transparent px-1 pb-[2px] pt-[6px]">
             <span
               className={`flex items-center gap-[2px] font-extrabold uppercase leading-none tracking-wide text-amber-300 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
                 isCompactHeight ? "text-[6px]" : "text-[7.5px]"
@@ -324,7 +335,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
           cannot drift from the ids the chip can actually act on. */}
       {group.members.length > 1 && (
         <div
-          className={`absolute -bottom-[3px] -right-[3px] z-20 inline-flex items-center justify-center rounded-full border border-black/80 bg-amber-600 px-1 font-bold text-black shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${
+          className={`game-scaled-chrome absolute -bottom-[3px] -right-[3px] z-20 inline-flex items-center justify-center rounded-full border border-black/80 bg-amber-600 px-1 font-bold text-black shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${
             isCompactHeight ? "h-3.5 min-w-3.5 text-[8px]" : "h-4 min-w-4 text-[9px]"
           }`}
         >

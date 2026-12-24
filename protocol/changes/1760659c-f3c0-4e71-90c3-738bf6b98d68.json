@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Copy-order prompts can offer stack abilities and departed spells (Ulalek mass stack copy)"
+}

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains undoable_mana_taps: the engine publishes which manual mana taps the viewer can undo (UntapLandForMana) and the board renders that list instead of its own WaitingFor allowlist (#11696); a new client facing a previous-version peer, which omits the field, silently loses the land-tap undo affordance"
+}

@@ -223,6 +223,17 @@ gh pr view <N> --json body --jq '.body' | grep -E '^Tier: (Frontier|Standard)'
 
 Per `AI-CONTRIBUTOR.md` §0.1.2, Gate A, anchors, final review-impl, method, and actual required verification evidence are universal. Artifact verification remains audit-only until its immutable post-publication cutoff is activated; in artifact audit mode, report `audit_would_decline` and continue the existing review flow unchanged. Architecture scope has an independent mode and, when enforced, an unauthorized trigger must decline before checkout or diff review regardless of PR creation time. Audit results authorize no extra mutation. Enforced failures are not context, and Tier, proof overrides, standing, quality, praise, or frontend permission cannot waive them. Claimed parse impact remains optional manual quality evidence only.
 
+**Existing-work method check.** Treat truthful `contributor-takeover` and
+`retrospective-wip` records under `AI-CONTRIBUTOR.md` §4.1 as reviewable.
+The parser checks syntax only. Before approval, verify the takeover's upstream
+link, attribution and inherited full SHA, or the linked grant's genuine
+maintainer authorship and coverage of this PR and work. Follow §4.1 for reuse of
+history, post-hoc anchors and remaining evidence. Confirmed exceptions resolve
+workflow-chronology holds, preserving independent full combined current-head
+review, Gate A, verification, conflict resolution and substantive blocker fixes.
+Neither the record nor the existing review-routing label waives unrelated gates
+or grants approval or permissions.
+
 **Insufficient admission data is a terminal pre-diff hold.** When `recommend` returns `hold` or `hold_ci` with reason `insufficient_admission_data`, live-recheck `state`, `headRefOid`, body, and `createdAt`, then rerun `recommend`. If the same current head still returns that reason, do not checkout, inspect the implementation diff, comment, close, dequeue, label, or otherwise mutate the PR. Report the missing/malformed GitHub creation-time evidence as a maintainer/GitHub data blocker, release the assignment lock, and stop.
 
 **Decline means close without diff review.** Live-recheck `state`, `headRefOid`, body, and auto-merge, rerun `recommend`, and proceed only if the same current head still declines. Disable auto-merge if necessary; write the packet's complete `decline_comment` to a temp file; post it with `gh pr comment <PR> --body-file <file>`; run `gh pr close <PR>`; record the `decline` event and structured evidence; release the assignment lock; stop. Do not inspect, fix, type-label, approve, or enqueue. Audit-only would-decline results never authorize mutation.
@@ -385,7 +396,7 @@ Make inline changes when the fix is local, well-understood, and does not require
 - local bug fix in one resolver, component, or adapter
 - cleanup of a reviewer-requested nit that does not alter design
 
-**Pipeline-evidence check (runs before the inline-vs-cycle decision).** For any PR that adds new engine or parser *surface* — a new `Effect`/`Keyword`/`TriggerCondition`/`WaitingFor`/`GameAction` variant, a new parser grammar family, a new resolver module — check the PR body and description for evidence the engine-implementer pipeline ran (plan/review sections, the `/engine-implementer` checkbox, `## Anchored on` citations). A new-surface PR with no pipeline evidence gets elevated scrutiny and defaults to routing through the full engine cycle rather than inline patching — precedent: #3816 (Heist) shipped a new mechanic with the pipeline checkbox unchecked, broke an exhaustive match across existing consumers, and took 4 review rounds. Absence of evidence is a scrutiny signal, not an auto-BLOCK: small-surface PRs that clearly followed the architecture may still be handled inline.
+**Pipeline-evidence check (runs before the inline-vs-cycle decision).** For any PR that adds new engine or parser *surface* — a new `Effect`/`Keyword`/`TriggerCondition`/`WaitingFor`/`GameAction` variant, a new parser grammar family, a new resolver module — check the PR body and description for evidence the engine-implementer pipeline ran (plan/review sections, the method record, `## Anchored on` citations). Apply the verified existing-work method check above first: inherited or retrospectively admitted code does not need a pipeline rerun solely to reconstruct chronology. For ordinary new work, a new-surface PR with no pipeline evidence gets elevated scrutiny and defaults to routing through the full engine cycle rather than inline patching — precedent: #3816 (Heist) shipped a new mechanic with the pipeline checkbox unchecked, broke an exhaustive match across existing consumers, and took 4 review rounds. Absence of evidence is a scrutiny signal, not an auto-BLOCK: small-surface PRs that clearly followed the architecture may still be handled inline.
 
 Use `$engine-implementer` and the full plan -> implement -> review cycle when the PR needs architectural redesign or new engine primitives. Typical triggers:
 

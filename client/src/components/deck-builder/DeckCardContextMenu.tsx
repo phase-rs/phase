@@ -1,12 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import type { FinishIntent, DeckEntry } from "../../services/deckParser";
+import { printingFinishChoices, useFinishPrinting } from "./deckGrouping";
+
 interface DeckCardContextMenuProps {
   x: number;
   y: number;
   cardName: string;
   hasOverride: boolean;
   hasAlternates: boolean;
+  entry?: DeckEntry;
+  oracleId?: string | null;
+  onFinish?: (finish: FinishIntent | undefined) => void;
   onChooseArt: () => void;
   onClearOverride: () => void;
   onClose: () => void;
@@ -18,11 +24,17 @@ export function DeckCardContextMenu({
   cardName,
   hasOverride,
   hasAlternates,
+  entry,
+  oracleId = null,
+  onFinish,
   onChooseArt,
   onClearOverride,
   onClose,
 }: DeckCardContextMenuProps) {
   const { t } = useTranslation("deck-builder");
+  const { ready, printing } = useFinishPrinting(onFinish ? entry : undefined, oracleId);
+  const choices = printingFinishChoices(printing);
+  const current = entry?.finishIntent ?? "nonfoil";
   const ref = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState({ left: x, top: y });
 
@@ -36,7 +48,11 @@ export function DeckCardContextMenu({
       left: Math.max(8, Math.min(x, maxLeft)),
       top: Math.max(8, Math.min(y, maxTop)),
     });
-  }, [x, y]);
+  }, [x, y, ready, hasAlternates, hasOverride]);
+
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
 
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
@@ -61,6 +77,8 @@ export function DeckCardContextMenu({
     <div
       ref={ref}
       role="menu"
+      tabIndex={-1}
+      aria-label={cardName}
       className="fixed z-[110] w-56 rounded-lg border border-gray-700 bg-gray-900/95 py-1 shadow-xl backdrop-blur-sm"
       style={{ left: position.left, top: position.top }}
       onContextMenu={(e) => e.preventDefault()}
@@ -80,6 +98,34 @@ export function DeckCardContextMenu({
         >
           {t("contextMenu.chooseArt")}
         </button>
+      )}
+      {onFinish && choices.length > 0 && (
+        <div role="group" aria-label={t("finish.label")}>
+          <div className="px-3 pt-2 text-xs text-slate-400">{t("finish.label")}</div>
+          {choices.map(({ finish: choice, label }) => {
+            const fixed = choices.length === 1;
+            const checked = fixed || current === choice || (current === "surge" && choice === "foil");
+            return (
+              <button
+                key={choice}
+                type="button"
+                role="menuitemradio"
+                aria-checked={checked}
+                disabled={fixed}
+                onClick={() => {
+                  if (!checked) {
+                    onFinish(choice === "nonfoil" ? undefined : choice);
+                  }
+                  onClose();
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-200 hover:bg-white/10 disabled:opacity-70"
+              >
+                <span aria-hidden="true" className="w-3">{checked ? "✓" : ""}</span>
+                {t(label)}
+              </button>
+            );
+          })}
+        </div>
       )}
       {!hasAlternates && !hasOverride && (
         <div className="px-3 py-2 text-sm text-slate-500 italic">

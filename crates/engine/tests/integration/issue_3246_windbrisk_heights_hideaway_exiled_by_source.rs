@@ -29,7 +29,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastOfferKind, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -56,6 +56,19 @@ fn fund_white(runner: &mut GameRunner) {
         .unwrap()
         .mana_pool;
     pool.add(ManaUnit::new(ManaType::White, dummy, false, vec![]));
+}
+
+/// Pay the committed Evercoat Ursine fixture's `{4}{G}` mana cost without
+/// changing the card object or its parsed abilities.
+fn fund_evercoat_ursine(runner: &mut GameRunner) {
+    for mana_type in [ManaType::Colorless; 4]
+        .into_iter()
+        .chain([ManaType::Green])
+    {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(mana_type, ObjectId(0), false, vec![]));
+    }
 }
 
 /// Drive the real Hideaway 4 ETB trigger fired by playing Windbrisk Heights
@@ -271,24 +284,16 @@ fn windbrisk_heights_plays_correct_hidden_card_across_unrelated_tracked_set_acti
 
 /// CR 603.4 + CR 607.2a + CR 608.2g + CR 702.75a: Evercoat Ursine's
 /// combat-damage trigger must offer exactly one card from its own Hideaway
-/// exile links. The exact printed Oracle text is parsed through the production
-/// scenario pipeline; no ability AST is constructed by this test.
+/// exile links. Ursine is loaded with `add_real_card` from its parsed face in
+/// the committed integration fixture; no ability AST is constructed by this test.
 #[test]
 fn evercoat_ursine_plays_one_linked_hideaway_card_after_combat_damage() {
     let Some(db) = load_db() else {
         return;
     };
-    const EVERCOAT_URSINE: &str = "Trample
-Hideaway 3, hideaway 3 (When this creature enters, look at the top three cards of your library, exile one face down, then put the rest on the bottom in a random order. Then do it again.)
-Whenever this creature deals combat damage to a player, if there are cards exiled with it, you may play one of them without paying its mana cost.";
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let ursine = scenario
-        .add_creature_to_hand(P0, "Evercoat Ursine", 4, 4)
-        .from_oracle_text(EVERCOAT_URSINE)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let ursine = scenario.add_real_card(P0, "Evercoat Ursine", Zone::Hand, db);
     let _hidden_a = scenario.add_real_card(P0, "Shock", Zone::Library, db);
     let _hidden_b = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
     for _ in 0..4 {
@@ -298,6 +303,7 @@ Whenever this creature deals combat damage to a player, if there are cards exile
     let decoy = scenario.add_real_card(P0, "Shock", Zone::Exile, db);
 
     let mut runner = scenario.build();
+    fund_evercoat_ursine(&mut runner);
     runner.cast(ursine).commit();
 
     // Drive both real Hideaway ETB triggers. The selected cards are recorded
@@ -472,17 +478,9 @@ fn evercoat_ursine_playing_a_land_consumes_the_one_card_window() {
     let Some(db) = load_db() else {
         return;
     };
-    const EVERCOAT_URSINE: &str = "Trample
-Hideaway 3, hideaway 3 (When this creature enters, look at the top three cards of your library, exile one face down, then put the rest on the bottom in a random order. Then do it again.)
-Whenever this creature deals combat damage to a player, if there are cards exiled with it, you may play one of them without paying its mana cost.";
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let ursine = scenario
-        .add_creature_to_hand(P0, "Evercoat Ursine", 4, 4)
-        .from_oracle_text(EVERCOAT_URSINE)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let ursine = scenario.add_real_card(P0, "Evercoat Ursine", Zone::Hand, db);
     let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
     let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
     for _ in 0..4 {
@@ -505,6 +503,7 @@ Whenever this creature deals combat damage to a player, if there are cards exile
     ordered_library.push(shock);
     ordered_library.extend(filler.iter().skip(2).copied());
     runner.state_mut().players[P0.0 as usize].library = ordered_library.into();
+    fund_evercoat_ursine(&mut runner);
     runner.cast(ursine).commit();
 
     let mut hidden = Vec::new();
@@ -629,17 +628,9 @@ fn evercoat_ursine_play_window_pays_for_stomping_ground_and_does_not_reoffer_sho
     let Some(db) = load_db() else {
         return;
     };
-    const EVERCOAT_URSINE: &str = "Trample
-Hideaway 3, hideaway 3 (When this creature enters, look at the top three cards of your library, exile one face down, then put the rest on the bottom in a random order. Then do it again.)
-Whenever this creature deals combat damage to a player, if there are cards exiled with it, you may play one of them without paying its mana cost.";
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let ursine = scenario
-        .add_creature_to_hand(P0, "Evercoat Ursine", 4, 4)
-        .from_oracle_text(EVERCOAT_URSINE)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let ursine = scenario.add_real_card(P0, "Evercoat Ursine", Zone::Hand, db);
     let stomping_ground = scenario.add_real_card(P0, "Stomping Ground", Zone::Library, db);
     let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
     for _ in 0..4 {
@@ -662,6 +653,7 @@ Whenever this creature deals combat damage to a player, if there are cards exile
     ordered_library.push(shock);
     ordered_library.extend(filler.iter().skip(2).copied());
     runner.state_mut().players[P0.0 as usize].library = ordered_library.into();
+    fund_evercoat_ursine(&mut runner);
     runner.cast(ursine).commit();
 
     let mut hidden = Vec::new();

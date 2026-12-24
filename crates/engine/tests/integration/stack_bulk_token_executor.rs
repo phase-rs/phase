@@ -9,6 +9,7 @@
 
 use engine::ai_support::AiDecisionContract;
 use engine::game::engine::{apply, apply_verified_ai_priority_pass};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
@@ -223,20 +224,52 @@ fn resolve_all(mut state: GameState) -> Drive {
 fn without_priority_passes(events: &[GameEvent]) -> Vec<&GameEvent> {
     events
         .iter()
-        .filter(|event| !matches!(event, GameEvent::PriorityPassed { .. }))
+        .filter(|event| {
+            !matches!(event, GameEvent::PriorityPassed { .. })
+                && serde_json::to_value(event).unwrap()["data"]["kind"] != "BoundaryPresentation"
+        })
         .collect()
 }
 
-/// C5.5: the whole serialized state and the event sequence without
-/// `PriorityPassed` (priority-window bookkeeping) equal the sequential run.
+type PresentedReadings = BTreeMap<(ObjectId, u64), Vec<(i32, i32, i64, i64)>>;
+
+fn presented_readings(events: &[GameEvent]) -> PresentedReadings {
+    let mut readings = BTreeMap::new();
+    for event in events {
+        let value = serde_json::to_value(event).unwrap();
+        let data = &value["data"];
+        if value["type"] == "PowerToughnessChanged" && data["kind"] == "BoundaryPresentation" {
+            readings
+                .entry((
+                    ObjectId(data["object_id"].as_u64().unwrap()),
+                    data["incarnation"].as_u64().unwrap(),
+                ))
+                .or_insert_with(Vec::new)
+                .push((
+                    data["power"].as_i64().unwrap() as i32,
+                    data["toughness"].as_i64().unwrap() as i32,
+                    data["power_delta"].as_i64().unwrap(),
+                    data["toughness_delta"].as_i64().unwrap(),
+                ));
+        }
+    }
+    readings
+}
+
+/// Whole rules-state and noncosmetic event parity; endpoint readings keep order and multiplicity.
 fn assert_equals_sequential(row: &str, bulk: &Drive, reference: &Drive) {
     assert_eq!(
         without_priority_passes(&bulk.events),
         without_priority_passes(&reference.events),
         "{row}: events differ from the sequential reference"
     );
-    let bulk_state = serde_json::to_value(&bulk.state).expect("state serializes");
-    let reference_state = serde_json::to_value(&reference.state).expect("state serializes");
+    assert_eq!(
+        presented_readings(&bulk.events),
+        presented_readings(&reference.events),
+        "{row}: ordered occurrence readings differ"
+    );
+    let bulk_state = crate::support::state_modulo_journal_ordinals(&bulk.state);
+    let reference_state = crate::support::state_modulo_journal_ordinals(&reference.state);
     let bulk_map = bulk_state.as_object().expect("state is an object");
     let reference_map = reference_state.as_object().expect("state is an object");
     let differing: BTreeSet<&String> = bulk_map
@@ -509,6 +542,7 @@ fn distinct_source_token_specs_refuse_the_run() {
             let source_power = PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             });
             *power = source_power.clone();
@@ -1054,6 +1088,11 @@ fn run_beside_a_completed_targeted_trigger() {
         else {
             panic!("Bristly Bill's trigger pauses for its target");
         };
+        let target = target_slots[0].legal_targets[0].clone();
+        let TargetRef::Object(target_id) = target else {
+            panic!("Bill targets a creature")
+        };
+        let before = runner.state().objects[&target_id].clone();
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(target_slots[0].legal_targets[0].clone()),
@@ -1065,6 +1104,31 @@ fn run_beside_a_completed_targeted_trigger() {
         let (bulk, reference) = parity("A9", s0);
         assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
         assert_eq!(bulk.counters.bulk_entries, RUN as u64);
+        // Bristly Bill's printed landfall puts exactly one +1/+1 counter on this target.
+        let expected = BTreeMap::from([(
+            (target_id, before.incarnation),
+            vec![(
+                before.power(Reader::Outside).unwrap() + 1,
+                before.toughness(Reader::Outside).unwrap() + 1,
+                1,
+                1,
+            )],
+        )]);
+        assert_eq!(presented_readings(&bulk.events), expected);
+        assert_eq!(presented_readings(&reference.events), expected);
+        assert_eq!(
+            bulk.state.objects[&target_id]
+                .counters(Reader::Outside)
+                .get(&engine::types::counter::CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            before
+                .counters(Reader::Outside)
+                .get(&engine::types::counter::CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+                + 1,
+        );
     }
 }
 
@@ -1147,6 +1211,59 @@ fn met_copy_instead_run_resolves_in_one_bulk_boundary() {
         assert_eq!(bulk.counters.bulk_entries, n as u64);
         assert_eq!(bulk.counters.batched_entries, n as u64);
     }
+}
+
+/// CR 117.5 + CR 704.3: each member boundary is a priority checkpoint, so a
+/// bulk run's journal carries every settle point the sequential run records,
+/// including those at the boundaries whose checkpoints the run elides. The
+/// Insect branch settles inside each member's resolution; the copy branch
+/// settles only at the checkpoint.
+#[test]
+fn bulk_run_journals_the_settle_points_of_its_elided_checkpoints() {
+    for lands in [0, 5] {
+        let s0 = landfall_board(lands, |s| scutes(s, RUN));
+        assert_eq!(s0.stack.len(), RUN, "reach guard: {RUN} Scute triggers");
+        let reference = sequential(s0.clone());
+        let bulk = resolve_all(s0);
+        assert_eq!(
+            bulk.counters.bulk_entries, RUN as u64,
+            "reach guard ({lands} lands): every entry resolves in bulk"
+        );
+        assert_eq!(
+            bulk.counters.passes, 3,
+            "reach guard ({lands} lands): P0's Resolve All pass, then one bulk \
+             boundary of {RUN} members (member 1's checkpoint and the caller's)"
+        );
+        assert_eq!(
+            crate::support::state_modulo_journal_ordinals(&bulk.state)["resolved_rules_journal"]
+                ["settles"],
+            crate::support::state_modulo_journal_ordinals(&reference.state)
+                ["resolved_rules_journal"]["settles"],
+            "{lands} lands"
+        );
+    }
+}
+
+/// The take-equals-hand comparison drops only prompt-transition entries: a differing
+/// action-scoped entry keeps two states unequal.
+#[test]
+fn a_differing_action_scoped_entry_keeps_the_states_unequal() {
+    let s0 = landfall_board(0, |s| scutes(s, RUN));
+    let (bulk, _) = parity("A1", s0);
+    let mut wire = serde_json::to_value(&bulk.state).expect("state serializes");
+    let tapped = wire["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .expect("journal entries")
+        .iter_mut()
+        .find_map(|entry| entry["command"].get_mut("TokenCreation"))
+        .map(|command| &mut command["resulting_tapped"])
+        .expect("reach guard: the run journals a TokenCreation");
+    *tapped = serde_json::Value::Bool(!tapped.as_bool().expect("a bool"));
+    let edited: GameState = serde_json::from_value(wire).expect("the edited state decodes");
+    assert_ne!(
+        crate::support::state_modulo_journal_ordinals(&edited),
+        crate::support::state_modulo_journal_ordinals(&bulk.state)
+    );
 }
 
 /// L-FIX-C: a copy-branch token reaches its member's checkpoint unlayered,
