@@ -10,6 +10,7 @@ use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, PtValue, QuantityExpr,
     TargetFilter,
@@ -894,7 +895,8 @@ fn a_keep_choice_ends_when_the_runs_controller_or_its_flipper_leaves() {
 /// CR 800.4a: P0's "Flip two coins. For each flip you win, each opponent discards a card."
 /// asks P1 inside the branch of the first won flip, and P0 concedes there. P1's own answer
 /// stands, but the second flip's branch belonged to P0 and never happens. No printed card
-/// has this shape; the nearest is Mutalith Vortex Beast, whose lost flips reach an opponent.
+/// has this shape; the nearest is Mutalith Vortex Beast, whose lost flips reach an opponent,
+/// so the spell is an effect literal.
 #[test]
 fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
     let mut scenario = three_players();
@@ -903,15 +905,24 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
             scenario.add_creature_to_hand(player, card, 1, 1);
         }
     }
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Two Coins",
-            true,
-            "Flip two coins. For each flip you win, each opponent discards a card.",
-        )
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let mut builder = scenario.add_spell_to_hand(P0, "Two Coins", true);
+    builder.with_ability_definition(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::FlipCoins {
+            flips: CoinFlipRun::Exactly {
+                count: QuantityExpr::Fixed { value: 2 },
+                call: Default::default(),
+            },
+            win_effect: Some(Box::new(parse_effect_chain(
+                "Each opponent discards a card.",
+                AbilityKind::Spell,
+            ))),
+            lose_effect: None,
+            flipper: TargetFilter::Controller,
+        },
+    ));
+    builder.with_mana_cost(ManaCost::zero());
+    let spell = builder.id();
     let mut runner = scenario.build();
     drop(runner.cast(spell).commit());
     pin(&mut runner, &[W, W]);
@@ -919,12 +930,25 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
     let WaitingFor::DiscardChoice { player: P1, .. } = &runner.state().waiting_for else {
         panic!("reach guard: {:?}", runner.state().waiting_for);
     };
+    assert!(
+        runner.state().resolution_stack.iter().any(|frame| matches!(
+            frame,
+            ResolutionFrame::CoinFlip(pending)
+                if matches!(pending.kind, PendingCoinFlipKind::Settling { .. })
+        )),
+        "reach guard: the run is parked with the second flip's branch owed"
+    );
     reload(&mut runner);
 
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 may concede");
 
+    let mut after = Drive {
+        pauses: Vec::new(),
+        flips: Vec::new(),
+        events: Vec::new(),
+    };
     for _ in 0..12 {
         let action = match runner.state().waiting_for.clone() {
             WaitingFor::DiscardChoice { cards, .. } => GameAction::SelectCards {
@@ -934,7 +958,8 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             other => panic!("unexpected prompt: {other:?}"),
         };
-        runner.act(action).expect("the action is legal");
+        let result = runner.act(action).expect("the action is legal");
+        after.events.extend(result.events);
     }
     let state = runner.state();
     assert!(state.resolution_stack.is_empty() && state.stack.is_empty());
@@ -947,6 +972,7 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
         2,
         "P1 answered the open choice"
     );
+    assert_eq!(finished_runs(&after, spell), 0, "the run never finishes");
 }
 
 /// CR 800.4a + CR 614.12a: Mirror March copies Metallic Mimic twice, and P0 concedes while
