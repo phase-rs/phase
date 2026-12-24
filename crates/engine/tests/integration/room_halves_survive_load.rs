@@ -1227,18 +1227,24 @@ fn mirror_that_was_bottomless_pool_gets_no_locker_room() {
     }
 }
 
+/// Card data of a board with Unholy Annex, from before the export recorded which half of a card
+/// is printed first.
+fn annex_data_without_printed_order() -> Arc<CardDatabase> {
+    let names = ["Unholy Annex", "Ritual Chamber", "Mirage Mirror", "Forest"];
+    other_db(&names, |export| {
+        for half in ["unholy annex", "ritual chamber"] {
+            let order = export[half].as_object_mut().unwrap().remove("face_index");
+            assert!(order.is_some_and(|order| order.is_u64()));
+        }
+    })
+}
+
 /// Mirage Mirror was a copy of Ritual Chamber. The unlocked right door is Ritual Chamber's, but
 /// the Mirror's stored orientation says left. A load must not put Unholy Annex's trigger behind
 /// that door, also with older card data that doesn't record which half is printed first.
 #[test]
 fn mirror_that_was_ritual_chamber_gets_no_unholy_annex() {
-    let names = ["Unholy Annex", "Ritual Chamber", "Mirage Mirror", "Forest"];
-    let without_order = other_db(&names, |export| {
-        for half in ["unholy annex", "ritual chamber"] {
-            let order = export[half].as_object_mut().unwrap().remove("face_index");
-            assert!(order.is_some_and(|order| order.is_u64()));
-        }
-    });
+    let without_order = annex_data_without_printed_order();
     let (game, _, _) = mirror_that_an_older_version_made_a_room("Unholy Annex", RoomDoor::Right);
     for data in [db(), &without_order] {
         let once = game.loaded_with(data);
@@ -1255,6 +1261,81 @@ fn mirror_that_was_ritual_chamber_gets_no_unholy_annex() {
             // One card from the draw step.
             assert_eq!(game.totals(), (1, 20, 20));
         }
+    }
+}
+
+/// Ritual Chamber was cast and then lost Unholy Annex's text in the load of an older version. It
+/// gets that text back only from card data that records which half is printed first. Without
+/// that, the load leaves the Room as it is.
+#[test]
+fn damaged_room_needs_a_known_printed_order() {
+    let (mut game, room, _) =
+        mirror_that_an_older_version_made_a_room("Unholy Annex", RoomDoor::Right);
+    game.room = room;
+    assert!(game.was_cast());
+    let unordered = game.loaded_with(&annex_data_without_printed_order());
+    assert_eq!(unordered.doors(), [(TriggerMode::UnlockDoor, None)]);
+    for repaired in [game.loaded_with(db()), unordered.loaded_with(db())] {
+        assert_eq!(
+            repaired.doors(),
+            [
+                (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                (TriggerMode::Phase, Some(RoomDoor::Left)),
+            ]
+        );
+    }
+}
+
+/// Opalescence ("Each other non-Aura enchantment is a creature in addition to its other types
+/// and has base power and base toughness each equal to its mana value.") makes two Rooms
+/// creatures: Unholy Annex, and a second copy of the card that was cast as Ritual Chamber.
+/// Mirrorweave ("Each other creature becomes a copy of target nonlegendary creature until end
+/// of turn.") makes the first a copy of the second, and an older version loads the game. The
+/// first Room then shows Ritual Chamber for good, but it was cast as its left half. A load must
+/// not put Unholy Annex's trigger behind its right door.
+#[test]
+fn room_that_an_older_version_turned_to_its_other_half_gets_no_second_half() {
+    let (mut game, extra) = Game::new(
+        ("Unholy Annex", Zone::Hand),
+        &[
+            ("Unholy Annex", Zone::Hand),
+            ("Opalescence", Zone::Battlefield),
+            ("Mirrorweave", Zone::Hand),
+        ],
+    );
+    let (annex, chamber) = (game.room, extra[0]);
+    game.cast_room(RoomDoor::Left);
+    game.settle();
+    game.room = chamber;
+    game.cast_room(RoomDoor::Right);
+    game.settle();
+    game.cast_at_room(extra[2]);
+    game.room = annex;
+    load_as_an_older_version(game.runner.state_mut());
+    game.runner.advance_to_end_step();
+    game.runner.advance_to_upkeep();
+    game.runner.advance_to_end_step();
+    game.runner.advance_to_upkeep();
+    game.runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(game.state().active_player, P0);
+    assert_eq!(game.state().phase, Phase::PreCombatMain);
+    assert_eq!(game.state().objects[&annex].base_name, "Ritual Chamber");
+    assert!(!game.state().objects[&annex].modal_back_face);
+    assert!(game.was_cast());
+    game.assert_unlocked(true, false);
+
+    let once = game.loaded_with(db());
+    let twice = once.loaded_with(db());
+    for mut game in [once, twice] {
+        assert_eq!(game.doors(), [(TriggerMode::UnlockDoor, None)]);
+        game.unlock(RoomDoor::Right);
+        let before = game.totals();
+        game.runner.advance_to_combat();
+        game.runner.declare_attackers(&[]).expect("no attack");
+        game.runner.advance_to_end_step();
+        assert_eq!(game.state().phase, Phase::End);
+        assert!(game.state().stack.is_empty());
+        assert_eq!(game.totals(), before);
     }
 }
 
