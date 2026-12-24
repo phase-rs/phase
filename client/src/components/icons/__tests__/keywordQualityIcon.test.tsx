@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Keyword } from "../../../adapter/types";
 import { KeywordMarker } from "../../board/KeywordMarker";
+import { MARKER_ART } from "../markerArt";
 
 const redProtection: Keyword = { Protection: { Color: "Red" } };
 const whiteProtection: Keyword = { Protection: { Color: "White" } };
@@ -74,16 +75,20 @@ describe("keyword quality drawings", () => {
     }
   });
 
-  it("tells Baneslayer Angel's two creature-type protections apart by their letters", () => {
+  it("draws Baneslayer Angel's two creature-type protections as the plain shield with their letters", () => {
     const [demons, dragons] = ["demons", "dragons"].map((type) => {
       const { container, unmount } = render(<KeywordMarker keyword={{ Protection: { CardType: type } }} diamond={false} />);
-      const marker = { badge: container.querySelector("span.absolute")?.textContent, html: container.innerHTML };
+      const marker = {
+        badge: container.querySelector("span.absolute")?.textContent,
+        drawing: container.querySelector("[data-keyword-icon] path")?.getAttribute("d"),
+      };
       unmount();
       return marker;
     });
     expect(demons.badge).toBe("de");
     expect(dragons.badge).toBe("dr");
-    expect(demons.html).not.toBe(dragons.html);
+    // The plain protection shield, not a quality drawing.
+    expect([demons.drawing, dragons.drawing]).toEqual([MARKER_ART.Protection.path, MARKER_ART.Protection.path]);
   });
 
   it("draws the centring moves of a plain icon and of a symbol in the hexagon", () => {

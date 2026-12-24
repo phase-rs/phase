@@ -1,6 +1,6 @@
 import type { Keyword } from "../../adapter/types";
 import { KeywordCornerBadge, KeywordDrawing } from "../icons/KeywordIcon";
-import { keywordDrawingOverflows, keywordQualifier, keywordQualityKey, keywordVariant } from "../icons/keywordIcons";
+import { keywordDrawingOverflows, keywordQualifier, keywordQualityShape, keywordVariant } from "../icons/keywordIcons";
 
 const ICON_X = 5.12;
 const ICON_Y = 5.12;
@@ -14,7 +14,7 @@ export function MarkerCircle() {
 /** Shape carries provenance independently of hue. The glyph stays upright. */
 export function KeywordMarker({ keyword, diamond }: { keyword: Keyword; diamond: boolean }) {
   const variant = keywordVariant(keyword);
-  const quality = keywordQualityKey(keyword);
+  const qualityShape = keywordQualityShape(keyword);
   const qualifier = keywordQualifier(keyword);
   return (
     <span data-marker-shape={diamond ? "diamond" : "circle"} className="relative block aspect-square h-full max-w-full text-white">
@@ -28,8 +28,7 @@ export function KeywordMarker({ keyword, diamond }: { keyword: Keyword; diamond:
           </svg>
         </g>
       </svg>
-      {/* All creature types share the paw, so the letters tell them apart. */}
-      {(!quality || quality === "CreatureType") && (qualifier.path || qualifier.text) && (
+      {!qualityShape && (qualifier.path || qualifier.text) && (
         <span aria-hidden="true" className="absolute inset-[16%] text-[0.68em]">
           <KeywordCornerBadge qualifier={qualifier} />
         </span>

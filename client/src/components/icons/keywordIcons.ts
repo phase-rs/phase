@@ -281,16 +281,6 @@ const QUALITY_WORD: Record<string, KeywordQuality> = {
   multicolored: "Multicolored",
 };
 
-const NON_CREATURE_TYPE_WORDS: Readonly<Record<string, true>> = {
-  common: true,
-  wordy: true,
-  arcane: true,
-  spells: true,
-  from: true,
-  mane: true,
-  outfit: true,
-};
-
 function cardTypeWord(word: string): KeywordQuality | undefined {
   const direct = own(QUALITY_CARD_TYPE, word);
   if (direct) return direct;
@@ -307,7 +297,6 @@ function cardTypeQuality(value: unknown): KeywordQuality | undefined {
   if (single) return single;
   const parts = quality.split(/\s*,\s*(?:and\s+)?|\s+and\s+/).map((part) => part.trim()).filter(Boolean);
   if (parts.length >= 2 && parts.every((part) => cardTypeWord(part) !== undefined)) return "Several";
-  if (/^[\p{L}]+$/u.test(quality) && !own(NON_CREATURE_TYPE_WORDS, quality)) return "CreatureType";
   return undefined;
 }
 

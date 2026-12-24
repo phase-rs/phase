@@ -34,7 +34,6 @@ const QUALITY_SAMPLES: Record<KeywordQuality, Keyword> = {
     controller: null,
     properties: [{ type: "HasSupertype", value: "Snow" }],
   } } },
-  CreatureType: { Protection: { CardType: "humans" } },
   Several: { HexproofFrom: { type: "CardType", data: "artifacts and enchantments" } },
 };
 

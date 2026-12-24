@@ -111,13 +111,8 @@ const qualityCases: QualityCase[] = [
   { wording: '{"CardType":"artifacts, enchantments"}', keyword: { Protection: { CardType: "artifacts, enchantments" } }, key: "Several" },
   { wording: 'HexproofFrom {"type":"CardType","data":"artifacts and enchantments"}', keyword: { HexproofFrom: { type: "CardType", data: "artifacts and enchantments" } }, key: "Several" },
   { wording: 'HexproofFrom {"type":"CardType","data":"activated and triggered abilities"}', keyword: { HexproofFrom: { type: "CardType", data: "activated and triggered abilities" } }, key: undefined },
-  { wording: '{"CardType":"vampires"}', keyword: { Protection: { CardType: "vampires" } }, key: "CreatureType" },
-  { wording: 'HexproofFrom {"type":"CardType","data":"humans"}', keyword: { HexproofFrom: { type: "CardType", data: "humans" } }, key: "CreatureType" },
-  ...["common", "wordy", "arcane", "spells", "from", "mane", "outfit"].map((word): QualityCase => ({
-    wording: `{"CardType":"${word}"}`,
-    keyword: { Protection: { CardType: word } },
-    key: undefined,
-  })),
+  { wording: '{"CardType":"vampires"}', keyword: { Protection: { CardType: "vampires" } }, key: undefined },
+  { wording: 'HexproofFrom {"type":"CardType","data":"humans"}', keyword: { HexproofFrom: { type: "CardType", data: "humans" } }, key: undefined },
   { wording: '{"Filter":{"properties":[{"type":"HasSupertype","value":"Snow"}]}}', keyword: { Protection: { Filter: snowFilter } }, key: "Snow" },
   { wording: '{"Filter":{"properties":[{"type":"HasSupertype","value":"Snow"}],"type_filters":["Artifact"]}}', keyword: { Protection: { Filter: { ...snowFilter, type_filters: ["Artifact"] } } }, key: undefined },
   { wording: '{"Filter":{"properties":[{"type":"Cmc"}]}}', keyword: { Protection: { Filter: manaValueFilter } }, key: undefined },
@@ -134,7 +129,7 @@ const qualityCases: QualityCase[] = [
   { wording: '{"Color":"constructor"}', keyword: { Protection: { Color: "constructor" } } as unknown as Keyword, key: undefined },
   { wording: '{"Quality":"constructor"}', keyword: { Protection: { Quality: "constructor" } }, key: undefined },
   { wording: 'HexproofFrom {"type":"Color","data":"constructor"}', keyword: { HexproofFrom: { type: "Color", data: "constructor" } } as unknown as Keyword, key: undefined },
-  { wording: '{"CardType":"constructor"}', keyword: { Protection: { CardType: "constructor" } }, key: "CreatureType" },
+  { wording: '{"CardType":"constructor"}', keyword: { Protection: { CardType: "constructor" } }, key: undefined },
 ];
 
 describe("keyword quality art", () => {
