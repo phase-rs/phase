@@ -11588,7 +11588,18 @@ fn written(operand: &Operand<'_>) -> Option<Written> {
         Operand::Amount(AmountSubject::Balance(balance, _), _) => {
             Some(Written::Balance(balance.clone()))
         }
-        _ => None,
+        Operand::Id(..)
+        | Operand::Incarnation(..)
+        | Operand::Reading(..)
+        | Operand::Amount(AmountSubject::Damage(TargetRef::Player(_)), _)
+        | Operand::CardSnapshot(_)
+        | Operand::CardSnapshotEnd(_)
+        | Operand::IdSorted(_)
+        | Operand::Offered(_)
+        | Operand::Receipt(_)
+        | Operand::ListOpen
+        | Operand::List(_)
+        | Operand::SourceRead(_) => None,
     }
 }
 
@@ -11619,6 +11630,7 @@ impl Watch {
 /// the watches it can move: those whose object or balance its entry's record names, every
 /// survival where a settle point precedes the entry or the entry is an attachment (whose applier
 /// settles in place), and every condition, whose sides read the whole board.
+/// A lethal-damage-by-power basis also moves every survival; [`Sampler::sample`] adds those.
 fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>> {
     let mut by_object: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
     let mut balances = Vec::new();
