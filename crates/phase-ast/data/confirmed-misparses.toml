@@ -2353,7 +2353,6 @@ face = [
   { key = "witch-king, bringer of ruin", class = "wrong_player", clauses = ["Whenever Witch-king attacks, defending player sacrifices a creature with the least power among creatures they control."] },
   { key = "witherscale wurm", class = "target_wrong", clauses = ["Whenever this creature deals damage to an opponent,"] },
   { key = "wizard's spellbook", class = "cost_wrong", clauses = ["10—19 | Copy that card. You may cast the copy by paying {1} rather than paying its mana cost.", "20 | Copy each card exiled with this artifact. You may cast any number of the copies without paying their mana costs."] },
-  { key = "wojek siren", class = "missing_effect", clauses = ["Target creature and each other creature that shares a color with it get +1/+1 until end of turn."] },
   { key = "wondrous crucible", class = "dropped_qualifier", clauses = ["Copy it. You may cast the copy without paying its mana cost."] },
   { key = "wood sage", class = "dropped_qualifier", clauses = ["{T}: Choose a creature card name.", "Reveal the top four cards of your library and put all of them with that name into your hand."] },
   { key = "woodlurker mimic", class = "trigger_wrong", clauses = ["Whenever you cast a spell that's both black and green,"] },

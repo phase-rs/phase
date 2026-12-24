@@ -11347,7 +11347,7 @@ fn carry_nested_clause_history(
 /// `ParsedEffectClause` as a nested branch/sub-definition rather than as a chain link:
 /// `try_parse_unless_three_branch_choice` (×3, one per branch), `try_parse_put_counter_choice`,
 /// `try_parse_compound_subject_each`, and `subject.rs`'s
-/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_same_name_pump_clause`.
+/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_relative_pump_clause`.
 ///
 /// The clause is destructured EXHAUSTIVELY on purpose. A field-by-field copy off a still-owned
 /// `clause` silently drops any field its author forgets, which is exactly how `unless_pay` came
@@ -28619,12 +28619,8 @@ fn try_parse_targeted_damage_fanout_inner(
     // silently widen beyond the selected target. CR 608.2c.
     let valid_relation = matches!(relation, FilterProp::SameNameAsParentTarget)
         || matches!(
-            &relation,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color | SharedQuality::CreatureType,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(reference.as_ref(), TargetFilter::ParentTarget)
+            positive_parent_quality(&relation),
+            Some(SharedQuality::Color | SharedQuality::CreatureType)
         );
     if !valid_relation {
         return None;
@@ -28663,6 +28659,20 @@ fn try_parse_targeted_damage_fanout_inner(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// CR 608.2c: "shares ... with it" must affirmatively relate the other
+/// objects to the chosen target, not the source or an unspecified object.
+fn positive_parent_quality(prop: &FilterProp) -> Option<&SharedQuality> {
+    let FilterProp::SharesQuality {
+        quality,
+        reference: Some(reference),
+        relation: SharedQualityRelation::Shares,
+    } = prop
+    else {
+        return None;
+    };
+    (reference.as_ref() == &TargetFilter::ParentTarget).then_some(quality)
 }
 
 /// CR 115.10a + CR 608.2c: in the fixed-amount targeted fan-out family the
