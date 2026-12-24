@@ -7,8 +7,8 @@ use super::counter::CounterType;
 use super::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, CombatDamageAssignmentMode,
     CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemovalResponse,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, MayTriggerOrigin, PriorityPassingMode,
-    ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
+    LoopRecordingKey, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, MayTriggerOrigin,
+    PriorityPassingMode, ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
 };
 use super::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use super::keywords::Keyword;
@@ -1137,6 +1137,13 @@ pub enum GameAction {
     RevokeResolveAllConsent {
         epoch: u64,
         representative: PlayerId,
+    },
+    /// CR 732.2a: report the acting player's loop-recording key in
+    /// `LoopDetectionMode::Tournament`. Legal in any WaitingFor state and routed to
+    /// the acting player, like the other preference actions. Last, so the derived
+    /// `GameActionKind` ordering of the existing variants stays stable.
+    SetLoopRecordingKey {
+        key: LoopRecordingKey,
     },
 }
 
@@ -2369,6 +2376,7 @@ impl ObjectRefs for GameAction {
                 boundary: _,
             }
             | Self::SetTriggerOrderTemplate { op: _ }
+            | Self::SetLoopRecordingKey { key: _ }
             | Self::SubmitPayAmount { amount: _ }
             | Self::ChooseX { value: _ }
             | Self::SubmitPhyrexianChoices { choices: _ }
@@ -3003,6 +3011,7 @@ impl GameAction {
                     action: super::un_actions::UnAction::SetEnabled { .. },
                 }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::ReorderHand { .. }
         )
     }
@@ -3229,6 +3238,7 @@ impl GameAction {
                 | GameAction::SetReplacementAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }

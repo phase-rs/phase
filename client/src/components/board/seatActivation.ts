@@ -1,6 +1,7 @@
 import type { ObjectIncarnationRef } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { permanentOf } from "./permanentOf.ts";
 
 export const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
 export const PRESS_TARGET = `${COPIED_SURFACES}, a, button, input, select, textarea, [tabindex], [role="button"]`;
@@ -18,6 +19,20 @@ export function pressIdentity(control: Element) {
 }
 
 export type PressIdentity = ReturnType<typeof pressIdentity>;
+
+/**
+ * Names a control by what stays the same when its card is built anew: which object it is, which stay on the battlefield, which
+ * group, and which control of that card. `undefined` when the card does not say all of that.
+ */
+export function rebuiltControlKey(control: Element): string | undefined {
+  const { object, id, incarnation, group, occurrences } = pressIdentity(control);
+  if (!object || id === undefined || incarnation === undefined || (group !== undefined && occurrences === undefined)) return undefined;
+  const isCard = control === object;
+  return JSON.stringify([
+    id, incarnation, group, occurrences, isCard, control.tagName, control.getAttribute("role"),
+    isCard ? null : control.getAttribute("aria-label") ?? control.textContent,
+  ]);
+}
 
 // A fresh projection replaces both objects even for Show AI Hand. The digest
 // identifies prompt content, while the window and slot IDs distinguish
@@ -45,6 +60,8 @@ export interface SeatAuthority {
   (origin: PressIdentity | undefined, target: Element | null): boolean;
   /** Continue this press on the new decision its own touch opened. */
   carryDecision(after: string | null): boolean;
+  /** The decision this authority stands on. */
+  decision(): string | null;
 }
 
 /** A still picture snapshots authority at paint; a direct press snapshots it at pointerdown. */
@@ -80,7 +97,59 @@ export function seatAuthority(content: HTMLElement, seat: HTMLElement): SeatAuth
       decision = after;
       return true;
     },
+    decision: () => decision,
   });
+}
+
+/** The authorities of the still pictures that are up, each with the board an own touch last carried it to. */
+const pictureAuthorities = new Map<SeatAuthority, number | null>();
+
+/** Lets a still picture continue on the decision the player's own touch opens. Returns the end of it. */
+export function trackPictureAuthority(authority: SeatAuthority): () => void {
+  pictureAuthorities.set(authority, null);
+  return () => {
+    pictureAuthorities.delete(authority);
+  };
+}
+
+/** The decision and board a touch is sent on. */
+export interface TouchOrigin {
+  decision: string | null;
+  revision: number | undefined;
+}
+
+/** The boards the player's last applied touch led from and to, and the game session they are of. */
+let lastOwnTouch: { game: number; from: number; to: number | null } | null = null;
+
+export function touchOrigin(): TouchOrigin {
+  const game = useGameStore.getState();
+  return { decision: decisionIdentity(game), revision: game.gameState?.derived?.state_revision };
+}
+
+/** The board that the present one came from by this player's touch of `target`, if it did. */
+function ownTouchFrom(target: ObjectIncarnationRef): number | null {
+  const receipt = useGameStore.getState().gameState?.derived?.own_touch;
+  return typeof receipt?.from_revision === "number"
+    && receipt.target?.object_id === target.object_id
+    && receipt.target?.incarnation === target.incarnation ? receipt.from_revision : null;
+}
+
+/**
+ * Continue the still pictures that are up after a touch of `target` sent on `origin` was
+ * applied. The player goes on pressing the same picture, whose decision only their own touch
+ * has changed: the receipt proves it, as it does for a live press in `carryOwnTouch`. Of two
+ * touches sent on one board, the second is applied to the board the first one made.
+ */
+export function carryPictures(target: ObjectIncarnationRef, origin: TouchOrigin): void {
+  const from = ownTouchFrom(target);
+  if (from === null) return;
+  const game = useGameStore.getState();
+  const revision = game.gameState?.derived?.state_revision ?? null;
+  for (const [picture, carriedTo] of pictureAuthorities) {
+    const isOnThatBoard = from === carriedTo || (from === origin.revision && picture.decision() === origin.decision);
+    if (isOnThatBoard && picture.carryDecision(decisionIdentity(game))) pictureAuthorities.set(picture, revision);
+  }
+  lastOwnTouch = { game: game.gameSessionGeneration, from, to: revision };
 }
 
 /** No pointer ID on a compatibility click: only a unique release is authoritative. */
@@ -123,6 +192,108 @@ const pressCancels = new WeakSet<Event>();
 /** Whether a synthetic cancellation came from the shared press-cancel builder. */
 export function isPressCancel(event: Event): boolean {
   return pressCancels.has(event);
+}
+
+const replayedFrom = new WeakMap<Event, { original: Event; madeAt: number }>();
+
+/** Marks an event a seat replays from its still picture: it says what `original` did at `madeAt` (`performance.now()`), not now. */
+export function markSeatReplay(event: Event, original: Event, madeAt = performance.now()): void {
+  replayedFrom.set(event, { original, madeAt });
+}
+
+/** The event on a seat's still picture that this one replays, if it is a replay. */
+export function seatReplayOf(event: Event): Event | undefined {
+  return replayedFrom.get(event)?.original;
+}
+
+/** When a seat's picture handled this event, on the clock of `performance.now()`, or now for a live event. A seat can deliver one late. */
+export function madeAt(event: Event): number {
+  return replayedFrom.get(event)?.madeAt ?? performance.now();
+}
+
+const pictured = new WeakMap<Element, { readonly live: Element; readonly data: ReadonlyMap<string, string> }>();
+
+/**
+ * Records the data attributes of the live element that `copy` pictures, as they are now. The
+ * picture shows what the seat was; what the live elements become under it changes nothing.
+ */
+export function markPictured(copy: Element, live: Element): void {
+  const data = new Map<string, string>();
+  for (const { name, value } of Array.from(live.attributes)) if (name.startsWith("data-")) data.set(name, value);
+  pictured.set(copy, { live, data });
+}
+
+/** The data attributes of the live element that an element of a seat's still picture shows. */
+export function picturedData(copy: Element): ReadonlyMap<string, string> | undefined {
+  return pictured.get(copy)?.data;
+}
+
+/** An element of a still picture, and the live one it was taken of, which may be gone by now. */
+export interface PicturedElement {
+  readonly copy: Element;
+  readonly live: Element;
+}
+
+/** A seat behind its still picture, for as long as the picture is up: a press on it already
+ *  gives the seat back its own layout, some time before the picture goes. */
+export interface CoveredSeat {
+  readonly picture: Element;
+  /** What the picture was taken of. */
+  readonly content: Element;
+}
+
+export function coveredSeats(): CoveredSeat[] {
+  return Array.from(document.querySelectorAll("[data-seat-hold]")).flatMap((picture) => {
+    const content = picture.firstElementChild && pictured.get(picture.firstElementChild)?.live;
+    return content ? [{ picture, content }] : [];
+  });
+}
+
+function standInFor(copy: Element, data: ReadonlyMap<string, string>): Element {
+  const standIn = document.createElement(copy.localName);
+  for (const [name, value] of data) standIn.setAttribute(name, value);
+  return standIn;
+}
+
+/** For each picture, one stand-in per element it shows, with the data attributes that one had. */
+const indexes = new WeakMap<Element, { readonly all: Element; readonly shown: ReadonlyMap<Element, PicturedElement> }>();
+
+/** What `selector` named in a covered seat when its picture was taken. The selector may ask
+ *  for a tag and data attributes of one element. */
+export function findPictured({ picture }: CoveredSeat, selector: string): PicturedElement[] {
+  // A picture never changes, so it is gone through once.
+  let index = indexes.get(picture);
+  if (!index) {
+    const all = document.createElement("div");
+    const shown = new Map<Element, PicturedElement>();
+    for (const copy of Array.from(picture.querySelectorAll("*"))) {
+      const original = pictured.get(copy);
+      if (!original || original.data.size === 0) continue;
+      const standIn = all.appendChild(standInFor(copy, original.data));
+      shown.set(standIn, { copy, live: original.live });
+    }
+    index = { all, shown };
+    indexes.set(picture, index);
+  }
+  const { all, shown } = index;
+  return Array.from(all.querySelectorAll(selector), (standIn) => shown.get(standIn)!);
+}
+
+const standIns = new WeakMap<Element, Element>();
+
+function matchesPictured(element: Element, selector: string): boolean {
+  const data = picturedData(element);
+  if (!data) return element.matches(selector);
+  let standIn = standIns.get(element);
+  if (!standIn) standIns.set(element, standIn = standInFor(element, data));
+  return standIn.matches(selector);
+}
+
+/** `Element.closest` for an element of a still picture, by what it shows. The live page
+ *  around the picture counts too. */
+export function closestPictured(element: Element, selector: string): Element | null {
+  for (let node: Element | null = element; node; node = node.parentElement) if (matchesPictured(node, selector)) return node;
+  return null;
 }
 
 export interface PressCancelSource {
@@ -218,7 +389,7 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
  * store subscription or transition comparison is needed. The press carries
  * only when all of these hold:
  * - the pointer still owns a live press that no receipt has carried yet;
- * - the pressed control's innermost `[data-permanent-card]` is `target` (same
+ * - the pressed control's permanent (`permanentOf`) is `target` (same
  *   id and incarnation), so a hover's touch arriving after a press on another
  *   card cannot carry that press;
  * - the press stored a numeric board revision at pointerdown (a missing
@@ -234,19 +405,16 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
 export function carryOwnTouch(pointerId: number, target: ObjectIncarnationRef): void {
   const live = active.get(pointerId)?.live;
   if (!live || live.ownTouchCarried) return;
-  const card = live.origin.control.closest<HTMLElement>("[data-permanent-card]");
+  const card = permanentOf(live.origin.control);
   if (!card
     || card.dataset.permanentCard !== String(target.object_id)
     || card.dataset.objectIncarnation !== String(target.incarnation)) return;
-  if (typeof live.revision !== "number") return;
-  const present = useGameStore.getState();
-  const receipt = present.gameState?.derived?.own_touch;
-  if (!receipt
-    || typeof receipt.from_revision !== "number"
-    || receipt.target?.object_id !== target.object_id
-    || receipt.target?.incarnation !== target.incarnation
-    || receipt.from_revision !== live.revision) return;
-  if (live.current.carryDecision(decisionIdentity(present))) live.ownTouchCarried = true;
+  const from = ownTouchFrom(target);
+  if (typeof live.revision !== "number" || from === null) return;
+  // The player's touch of another card may have been applied in between, and changed the board first.
+  const viaOther = lastOwnTouch?.game === useGameStore.getState().gameSessionGeneration && lastOwnTouch.to === from && lastOwnTouch.from === live.revision;
+  if (from !== live.revision && !viaOther) return;
+  if (live.current.carryDecision(decisionIdentity(useGameStore.getState()))) live.ownTouchCarried = true;
 }
 
 function forget(press: Activation) {

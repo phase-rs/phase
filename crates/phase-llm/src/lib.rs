@@ -59,8 +59,9 @@ pub(crate) mod test_support;
 pub use error::{LlmError, LlmResult, ThreadErrorCode};
 pub use format_guidance::game_format_brief;
 pub use game_decision::{
-    build_game_decision_prompt, decision_fingerprint, information_fingerprint, select_action,
-    select_action_from_response, GameDecisionRequest, LlmActionSelection, LlmDecisionMemory,
+    build_game_decision_prompt, decision_fingerprint, information_fingerprint,
+    llm_decision_contract, select_action, select_action_from_response, GameDecisionRequest,
+    LlmActionSelection, LlmDecisionMemory,
 };
 pub use game_thread::{
     ClockReading, DecisionHttpRequest, LlmThreadMemory, ThreadTurnId, THREAD_CONTEXT_BUDGET_TOKENS,

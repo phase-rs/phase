@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
     ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
@@ -232,6 +232,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                                 destination: Zone::Battlefield,
                                 tapped: false,
                                 selection: crate::types::ability::SpellbookSelection::Chosen,
+                                book: None,
                             },
                             Vec::new(),
                             source_id,
@@ -333,10 +334,19 @@ pub(crate) fn finalize_outside_game_card_entry(
     if let Some((object_id, name)) = entered {
         let entry_event_start = events.len();
         crate::game::layers::flush_layers(state);
-        if zones::record_and_emit_entry_from_no_zone(state, object_id, events).is_some() {
+        if let Some(record) = zones::record_and_emit_entry_from_no_zone(state, object_id, events) {
             // The LastCreated slot also names conjured cards.
             crate::game::effects::token::record_last_created_token(state, object_id);
-            events.push(GameEvent::ObjectConjured { object_id, name });
+            events.push(GameEvent::ObjectConjured {
+                object_id,
+                name,
+                // The only outside-game entrant is a card chosen from a spellbook.
+                audience: ConjuredCardAudience::for_arrival(
+                    record.arrival.owner,
+                    record.to_zone,
+                    ConjuredCardName::Secret,
+                ),
+            });
             zones::settle_battlefield_entry_observations(state, &events[entry_event_start..]);
         }
     }
@@ -2367,6 +2377,18 @@ fn deliver_simultaneous_batch(
                 member.merged_departure = Some(departure);
             }
         }
+        // CR 614.12 + CR 614.13a: capture the pre-entry battlefield once for
+        // delivery-time consumers (Devour, dynamic as-enters counters, Clone)
+        // before any member enters. Entry conditions are decided during staged
+        // approval before delivery begins.
+        if reqs.iter().all(|req| req.to == Zone::Battlefield) {
+            staged.population_devour_snapshot =
+                crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+                    state,
+                    reqs.iter().map(|req| req.object_id),
+                    Zone::Battlefield,
+                );
+        }
         Some(staged)
     } else {
         if let Some(departure) = merged_departure {
@@ -2407,17 +2429,21 @@ fn deliver_simultaneous_batch(
         None
     };
     let destination = reqs.first().map(|r| r.to);
-    // CR 614.12 + CR 614.1c: a simultaneous battlefield batch (Dig kept cards)
-    // snapshots the pre-entry battlefield before its first member enters. The
-    // batch frame owns the snapshot from the start, so a replacement pause
-    // re-parks it (see `stash_batch_tail`) and the resume never re-captures it.
-    let pre_entry_battlefield = crate::game::engine_replacement::pre_entry_snapshot_for_entry(
-        state,
-        reqs.iter()
-            .filter(|request| request.to == Zone::Battlefield)
-            .map(|request| request.object_id),
-        Zone::Battlefield,
-    );
+    // CR 614.12 + CR 614.1c: an unstaged simultaneous battlefield batch
+    // snapshots the pre-entry battlefield before its first member enters. A
+    // staged batch carries its delivery-time snapshot on `staged` instead so
+    // `deliver_staged_batch_entry` keeps `BatchDeliveryParking::NewChild`.
+    let pre_entry_battlefield = if staged_entry.is_none() {
+        crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+            state,
+            reqs.iter()
+                .filter(|request| request.to == Zone::Battlefield)
+                .map(|request| request.object_id),
+            Zone::Battlefield,
+        )
+    } else {
+        None
+    };
     let parking = if pre_entry_battlefield.is_some() {
         state
             .resolution_stack
@@ -2452,17 +2478,34 @@ fn deliver_simultaneous_batch(
         BatchDeliveryParking::NewChild
     };
     let owns_pre_entry_snapshot = matches!(parking, BatchDeliveryParking::ReparkOwner(_));
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        parking,
-        staged_entry,
-        staged_parent,
-        completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if owns_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                parking,
+                staged_entry,
+                staged_parent,
+                completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            parking,
+            staged_entry,
+            staged_parent,
+            completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(mut logical_zone_change_group) => {
             if owns_pre_entry_snapshot {
                 // The simultaneous entry is over; the snapshot ends with it.
@@ -2977,19 +3020,21 @@ fn deliver_batch(
 /// CR 616.1: whether `move_arranged_batch_then` admits a request group to the
 /// staged common-approval lifecycle.
 ///
-/// This gate admits only Graveyard moves and positioned Library moves; exempt
-/// causes remain excluded. Component-family children may enter through
+/// This gate admits Graveyard moves, positioned Library moves, and groups of two
+/// or more cards that all enter the battlefield (Genesis Ultimatum), whose entry
+/// replacements are decided before any of them enters (CR 614.12). Exempt causes
+/// remain excluded. Component-family children may enter through
 /// `move_arranged_batch_then`; other linked child families retain legacy delivery.
-/// This is not the admission policy of `deliver_staged_change_zone_batch`, which
-/// also admits Battlefield entries such as Twilight's Call and Devour cohorts.
+/// Targeted and mass `ChangeZone` entries such as Twilight's Call are staged by
+/// `deliver_staged_change_zone_batch` instead.
 fn staged_batch_admission(state: &GameState, reqs: &[ZoneMoveRequest]) -> bool {
     !reqs.is_empty()
         && reqs
             .iter()
             .all(|req| state.objects.contains_key(&req.object_id))
-        && reqs.iter().all(|req| {
+        && (reqs.iter().all(|req| {
             req.to == Zone::Graveyard || (req.to == Zone::Library && req.placement.is_some())
-        })
+        }) || (reqs.len() >= 2 && reqs.iter().all(|req| req.to == Zone::Battlefield)))
         && !reqs.iter().any(|req| req.cause.is_exempt())
         // CR 701.20b + CR 701.20d: a batch that reorders a card already in the library keeps
         // main's per-member delivery, which reorders it in announcement order through the
@@ -3107,6 +3152,23 @@ fn new_staged_batch(
         .enumerate()
         .map(|(index, req)| new_staged_member(state, index, req))
         .collect();
+    // CR 614.12 + CR 616.1: capture each player's life state before the first
+    // choice of a multi-member battlefield entry so a life payment on one
+    // co-entrant (e.g. a shock land) does not change entry replacement
+    // conditions on another co-entrant (e.g. Lakeside Shack).
+    let pre_choice_player_life =
+        if reqs.len() >= 2 && reqs.iter().any(|req| req.to == Zone::Battlefield) {
+            state
+                .players
+                .iter()
+                .map(|p| crate::types::game_state::PreChoicePlayerLife {
+                    player: p.id,
+                    life: p.life,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     StagedBatchDelivery {
         stage: BatchDeliveryStage::Approving,
         members,
@@ -3117,6 +3179,7 @@ fn new_staged_batch(
         population_devour_snapshot: None,
         replacement_destructions: Vec::new(),
         deferred_library_shuffles: Vec::new(),
+        pre_choice_player_life,
         destruction_member_index: None,
     }
 }
@@ -3456,6 +3519,50 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
     withdrew_held_decision
 }
 
+/// CR 614.12: the pre-entry facts (battlefield snapshot and pre-choice life
+/// totals) a staged battlefield batch owns, or `None` when it owns neither.
+fn detached_entry_of(
+    staged: Option<&StagedBatchDelivery>,
+) -> Option<crate::types::game_state::DetachedStagedEntry> {
+    let staged = staged.filter(|staged| {
+        !staged.pre_choice_player_life.is_empty() || staged.population_devour_snapshot.is_some()
+    })?;
+    Some(crate::types::game_state::DetachedStagedEntry {
+        members: staged
+            .members
+            .iter()
+            .map(|member| member.identity.object_id)
+            .collect(),
+        pre_choice_player_life: staged.pre_choice_player_life.clone(),
+        pre_entry_battlefield: staged.population_devour_snapshot.clone(),
+    })
+}
+
+/// CR 614.12: publish `entry` while the scheduler consults, rechecks or
+/// delivers its batch's members with the owner off `resolution_stack`. A batch
+/// that owns no pre-entry facts leaves an enclosing entry's published.
+fn with_detached_staged_entry<R>(
+    state: &mut GameState,
+    entry: Option<crate::types::game_state::DetachedStagedEntry>,
+    f: impl FnOnce(&mut GameState) -> R,
+) -> R {
+    let Some(mut entry) = entry else {
+        return f(state);
+    };
+    let outer = state.detached_staged_entry.take();
+    // An active snapshot is never re-captured (`pre_entry_snapshot_for_entry`),
+    // so a batch nested in one reads the enclosing entry's.
+    if entry.pre_entry_battlefield.is_none() {
+        entry.pre_entry_battlefield = outer
+            .as_deref()
+            .and_then(|outer| outer.pre_entry_battlefield.clone());
+    }
+    state.detached_staged_entry = Some(Box::new(entry));
+    let result = f(state);
+    state.detached_staged_entry = outer;
+    result
+}
+
 /// CR 400.6: detached consultation hands child work back to the same owner.
 fn consult_staged_replacements(
     state: &mut GameState,
@@ -3464,7 +3571,10 @@ fn consult_staged_replacements(
     consult: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
 ) -> ReplacementResult {
     let outer = state.replacement_destructions.replace(Box::default());
-    let result = consult(state, events);
+    let result =
+        with_detached_staged_entry(state, detached_entry_of(owner.staged.as_ref()), |state| {
+            consult(state, events)
+        });
     let output =
         std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
     owner
@@ -3785,7 +3895,8 @@ fn hold_parked_decision(
         ),
         waiting
             if replacement::pending_entry_named_choice_is_live(state)
-                || replacement::pending_entry_payment_is_live(state) =>
+                || replacement::pending_entry_payment_is_live(state)
+                || replacement::pending_entry_copy_choice_is_live(state) =>
         {
             let Some(player) = waiting.acting_player() else {
                 return false;
@@ -4079,7 +4190,8 @@ fn schedule_staged_decisions(
         let member = &staged.members[index];
         let identity = member.identity;
         let decision = member.held_decision.clone().expect("held");
-        if !reconsulted.contains(&identity) && !held_decision_stands(state, &decision) {
+        if !reconsulted.contains(&identity) && !held_decision_stands(state, Some(staged), &decision)
+        {
             reconsulted.push(identity);
             return reconsult_held_decision(state, owner, index, events);
         }
@@ -4129,7 +4241,11 @@ fn held_decision_is_void(state: &GameState, member: &StagedBatchMember) -> bool 
 /// only while that replacement would raise the same prompt now: the same
 /// eligible opponents, options or payable maximum
 /// (`held_entry_prompt_is_current`).
-fn held_decision_stands(state: &mut GameState, decision: &HeldReplacementDecision) -> bool {
+fn held_decision_stands(
+    state: &mut GameState,
+    staged: Option<&StagedBatchDelivery>,
+    decision: &HeldReplacementDecision,
+) -> bool {
     if !crate::game::players::is_alive(state, decision.chooser)
         || !replacement::replacement_event_survives(state, &decision.pending.proposed)
     {
@@ -4137,11 +4253,15 @@ fn held_decision_stands(state: &mut GameState, decision: &HeldReplacementDecisio
     }
     match &decision.prompt {
         HeldDecisionPrompt::Replacement => {
-            let published = state.pending_replacement.replace(decision.pending.clone());
-            let stands =
-                !replacement::pending_replacement_needs_reconsult(state, Some(decision.chooser));
-            state.pending_replacement = published;
-            stands
+            with_detached_staged_entry(state, detached_entry_of(staged), |state| {
+                let published = state.pending_replacement.replace(decision.pending.clone());
+                let stands = !replacement::pending_replacement_needs_reconsult(
+                    state,
+                    Some(decision.chooser),
+                );
+                state.pending_replacement = published;
+                stands
+            })
         }
         HeldDecisionPrompt::Raised(prompt) => {
             replacement::held_entry_prompt_is_current(state, &decision.pending, prompt)
@@ -4701,6 +4821,7 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
                     probe.waiting_for = (**prompt).clone();
                     if !replacement::pending_entry_named_choice_is_live(&probe)
                         && !replacement::pending_entry_payment_is_live(&probe)
+                        && !replacement::pending_entry_copy_choice_is_live(&probe)
                     {
                         return Err(
                             "a held as-enters prompt is not live for its replacement".to_string()
@@ -4820,7 +4941,7 @@ pub(crate) fn publish_selected_staged_decision(
         .held_decision
         .clone()
         .expect("held");
-    if !held_decision_stands(state, &decision) {
+    if !held_decision_stands(state, owner.staged.as_ref(), &decision) {
         // The chosen decision changed since it was held: consult it again in
         // place. CR 101.4c: what is left of it for the same player is the
         // decision they chose to make first, so it is asked now; anything else
@@ -6099,6 +6220,29 @@ fn deliver_staged_members(
     owner: &mut PendingBatchDeliveries,
     events: &mut Vec<GameEvent>,
 ) -> StagedStop {
+    // CR 614.12 + CR 707.5: a permanent entering as a copy reads the entry
+    // replacements it copied during delivery, against the same pre-entry facts
+    // its co-entrants were approved on.
+    let entry = detached_entry_of(owner.staged.as_ref());
+    let owns_snapshot = entry
+        .as_ref()
+        .is_some_and(|entry| entry.pre_entry_battlefield.is_some());
+    with_detached_staged_entry(state, entry, |state| {
+        if owns_snapshot {
+            crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+                deliver_staged_members_inner(state, owner, events)
+            })
+        } else {
+            deliver_staged_members_inner(state, owner, events)
+        }
+    })
+}
+
+fn deliver_staged_members_inner(
+    state: &mut GameState,
+    owner: &mut PendingBatchDeliveries,
+    events: &mut Vec<GameEvent>,
+) -> StagedStop {
     let segment_start = events.len();
     if owner.paused_current.is_none()
         && owner.staged.as_ref().is_some_and(|staged| {
@@ -6524,7 +6668,16 @@ fn deliver_staged_batch_entry(
     let member_stack_start = state.resolution_stack.capture_child_boundary();
     match run_staged_batch(state, &mut owner, events, run_start) {
         StagedStop::Paused | StagedStop::Arranging => {
-            let parked = state.park_batch_delivery_for_paused_member(owner, member_stack_start);
+            let parked = if owner.destination == Zone::Battlefield
+                && owner
+                    .staged
+                    .as_ref()
+                    .is_some_and(|staged| staged.stage == BatchDeliveryStage::Delivering)
+            {
+                state.park_staged_batch_owner_below_children(owner, member_stack_start)
+            } else {
+                state.park_batch_delivery_for_paused_member(owner, member_stack_start)
+            };
             BatchDeliveryResult::NeedsChoice(parked)
         }
         StagedStop::Delivered => {
@@ -7551,7 +7704,9 @@ fn settle_held_decisions_after_departure(
         let Some(decision) = member.held_decision.as_deref() else {
             continue;
         };
-        if held_decision_is_void(state, member) || !held_decision_stands(state, decision) {
+        if held_decision_is_void(state, member)
+            || !held_decision_stands(state, Some(staged), decision)
+        {
             fallen.push(index);
         }
     }
@@ -8540,23 +8695,43 @@ pub(crate) fn drain_pending_batch_deliveries(state: &mut GameState, events: &mut
             .record_delivery_completion(paused_current.member.object_id, terminal_completion)
             .expect("resumed batch member records its exact terminal outcome");
     }
+    let has_pre_entry_snapshot = state
+        .active_batch_delivery()
+        .is_some_and(|batch| batch.pre_entry_battlefield.is_some());
     let group_id = logical_zone_change_group.logical_group_id;
     let owner = state
         .resolution_stack
         .capture_retained_batch_owner(group_id)
         .expect("resumed batch captures its active owner before delivery");
     let mut completion = completion;
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        BatchDeliveryParking::ReparkOwner(owner),
-        None,
-        None,
-        &mut completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if has_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                BatchDeliveryParking::ReparkOwner(owner),
+                None,
+                None,
+                &mut completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            BatchDeliveryParking::ReparkOwner(owner),
+            None,
+            None,
+            &mut completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(logical_zone_change_group) => {
             state
                 .resolution_stack
@@ -9071,10 +9246,14 @@ pub(crate) fn deliver_resumed_zone_change(
         .objects
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object);
-    // CR 303.4f: an Aura entering other than as a resolving Aura spell, judged
-    // as it would exist on the battlefield (CR 614.12).
+    // CR 303.4f + CR 608.3c: an Aura entering other than by resolving as an
+    // Aura spell (including a non-Aura spell such as Copy Enchantment becoming
+    // an Aura as it enters), judged as it would exist on the battlefield
+    // (CR 614.12).
+    let resolving_as_aura_spell =
+        resolving_spell && state.objects.get(&object_id).is_some_and(has_aura_subtype);
     let consults_host = to == Zone::Battlefield
-        && !resolving_spell
+        && !resolving_as_aura_spell
         && aura_entry_view(state, &approved.event).is_some_and(|view| has_aura_subtype(&view));
     if let (true, Some(member)) = (consults_host, member) {
         return deliver_replaced_zone_change_with_aura_host(
@@ -9396,14 +9575,29 @@ fn entering_object_projection(state: &GameState, object_id: ObjectId) -> Option<
 /// When that placement is refused (a liminal or melded entrant), the cheap view
 /// is kept.
 fn aura_entry_view<'a>(state: &'a GameState, event: &ProposedEvent) -> Option<Cow<'a, GameObject>> {
-    let ProposedEvent::ZoneChange { object_id, .. } = event else {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        enter_as_copy,
+        ..
+    } = event
+    else {
         return None;
     };
     let cheap = match replacement::transformed_entry_view(state, event) {
         Some(view) => Cow::Owned(view),
         None => Cow::Borrowed(entering_object_projection(state, *object_id)?),
     };
-    if !has_aura_subtype(&cheap) {
+    let copy_is_aura = enter_as_copy.as_deref().is_some_and(|copy| {
+        copy.values.card_types.subtypes.iter().any(|s| s == "Aura")
+            || copy.additional_modifications.iter().any(|m| {
+                matches!(
+                    m,
+                    crate::types::ability::ContinuousModification::AddSubtype { subtype }
+                        if subtype == "Aura"
+                )
+            })
+    });
+    if !has_aura_subtype(&cheap) && !copy_is_aura {
         return Some(cheap);
     }
     Some(
@@ -10242,8 +10436,11 @@ pub(crate) fn resolve_entering_aura_attachment(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> EnteringAuraAttachment {
-    // No batch: the object entered alone (or became an Aura after entering).
-    let hosts = entering_aura_hosts(state, object_id, &[]);
+    // CR 303.4f + CR 614.12a: the Aura became an Aura (or settled its host
+    // choice) after entering, possibly in a batch that has since delivered
+    // its other members — judge its hosts on the pre-entry board of the
+    // paused entry that holds it, or the live board for a lone entry.
+    let hosts = entering_aura_hosts_paused_entry(state, object_id);
     apply_entering_aura_hosts(state, object_id, hosts, events)
 }
 
@@ -10335,7 +10532,7 @@ pub(crate) fn entering_aura_hosts(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // Read live by the act half: for these seams the stored object IS the
         // entrant, and this preserves their exact pre-existing behaviour.
         EnteringAuraEntrant::Stored,
@@ -10364,7 +10561,7 @@ pub(crate) fn entering_aura_hosts_projected(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // The whole point of the projected entry point: the act half must judge
         // CR 701.3a legality against this object, not against the id's stored
         // one, or CR 303.4f can offer a host CR 701.3b then refuses to attach to.
@@ -10372,13 +10569,70 @@ pub(crate) fn entering_aura_hosts_projected(
     )
 }
 
-/// Shared body of [`entering_aura_hosts`] and [`entering_aura_hosts_projected`],
-/// parameterized by which object the act half must judge legality against.
-fn entering_aura_hosts_with(
+/// CR 303.4f + CR 614.12 + CR 614.12a: the board a paused entry's Aura host
+/// is judged on, rebuilt from the carriers that still hold the entry: a
+/// token's batch ledger (`last_created_token_ids`, which the pause wrote), or
+/// a card's paused logical zone-change group. The live board when no paused
+/// entry holds the Aura (a lone entry has no co-entrants).
+fn paused_entry_aura_board<'s>(state: &'s GameState, entrant: &GameObject) -> AuraHostBoard<'s> {
+    // CR 303.4f: the entrant consulted for token status IS the Aura whose
+    // hosts are judged — its identity is derived from that one object, never
+    // a separately supplied id that could disagree with it.
+    let aura_id = entrant.id;
+    if entrant.is_token {
+        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+            state,
+            aura_id,
+            &state.last_created_token_ids,
+        );
+        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants);
+    }
+    let co_entrants = state
+        .resolution_stack
+        .paused_owner_group_of(aura_id)
+        .and_then(|group| CoEntrants::for_entrant(group.announced_members(), aura_id));
+    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref())
+}
+
+/// CR 303.4f + CR 614.12a: [`entering_aura_hosts`] for an Aura realized only
+/// after its entry paused (an as-enters copy, or an Aura whose entry choice
+/// settled after the move): judged on [`paused_entry_aura_board`], so a
+/// permanent that entered in the same event is never a host even though this
+/// consult runs after the batch delivered it.
+pub(crate) fn entering_aura_hosts_paused_entry(
     state: &GameState,
     object_id: ObjectId,
+) -> EnteringAuraHosts {
+    if let Some(entry) = state.liminal_entries.get(&object_id) {
+        let entrant = entry.object.projected();
+        return entering_aura_hosts_with(
+            state,
+            object_id,
+            entrant,
+            || paused_entry_aura_board(state, entrant),
+            EnteringAuraEntrant::Projected(Box::new(entrant.clone())),
+        );
+    }
+    let Some(entrant) = state.objects.get(&object_id) else {
+        return EnteringAuraHosts::NotApplicable;
+    };
+    entering_aura_hosts_with(
+        state,
+        object_id,
+        entrant,
+        || paused_entry_aura_board(state, entrant),
+        EnteringAuraEntrant::Stored,
+    )
+}
+
+/// Shared body of [`entering_aura_hosts`], [`entering_aura_hosts_projected`],
+/// and [`entering_aura_hosts_paused_entry`], parameterized by how the pre-entry
+/// board is built and which object the act half must judge legality against.
+fn entering_aura_hosts_with<'s>(
+    state: &'s GameState,
+    object_id: ObjectId,
     entrant: &GameObject,
-    co_entrants: &[ObjectId],
+    make_host_board: impl FnOnce() -> AuraHostBoard<'s>,
     authority: EnteringAuraEntrant,
 ) -> EnteringAuraHosts {
     let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
@@ -10406,9 +10660,11 @@ fn entering_aura_hosts_with(
     // CR 303.4f: "that player" is the entrant's controller — read from the
     // projection, which is where a controller-changing entry effect lands first.
     let controller = entrant.controller;
-    // CR 303.4f + CR 614.12: judged on the board before the batch entered; a
-    // token of the same batch is never a host.
-    let host_board = AuraHostBoard::for_token_batch(state, object_id, co_entrants);
+    // CR 303.4f + CR 614.12: judged on the board before the entry event; a
+    // permanent entering at the same time is never a host. Built only after
+    // confirming the entrant is an unattached battlefield Aura so non-Aura
+    // entrants never clone or flush a pre-entry board.
+    let host_board = make_host_board();
     EnteringAuraHosts::Hosts {
         legal_targets: legal_aura_attachment_targets(
             &host_board,
@@ -10608,17 +10864,8 @@ pub(crate) fn attach_chosen_entering_aura_host(
 /// wrote), or a card's paused logical zone-change group. `None` when that board
 /// is the live state, or no paused entry holds the Aura.
 fn paused_entry_judged_on(state: &GameState, aura_id: ObjectId) -> Option<Box<GameState>> {
-    if state.objects.get(&aura_id)?.is_token {
-        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
-            state,
-            aura_id,
-            &state.last_created_token_ids,
-        );
-        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants).into_judged_on();
-    }
-    let group = state.resolution_stack.paused_owner_group_of(aura_id)?;
-    let co_entrants = CoEntrants::for_entrant(group.announced_members(), aura_id);
-    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref()).into_judged_on()
+    let entrant = state.objects.get(&aura_id)?;
+    paused_entry_aura_board(state, entrant).into_judged_on()
 }
 
 #[cfg(test)]
@@ -12051,6 +12298,8 @@ pub(crate) fn apply_face_down_entry_profile(
         // `face_down` is true — the many turn-face-up paths leave it alone
         // rather than each having to remember to clear it.
         obj.face_down_cause = Some(profile.cause);
+        // CR 708.3: it enters face down, so nothing on it was public.
+        obj.face_down_marks_public = Some(false);
         obj.back_face = Some(original);
     }
 }
@@ -12825,18 +13074,29 @@ fn deliver_replaced_batch_member(
         // The face-down profile, the chain-referent publish, the as-enters choices and an
         // enter-as-copy payload are installed by the single authority shared with the CR 614.12
         // projection (`filter::BattlefieldEntrantProjection`).
+        let mut held_copy_counter_exceptions = Vec::new();
         if entered_battlefield {
+            let mut enter_as_copy_for_install = enter_as_copy.as_deref().cloned();
+            if let Some(copy) = enter_as_copy_for_install.as_mut() {
+                let (held, remaining) =
+                    crate::game::effects::become_copy::partition_entry_counter_exceptions(
+                        std::mem::take(&mut copy.additional_modifications),
+                    );
+                copy.additional_modifications = remaining;
+                held_copy_counter_exceptions = held;
+            }
             install_battlefield_entry_characteristics(
                 state,
                 object_id,
                 face_down_profile.as_deref(),
                 chain_referent,
                 enter_with_choices.as_deref(),
-                enter_as_copy.as_deref(),
+                enter_as_copy_for_install.as_ref(),
                 events,
             );
-            // The face-down profile (morph/manifest/disguise/cloak) may have changed
-            // the object's characteristics (e.g., a manifested land becomes a creature).
+            // The face-down profile (morph/manifest/disguise/cloak) or enter-as-copy
+            // payload may have changed the object's characteristics (e.g., a manifested
+            // land becomes a creature, or Copy Enchantment becomes an Aura).
             // Update the battlefield entry record to reflect the entry-time state.
             crate::game::restrictions::update_battlefield_entry_record_for_object(state, object_id);
         }
@@ -13010,6 +13270,13 @@ fn deliver_replaced_batch_member(
                     }
                 }
             }
+            let delivered_card_copy =
+                enter_as_copy.is_some() && !state.liminal_entries.contains_key(&object_id);
+            if delivered_card_copy {
+                crate::game::engine_replacement::retire_spell_resolution_for_delivered_copy(
+                    state, object_id, events,
+                );
+            }
             let mut counters_to_apply = enter_with_counters;
             // CR 614.1c + CR 122.1: Apply additional counters from continuous
             // "[scope] creatures you control enter with an additional [counter]
@@ -13017,7 +13284,10 @@ fn deliver_replaced_batch_member(
             // Master Chef). These are replacement effects whose affected filter
             // matches the entering object; folded through the shared resolver so
             // counter-doubling replacements (Doubling Season, Hardened Scales)
-            // see them too.
+            // see them too. Collected BEFORE any copied linked as-enters choice
+            // can pause so independent counters (Renata, Kalain, pending ETB
+            // counters) ride through the pause and coalesce with the copy's own
+            // choice-dependent counters (CR 707.5 + CR 122.6).
             let additional = enters_with_additional_counters_for_entry(
                 state,
                 object_id,
@@ -13039,6 +13309,55 @@ fn deliver_replaced_batch_member(
                 Some(object_id)
             };
             counters_to_apply.extend(pending);
+            let mut copied_has_post_counter_work = false;
+            if delivered_card_copy {
+                if entrant_abilities.own_abilities_apply() {
+                    match crate::game::engine_replacement::prepare_delivered_copy_entry_before_counters(
+                        state,
+                        object_id,
+                        &held_copy_counter_exceptions,
+                        &counters_to_apply,
+                        delivery_start,
+                        events,
+                    ) {
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Continue {
+                            copied_counters,
+                            has_post_counter_work,
+                        } => {
+                            crate::game::engine_replacement::fold_copied_entry_counters(
+                                &mut counters_to_apply,
+                                copied_counters,
+                            );
+                            copied_has_post_counter_work = has_post_counter_work;
+                        }
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Paused(
+                            player,
+                        ) => {
+                            // CR 614.1c: the pending ETB counters now ride in the
+                            // paused copy's counter plan, placed once on answer.
+                            if pending_etb_cleanup.is_some() {
+                                state
+                                    .pending_etb_counters
+                                    .retain(|(oid, _, _)| *oid != object_id);
+                            }
+                            return ZoneDeliveryResult::NeedsChoice(player);
+                        }
+                    }
+                }
+                if !held_copy_counter_exceptions.is_empty() {
+                    if let Some(controller) = state.objects.get(&object_id).map(|o| o.controller) {
+                        counters_to_apply.extend(
+                            crate::game::effects::become_copy::entry_exception_counters(
+                                state,
+                                object_id,
+                                controller,
+                                object_id,
+                                &held_copy_counter_exceptions,
+                            ),
+                        );
+                    }
+                }
+            }
             // CR 614.1c + CR 122.6 + CR 614.5: all entry contributions of one
             // kind form ONE placement, so a counter replacement gets one
             // opportunity — not one per contributing row. Dual-kicker
@@ -13076,6 +13395,17 @@ fn deliver_replaced_batch_member(
                 // here. CR 508.4: an owed seat now lives on that record, read by the
                 // owner or the seat frame once the continuation completes, so the
                 // counter step's own tail must not seat it as well.
+                if enter_as_copy.is_some()
+                    && entrant_abilities.own_abilities_apply()
+                    && !state.liminal_entries.contains_key(&object_id)
+                {
+                    crate::game::engine_replacement::park_delivered_copy_counter_pause(
+                        state,
+                        object_id,
+                        copied_has_post_counter_work,
+                        &events[delivery_start..],
+                    );
+                }
                 let seat_on_record = hold_entry_at_counter_pause(
                     state,
                     object_id,
@@ -13102,6 +13432,18 @@ fn deliver_replaced_batch_member(
                 state
                     .pending_etb_counters
                     .retain(|(oid, _, _)| *oid != object_id);
+            }
+            if delivered_card_copy && entrant_abilities.own_abilities_apply() {
+                if let Some(player) =
+                    crate::game::engine_replacement::surface_delivered_copy_post_counter_choices(
+                        state,
+                        object_id,
+                        delivery_start,
+                        events,
+                    )
+                {
+                    return ZoneDeliveryResult::NeedsChoice(player);
+                }
             }
         } else if to != Zone::Battlefield && !enter_with_counters.is_empty() {
             // CR 122.1: Effect-driven counters for non-battlefield
@@ -18774,6 +19116,7 @@ mod staged_batch_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -20576,6 +20919,7 @@ mod staged_batch_tests {
             asking,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {

@@ -2992,6 +2992,47 @@ fn untap_each_during_each_other_untap_step_prop_room_and_ivorytusk() {
     }
 }
 
+/// The "untap all" subject may be a union of types (Prophet of Kruphix) or of
+/// colors (Murkfiend Liege). The static's subject is then that union, with every
+/// member controlled by "you".
+#[test]
+fn untap_union_subject_during_each_other_untap_step_prophet_and_murkfiend() {
+    let yours = |filter: TypedFilter| TargetFilter::Typed(filter.controller(ControllerRef::You));
+    let colored =
+        |color| yours(TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]));
+    for (printed, filters) in [
+        (
+            "Untap all creatures and lands you control during each other player's untap step.",
+            vec![yours(TypedFilter::creature()), yours(TypedFilter::land())],
+        ),
+        (
+            "Untap all green and/or blue creatures you control during each other player's untap step.",
+            vec![colored(ManaColor::Green), colored(ManaColor::Blue)],
+        ),
+    ] {
+        let affected = Some(TargetFilter::Or { filters });
+        for line in [printed.to_string(), printed.replace('\'', "\u{2019}")] {
+            let def = parse_static_line(&line).unwrap_or_else(|| panic!("static def for {line:?}"));
+            assert_eq!(
+                def.mode,
+                StaticMode::UntapsDuringEachOtherPlayersUntapStep,
+                "{line}"
+            );
+            assert_eq!(def.affected, affected, "{line}");
+            assert_eq!(def.condition, None, "{line}");
+        }
+    }
+
+    // No printed card has this line (nearest: Horizon Boughs, "All permanents
+    // untap during each player's untap step."). The same union, not yours.
+    let theirs = "Untap all creatures and lands your opponents control during each other player's untap step.";
+    assert!(
+        parse_static_line(theirs)
+            .is_none_or(|def| def.mode != StaticMode::UntapsDuringEachOtherPlayersUntapStep),
+        "{theirs}"
+    );
+}
+
 /// CR 502.3 + CR 611.3a: Quest for Renewal — the inverted "As long as
 /// <condition>, untap all creatures you control during each other player's
 /// untap step" static. The comma-split rewrite formerly fell through to an
@@ -3054,6 +3095,8 @@ fn untap_step_owner_scope_is_typed_per_possessive() {
         "Untap all permanents you control during each opponent's untap step.",
         "Untap all permanents you control during each opponent\u{2019}s untap step.",
         "Untap each creature you control during each opponent's untap step.",
+        // No printed card pairs a union with this owner (nearest: I Know All, I See All).
+        "Untap all creatures and lands you control during each opponent's untap step.",
         "Untap this artifact during each opponent's untap step.",
     ] {
         let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
@@ -17120,6 +17163,71 @@ fn continuous_mods_grant_keyword_and_cant_be_blocked() {
     );
 }
 
+#[test]
+fn disciple_of_kangee_grants_flying_and_sets_blue_on_one_target() {
+    // SHAPE. CR 113.10 + CR 105.3: grant the ability and replace all previous colors.
+    let expected = [
+        ContinuousModification::AddKeyword {
+            keyword: Keyword::Flying,
+        },
+        ContinuousModification::SetColor {
+            colors: vec![ManaColor::Blue],
+        },
+    ];
+    assert_eq!(
+        parse_continuous_modifications("gains flying and becomes blue"),
+        expected
+    );
+
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{U}, {T}: Target creature gains flying and becomes blue until end of turn.",
+        "Disciple of Kangee",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Wizard".into()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability, got {:?}", parsed.abilities);
+    };
+    // CR 115.1c + CR 611.2a: both changes share the activated ability's target and duration.
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        target: Some(TargetFilter::Typed(target)),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!(
+            "expected a targeted temporary grant, got {:?}",
+            ability.effect
+        );
+    };
+    assert_eq!(target, &TypedFilter::creature());
+    let [grant] = static_abilities.as_slice() else {
+        panic!("expected one grant, got {static_abilities:?}");
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(grant.modifications, expected);
+    assert!(ability.multi_target.is_none());
+    assert!(ability.sub_ability.is_none());
+}
+
+#[test]
+fn grant_followed_by_additive_type_change_does_not_replace_colors() {
+    // SHAPE. CR 105.3 + CR 205.1b: Phantasmal Form retains prior colors and types.
+    let mods = parse_continuous_modifications(
+        "gain flying, and become blue Illusions in addition to their other colors and types",
+    );
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Flying
+    }));
+    assert!(!mods
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::SetColor { .. })));
+}
+
 /// CR 509.1b + CR 613.4b: Atomic Microsizer — evasion restriction and base P/T
 /// set must parse from one compound predicate.
 #[test]
@@ -29358,7 +29466,7 @@ fn static_players_may_spend_mana_as_any_color() {
 
 #[test]
 fn static_you_may_spend_mana_as_any_color_still_parses() {
-    // Regression: the controller "You may" form still parses to the same shape.
+    // Regression: the controller "You may" form still parses to the same mode.
     let def = parse_static_line("You may spend mana as though it were mana of any color.").unwrap();
     assert_eq!(
         def.mode,
@@ -29369,6 +29477,8 @@ fn static_you_may_spend_mana_as_any_color_still_parses() {
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
+    // CR 109.5: "you" is the source's controller, not every player.
+    assert_eq!(def.affected, Some(TargetFilter::Controller));
 }
 
 // --- Group B: Generic activated ability cost reduction ---
@@ -30887,7 +30997,7 @@ fn static_each_instant_and_sorcery_spell_you_cast_has_casualty() {
 
 #[test]
 fn static_creature_cards_not_on_battlefield_have_flash() {
-    // Leyline of Anticipation variant: "Creature cards you own that aren't on the battlefield have flash."
+    // Teferi, Mage of Zhalfir and Teferi, Druid of Argoth.
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
             .unwrap();
@@ -30908,22 +31018,9 @@ fn static_creature_cards_not_on_battlefield_have_flash() {
     }
 }
 
-// CR 611.3 + CR 205.1b + CR 109.4/CR 109.5: Dune Chanter — the compound-subject
-// off-battlefield-owned land-type static. "Lands you control" (battlefield,
-// controller-scoped) and "land cards you own that aren't on the battlefield"
-// (off-battlefield, owner-scoped) are independently resolvable subject
-// conjuncts, but the PREDICATE here (CR 613.1d Layer 4 `AddSubtype`) applies
-// through the Layer system, which only iterates battlefield objects.
-// `game/off_zone_characteristics.rs` is the sole off-battlefield continuous-
-// effect path and its allowlist is keyword-only (`AddKeyword` and siblings) —
-// it has no notion of `AddSubtype`. Folding the off-battlefield conjunct into
-// `affected` here would make the static CLAIM a scope the engine cannot
-// realize, silently under-delivering while looking fully parsed — worse than
-// not claiming it at all. So this line must decline entirely rather than
-// produce a partial or over-scoped static (mirrors the established precedent
-// on Arcane Adaptation/Maskwood Nexus/Rukarumel, whose off-battlefield "same
-// is true for..." tail is left as an `Unimplemented` residual for the same
-// engine-capability reason).
+// CR 611.3 + CR 205.1b + CR 109.5: Dune Chanter. "Lands you control" and "land cards you own that
+// aren't on the battlefield" are separate subject conjuncts, and no handler parses the second for
+// a land type change. The whole line must decline rather than parse with only the first conjunct.
 #[test]
 fn dune_chanter_compound_off_battlefield_type_change_declines_rather_than_misrepresent() {
     let result = parse_static_line(
@@ -30959,7 +31056,7 @@ fn parse_dune_chanter_full_oracle_gaps_off_battlefield_line_preserves_siblings()
     });
     assert!(
         !has_wrong_desert_static,
-        "must not claim the Desert grant at all until off-battlefield type-changing effects are realizable: {:?}",
+        "must not claim the Desert grant while the off-battlefield conjunct is unparsed: {:?}",
         result.statics
     );
 
@@ -31004,36 +31101,39 @@ fn single_subject_additive_land_type_static_not_hijacked_by_compound_conjunct_br
     );
 }
 
-// No-regression: `parse_owned_off_battlefield_subject_filter` was extracted
-// from `parse_spells_have_keyword`'s Pattern 2 (Leyline of Anticipation class)
-// as a behavior-preserving refactor — the filter's controller and off-
-// battlefield zone scoping must be byte-for-byte the same after extraction,
-// not just the coarse `type_filters.contains(Creature)` the older test checks.
+// SHAPE. CR 108.2 + CR 108.3 + CR 400.1: Teferi, Mage of Zhalfir's grant covers cards its
+// controller owns in every zone but the battlefield, whoever casts them.
 #[test]
-fn spells_have_keyword_pattern2_owned_off_battlefield_filter_shape_preserved() {
-    use crate::types::zones::Zone;
-
+fn owned_off_battlefield_flash_grant_covers_every_zone_but_the_battlefield() {
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
-            .expect("Leyline of Anticipation-style flash grant must still parse");
-    match &def.affected {
-        Some(TargetFilter::Typed(tf)) => {
-            assert!(tf.type_filters.contains(&TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(
-                tf.properties
-                    .iter()
-                    .any(|p| matches!(p, FilterProp::InAnyZone { zones }
-                    if zones.contains(&Zone::Hand)
-                        && zones.contains(&Zone::Graveyard)
-                        && zones.contains(&Zone::Exile)
-                        && zones.contains(&Zone::Command))),
-                "must carry the off-battlefield zone scope: {:?}",
-                tf.properties
-            );
-        }
-        other => panic!("Expected Some(Typed filter), got {other:?}"),
-    }
+            .expect("Teferi's flash grant parses");
+    let Some(TargetFilter::Typed(tf)) = &def.affected else {
+        panic!("expected a typed filter, got {:?}", def.affected)
+    };
+    assert_eq!(tf.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(tf.controller, None);
+    assert_eq!(
+        tf.properties,
+        vec![
+            FilterProp::Owned {
+                controller: ControllerRef::You,
+            },
+            FilterProp::RepresentedByCard,
+            FilterProp::InAnyZone {
+                zones: vec![
+                    Zone::Library,
+                    Zone::Hand,
+                    Zone::Graveyard,
+                    Zone::Stack,
+                    Zone::Exile,
+                    Zone::Command,
+                ],
+            },
+        ]
+    );
+    // CR 113.6: the static functions while Teferi is on the battlefield.
+    assert_eq!(def.active_zones, vec![Zone::Battlefield]);
 }
 
 // `parse_owned_off_battlefield_subject_filter` must be all-consuming: it is
@@ -31056,6 +31156,14 @@ fn owned_off_battlefield_subject_filter_declines_trailing_garbage() {
         )
         .is_none(),
         "leading noise before the type phrase must not be silently dropped either"
+    );
+    // Synthetic; nearest printed card Teferi, Mage of Zhalfir.
+    assert!(
+        parse_owned_off_battlefield_subject_filter(
+            "Instant and sorcery cards you own that aren't on the battlefield"
+        )
+        .is_none(),
+        "a type phrase that isn't one typed filter must not lose the owner and the zones"
     );
     assert!(
         parse_owned_off_battlefield_subject_filter(

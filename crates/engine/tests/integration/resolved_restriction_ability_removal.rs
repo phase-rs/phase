@@ -1462,7 +1462,7 @@ fn stilt_man_prohibits_the_public_sacrifice_payment_for_both_controllers() {
 #[test]
 fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     use engine::game::combat::validate_blockers_for_player;
-    use engine::game::derived_views::derive_views;
+    use engine::game::derived_views::{derive_views, PermanentStatusView};
 
     let db = shared_card_db().expect("fixture database");
     let mut scenario = GameScenario::new();
@@ -1499,7 +1499,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&paid, P0);
     assert_eq!(paid.state().objects[&payment].zone, Zone::Graveyard);
     assert!(!derive_views(paid.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
     assert!(validate_blockers_for_player(paid.state(), P1, &[(blocker, source)]).is_ok());
 
@@ -1510,10 +1510,9 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&payment].zone, Zone::Battlefield);
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&source),
-        Some(&Some(source))
+        derive_views(runner.state(), None).battlefield_statuses[&source],
+        [PermanentStatusView::CantBeBlocked { source_name: None }],
+        "the declined payment grants unblockability without a self-source label"
     );
     assert!(validate_blockers_for_player(runner.state(), P1, &[(blocker, source)]).is_err());
     reach_blocks(&mut runner, P1);
@@ -1522,7 +1521,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_priority(&runner, P1);
     assert!(!derive_views(runner.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
 }
 

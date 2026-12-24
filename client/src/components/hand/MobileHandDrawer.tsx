@@ -1,7 +1,20 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -9,7 +22,6 @@ import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
-import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -24,14 +36,16 @@ import { rememberReleaseFromElement } from "../../animation/releaseOrigin.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../../hooks/useHandArea.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
+import type { CardPrinting, CompanionInfo, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
 import {
   collectObjectActions,
   isPlayOrCastAction,
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
+import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
 import { FocusScope } from "../ui/FocusScope.tsx";
@@ -53,6 +67,76 @@ const EMPTY_STORM_COUNTS: Record<string, number> = {};
 
 interface MobileHandDrawerProps {
   interactionDisabled?: boolean;
+}
+
+/** The drawer's backdrop and panel. Once the drawer starts closing they take no pointer,
+ *  focus or accessibility tree entry, so a control behind the exiting drawer can be tapped
+ *  at once instead of being swallowed by the leftover backdrop. */
+function MobileHandDrawerSurface({
+  panelRef,
+  titleId,
+  onKeyDown,
+  onBackdropDismiss,
+  children,
+}: {
+  panelRef: RefObject<HTMLDivElement | null>;
+  titleId: string;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onBackdropDismiss: () => void;
+  children: ReactNode;
+}) {
+  const isPresent = useIsPresent();
+  return (
+    <>
+      <motion.div
+        className={`fixed inset-0 bg-black/60 ${isPresent ? "" : "pointer-events-none"}`}
+        style={{ zIndex: GAME_Z.mobileHandBackdrop }}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+        aria-hidden="true"
+        inert={!isPresent}
+        onPointerDown={() => {
+          if (isPresent) onBackdropDismiss();
+        }}
+      />
+
+      {/* Covers the board until closed, so it is a modal dialog; that also
+          keeps Enter/Space on its controls instead of the game shortcuts. */}
+      <motion.div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-hidden={isPresent ? undefined : true}
+        inert={!isPresent}
+        data-hand-drawer-state={isPresent ? "open" : "closing"}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className={`fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md ${isPresent ? "" : "pointer-events-none"}`}
+        style={{
+          zIndex: GAME_Z.mobileHandDrawer,
+          paddingTop: "env(safe-area-inset-top)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+        }}
+        initial={{ y: "100%" }}
+        animate={{ y: 0 }}
+        exit={{ y: "100%" }}
+        transition={{ type: "spring", damping: 28, stiffness: 300 }}
+        drag="y"
+        dragConstraints={{ top: 0, bottom: 0 }}
+        dragElastic={{ top: 0, bottom: 0.4 }}
+        onDragEnd={(_, info) => {
+          if (isPresent && (info.offset.y > 120 || info.velocity.y > 600)) {
+            onBackdropDismiss();
+          }
+        }}
+      >
+        {children}
+      </motion.div>
+    </>
+  );
 }
 
 export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDrawerProps) {
@@ -89,7 +173,6 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   );
   const waitingForType = useGameStore((s) => s.waitingFor?.type);
   const pendingObjectId = useGameStore((s) => pendingCastForSeat(s.gameState, playerId));
-  const stillPendingId = useStillPendingCast();
 
   useEffect(() => {
     if (!interactionDisabled) return;
@@ -131,10 +214,10 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
   const handFilter = useUiStore((s) => s.handFilter);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
-  const handCardIds = useMemo(
-    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== stillPendingId),
-    [player?.hand, objects, stillPendingId],
-  );
+  const {
+    hand: handCardIds, exile: exileCards, graveyard: graveyardCards, companion: companionCards,
+  } = useHandArea(playerId);
+  const canActivateCompanion = useCanActivateCompanion();
   const organizer = useCardOrganizer({
     cards: handCardIds,
     objects: objects ?? EMPTY_OBJECTS,
@@ -201,7 +284,52 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     [hasPriority, objects, legalActionsByObject, leaveInspect, setPendingAbilityChoice, setOpen],
   );
 
+  const activateCompanion = () => {
+    setOpen(false);
+    void dispatchAction({ type: "CompanionToHand" });
+  };
+
   if (interactionDisabled || !player || !objects) return null;
+
+  const drawerCard = (obj: GameObject, theme?: ZoneTheme) => (
+    <DrawerCard
+      key={obj.id}
+      objectId={obj.id}
+      cardName={obj.name}
+      oracleId={obj.printed_ref?.oracle_id}
+      faceName={obj.printed_ref?.face_name}
+      ownerPrinting={obj.printing}
+      isToken={obj.display_source === "Token"}
+      tokenImageRef={obj.token_image_ref}
+      manaCost={obj.mana_cost}
+      backFaceManaCost={obj.back_face?.mana_cost}
+      isPlayable={hasPriority && playableObjectIds.has(Number(obj.id))}
+      hasPriority={hasPriority}
+      showPlayableGlow={priorityPauseLit}
+      stormCopyCount={prospectiveStormCounts[String(obj.id)]}
+      theme={theme}
+      onPlay={playCard}
+      onDebugOpen={handleDebugOpen}
+    />
+  );
+  // The rest of the hand area is listed too: a crowded fan leaves those cards only a
+  // thin strip, and this drawer is where every one has a full-size target.
+  const sections: Record<Exclude<HandAreaSection, "hand">, { label: string; cards: ReactElement[] }> = {
+    exile: { label: t("zone.exile"), cards: exileCards.map((obj) => drawerCard(obj, ZONE_THEME.exile)) },
+    graveyard: { label: t("zone.graveyard"), cards: graveyardCards.map((obj) => drawerCard(obj, ZONE_THEME.graveyard)) },
+    companion: {
+      label: t("zone.companion"),
+      cards: companionCards.map((companion) => (
+        <CompanionDrawerCard
+          key="companion"
+          companion={companion}
+          canActivate={canActivateCompanion}
+          onActivate={activateCompanion}
+        />
+      )),
+    },
+  };
+  const shownSections = Object.entries(sections).filter(([, { cards }]) => cards.length > 0);
 
   return (
     <FocusScope
@@ -214,49 +342,20 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       {({ onKeyDown }) => (
         <AnimatePresence>
           {isOpen && (
-            <>
-              <motion.div
-                className="fixed inset-0 bg-black/60"
-                style={{ zIndex: GAME_Z.mobileHandBackdrop }}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                onPointerDown={() => setOpen(false)}
-              />
-
-              {/* Covers the board until closed, so it is a modal dialog; that also
-                  keeps Enter/Space on its controls instead of the game shortcuts. */}
-              <motion.div
-                ref={panelRef}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={titleId}
-                tabIndex={-1}
-                onKeyDown={onKeyDown}
-                className="fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
-                style={{
-                  zIndex: GAME_Z.mobileHandDrawer,
-                  paddingTop: "env(safe-area-inset-top)",
-                  paddingBottom: "env(safe-area-inset-bottom)",
-                }}
-                initial={{ y: "100%" }}
-                animate={{ y: 0 }}
-                exit={{ y: "100%" }}
-                transition={{ type: "spring", damping: 28, stiffness: 300 }}
-                drag="y"
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={{ top: 0, bottom: 0.4 }}
-                onDragEnd={(_, info) => {
-                  if (info.offset.y > 120 || info.velocity.y > 600) {
-                    setOpen(false);
-                  }
-                }}
-              >
+            <MobileHandDrawerSurface
+              panelRef={panelRef}
+              titleId={titleId}
+              onKeyDown={onKeyDown}
+              onBackdropDismiss={() => setOpen(false)}
+            >
                 <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
                   <div className="flex items-center justify-between">
                     <span id={titleId} className="text-sm font-semibold text-white/80">
-                      {t("hand.handTitle", { count: handCardIds.length })}
+                      {[
+                        t("hand.handTitle", { count: handCardIds.length }),
+                        // These sit below the hand, so the title says they are there.
+                        ...shownSections.map(([, { label, cards }]) => `${label} (${cards.length})`),
+                      ].join(" · ")}
                     </span>
                     <button
                       ref={closeRef}
@@ -288,26 +387,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                   {organizer.ordered.map((id) => {
                     const obj = objects[id];
                     if (!obj) return null;
-                    const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
                     return (
                       <div key={obj.id} data-drawer-slot={obj.id} className="min-w-0">
-                        <DrawerCard
-                          objectId={obj.id}
-                          cardName={obj.name}
-                          oracleId={obj.printed_ref?.oracle_id}
-                          faceName={obj.printed_ref?.face_name}
-                          ownerPrinting={obj.printing}
-                          isToken={obj.display_source === "Token"}
-                          tokenImageRef={obj.token_image_ref}
-                          manaCost={obj.mana_cost}
-                          backFaceManaCost={obj.back_face?.mana_cost}
-                          isPlayable={isPlayable}
-                          hasPriority={hasPriority}
-                          showPlayableGlow={priorityPauseLit}
-                          stormCopyCount={prospectiveStormCounts[String(obj.id)]}
-                          onPlay={playCard}
-                          onDebugOpen={handleDebugOpen}
-                        />
+                        {drawerCard(obj)}
                         {reorderEnabled && (
                           <DrawerReorderControls
                             objectId={obj.id}
@@ -320,9 +402,18 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                       </div>
                     );
                   })}
+                  {shownSections.map(([section, { label, cards }]) => (
+                    <Fragment key={section}>
+                      <h3 className="col-span-full text-sm font-semibold text-white/80">{label}</h3>
+                      {cards.map((card) => (
+                        <div key={card.key} data-drawer-wing={section} className="min-w-0">
+                          {card}
+                        </div>
+                      ))}
+                    </Fragment>
+                  ))}
                 </div>
-              </motion.div>
-            </>
+            </MobileHandDrawerSurface>
           )}
         </AnimatePresence>
       )}
@@ -376,6 +467,61 @@ function DrawerReorderControls({ objectId, name, hand, enabled, moveCard }: {
   );
 }
 
+/** The zone's border and translucent wash, drawn over the card's face as in the fan. */
+function DrawerZoneWash({ theme }: { theme: ZoneTheme }) {
+  return <div className={`pointer-events-none absolute inset-0 rounded-lg border ${theme.cardBorder} ${theme.overlayCard}`} />;
+}
+
+/** The companion as the fan offers it (see CompanionFanCard): a name and a printing with no
+ *  `ObjectId`, so it has no cost, preview or draw flight, and carries no card attributes. */
+function CompanionDrawerCard({ companion, canActivate, onActivate }: {
+  companion: CompanionInfo;
+  canActivate: boolean;
+  onActivate: () => void;
+}) {
+  const { t } = useTranslation("game");
+  const cardName = companion.card.card.name;
+  const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
+    size: "normal",
+    // The hook admits an owner printing only with the face's Oracle id.
+    oracleId: companion.card.card.scryfall_oracle_id ?? undefined,
+    ownerPrinting: companion.printing,
+  });
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
+  const cardRef = useRef<HTMLButtonElement>(null);
+  const edgeClass = canActivate ? ZONE_THEME.companion.ring : refusalRose ? UNPLAYABLE_ROSE_EDGE : "";
+  return (
+    <motion.button
+      ref={cardRef}
+      type="button"
+      aria-label={t(canActivate ? "zone.companionActivate" : "zone.companionTitle", { name: cardName })}
+      className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${edgeClass}`}
+      style={{ boxShadow: canActivate ? "" : roseShadow }}
+      onClick={() => {
+        if (canActivate) onActivate();
+        else nudge(cardRef.current);
+      }}
+    >
+      {src ? (
+        <CardFoilImage
+          ownerFace={ownerFace}
+          src={src}
+          {...getCardImageSrcSetProps(src, rungs)}
+          alt={cardName}
+          className="h-full w-full object-cover"
+          draggable={false}
+          onError={() => advanceFailedSource?.(src)}
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center bg-gray-700 p-2 text-center text-xs text-white/80">
+          {cardName}
+        </div>
+      )}
+      <DrawerZoneWash theme={ZONE_THEME.companion} />
+    </motion.button>
+  );
+}
+
 interface DrawerCardProps {
   objectId: number;
   cardName: string;
@@ -390,6 +536,8 @@ interface DrawerCardProps {
   hasPriority: boolean;
   showPlayableGlow: boolean;
   stormCopyCount?: number;
+  /** Set for a card castable from another zone. */
+  theme?: ZoneTheme;
   onPlay: (objectId: number, surface: HTMLButtonElement | null) => Promise<void>;
   onDebugOpen: (objectId: number, x: number, y: number) => void;
 }
@@ -408,6 +556,7 @@ const DrawerCard = memo(function DrawerCard({
   hasPriority,
   showPlayableGlow,
   stormCopyCount,
+  theme,
   onPlay,
   onDebugOpen,
 }: DrawerCardProps) {
@@ -465,16 +614,20 @@ const DrawerCard = memo(function DrawerCard({
   // The button clips its children, so the open chooser's ring replaces the
   // button's own glow instead of drawing an overlay that would be cut off.
   const choosing = useAbilityChoiceRing(objectId);
+  const refused = !isPlayable && refusalRose;
   const glowClass = choosing
     ? ABILITY_CHOICE_RING_CLASS
-    : showPlayableGlow && hasPriority && isPlayable
-      ? "ring-2 ring-cyan-400 shadow-[0_0_12px_3px_rgba(34,211,238,0.5)]"
-      : "ring-1 ring-white/10";
+    // The zone ring and the refusal edge are both shadows, so only one is set.
+    : theme && !refused
+      ? theme.ring
+      : showPlayableGlow && hasPriority && isPlayable
+        ? "ring-2 ring-cyan-400 shadow-[0_0_12px_3px_rgba(34,211,238,0.5)]"
+        : "ring-1 ring-white/10";
 
   return (
     <motion.button
       ref={cardRef}
-      className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${refused ? UNPLAYABLE_ROSE_EDGE : ""}`}
       style={{
         boxShadow: !isPlayable ? roseShadow : "",
         visibility: veil.invisible ? "hidden" : undefined,
@@ -500,8 +653,11 @@ const DrawerCard = memo(function DrawerCard({
           onError={() => advanceFailedSource?.(src)}
         />
       ) : (
-        <div className="h-full w-full bg-gray-700" />
+        <div className="flex h-full w-full items-center justify-center bg-gray-700 p-2 text-center text-xs text-white/80">
+          {cardName}
+        </div>
       )}
+      {theme && <DrawerZoneWash theme={theme} />}
       {/* @container overlay sized to the card so the pips scale in cqi with the
           drawer card's width instead of a fixed px size. */}
       <div className="pointer-events-none absolute inset-0 @container">

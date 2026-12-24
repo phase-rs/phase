@@ -1,9 +1,10 @@
-import { act } from "react";
+import { act, useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import type { GameAction, WaitingFor } from "../../adapter/types";
 import { HelpSheet } from "../../components/help/HelpSheet";
+import { FocusScope } from "../../components/ui/FocusScope";
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
 import { dispatchAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
@@ -24,18 +25,41 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
   };
 });
 
-let storeDispatch = vi.fn().mockResolvedValue([]);
-
 function sentActions() {
-  return [
-    ...storeDispatch.mock.calls.map((c) => c[0]),
-    ...vi.mocked(dispatchAction).mock.calls.map((c) => c[0]),
-  ];
+  return vi.mocked(dispatchAction).mock.calls.map((c) => c[0]);
 }
 
 function Harness() {
   useKeyboardShortcuts();
   return <HelpSheet />;
+}
+
+function SettingsHarness() {
+  useKeyboardShortcuts();
+  const [settingsOpen, setSettingsOpen] = useState(true);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <HelpSheet />
+      <FocusScope
+        active={settingsOpen}
+        containerRef={dialogRef}
+        ownerRef={overlayRef}
+        onEscape={() => setSettingsOpen(false)}
+      >
+        {({ onKeyDown }) =>
+          settingsOpen ? (
+            <div ref={overlayRef} onKeyDown={onKeyDown}>
+              <div ref={dialogRef} role="dialog" aria-label="Settings" tabIndex={-1}>
+                <button type="button">Gameplay</button>
+              </div>
+            </div>
+          ) : null
+        }
+      </FocusScope>
+    </>
+  );
 }
 
 afterEach(() => {
@@ -59,13 +83,11 @@ function pressEscape(type: "keydown" | "keyup", repeat = false) {
 const HELP_SEARCH_PLACEHOLDER = "Search help or shortcuts";
 
 function seedWaitingState(makeWaitingFor: () => WaitingFor) {
-  storeDispatch = vi.fn().mockResolvedValue([]);
   vi.mocked(dispatchAction).mockClear();
   const gameState = buildGameState({ waiting_for: makeWaitingFor() });
   act(() => {
-    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, dispatch: storeDispatch, stateHistory: [] });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, stateHistory: [] });
   });
-  return storeDispatch;
 }
 
 const WAITING_STATES: ReadonlyArray<readonly [string, () => WaitingFor, GameAction]> = [
@@ -183,6 +205,35 @@ describe.each(WAITING_STATES)("held Escape in %s", (_name, makeWaitingFor, expec
     pressEscape("keydown");
     expect(sentActions()).toEqual([expectedAction]);
   });
+});
+
+it("Escape held to close a FocusScope dialog stays inert after Help opens and closes", () => {
+  seedWaitingState(buildManaPaymentWaitingFor);
+  render(<SettingsHarness />);
+  const control = screen.getByRole("button", { name: "Gameplay" });
+  control.focus();
+  expect(control).toHaveFocus();
+
+  pressEscapeFrom(control, "keydown");
+  expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  expect(sentActions()).toEqual([]);
+
+  // Escape is still held: open Help with ?, then close it before the repeat.
+  act(() => {
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "?", code: "Slash", bubbles: true, cancelable: true }),
+    );
+  });
+  expect(useUiStore.getState().helpSheetOpen).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Close help" }));
+  expect(useUiStore.getState().helpSheetOpen).toBe(false);
+
+  pressEscape("keydown", true);
+  expect(sentActions()).toEqual([]);
+
+  pressEscape("keyup");
+  pressEscape("keydown");
+  expect(sentActions()).toEqual([{ type: "CancelCast" }]);
 });
 
 it("window blur clears the held-key memory so a later repeat is not suppressed", () => {

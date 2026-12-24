@@ -309,6 +309,7 @@ fn mirror_march_copying_a_flip_doubler_doubles_each_flip_only_once() {
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 prompts += 1;
                 assert_eq!(player, P0, "the entering creature's controller flips");
