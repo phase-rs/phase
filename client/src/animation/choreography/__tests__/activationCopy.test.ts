@@ -9,7 +9,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
-import { ACTIVATION_COPY_MS, boardFlightMs } from "../../boardMotion.ts";
+import { ACTIVATION_COPY_MS, boardFlightFrame, boardFlightMs } from "../../boardMotion.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../../presenters/types.ts";
 import { presentActivationCopy } from "../activationCopy.ts";
@@ -90,6 +90,13 @@ describe("activation copy", () => {
     expect(board.accepts({ ...post }, new Set([event]))).toBe(false);
     expect(board.accepts(post, new Set())).toBe(false);
     expect(board.stillThere(state([grist()]))).toBe(false);
+  });
+
+  it("is still near its source a quarter of the way through its flight", () => {
+    const from = { x: 0, y: 0, w: 90, h: 64, angleDeg: 0 };
+    const at = (elapsed: number) => boardFlightFrame("activation-copy", from, { ...from, x: 100 }, elapsed, ACTIVATION_COPY_MS, 0).x;
+    expect(at(ACTIVATION_COPY_MS / 4)).toBeLessThan(20);
+    expect(at(ACTIVATION_COPY_MS)).toBe(100);
   });
 
   it("follows a source that its own cost removes", () => {

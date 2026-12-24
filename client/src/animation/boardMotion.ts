@@ -1,5 +1,3 @@
-import { cubicBezier } from "framer-motion";
-
 import type { GameState } from "../adapter/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "./types.ts";
 import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
@@ -47,7 +45,7 @@ export function boardFlightWashAmount(now: number, wash: BoardFlightWash): numbe
 export const BOARD_CAST_MS = 260;
 export const BOARD_STACK_SLIDE_MS = 180;
 export const BOARD_LAND_MS = 280;
-/** An activated permanent's copy travels straight and eases into place. */
+/** An activated permanent's copy travels straight, on the same curve as a cast. */
 export const ACTIVATION_COPY_MS = 264;
 export const BOARD_LAND_PRESS_MS = 110;
 /** The still highlight an arrival gets where motion is reduced or quality is minimal. */
@@ -119,7 +117,8 @@ export function boardFlightFrame(
 ) {
   const t = Math.min(1, elapsed / duration);
   const straight = mode === "activation-copy";
-  const progress = straight ? cubicBezier(0.2, 0.7, 0.3, 1)(t) : t * t * (3 - 2 * t);
+  // A slow start: the card is still at its source if the first frames after a commit are late.
+  const progress = t * t * (3 - 2 * t);
   const swell = straight ? 0 : Math.sin(Math.PI * t);
   const lift = mode === "cast" ? 22 : mode === "resolve-permanent" ? 16 : 0;
   const tilt = mode === "cast" ? 2 : mode === "resolve-permanent" ? -2 : 0;
