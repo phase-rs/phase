@@ -1485,7 +1485,7 @@ fn record_token_unless_sacrifice(
     advance_player_scope_token_unless_payment(state, player, true, events)
 }
 
-/// CR 800.4a + CR 101.4: the payer being asked left the game. They answer
+/// CR 800.4f + CR 101.4: the payer being asked left the game. They answer
 /// nothing; the poll goes on, or settles, as it does after an answer.
 pub(crate) fn continue_token_unless_payment_after_departure(
     state: &mut GameState,

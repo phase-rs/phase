@@ -456,7 +456,7 @@ fn token_poll_asks_only_the_unprotected_opponent() {
     }
 }
 
-/// CR 800.4a: when the player being asked leaves, the poll reaches the protected
+/// CR 800.4f: when the player being asked leaves, the poll reaches the protected
 /// opponent, who is still not asked.
 #[test]
 fn token_poll_does_not_ask_a_protected_opponent_after_a_departure() {

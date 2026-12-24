@@ -205,7 +205,7 @@ fn next_seat_prompt(
 ) -> Option<WaitingFor> {
     while !poll.remaining_players.is_empty() {
         let next = poll.remaining_players.remove(0);
-        // CR 800.4a: a player who left the game makes no further choice.
+        // CR 800.4f: a player who left the game makes no further choice.
         if !crate::game::players::is_alive(state, next) {
             continue;
         }
