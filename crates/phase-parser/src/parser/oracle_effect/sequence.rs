@@ -17545,7 +17545,12 @@ mod tests {
     /// "you may", "exile" sends it to exile, and "puts" is accepted only bare.
     /// Only a "you may" lead makes the single pick optional (CR 608.2c).
     /// A lead outside the vocabulary is left in the filter text, which then
-    /// fails honestly.
+    /// fails honestly. The fragments are synthetic: every lead shares one tail so
+    /// that only the lead varies. The nearest printed cards are Durnan of the
+    /// Yawning Portal ("You may exile a creature card from among them."),
+    /// Adventure Awaits ("You may reveal a creature card from among them and put it
+    /// into your hand.") and Catch-Up Mechanic ("Reveal an artifact card from among
+    /// them and put it into your hand.").
     #[test]
     fn dig_from_among_keep_lead_vocabulary() {
         for (lead, reveal_verb, destination, expected_quantity) in [

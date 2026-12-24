@@ -490,8 +490,8 @@ fn accept_ripples_payment() -> Option<PaidRipples> {
     })
 }
 
-/// CR 118.12 + CR 701.17c: once {1} and 3 life are paid, "those cards" are
-/// exactly the milled cards still in the graveyard, and one of them goes to hand.
+/// CR 118.12 + CR 701.17c: once {1} and 3 life are paid, Ripples can find the cards
+/// it milled in their public destination. In this fixture, that zone is the graveyard.
 #[test]
 fn ripples_of_undeath_paid_cost_puts_a_milled_card_into_hand() {
     let Some(PaidRipples {
