@@ -6540,6 +6540,10 @@ fn prepare_incremental_flush(
     }
     crate::types::game_state::StaticSourceIndex::rebuild_from_state(state);
 
+    if started_effect_of_a_lost_ability_affects_entry(state, &recipient_ids) {
+        return None;
+    }
+
     let active_effects = collect_layer_pass_active_continuous_effects(state, Some(&recipient_ids));
     if active_effects.iter().any(|effect| {
         recipient_ids.contains(&effect.source_id)
@@ -7698,6 +7702,224 @@ fn effect_can_reach_incremental_recipients(
             attachment_relation_rejects(state, &effect.affected_filter, effect.source_id, recipient)
         }),
     }
+}
+
+/// CR 613.6: whether an entry has to account for a continuous effect whose static
+/// ability its source no longer has. If the effect started to apply before the
+/// layer that removed the ability, it applies to a permanent that enters now: a
+/// land that enters while Darksteel Mutation enchants Dune Chanter is a Desert.
+/// The incremental pass can't apply such an effect, because it gathers effects from
+/// live static definitions and the last full pass took this one off its source.
+///
+/// Only battlefield sources are asked. No printed static ability that functions in
+/// another zone starts to apply to other objects before layer 6 and can be lost.
+fn started_effect_of_a_lost_ability_affects_entry(
+    state: &GameState,
+    recipient_ids: &BTreeSet<ObjectId>,
+) -> bool {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| !recipient_ids.contains(id))
+        .filter_map(|id| state.objects.get(id))
+        // Losing every ability leaves this mark, in layer 6 (`RemoveAllAbilities`)
+        // as in layer 4 (`set_land_subtype_replacing`). So does a grant to an object
+        // with no abilities of its own, which `starts_by_ability_layer` tells apart.
+        .filter(|source| !source.is_phased_out() && source.granted_abilities_from == Some(0))
+        .flat_map(|source| started_effects_of_lost_abilities(state, source, recipient_ids))
+        .any(|effect| {
+            // An effect that can't reach an entrant can still count it.
+            let (magnitude_counts, affected_set_counts) = effect_population_reads(&effect);
+            effect_can_reach_incremental_recipients(state, &effect, recipient_ids)
+                || magnitude_counts
+                || affected_set_counts
+                || effect
+                    .condition
+                    .as_ref()
+                    .is_some_and(static_condition_uses_object_population)
+        })
+}
+
+/// CR 613.6: the effects of the static abilities `source` lost in the last full
+/// pass that had started to apply by then.
+fn started_effects_of_lost_abilities(
+    state: &GameState,
+    source: &crate::game::game_object::GameObject,
+    recipient_ids: &BTreeSet<ObjectId>,
+) -> Vec<ActiveContinuousEffect> {
+    let definitions = static_definitions_before_ability_loss(state, source);
+    let starts_by_ability_layer = |def: &StaticDefinition| {
+        def.mode == StaticMode::Continuous
+            && def.modifications.iter().any(|modification| {
+                !continuous_gather_skips(modification) && modification.layer() <= Layer::Ability
+            })
+            && !source.static_definitions.iter_all().any(|live| live == def)
+    };
+    if !definitions.iter().any(starts_by_ability_layer) {
+        return Vec::new();
+    }
+    let mut effects = active_continuous_effects_from_static_definitions(
+        state,
+        source.id,
+        source.controller,
+        source.timestamp,
+        &definitions,
+        StaticZoneAdmission::LiveSource,
+        &mut GatherPass::every(),
+    );
+    let started: BTreeSet<usize> = definitions
+        .iter()
+        .enumerate()
+        .filter(|(_, def)| starts_by_ability_layer(def))
+        .filter(|(def_index, def)| {
+            effects
+                .iter()
+                .filter(|effect| effect.def_index == Some(*def_index))
+                .min_by_key(|effect| effect.layer)
+                .is_some_and(|first| {
+                    lost_effect_had_started(state, first, *def_index, def, recipient_ids)
+                })
+        })
+        .map(|(def_index, _)| def_index)
+        .collect();
+    effects.retain(|effect| {
+        effect
+            .def_index
+            .is_some_and(|def_index| started.contains(&def_index))
+    });
+    effects
+}
+
+/// Whether the effect of `def`, a static ability its source has lost, started to
+/// apply before the loss. `first` is the part of it that applies in the earliest
+/// layer.
+fn lost_effect_had_started(
+    state: &GameState,
+    first: &ActiveContinuousEffect,
+    def_index: usize,
+    def: &StaticDefinition,
+    recipient_ids: &BTreeSet<ObjectId>,
+) -> bool {
+    match first.layer {
+        Layer::Copy | Layer::Control | Layer::Text => true,
+        // CR 305.7: a land-type setting removes abilities in layer 4. There this
+        // effect may have applied first (Ashaya makes itself a nonbasic land, which
+        // Blood Moon then applies to) or never (Urborg, CR 613.8a).
+        Layer::Type | Layer::Color if land_type_was_set(state, first.source_id) => {
+            static_part_was_applied(state, None, first.source_id, def_index, |_| true)
+                || (first.layer == Layer::Type && {
+                    // It leaves no record if it applied to nothing.
+                    let older: Vec<ObjectId> = state
+                        .battlefield
+                        .iter()
+                        .copied()
+                        .filter(|id| !recipient_ids.contains(id))
+                        .collect();
+                    select_affected_ids(state, first, &older).is_empty()
+                })
+        }
+        Layer::Type | Layer::Color => true,
+        // CR 613.8a: an effect of layer 6 depends on another one that removes its
+        // ability there, so it never starts. One that removes its own ability has
+        // started (Humility while Opalescence makes it a creature).
+        Layer::Ability => static_part_was_applied(
+            state,
+            Some(first.source_id),
+            first.source_id,
+            def_index,
+            |mod_index| {
+                matches!(
+                    def.modifications.get(mod_index),
+                    Some(ContinuousModification::RemoveAllAbilities)
+                )
+            },
+        ),
+        Layer::CharDef | Layer::SetPT | Layer::ModifyPT | Layer::CounterPT | Layer::SwitchPT => {
+            false
+        }
+    }
+}
+
+/// The static abilities `source` had after layer 1, before a later layer could
+/// remove them (CR 613.2c). Their indices are those the last full pass gathered
+/// effects by. A copy effect replaces the printed ones.
+fn static_definitions_before_ability_loss(
+    state: &GameState,
+    source: &crate::game::game_object::GameObject,
+) -> Arc<Vec<StaticDefinition>> {
+    source
+        .layer1_copy_effect
+        .as_ref()
+        .and_then(|_| compute_current_copiable_values(state, source.id))
+        .map_or_else(
+            || Arc::clone(&source.base_static_definitions),
+            |values| values.static_definitions,
+        )
+}
+
+/// Whether the last full pass applied a modification that `part` accepts, of the
+/// static ability `def_index` of `source`, to `recipient` (to any object if `None`).
+fn static_part_was_applied(
+    state: &GameState,
+    recipient: Option<ObjectId>,
+    source: ObjectId,
+    def_index: usize,
+    part: impl Fn(usize) -> bool,
+) -> bool {
+    state
+        .attribution
+        .iter()
+        .filter(|(id, _)| recipient.is_none_or(|recipient| recipient == **id))
+        .flat_map(|(_, attribution)| attribution.by_layer.values().flatten())
+        .any(|applied| {
+            matches!(
+                *applied,
+                EffectRef::Static {
+                    source: applied_source,
+                    def_index: applied_def,
+                    mod_index,
+                } if applied_source == source && applied_def == def_index && part(mod_index)
+            )
+        })
+}
+
+/// CR 305.7: whether an effect set the basic land type of `id` in the last full pass.
+fn land_type_was_set(state: &GameState, id: ObjectId) -> bool {
+    let sets_land_type = |modification: &ContinuousModification| {
+        matches!(
+            modification,
+            ContinuousModification::SetBasicLandType { .. }
+                | ContinuousModification::SetChosenBasicLandType
+        )
+    };
+    state
+        .attribution
+        .get(&id)
+        .and_then(|attribution| attribution.by_layer.get(&Layer::Type))
+        .into_iter()
+        .flatten()
+        .any(|applied| match *applied {
+            EffectRef::Transient { id, mod_index } => state
+                .transient_continuous_effects
+                .iter()
+                .filter(|effect| effect.id == id)
+                .any(|effect| {
+                    effect
+                        .modifications
+                        .get(mod_index)
+                        .is_some_and(sets_land_type)
+                }),
+            EffectRef::Static {
+                source,
+                def_index,
+                mod_index,
+            } => state.objects.get(&source).is_some_and(|source| {
+                static_definitions_before_ability_loss(state, source)
+                    .get(def_index)
+                    .and_then(|def| def.modifications.get(mod_index))
+                    .is_some_and(sets_land_type)
+            }),
+        })
 }
 
 /// CR 613.2a + CR 613.2c: does applying this layer-1 copy modification hand its

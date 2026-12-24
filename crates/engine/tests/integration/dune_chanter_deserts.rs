@@ -19,6 +19,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, TargetRef};
@@ -27,7 +28,7 @@ use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{ActionResult, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -155,6 +156,19 @@ fn assert_core_types(runner: &GameRunner, id: ObjectId, expected: &[CoreType], w
     assert_eq!(
         runner.state().objects[&id].card_types.core_types,
         expected,
+        "{what}"
+    );
+}
+
+#[track_caller]
+fn assert_power_toughness(runner: &GameRunner, id: ObjectId, expected: (i32, i32), what: &str) {
+    let object = &runner.state().objects[&id];
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(expected.0), Some(expected.1)),
         "{what}"
     );
 }
@@ -1435,6 +1449,367 @@ fn a_permanent_that_enters_later_follows_the_same_order_under_maskwood_nexus() {
 
     assert_zone(&runner, new_bears, Zone::Battlefield, "the new Bears");
     assert_eq!(types_of(&runner, new_bears), every_type, "the new Bears");
+}
+
+// ---------------------------------------------------------------------------
+// A permanent that enters after the source of an effect lost its ability
+// ---------------------------------------------------------------------------
+
+/// Adds `P0`'s Verdant Kraken, which makes a Forest Tentacle land token each
+/// upkeep, and a library for each player to draw from.
+fn add_verdant_kraken(scenario: &mut GameScenario) {
+    scenario.add_real_card(P0, "Verdant Kraken", Zone::Battlefield, db());
+    for player in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db());
+        }
+    }
+}
+
+/// The battlefield tokens.
+fn tokens(runner: &GameRunner) -> Vec<ObjectId> {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token)
+        .collect()
+}
+
+/// Passes from P0's main phase to P1's upkeep, without attacking, and resolves the
+/// Kraken's trigger. The board has no token before that.
+#[track_caller]
+fn make_kraken_token(runner: &mut GameRunner) -> ObjectId {
+    assert_eq!(tokens(runner), [], "no token yet");
+    pass_until(runner, "a declaration of attackers", |r| {
+        matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. })
+    });
+    runner
+        .declare_attackers(&[])
+        .expect("attacking is optional");
+    pass_until(runner, "the Kraken's token", |r| !tokens(r).is_empty());
+    let made = tokens(runner);
+    assert_eq!(made.len(), 1, "one upkeep makes one token");
+    made[0]
+}
+
+/// CR 613.6: Darksteel Mutation removes Dune Chanter's abilities in layer 6, but
+/// the Desert effect started to apply in layer 4, so a land that enters afterwards
+/// is still a Desert. The same holds for a Clone of a Dune Chanter that has died,
+/// which has no static ability printed.
+#[test]
+fn a_land_that_enters_after_dune_chanter_was_mutated_is_a_desert() {
+    for cloned in [false, true] {
+        let mut scenario = board();
+        let original = add_dune_chanter(&mut scenario, if cloned { P1 } else { P0 });
+        let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db());
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+        let old = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        add_verdant_kraken(&mut scenario);
+        let mut mana = vec![ManaType::Blue; 6];
+        mana.extend([ManaType::Red; 6]);
+        mana.extend([ManaType::White; 6]);
+        add_mana(&mut scenario, P0, &mana);
+        let mut runner = scenario.build();
+        know_every_creature_type(&mut runner);
+        let board = format!("cloned: {cloned}");
+
+        let chanter = if cloned {
+            runner
+                .cast(clone)
+                .replacement_choice(0)
+                .copy_target(original)
+                .resolve();
+            assert_eq!(runner.state().objects[&clone].name, "Dune Chanter");
+            runner.cast(bolt).target_object(original).resolve();
+            assert_zone(
+                &runner,
+                original,
+                Zone::Graveyard,
+                "the Dune Chanter copied",
+            );
+            clone
+        } else {
+            original
+        };
+        runner.cast(mutation).target_object(chanter).resolve();
+        assert_subtypes(&runner, chanter, &["Insect"], &board);
+        assert_subtypes(&runner, old, DESERT_FOREST, &board);
+        let new = make_kraken_token(&mut runner);
+
+        assert_subtypes(&runner, new, &["Forest", "Tentacle", "Desert"], &board);
+        assert_subtypes(&runner, old, DESERT_FOREST, &board);
+    }
+}
+
+/// CR 613.6: the same for Ashaya, whose effect also adds a card type.
+#[test]
+fn a_creature_that_enters_after_ashaya_was_mutated_is_a_forest_land() {
+    let mut scenario = board();
+    let ashaya = scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db());
+    let old = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let new = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    let mut mana = vec![ManaType::White; 2];
+    mana.extend([ManaType::Green; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(mutation).target_object(ashaya).resolve();
+    assert_subtypes(&runner, old, &["Bear", "Forest"], "the older Bears");
+    runner.cast(new).resolve();
+
+    assert_zone(&runner, new, Zone::Battlefield, "the new Bears");
+    for (id, what) in [(old, "the older Bears"), (new, "the new Bears")] {
+        assert_subtypes(&runner, id, &["Bear", "Forest"], what);
+        assert_core_types(&runner, id, &[CoreType::Creature, CoreType::Land], what);
+    }
+}
+
+/// CR 613.6 + CR 305.7: a land-type setting removes abilities in layer 4 already.
+/// Ashaya's effect applied before Blood Moon's, which it made apply to Ashaya, so
+/// a creature that enters is a land and then a Mountain. Glorious Anthem keeps
+/// Ashaya on the battlefield.
+#[test]
+fn a_creature_that_enters_after_blood_moon_ended_ashaya_is_a_mountain() {
+    let mut scenario = board();
+    let ashaya = scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db());
+    let old = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let new = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let moon = scenario.add_real_card(P0, "Blood Moon", Zone::Hand, db());
+    let mut mana = vec![ManaType::Red; 3];
+    mana.extend([ManaType::Green; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+
+    runner.cast(moon).resolve();
+    assert_subtypes(&runner, ashaya, &["Elemental", "Mountain"], "Ashaya");
+    assert_subtypes(&runner, old, &["Bear", "Mountain"], "the older Bears");
+    runner.cast(new).resolve();
+
+    assert_zone(&runner, new, Zone::Battlefield, "the new Bears");
+    assert_subtypes(&runner, old, &["Bear", "Mountain"], "the older Bears");
+    assert_subtypes(&runner, new, &["Bear", "Mountain"], "the new Bears");
+}
+
+/// CR 613.6: Imprisoned in the Moon removes Urborg's ability in layer 6, after
+/// Urborg's effect applied. Blood Moon would remove it in layer 4, before.
+#[test]
+fn a_land_that_enters_after_urborg_was_imprisoned_is_a_swamp() {
+    let mut scenario = board();
+    let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db());
+    let old = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let imprisoned = scenario.add_real_card(P0, "Imprisoned in the Moon", Zone::Hand, db());
+    add_verdant_kraken(&mut scenario);
+    add_mana(&mut scenario, P0, &[ManaType::Blue; 3]);
+    let mut runner = scenario.build();
+
+    runner.cast(imprisoned).target_object(urborg).resolve();
+    assert_eq!(
+        runner.state().objects[&urborg].static_definitions.len(),
+        0,
+        "Urborg lost its ability"
+    );
+    assert_subtypes(&runner, old, &["Forest", "Swamp"], "the older land");
+    let new = make_kraken_token(&mut runner);
+
+    assert_subtypes(&runner, new, &["Forest", "Tentacle", "Swamp"], "the token");
+    assert_subtypes(&runner, old, &["Forest", "Swamp"], "the older land");
+}
+
+/// CR 613.6: color, layer 5. Painter's Servant loses its ability in layer 6.
+#[test]
+fn a_token_that_enters_after_painters_servant_was_mutated_has_the_chosen_color() {
+    let mut scenario = board();
+    let servant = scenario.add_real_card(P0, "Painter's Servant", Zone::Hand, db());
+    let old = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::White; 6]);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+    let colors = |r: &GameRunner, id: ObjectId| r.state().objects[&id].color.clone();
+
+    runner.cast(servant).choose_option("Blue").resolve();
+    runner.cast(mutation).target_object(servant).resolve();
+    assert_eq!(colors(&runner, old), [ManaColor::Green, ManaColor::Blue]);
+    runner.cast(alarm).resolve();
+
+    let soldiers = tokens(&runner);
+    assert_eq!(soldiers.len(), 2);
+    for soldier in soldiers {
+        assert_eq!(
+            colors(&runner, soldier),
+            [ManaColor::White, ManaColor::Blue]
+        );
+    }
+    assert_eq!(colors(&runner, old), [ManaColor::Green, ManaColor::Blue]);
+}
+
+/// CR 613.6: an effect with parts in two layers. Kudo's "are Bears" applied in
+/// layer 4, so its "base power and toughness 2/2" applies in layer 7b too.
+#[test]
+fn a_token_that_enters_after_kudo_was_mutated_is_a_two_two_bear() {
+    let mut scenario = board();
+    let kudo = scenario.add_real_card(P0, "Kudo, King Among Bears", Zone::Battlefield, db());
+    let old = scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::White; 4]);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(mutation).target_object(kudo).resolve();
+    assert_subtypes(
+        &runner,
+        old,
+        &["Goblin", "Warrior", "Bear"],
+        "the older Goblin",
+    );
+    assert_power_toughness(&runner, old, (2, 2), "the older Goblin");
+    runner.cast(alarm).resolve();
+
+    let soldiers = tokens(&runner);
+    assert_eq!(soldiers.len(), 2);
+    for soldier in soldiers {
+        assert_subtypes(&runner, soldier, &["Soldier", "Bear"], "a new Soldier");
+        assert_power_toughness(&runner, soldier, (2, 2), "a new Soldier");
+    }
+}
+
+/// CR 613.6: Opalescence makes Humility a creature, so Humility removes its own
+/// ability in layer 6. Its effect has started by then and applies to a creature
+/// that enters.
+#[test]
+fn a_creature_that_enters_after_humility_removed_its_own_ability_is_a_one_one() {
+    let mut scenario = board();
+    let humility = scenario.add_real_card(P0, "Humility", Zone::Battlefield, db());
+    let old = scenario.add_real_card(P0, "Hearthfire Hobgoblin", Zone::Battlefield, db());
+    let new = scenario.add_real_card(P0, "Hearthfire Hobgoblin", Zone::Hand, db());
+    let opalescence = scenario.add_real_card(P0, "Opalescence", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::White; 7]);
+    let mut runner = scenario.build();
+
+    runner.cast(opalescence).resolve();
+    assert_core_types(
+        &runner,
+        humility,
+        &[CoreType::Enchantment, CoreType::Creature],
+        "Humility",
+    );
+    assert_eq!(
+        runner.state().objects[&humility].static_definitions.len(),
+        0,
+        "Humility lost its ability"
+    );
+    runner.cast(new).resolve();
+
+    assert_zone(&runner, new, Zone::Battlefield, "the new Hobgoblin");
+    for (id, what) in [(old, "the older Hobgoblin"), (new, "the new Hobgoblin")] {
+        assert_power_toughness(&runner, id, (1, 1), what);
+        assert_eq!(runner.state().objects[&id].keywords, [], "{what}");
+    }
+}
+
+/// CR 613.8a: an ability lost before its effect started leaves nothing for a new
+/// permanent, and the board needs no full layer pass when one enters: the effect
+/// depended on the one that removed the ability (Blood Moon on Urborg, Song of the
+/// Dryads on Dune Chanter), or the enchanted creature had no static ability.
+#[test]
+fn an_effect_that_never_started_needs_no_full_layer_pass() {
+    enum Loss {
+        BloodMoonOnUrborg,
+        SongOnDuneChanter,
+        MutationOnBears,
+    }
+    for (loss, token_types) in [
+        (Loss::BloodMoonOnUrborg, vec!["Tentacle", "Mountain"]),
+        (Loss::SongOnDuneChanter, vec!["Forest", "Tentacle"]),
+        (Loss::MutationOnBears, vec!["Forest", "Tentacle"]),
+    ] {
+        let mut scenario = board();
+        let old = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        let (source, remover, mana) = match loss {
+            Loss::BloodMoonOnUrborg => (
+                scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db()),
+                "Blood Moon",
+                ManaType::Red,
+            ),
+            Loss::SongOnDuneChanter => (
+                add_dune_chanter(&mut scenario, P0),
+                "Song of the Dryads",
+                ManaType::Green,
+            ),
+            Loss::MutationOnBears => (
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db()),
+                "Darksteel Mutation",
+                ManaType::White,
+            ),
+        };
+        let spell = scenario.add_real_card(P0, remover, Zone::Hand, db());
+        add_verdant_kraken(&mut scenario);
+        add_mana(&mut scenario, P0, &[mana; 3]);
+        let mut runner = scenario.build();
+        know_every_creature_type(&mut runner);
+
+        let cast = runner.cast(spell);
+        match loss {
+            Loss::BloodMoonOnUrborg => cast.resolve(),
+            Loss::SongOnDuneChanter | Loss::MutationOnBears => cast.target_object(source).resolve(),
+        };
+        assert_eq!(
+            runner.state().objects[&source].static_definitions.len(),
+            0,
+            "{remover}"
+        );
+        assert_subtypes(&runner, old, FOREST, remover);
+
+        perf_counters::reset();
+        let new = make_kraken_token(&mut runner);
+        let counters = perf_counters::snapshot();
+
+        assert_subtypes(&runner, new, &token_types, remover);
+        assert_eq!(
+            (counters.layers_incremental, counters.layers_escalated),
+            (1, 0),
+            "{remover}"
+        );
+    }
+}
+
+/// Goblin Chieftain's effect starts in layer 6, where Darksteel Mutation removes
+/// the ability, so a Goblin that enters gets nothing from it (CR 613.8a) and needs
+/// no full layer pass.
+#[test]
+fn a_goblin_that_enters_after_its_chieftain_was_mutated_gets_nothing() {
+    let mut scenario = board();
+    let chieftain = scenario.add_real_card(P0, "Goblin Chieftain", Zone::Battlefield, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    let new = scenario.add_real_card(P0, "Goblin Piker", Zone::Hand, db());
+    let mut mana = vec![ManaType::White; 2];
+    mana.extend([ManaType::Red; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(mutation).target_object(chieftain).resolve();
+    assert_subtypes(&runner, chieftain, &["Insect"], "the mutated Chieftain");
+    runner.cast(new).commit();
+    perf_counters::reset();
+    runner.advance_until_stack_empty();
+    let counters = perf_counters::snapshot();
+
+    assert_zone(&runner, new, Zone::Battlefield, "the new Goblin");
+    assert_power_toughness(&runner, new, (2, 1), "the new Goblin");
+    assert_eq!(runner.state().objects[&new].keywords, []);
+    assert_eq!(
+        (counters.layers_incremental, counters.layers_escalated),
+        (1, 0)
+    );
 }
 
 // ---------------------------------------------------------------------------
