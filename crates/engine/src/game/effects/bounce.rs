@@ -1144,6 +1144,7 @@ mod tests {
                 "unless_pay",
                 Box::new(|a| {
                     a.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::PayLife {
                             amount: QuantityExpr::Fixed { value: 2 },
                         },

@@ -443,7 +443,13 @@ pub(super) fn check_filtered(r: &GameRunner, id: ObjectId, wrong: Keyword) {
             0 => *player = P1,
             1 => p.object_id = ObjectId(0),
             2 => p.card_id.0 ^= 1,
-            3 => *origin = Origin::Casualty,
+            3 => {
+                *origin = if *origin == Origin::Casualty {
+                    Origin::Bargain
+                } else {
+                    Origin::Casualty
+                }
+            }
             4 => *gift_kind = Some(GiftKind::Card),
             5 => *cost = optional("{4}"),
             6 => *times_kicked = 1,

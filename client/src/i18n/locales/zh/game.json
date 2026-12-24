@@ -640,6 +640,7 @@
         "additionalCost": "额外费用",
         "connive": "筹谋",
         "manaAbility": "法术力异能",
+        "unless": "除非",
         "ward": "守护"
       },
       "subtitleExact_one": "选择{{count}}张牌弃掉",
@@ -661,6 +662,7 @@
       "titleMin_one": "至少弃{{count}}张牌",
       "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
+      "titleUnless": "除非 —— 弃一张牌",
       "titleWard": "守护 —— 弃一张牌"
     },
     "drawnThisTurn": {
@@ -2327,6 +2329,12 @@
       },
       "more": "再支付一次（共{{total}}次）",
       "stop": "支付{{declared}}次后停止"
+    },
+    "casualty": {
+      "question": "支付催命{{power}}？",
+      "pay": "支付催命{{power}}",
+      "description": "牺牲一个力量等于或大于{{power}}的生物",
+      "without": "不支付催命并继续"
     },
     "bargain": {
       "question": "为此咒语议价？",

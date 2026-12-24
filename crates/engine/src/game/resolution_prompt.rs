@@ -2031,6 +2031,7 @@ mod tests {
         push("optional_targeting", &|a| a.optional_targeting = true);
         push("unless_pay", &|a| {
             a.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: TargetFilter::Controller,
             })

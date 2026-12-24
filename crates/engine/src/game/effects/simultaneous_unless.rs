@@ -37,8 +37,8 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     DiscardCause, GameState, PendingPlayerScopeSacrificeCompletion, PendingSimultaneousUnless,
-    SimultaneousUnlessAnswer, SimultaneousUnlessCollection, SimultaneousUnlessDelivery,
-    SimultaneousUnlessPhase, SimultaneousUnlessSeatAnswer, WaitingFor,
+    PendingUnlessEffect, SimultaneousUnlessAnswer, SimultaneousUnlessCollection,
+    SimultaneousUnlessDelivery, SimultaneousUnlessPhase, SimultaneousUnlessSeatAnswer, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -229,7 +229,10 @@ pub(crate) fn answer_branch(
     if pool.is_empty() {
         return Ok(record_and_walk(state, SimultaneousUnlessAnswer::Declined));
     }
-    let pending_effect = Box::new(seat_instruction(carrier, seat).into());
+    let pending_effect = Box::new(PendingUnlessEffect::new(
+        seat_instruction(carrier, seat),
+        carrier.unless_pay.kind,
+    ));
     state.set_waiting_for(match branch {
         SingleChoicePayment::SacrificeOne { .. } => WaitingFor::WardSacrificeChoice {
             player: seat,

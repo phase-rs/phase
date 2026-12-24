@@ -10139,6 +10139,7 @@ fn collect_pending_triggers_with_collection(
                                     );
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
+                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
                                             cost: unless_cost,
                                             payer: TargetFilter::TriggeringSpellController,
                                         });
@@ -58554,6 +58555,7 @@ pub mod tests {
         contexts.push(candidate(&mut state, "(a) accepted", &|_| {}));
         contexts.push(candidate(&mut state, "(b) unless_pay", &|pending| {
             pending.ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
@@ -72867,6 +72869,7 @@ mod milled_observer_life_gain_tests {
                 "unless_pay",
                 edited(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })

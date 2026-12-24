@@ -3722,6 +3722,7 @@ mod chosen_target_slots_tests {
             excess: None,
         };
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -4677,6 +4678,27 @@ impl Serialize for ResolvedAbility {
     }
 }
 
+impl ResolvedAbility {
+    /// CR 702.21a: whether this is the counter ability the Ward keyword creates
+    /// (`triggers::collect_pending_triggers`). For saves written before a payment
+    /// recorded its [`UnlessPaymentKind`]; live code reads the recorded kind.
+    ///
+    /// Ward has no printed trigger, so its ability has neither text nor a
+    /// definition reference. A printed "counter that spell unless its controller
+    /// discards a card" (Reality Smasher) always carries its text.
+    pub(crate) fn is_ward_counter(&self) -> bool {
+        matches!(
+            self.effect,
+            Effect::Counter {
+                target: TargetFilter::TriggeringSource,
+                source_rider: None,
+                countered_spell_zone: None,
+            }
+        ) && self.description.is_none()
+            && self.trigger_definition_ref.is_none()
+    }
+}
+
 impl<'de> Deserialize<'de> for ResolvedAbility {
     /// CR 400.7: the persisted-target-occurrence boundary. Every decoded node
     /// (its continuations decode through this same impl) folds a legacy keyed
@@ -4688,6 +4710,13 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        // CR 702.21a: a ward trigger saved before the modifier recorded its
+        // origin decodes as a printed "unless" cost.
+        if ability.is_ward_counter() {
+            if let Some(modifier) = ability.unless_pay.as_mut() {
+                modifier.kind = UnlessPaymentKind::Ward;
+            }
+        }
         let valid_branches = match &ability.effect {
             Effect::FlipCoins {
                 win_effect,

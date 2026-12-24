@@ -1308,8 +1308,10 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     if let Effect::Token { owner, .. } = &mut pending_effect.effect {
         *owner = TargetFilter::OriginalController;
     }
+    let pending_effect =
+        crate::types::game_state::PendingUnlessEffect::new(pending_effect, modifier.kind);
     let mut pending = Box::new(PendingPlayerScopeUnlessPayment {
-        pending_effect: Box::new(pending_effect.into()),
+        pending_effect: Box::new(pending_effect),
         remaining_players: players,
         declining_players: Vec::new(),
         current_player,
@@ -1371,7 +1373,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
     state.set_waiting_for(WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
-        pending_effect: Box::new(pending.pending_effect.ability.clone().into()),
+        pending_effect: Box::new(pending.pending_effect.seat_view()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -1536,8 +1538,7 @@ fn handle_player_scope_token_unless_payment(
         .as_ref()
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
-        .ability
-        .clone();
+        .seat_view();
     // CR 614.17b + CR 614.17a: re-check on the live board, like
     // `handle_unless_payment`.
     if costs::resolution_cost_includes_impossible_event(state, player, &cost, &pending_effect) {
@@ -1546,9 +1547,6 @@ fn handle_player_scope_token_unless_payment(
                 .to_string(),
         ));
     }
-    let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
-        pending_effect,
-    ));
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -1557,7 +1555,7 @@ fn handle_player_scope_token_unless_payment(
     state.set_waiting_for(WaitingFor::WardSacrificeChoice {
         player,
         permanents: eligible,
-        pending_effect,
+        pending_effect: Box::new(pending_effect),
         remaining: 1,
         min_total_power: None,
         trigger_event,
@@ -6051,6 +6049,7 @@ mod tests {
             let mut second = payment_root(100);
             second.sub_link = SubAbilityLink::SequentialSibling;
             second.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+                kind: Default::default(),
                 cost: zero_payment(),
                 payer: TargetFilter::Controller,
             });
@@ -6314,6 +6313,7 @@ mod tests {
         let mut definition = AbilityDefinition::new(AbilityKind::Spell, gain_life(5));
         definition.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
         definition.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_payment(),
             payer: TargetFilter::Controller,
         });
