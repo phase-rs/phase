@@ -1230,8 +1230,9 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 ///   equip once as its own ability and again as a granted instance from its own
 ///   static, after its characteristic abilities (CR 613.1f). Covert Sunglasses
 ///   also gained its equip, which moves every ability after it: a merged
-///   permanent lists its components' abilities from the top down (CR 702.140e),
-///   so a component under the token comes after the token's equip. The old
+///   permanent has all its components' abilities (CR 702.140e) and the engine
+///   appends them in top-to-bottom component order, so a component under the
+///   token comes after the token's equip. The old
 ///   duplicate and any granted slot come after it too, so every index at or
 ///   after the first equip is refused, with one exception: the first equip itself
 ///   when no ability follows it. A recording that names its index had an ability
@@ -1240,7 +1241,7 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 ///   is undecidable, so every index is refused.
 /// - "… are Equipment … and have … equip {N}" grants now install an equip older
 ///   builds dropped or read twice. While such a grant is in play, an index at or
-///   after an object's first granted equip (CR 613.7a orders the granted slots)
+///   after an object's first granted equip, in the live activated-ability order,
 ///   may name a different ability, and is refused.
 /// - An object that gained another permanent's activated abilities gained that
 ///   permanent's new equip too (`may_be_gained_equip`), so an index at or after
