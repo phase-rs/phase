@@ -403,28 +403,41 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       return found;
     }, focusable));
     // By keyboard, noting where the priority buttons' focus rings are drawn: all of each has to be on screen.
-    const rings: Record<string, { style: string; button: string; onScreen: boolean }> = {};
+    // Every visit is kept: a later, whole ring must not hide an earlier one that was cut off or could not be seen.
+    const rings: Record<string, { style: string; wide: boolean; colored: boolean; button: string; inside: boolean }[]> = {};
     for (let press = 0; press < 60; press++) {
       await page.keyboard.press("Tab");
       await check(`Tab ${press + 1}`);
-      const ring = await page.evaluate(() => {
+      const ring = await page.evaluate(async () => {
         const chip = document.activeElement;
         const id = chip?.getAttribute("data-testid");
         if (id !== "bar-mode-chip" && id !== "bar-manual") return null;
         const face = chip!.querySelector("span[aria-hidden]")!;
+        // The ring fades in: it is read where it comes to rest.
+        await Promise.all(face.getAnimations().map((animation) => animation.finished));
         const style = getComputedStyle(face);
         const box = face.getBoundingClientRect();
+        const paint = document.createElement("canvas").getContext("2d")!;
+        paint.fillStyle = style.outlineColor;
+        paint.fillRect(0, 0, 1, 1);
         // The row is zoomed, so the ring's reach is too.
         const reach = (parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) * (box.height / (face as HTMLElement).offsetHeight);
         const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
         // The bar's row clips sideways.
-        const row = chip!.closest("[data-hud-bar-content]")!.getBoundingClientRect();
-        const onScreen = box.bottom + reach <= column.bottom && box.left - reach >= row.left && box.right + reach <= row.right;
-        return { id, style: style.outlineStyle, button: getComputedStyle(chip!).outlineStyle, onScreen };
+        const bar = chip!.closest("[data-hud-bar-content]")!;
+        const row = bar.getBoundingClientRect();
+        const inside = (clip: DOMRect, sideways: boolean, upright: boolean) =>
+          (!sideways || (box.left - reach >= clip.left && box.right + reach <= clip.right))
+          && (!upright || (box.top - reach >= clip.top && box.bottom + reach <= clip.bottom));
+        return {
+          id, style: style.outlineStyle, wide: parseFloat(style.outlineWidth) > 0, colored: paint.getImageData(0, 0, 1, 1).data[3] > 0,
+          button: getComputedStyle(chip!).outlineStyle,
+          inside: inside(column, true, true) && inside(row, true, getComputedStyle(bar).overflowY !== "visible"),
+        };
       });
       if (!ring) continue;
       const { id, ...drawn } = ring;
-      rings[id] = drawn;
+      (rings[id] ??= []).push(drawn);
       await page.screenshot({ path: test.info().outputPath(id === "bar-mode-chip" ? "mode-ring.png" : "manual-ring.png") });
     }
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -467,8 +480,88 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
     await expect(page.locator("[data-game-board-column]")).toHaveCSS("overflow", "clip");
     // Clipping must not cost the controls whose focus used to move the board: their icons' focus rings are on screen,
     // and the mode button's icon takes the pointer. Only unseen margin reaches below the screen.
-    const drawn = { style: "solid", button: "none", onScreen: true };
-    expect(rings).toEqual({ "bar-mode-chip": drawn, "bar-manual": drawn });
+    const drawn = { style: "solid", wide: true, colored: true, button: "none", inside: true };
+    expect(Object.keys(rings).sort()).toEqual(["bar-manual", "bar-mode-chip"]);
+    for (const visits of Object.values(rings)) expect(visits).toEqual(visits.map(() => drawn));
     expect(iconUsable).toBe(true);
   });
 }
+
+/** Tabs to "End turn" and reports whether all of it is inside the board column and takes the pointer. */
+async function tabToEndTurn(page: Page) {
+  const endTurn = page.getByRole("button", { name: /^End turn/ });
+  await expect(endTurn).toBeEnabled();
+  for (let press = 0; press < 80 && !(await endTurn.evaluate((element) => element === document.activeElement)); press++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(endTurn).toBeFocused();
+  return endTurn.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return {
+      inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5 && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5,
+      takesPointer: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+    };
+  });
+}
+
+/** How far the action rail is drawn from its dock. */
+function railOffset(page: Page) {
+  return page.locator("[data-flex-zone='actionRail']").evaluate((rail) => {
+    const { transform } = getComputedStyle(rail);
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { dx: Math.round(matrix.e), dy: Math.round(matrix.f) };
+  });
+}
+
+const seen = { inside: true, takesPointer: true };
+
+test("a rail dragged to the bottom edge and saved keeps End turn on the board", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+
+  // Grabbed near its top and let go at the bottom edge, which would leave only a strip of it on screen.
+  const controls = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const start = { x: controls.x + controls.width / 2, y: controls.y + 8 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, (start.y + 1079) / 2, { steps: 6 });
+  await page.mouse.move(start.x, 1079, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+
+  expect(await tabToEndTurn(page)).toEqual(seen);
+  expect(await scrolledBoxes(page)).toEqual([]);
+});
+
+// A place saved on another screen: far below, far above, and one that fits, which must not be moved.
+for (const [name, width, height, seats, touch] of [
+  ["a split table", 1920, 1080, 3, false],
+  ["a smaller window", 1366, 768, 2, false],
+  ["a narrow window", 900, 700, 2, false],
+  ["a phone held upright", 390, 844, 2, true],
+  ["a phone held sideways", 844, 390, 2, true],
+] as const) {
+  test.describe(name, () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    for (const dy of [900, -2000]) test(`a rail saved ${dy} px from its dock keeps End turn on the board`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx: 0, dy } } } }, seats);
+      expect(await tabToEndTurn(page)).toEqual(seen);
+      expect(await scrolledBoxes(page)).toEqual([]);
+    });
+  });
+}
+
+test("a rail saved inside the board stays where it was saved", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx: -300, dy: -200 } } } });
+  await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
+  await expect.poll(() => railOffset(page)).toEqual({ dx: -300, dy: -200 });
+});

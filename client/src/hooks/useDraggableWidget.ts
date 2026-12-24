@@ -31,12 +31,9 @@ export interface WidgetOffsetBounds {
   bottom: number;
 }
 
-/** Sideways limits applied where a drag lands and to a saved offset, without changing how the drag
+/** Limits applied where a drag lands and to a saved offset, without changing how the drag
  *  itself follows the pointer (unlike `WidgetOffsetBounds`). */
-export interface WidgetReleaseLimits {
-  left: number;
-  right: number;
-}
+export type WidgetReleaseLimits = WidgetOffsetBounds;
 
 /** Props to spread onto the inner `motion.div` that wraps a widget's content.
  *  `x`/`y` apply the persisted offset at all times (so a customized layout
@@ -116,6 +113,8 @@ export function useDraggableWidget(
   const { left, right, top, bottom } = offsetBounds ?? {};
   const limitLeft = releaseLimits?.left;
   const limitRight = releaseLimits?.right;
+  const limitTop = releaseLimits?.top;
+  const limitBottom = releaseLimits?.bottom;
   const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
@@ -152,8 +151,9 @@ export function useDraggableWidget(
       y.set(Math.max(top, Math.min(bottom, y.get())));
       return;
     }
-    // A saved offset outside the sideways limits is shown at the nearest limit; what was saved stays.
+    // A saved offset outside the release limits is shown at the nearest limit; what was saved stays.
     if (limitLeft !== undefined && limitRight !== undefined) x.set(Math.max(limitLeft, Math.min(limitRight, x.get())));
+    if (limitTop !== undefined && limitBottom !== undefined) y.set(Math.max(limitTop, Math.min(limitBottom, y.get())));
     const el = ref.current;
     if (!el || offset == null) return;
     // The offset was just re-applied, so the painted box may still show an earlier translation: it is
@@ -176,7 +176,7 @@ export function useDraggableWidget(
     if (rect.bottom < VIEWPORT_MARGIN) cy += VIEWPORT_MARGIN - rect.bottom;
     if (cx !== x.get()) x.set(cx);
     if (cy !== y.get()) y.set(cy);
-  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, limitLeft, limitRight, dragging, measureAnchor]);
+  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, dragging, measureAnchor]);
 
   const persist = useCallback(
     (next: WidgetOffset) => {
@@ -239,12 +239,17 @@ export function useDraggableWidget(
       // let it restore the pre-fit position after this drop takes ownership.
       x.stop();
       y.stop();
-    } else if (limitLeft !== undefined && limitRight !== undefined) {
-      const fitted = Math.max(limitLeft, Math.min(limitRight, dx));
-      if (fitted !== dx) {
-        // A drop past a limit lands at it; Framer's release animation must not restore the drop.
+    } else if (limitLeft !== undefined && limitRight !== undefined && limitTop !== undefined && limitBottom !== undefined) {
+      // A drop past a limit lands at it; Framer's release animation must not restore the drop.
+      const fittedX = Math.max(limitLeft, Math.min(limitRight, dx));
+      if (fittedX !== dx) {
         x.stop();
-        dx = fitted;
+        dx = fittedX;
+      }
+      const fittedY = Math.max(limitTop, Math.min(limitBottom, dy));
+      if (fittedY !== dy) {
+        y.stop();
+        dy = fittedY;
       }
     }
     x.set(dx);
@@ -253,7 +258,7 @@ export function useDraggableWidget(
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);
-  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight]);
+  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.

@@ -1782,7 +1782,8 @@ function GamePageContent({
   // scale moves the reserve with it. Zero below `lg` and for a spectator (who
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
-  const railDragBounds = useRailDragBounds(reservesRail);
+  // At every size, unlike the reserve: the column clips, so a rail outside it takes focus unseen.
+  const railDragBounds = useRailDragBounds(!isSpectatorMode);
   const playerHudBounds = usePlayerHudBounds(slimBar);
   // The docked log and the piles' scale change the room beside the bar: it refits in this commit, before paint.
   useLayoutEffect(() => { requestBarRefit(); }, [logPanelOpen, playerPilesScale]);
