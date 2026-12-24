@@ -39,7 +39,7 @@ use crate::support::shared_card_db;
 const P2: PlayerId = PlayerId(2);
 const TAMIYO: &str = "Tamiyo, Collector of Tales";
 const SIGARDA: &str = "Sigarda, Host of Herons";
-const SMALLPOX: &str = "Each player loses 1 life, discards a card, sacrifices a creature of their choice, then sacrifices a land of their choice.";
+const FANDANIEL_END_STEP: &str = "At the beginning of your end step, each opponent may sacrifice a nontoken creature of their choice. Each opponent who doesn't loses 2 life for each instant and sorcery card in your graveyard.";
 
 /// Acererak the Archlich's clause as a spell, worded as in
 /// `scoped_unless_sacrifice_token`. The printed trigger says "unless that player
@@ -478,38 +478,46 @@ fn token_poll_does_not_ask_a_protected_opponent_after_a_departure() {
 }
 
 // ---------------------------------------------------------------------------
-// The same cause, read by a forced sacrifice
+// The same cause, read by an optional sacrifice
 // ---------------------------------------------------------------------------
 
-/// Smallpox makes each player act in turn, so the sacrifice runs with the
-/// protected player as its acting player. The cause is still P0's spell.
+/// Fandaniel asks each opponent in turn, so the sacrifice runs with the
+/// protected player as its acting player. The cause is still P0's ability, and
+/// "If that spell or ability gives you the option to sacrifice a permanent ...
+/// you can't take that option."
 #[test]
-fn smallpox_cannot_make_a_sigarda_controller_sacrifice() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let smallpox = scenario
-        .add_spell_to_hand_from_oracle(P0, "Smallpox", false, SMALLPOX)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    real(&mut scenario, P1, SIGARDA, Zone::Battlefield);
-    let land = scenario.add_basic_land(P1, engine::types::mana::ManaColor::Green);
-    let own_creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    let card = scenario.add_card_to_hand(P1, "Filler Card");
-    let mut runner = scenario.build();
-    runner.cast(smallpox).resolve();
+fn fandaniel_offers_a_protected_player_no_sacrifice() {
+    for protection in [None, Some(SIGARDA), Some(TAMIYO)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        scenario.add_creature_from_oracle(
+            P0,
+            "Fandaniel, Telophoroi Ascian",
+            4,
+            3,
+            FANDANIEL_END_STEP,
+        );
+        scenario
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .from_oracle_text("Draw two cards.");
+        let payer = seat(&mut scenario, P1, protection);
+        let mut runner = scenario.build();
+        runner.advance_to_end_step();
+        runner.advance_until_stack_empty();
 
-    assert_resolved(&runner);
-    assert_eq!(runner.life(P1), 19);
-    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
-    assert!(runner
-        .state()
-        .battlefield
-        .iter()
-        .any(|id| runner.state().objects[id].name == SIGARDA));
-    assert_eq!(
-        runner.state().objects[&own_creature].zone,
-        Zone::Graveyard,
-        "reach guard: Smallpox's sacrifice happened to its own controller"
-    );
+        if protection.is_none() {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::OptionalEffectChoice { player: P1, .. }
+                ),
+                "reach guard: an unprotected opponent is asked, got {:?}",
+                runner.state().waiting_for
+            );
+            continue;
+        }
+        assert_resolved(&runner);
+        payer.assert_kept_everything(&runner);
+        assert_eq!(runner.life(P1), 18, "{protection:?}");
+    }
 }
