@@ -1890,6 +1890,7 @@ face = [
   { key = "steadfast armasaur", class = "target_wrong", clauses = ["{1}{W}, {T}: This creature deals damage equal to its toughness to target creature blocking or blocked by it."] },
   { key = "steal the show", class = "wrong_count", clauses = ["Target player discards any number of cards, then draws that many cards."] },
   { key = "steam augury", class = "wrong_object", clauses = ["and separate them into two piles.", "An opponent chooses one of those piles.", "Put that pile into your hand and the other into your graveyard."] },
+  { key = "steel hellkite", class = "dropped_qualifier", clauses = ["{X}: Destroy each nonland permanent with mana value X whose controller was dealt combat damage by this creature this turn."] },
   { key = "steeling stance", class = "cost_wrong", clauses = ["Forecast — {W}, Reveal this card from your hand: Target creature gets +1/+1 until end of turn."] },
   { key = "steelswarm operator", class = "dropped_qualifier", clauses = ["{T}: Add {U}{U}. Spend this mana only to activate abilities of artifact sources."] },
   { key = "stensia", class = "trigger_wrong", clauses = ["Whenever a creature deals damage to one or more players for the first time each turn, put a +1/+1 counter on it."] },
