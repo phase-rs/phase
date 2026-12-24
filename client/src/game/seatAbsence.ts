@@ -4,7 +4,8 @@
  */
 import { useEffect } from "react";
 
-import { useGameStore } from "../stores/gameStore.ts";
+import type { EngineSnapshot } from "../adapter/types.ts";
+import { type GameStore, useGameStore } from "../stores/gameStore.ts";
 import { playerToastKey, useMultiplayerStore } from "../stores/multiplayerStore.ts";
 
 /**
@@ -13,6 +14,21 @@ import { playerToastKey, useMultiplayerStore } from "../stores/multiplayerStore.
  */
 export function absentSeat(playerId: number | undefined, myId: number | null): number {
   return playerId ?? ((myId ?? 0) === 0 ? 1 : 0);
+}
+
+/**
+ * Starts waiting for `seat`. Notices are handled on arrival while the board is
+ * written only after its animations, so what the notice is compared with is
+ * `newest`, the last state received before it, not the board.
+ */
+export function raiseSeatAbsence(seat: number, newest: EngineSnapshot | undefined): void {
+  useMultiplayerStore.getState().setPlayerDisconnected(
+    seat,
+    newest && {
+      newestSeq: newest.seq,
+      alreadyOut: newest.state.eliminated_players?.includes(seat) ?? false,
+    },
+  );
 }
 
 /** Stops waiting for `playerId`. Returns whether any seat is still awaited. */
@@ -24,9 +40,45 @@ export function clearSeatAbsence(playerId: number): boolean {
 }
 
 /**
+ * The server says `playerId` is back. Returns whether any seat is still awaited.
+ *
+ * Removing a seat before the start moves every later seat down one, so a player
+ * announced away as one seat can return as another. A return for a seat nobody
+ * is waiting for therefore ends every wait.
+ */
+export function clearAbsenceOnReturn(playerId: number): boolean {
+  const awaited = useMultiplayerStore.getState().disconnectedPlayers;
+  if (awaited.has(playerId)) return clearSeatAbsence(playerId);
+  awaited.forEach(clearSeatAbsence);
+  return false;
+}
+
+/** The awaited seats that no longer have a part in the game `game` shows. */
+function endedSeats(
+  { waitingFor, gameState, lastCommittedSeq }: GameStore,
+  { disconnectedPlayers, absenceBaselines }: ReturnType<typeof useMultiplayerStore.getState>,
+): number[] {
+  const awaited = [...disconnectedPlayers];
+  if (waitingFor?.type === "GameOver") return awaited;
+  // A two-player game ends with its first elimination, and the loser of one
+  // game of a match is still to sideboard, so only a larger table has seats
+  // that are out while play goes on.
+  if (!gameState || gameState.players.length <= 2) return [];
+  return awaited.filter((seat) => {
+    const raised = absenceBaselines.get(seat);
+    // A seat already out when announced is one the server still waits for.
+    if (raised?.alreadyOut) return false;
+    return lastCommittedSeq > (raised?.newestSeq ?? Number.NEGATIVE_INFINITY)
+      && (gameState.eliminated_players?.includes(seat) ?? false);
+  });
+}
+
+/**
  * Stops waiting for a seat that no longer has a part in the game: one knocked
- * out of a game that goes on, or any seat once the game is over. The server
- * sends no message for either, so both are read from the game state.
+ * out of a game that goes on, or any seat once the game is over. For a
+ * knocked-out seat the server sends a return only on its next sweep (about 10
+ * seconds), and holds it back while another player still in the game is away;
+ * for the end of the game it sends nothing. So both are read from the state.
  *
  * A notice also belongs to the one game it was raised in: leaving that game
  * drops it, so it cannot hold the next game's popup open.
@@ -36,13 +88,8 @@ export function useClearEndedAbsences(
   onNoneAwaited: () => void,
 ): void {
   const awaited = useMultiplayerStore((s) => s.disconnectedPlayers);
-  const gameOver = useGameStore((s) => s.waitingFor?.type === "GameOver");
-  // A two-player game ends with its first elimination, and the loser of one
-  // game of a match is still to sideboard, so only a larger table has seats
-  // that are out while play goes on.
-  const eliminated = useGameStore((s) =>
-    (s.gameState?.players.length ?? 0) > 2 ? s.gameState?.eliminated_players : undefined,
-  );
+  // A string, so that a commit re-renders only when the answer changes.
+  const ended = useGameStore((s) => endedSeats(s, useMultiplayerStore.getState()).join(","));
 
   useEffect(
     () => () => {
@@ -53,9 +100,11 @@ export function useClearEndedAbsences(
   );
 
   useEffect(() => {
-    const ended = [...awaited].filter((seat) => gameOver || eliminated?.includes(seat));
-    if (ended.length === 0) return;
-    const stillAwaited = ended.map(clearSeatAbsence).at(-1);
+    if (!ended) return;
+    // Read again: a notice may have been replaced since this render.
+    const seats = endedSeats(useGameStore.getState(), useMultiplayerStore.getState());
+    if (seats.length === 0) return;
+    const stillAwaited = seats.map(clearSeatAbsence).at(-1);
     if (!stillAwaited) onNoneAwaited();
-  }, [awaited, gameOver, eliminated, onNoneAwaited]);
+  }, [awaited, ended, onNoneAwaited]);
 }

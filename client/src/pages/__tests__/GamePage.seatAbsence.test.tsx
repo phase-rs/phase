@@ -1,0 +1,136 @@
+/**
+ * GamePage — the server's absence and return notices, sent through the page's
+ * own `onWsEvent` to the real stores and popup.
+ */
+import type { ReactNode } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router";
+
+import { GamePage } from "../GamePage.tsx";
+import { EMPTY_LEGAL_ACTIONS } from "../../adapter/types.ts";
+import type { WsAdapterEvent } from "../../adapter/ws-adapter.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { playerToastKey, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
+
+let onWsEvent: ((event: WsAdapterEvent) => void) | undefined;
+
+vi.mock("../../providers/GameProvider.tsx", () => ({
+  GameProvider: (props: { children: ReactNode; onWsEvent?: (event: WsAdapterEvent) => void }) => {
+    onWsEvent = props.onWsEvent;
+    return <>{props.children}</>;
+  },
+}));
+vi.mock("../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
+  restoreGameState: vi.fn(), currentSnapshot: new Map(),
+}));
+vi.mock("../../audio/useAudioContext.ts", () => ({ useAudioContext: vi.fn() }));
+vi.mock("../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: null, isLoading: false }),
+  useCardImage: () => ({ src: null, isLoading: false, isRotated: false, isFlip: false }),
+}));
+vi.mock("../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null, useLocalizedCardName: (name: string) => name,
+  useCardParseDetails: () => null, useCardRulings: () => [],
+}));
+vi.mock("../../components/board/BattlefieldBackground.tsx", () => ({ BattlefieldBackground: () => null }));
+vi.mock("../../components/board/GameBoard.tsx", () => ({ GameBoard: () => null }));
+
+const game = useGameStore.getState();
+const multiplayer = useMultiplayerStore.getState();
+const preferences = usePreferencesStore.getState();
+const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build();
+
+/** The board of a four-seat server game, committed at `seq`. */
+function showBoard(seq: number, eliminated: number[]) {
+  useGameStore.setState({
+    gameId: "seats",
+    gameMode: "online",
+    gameState: { ...table, eliminated_players: eliminated },
+    waitingFor: table.waiting_for,
+    lastCommittedSeq: seq,
+  });
+}
+
+const send = (event: WsAdapterEvent) => act(() => onWsEvent?.(event));
+const leaves = (playerId: number) => send({ type: "opponentDisconnected", graceSeconds: 120, playerId });
+const returns = (playerId: number) => send({ type: "opponentReconnected", playerId });
+const awaited = () => [...useMultiplayerStore.getState().disconnectedPlayers].sort();
+const toast = (seat: number) => useMultiplayerStore.getState().toasts.get(playerToastKey(seat))?.message;
+const popup = () => screen.queryByText("Waiting for opponent to reconnect...");
+
+beforeEach(() => {
+  act(() => {
+    showBoard(1, []);
+    useMultiplayerStore.setState({
+      activePlayerId: 0,
+      isSpectator: false,
+      playerNames: new Map([[1, "Ann"], [2, "Ben"], [3, "Cat"]]),
+    });
+    usePreferencesStore.setState({
+      multiplayerBoardLayout: "focused",
+      multiplayerSplitLayoutNudgeDismissed: true,
+      animationSpeedMultiplier: 0,
+    });
+  });
+  render(
+    <MemoryRouter initialEntries={["/game/seats?mode=join"]}>
+      <Routes><Route path="/game/:id" element={<GamePage />} /></Routes>
+    </MemoryRouter>,
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  onWsEvent = undefined;
+  act(() => {
+    useGameStore.setState(game, true);
+    useMultiplayerStore.setState(multiplayer, true);
+    usePreferencesStore.setState(preferences, true);
+  });
+});
+
+describe("GamePage — absent seats of a server game", () => {
+  it("waits for the seat the server names", () => {
+    leaves(3);
+
+    expect(awaited()).toEqual([3]);
+    expect(toast(3)).toContain("Cat");
+    expect(popup()).toBeInTheDocument();
+  });
+
+  it("keeps the popup until every awaited seat is back", () => {
+    leaves(2);
+    leaves(3);
+
+    returns(2);
+    expect(awaited()).toEqual([3]);
+    expect(toast(2)).toBeUndefined();
+    expect(toast(3)).toContain("Cat");
+    expect(popup()).toBeInTheDocument();
+
+    returns(3);
+    expect(popup()).toBeNull();
+  });
+
+  it("keeps a notice whose newest state has the seat in while the board shows it out", () => {
+    act(() => showBoard(5, [3]));
+
+    send({
+      type: "opponentDisconnected",
+      graceSeconds: 120,
+      playerId: 3,
+      newestSnapshot: {
+        state: { ...table, eliminated_players: [] },
+        legalResult: EMPTY_LEGAL_ACTIONS,
+        seq: 6,
+      },
+    });
+
+    expect(awaited()).toEqual([3]);
+    expect(popup()).toBeInTheDocument();
+  });
+});

@@ -236,7 +236,12 @@ import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "../animation/cardFlightTiming.ts";
-import { absentSeat, clearSeatAbsence, useClearEndedAbsences } from "../game/seatAbsence.ts";
+import {
+  absentSeat,
+  clearAbsenceOnReturn,
+  raiseSeatAbsence,
+  useClearEndedAbsences,
+} from "../game/seatAbsence.ts";
 import { MULLIGAN_REVIEW_OVERLAP } from "../components/hand/handFanPresentation.ts";
 import {
   FORMAT_DEFAULTS,
@@ -547,7 +552,7 @@ export function GamePage() {
       case "opponentDisconnected": {
         setOpponentDisconnected(true);
         const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
-        useMultiplayerStore.getState().setPlayerDisconnected(seat);
+        raiseSeatAbsence(seat, event.newestSnapshot);
         useMultiplayerStore.getState().showToast(
           t("gamePage.toasts.playerDisconnected", { name: getPlayerDisplayName(seat) }),
           {
@@ -559,7 +564,7 @@ export function GamePage() {
       }
       case "opponentReconnected": {
         const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
-        if (!clearSeatAbsence(seat)) setOpponentDisconnected(false);
+        if (!clearAbsenceOnReturn(seat)) setOpponentDisconnected(false);
         break;
       }
       case "reconnecting":

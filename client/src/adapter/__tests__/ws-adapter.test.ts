@@ -692,6 +692,31 @@ describe("WebSocketAdapter", () => {
     expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: event, playerId: 3 }));
   });
 
+  it("sends the newest received state with an absence, an answer to this seat's action included", async () => {
+    const listener = vi.fn();
+    adapter.onEvent(listener);
+    const answered = adapter.submitAction({ type: "PassPriority" }, 0);
+    await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      command_id: lastSubmissionCommandId(ws),
+      data: { state_revision: 2, state: { ...createMockState(), turn_number: 2 }, events: [] },
+    }));
+    await answered;
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "OpponentDisconnected",
+      data: { grace_seconds: 30, player: 1 },
+    }));
+
+    const newest = await adapter.getSnapshot();
+    expect(newest.state.turn_number).toBe(2);
+    expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "opponentDisconnected", newestSnapshot: newest }),
+    );
+  });
+
   it("stays silent on a late socket error after rejecting the session identity", () => {
     const listener = vi.fn();
     adapter.onEvent(listener);

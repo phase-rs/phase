@@ -1628,7 +1628,13 @@ export type WsAdapterEvent =
   | { type: "passwordRequired"; gameCode: string }
   | { type: "waitingForOpponent" }
   | { type: "opponentJoined"; opponentName?: string }
-  | { type: "opponentDisconnected"; graceSeconds: number; playerId?: PlayerId }
+  | {
+      type: "opponentDisconnected";
+      graceSeconds: number;
+      playerId?: PlayerId;
+      /** The last state received before this notice; the board may still lag it. */
+      newestSnapshot?: EngineSnapshot;
+    }
   | { type: "opponentReconnected"; playerId?: PlayerId }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
@@ -5044,6 +5050,7 @@ export class WebSocketAdapter implements EngineAdapter {
           type: "opponentDisconnected",
           graceSeconds: data.grace_seconds,
           playerId: data.player ?? undefined,
+          newestSnapshot: this.snapshot ?? undefined,
         });
         break;
       }

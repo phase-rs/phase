@@ -1779,6 +1779,9 @@ interface MultiplayerState {
   compatibilityPlayerCount: number | null;
   // Per-player connection tracking (ephemeral — not persisted)
   disconnectedPlayers: Set<number>;
+  // What each server absence notice was raised against, by seat. A seat of
+  // `disconnectedPlayers` with no entry had no state to compare with.
+  absenceBaselines: Map<number, AbsenceBaseline>;
   // Action round-trip tracking (ephemeral — not persisted)
   actionPending: boolean;
   latencyMs: number | null;
@@ -1795,6 +1798,14 @@ interface MultiplayerState {
   // null before the first hello; updated when the hosting WS or the game WS
   // completes its handshake.
   serverInfo: ServerInfo | null;
+}
+
+/** The newest state received when a seat was announced away. */
+export interface AbsenceBaseline {
+  /** Its `EngineSnapshot.seq`. */
+  newestSeq: number;
+  /** Whether it already listed the seat as eliminated. */
+  alreadyOut: boolean;
 }
 
 interface MultiplayerActions {
@@ -1846,7 +1857,8 @@ interface MultiplayerActions {
   setPlayerSlots: (slots: PlayerSlot[]) => void;
   setSpectators: (names: string[]) => void;
   setIsSpectator: (value: boolean) => void;
-  setPlayerDisconnected: (playerId: number) => void;
+  /** `baseline` replaces whatever an earlier notice for the seat recorded. */
+  setPlayerDisconnected: (playerId: number, baseline?: AbsenceBaseline) => void;
   setPlayerReconnected: (playerId: number) => void;
   setActionPending: (pending: boolean) => void;
   setLatency: (ms: number | null) => void;
@@ -3391,6 +3403,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       playerAvatars: new Map(),
       compatibilityPlayerCount: null,
       disconnectedPlayers: new Set(),
+      absenceBaselines: new Map(),
       actionPending: false,
       latencyMs: null,
       stateWithheld: null,
@@ -3550,17 +3563,22 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       setPlayerSlots: (slots) => set({ playerSlots: slots }),
       setSpectators: (names) => set({ spectators: names }),
       setIsSpectator: (value) => set({ isSpectator: value }),
-      setPlayerDisconnected: (pid) =>
+      setPlayerDisconnected: (pid, baseline) =>
         set((state) => {
           const next = new Set(state.disconnectedPlayers);
           next.add(pid);
-          return { disconnectedPlayers: next };
+          const baselines = new Map(state.absenceBaselines);
+          if (baseline) baselines.set(pid, baseline);
+          else baselines.delete(pid);
+          return { disconnectedPlayers: next, absenceBaselines: baselines };
         }),
       setPlayerReconnected: (pid) =>
         set((state) => {
           const next = new Set(state.disconnectedPlayers);
           next.delete(pid);
-          return { disconnectedPlayers: next };
+          const baselines = new Map(state.absenceBaselines);
+          baselines.delete(pid);
+          return { disconnectedPlayers: next, absenceBaselines: baselines };
         }),
       setActionPending: (pending) => set({ actionPending: pending }),
       setLatency: (ms) => set({ latencyMs: ms }),
