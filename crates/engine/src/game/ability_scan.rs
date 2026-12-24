@@ -9423,10 +9423,13 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         // bound definition cannot be missed. Over-reporting costs a wider firewall
         // verdict; under-reporting would be unsound.
         ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
             ability: Some(snapshot),
-            ..
         } => ability_definition_axes(snapshot, mode),
-        ContinuousModification::RemoveSourceAbility { ability: None, .. } => Axes::NONE,
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: None,
+        } => Axes::NONE,
         ContinuousModification::GrantAbility { definition } => {
             ability_definition_axes(definition, mode)
         }

@@ -6235,6 +6235,16 @@ impl AbilityDefinition {
             concession: self.activation_mana_spend_concession?,
         })
     }
+
+    /// CR 113.2c + CR 609.4b: this ability as worded, without the provider stamp,
+    /// re-donation lineage and payment rider that record how it was acquired.
+    pub fn without_acquisition(mut self) -> Self {
+        self.granting_object = None;
+        self.grant_chain.clear();
+        self.activated_ability_grant = None;
+        self.activation_mana_spend_concession = None;
+        self
+    }
 }
 
 impl ManaSpendPermission {

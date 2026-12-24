@@ -14691,7 +14691,8 @@ fn apply_continuous_effect_filtered(
             // `static_definitions`, so no generator is suppressed.
             //
             // CR 113.10b ("effects that remove an ability remove all instances
-            // of it") is why this `retain`s rather than removing one position.
+            // of it") is why this `retain`s every instance, whichever object it
+            // was acquired from (`AbilityDefinition::without_acquisition`).
             // A later identical grant with an EARLIER timestamp than this
             // removal is also stripped, while one with a LATER timestamp re-adds
             // it (CR 613.7 timestamp order) — the same ordering
@@ -14718,7 +14719,10 @@ fn apply_continuous_effect_filtered(
             // `RemoveAllAbilities`, a layer-1 wholesale replacement — so this
             // arm adds no exposure that map does not already have; re-keying it
             // by `AbilityUsageKey` is that map's own fix.
-            ContinuousModification::RemoveSourceAbility { ability, .. } => {
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: _,
+                ability,
+            } => {
                 // CR 608.2c + CR 113.10: the bound ability is the ability of THIS
                 // effect's own source, so only that object can lose it. An
                 // effect whose affected set reaches any other object
@@ -14730,6 +14734,10 @@ fn apply_continuous_effect_filtered(
                     continue;
                 }
                 if let Some(resolved) = ability.as_deref() {
+                    let named = resolved.clone().without_acquisition();
+                    let is_instance = |candidate: &AbilityDefinition| {
+                        candidate.clone().without_acquisition() == named
+                    };
                     // Counted before the retain, over the characteristic prefix
                     // only: CR 613.1f appends layer-6 grants after
                     // `granted_abilities_from`, so only instances in front of
@@ -14740,12 +14748,12 @@ fn apply_continuous_effect_filtered(
                             obj.abilities
                                 .iter()
                                 .take(from)
-                                .filter(|candidate| *candidate == resolved)
+                                .filter(|candidate| is_instance(candidate))
                                 .count()
                         })
                         .unwrap_or(0);
                     // CR 113.10b: remove ALL instances of the ability.
-                    Arc::make_mut(&mut obj.abilities).retain(|candidate| candidate != resolved);
+                    Arc::make_mut(&mut obj.abilities).retain(|candidate| !is_instance(candidate));
                     // CR 613.1f: the characteristic/granted boundary is an index
                     // into the same live vector, so it shifts down by the number
                     // of characteristic slots removed in front of it.
@@ -18871,6 +18879,71 @@ mod tests {
             &[draw_ability(2)],
             "CR 113.10b: both instances of the named ability go, the other stays"
         );
+    }
+
+    /// CR 113.10b + CR 113.10a: every acquisition of the named ability goes,
+    /// whatever provider stamp, re-donation lineage or payment rider records it,
+    /// while an instance whose grant added a use restriction is another ability.
+    #[test]
+    fn remove_source_ability_removes_every_acquisition_of_the_named_ability() {
+        use crate::types::ability::{ManaSpendConcession, ManaSpendPermission};
+        let stamp = |n| ObjectIncarnationRef::of(ObjectId(n), 0);
+        let mut state = setup();
+        let host =
+            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
+        // Necrotic Ooze's provider stamp.
+        let from_provider = AbilityDefinition {
+            granting_object: Some(stamp(70)),
+            ..draw_ability(1)
+        };
+        // Experiment Kraj re-donating an ability a Necrotic Ooze holds.
+        let redonated = AbilityDefinition {
+            granting_object: Some(stamp(71)),
+            grant_chain: vec![stamp(70)],
+            ..draw_ability(1)
+        };
+        // Grell Philosopher's payment rider, which the `GrantAbility` arm binds.
+        let with_rider = AbilityDefinition {
+            activation_mana_spend_concession: Some(ManaSpendConcession {
+                input_type: None,
+                permission: ManaSpendPermission::AnyColor,
+            }),
+            ..draw_ability(1)
+        };
+        // Mairsil, the Pretender's "only once each turn".
+        let restricted = AbilityDefinition {
+            activation_restrictions: vec![ActivationRestriction::OnlyOnceEachTurn],
+            ..draw_ability(1)
+        };
+        for definition in [from_provider, redonated, with_rider, restricted.clone()] {
+            install_until_end_of_turn(
+                &mut state,
+                host,
+                ContinuousModification::GrantAbility {
+                    definition: Box::new(definition),
+                },
+            );
+        }
+        relayer(&mut state);
+        let obj = &state.objects[&host];
+        assert_eq!(obj.abilities.len(), 6, "reach: two printed, four granted");
+        assert!(
+            obj.abilities[4].activated_ability_grant.is_some(),
+            "reach: the rider is bound to its installed grant"
+        );
+
+        install_until_end_of_turn(
+            &mut state,
+            host,
+            removal_of(AbilityDefinition {
+                granting_object: Some(stamp(72)),
+                ..draw_ability(1)
+            }),
+        );
+        relayer(&mut state);
+        let obj = &state.objects[&host];
+        assert_eq!(obj.abilities.as_slice(), &[draw_ability(2), restricted]);
+        assert_eq!(obj.granted_abilities_from, Some(1));
     }
 
     /// CR 608.2c: the identity is the ability that RESOLVED, not a printed slot

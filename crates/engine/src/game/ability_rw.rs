@@ -3211,7 +3211,10 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         // CR 113.10: the announcement-bound definition of the removed ability nests a
         // whole `AbilityDefinition`, so a frozen event-context tag can sit
         // inside it exactly as it can inside a grant. Walked for that reason.
-        ContinuousModification::RemoveSourceAbility { ability, .. } => {
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability,
+        } => {
             ability.as_deref().is_some_and(legacy_definition)
         }
         ContinuousModification::GrantStaticAbility { definition } => {

@@ -184,6 +184,7 @@ fn gained_licid_board(own_oracle: &str) -> (GameRunner, ObjectId, usize, usize, 
                     recipient: TargetFilter::SpecificObject { id: recipient },
                     scope: GrantedAbilityScope::AllOther,
                     duration: Some(Duration::UntilEndOfTurn),
+                    mana_spend_concession: None,
                 },
             )
             .cost(AbilityCost::Mana {
@@ -883,5 +884,135 @@ fn quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget() {
             })
             .is_err(),
         "CR 602.5b: Wall's ability is spent for the turn once activated"
+    );
+}
+
+/// Verbatim Oracle text (Necrotic Ooze): one acquired instance per creature card
+/// in a graveyard, each stamped with the Ooze as its provider.
+const NECROTIC_OOZE: &str = "As long as this creature is on the battlefield, it has all \
+activated abilities of all creature cards in all graveyards.";
+
+/// CR 113.10b + CR 113.2c: Quicksilver Elemental gains Calming Licid's ability
+/// twice from Necrotic Ooze, once per Calming Licid in a graveyard, and losing
+/// "this ability" removes both instances while every other ability stays.
+#[test]
+fn quicksilver_loses_a_licid_ability_gained_from_two_donors_once_for_both() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    let elemental = scenario
+        .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+        .id();
+    let ooze = scenario
+        .add_creature_from_oracle(P0, "Necrotic Ooze", 4, 3, NECROTIC_OOZE)
+        .id();
+    let calming = [P0, P1].map(|owner| {
+        scenario
+            .add_creature_to_graveyard(owner, "Calming Licid", 2, 2)
+            .from_oracle_text(CALMING_LICID)
+            .id()
+    });
+    let nurturing = scenario
+        .add_creature_to_graveyard(P1, "Nurturing Licid", 1, 1)
+        .from_oracle_text(NURTURING_LICID)
+        .id();
+    let sorcerer = scenario
+        .add_creature_to_graveyard(P1, "Prodigal Sorcerer", 1, 1)
+        .from_oracle_text(PRODIGAL_SORCERER)
+        .id();
+    let mut runner = scenario.build();
+
+    let descriptions = |runner: &GameRunner, card: ObjectId| -> Vec<Option<String>> {
+        runner.state().objects[&card]
+            .abilities
+            .iter()
+            .map(|a| a.description.clone())
+            .collect()
+    };
+    let calming_text = descriptions(&runner, calming[0])[0].clone();
+    let others: Vec<_> = [nurturing, sorcerer]
+        .into_iter()
+        .flat_map(|card| descriptions(&runner, card))
+        .collect();
+    let instances = |runner: &GameRunner, holder: ObjectId, text: &Option<String>| {
+        runner.state().objects[&holder]
+            .abilities
+            .iter()
+            .filter(|a| a.description == *text)
+            .count()
+    };
+
+    let gain = runner.state().objects[&elemental]
+        .abilities
+        .iter()
+        .position(|a| {
+            matches!(
+                a.effect.as_ref(),
+                Effect::GainActivatedAbilitiesOfTarget { .. }
+            )
+        })
+        .expect("reach: Quicksilver Elemental's own ability");
+    let gain_text = runner.state().objects[&elemental].abilities[gain]
+        .description
+        .clone();
+    runner
+        .activate(elemental, gain)
+        .target_objects(&[ooze])
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    let held = &runner.state().objects[&elemental].abilities;
+    let calming_stamps: Vec<_> = held
+        .iter()
+        .filter(|a| a.description == calming_text)
+        .map(|a| a.granting_object)
+        .collect();
+    assert_eq!(
+        calming_stamps.len(),
+        2,
+        "reach: the Elemental holds both Calming instances, got {held:?}"
+    );
+    assert_ne!(
+        calming_stamps[0], calming_stamps[1],
+        "reach: the two instances record different acquisitions"
+    );
+    let licid_index = held
+        .iter()
+        .position(|a| a.description == calming_text)
+        .expect("reach: a Calming instance on the Elemental");
+
+    let outcome = runner
+        .activate(elemental, licid_index)
+        .target_objects(&[ooze])
+        .resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. })
+            && outcome.state().stack.is_empty(),
+        "reach: the Licid ability resolved, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_eq!(
+        runner.state().objects[&elemental].attached_to,
+        Some(AttachTarget::Object(ooze)),
+        "reach: the Elemental became an Aura attached to the Ooze"
+    );
+    assert_eq!(
+        instances(&runner, elemental, &calming_text),
+        0,
+        "CR 113.10b: every instance of the named ability is removed, got {:?}",
+        runner.state().objects[&elemental].abilities
+    );
+    for text in others.iter().chain([&gain_text]) {
+        assert_eq!(
+            instances(&runner, elemental, text),
+            1,
+            "CR 113.10b: another ability stays ({text:?})"
+        );
+    }
+    assert_eq!(
+        instances(&runner, ooze, &calming_text),
+        2,
+        "CR 113.10: only the ability's own source loses it"
     );
 }

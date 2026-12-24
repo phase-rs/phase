@@ -545,10 +545,13 @@ where
         // COMPARISON key, never resolved or installed, and `None` before
         // `casting::record_activation_announcement` binds it.
         ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
             ability: Some(snapshot),
-            ..
         } => walk_ability_def(snapshot, scope, visit)?,
-        ContinuousModification::RemoveSourceAbility { ability: None, .. } => {}
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: None,
+        } => {}
         ContinuousModification::GrantTrigger { trigger } => {
             visit_trigger_scoped(trigger, scope, visit)?
         }

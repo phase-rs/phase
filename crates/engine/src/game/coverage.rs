@@ -6164,7 +6164,10 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         // never present in an exported definition. An unstamped removal (no
         // printed activated-ability slot) is labelled so it reads as a no-op
         // rather than as a removal of slot 0.
-        ContinuousModification::RemoveSourceAbility { ability_index, .. } => match ability_index {
+        ContinuousModification::RemoveSourceAbility {
+            ability_index,
+            ability: _,
+        } => match ability_index {
             Some(index) => format!("remove printed ability {index}"),
             None => "remove printed ability (unbound)".into(),
         },
@@ -11520,7 +11523,7 @@ fn modification_is_supported(
         // rather than as a supported removal.
         ContinuousModification::RemoveSourceAbility {
             ability_index: None,
-            ..
+            ability: _,
         } => false,
         _ => true,
     }
