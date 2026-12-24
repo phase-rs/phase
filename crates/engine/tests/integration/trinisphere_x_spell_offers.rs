@@ -139,6 +139,15 @@ fn cast(runner: &mut GameRunner, spell: ObjectId) {
         .expect("the spell is castable");
 }
 
+/// Asserts that P0 is asked whether to cast the spell for its `expected` cost.
+fn assert_choice(runner: &GameRunner, expected: AlternativeCastKeyword) {
+    let waiting_for = &runner.state().waiting_for;
+    assert!(
+        matches!(waiting_for, WaitingFor::AlternativeCastChoice { keyword, .. } if *keyword == expected),
+        "expected the {expected:?} choice, got {waiting_for:?}"
+    );
+}
+
 /// Answers the X announcement, which must offer exactly 0 to `highest`.
 fn announce_x(runner: &mut GameRunner, value: u32, highest: u32) {
     let WaitingFor::ChooseXValue { min, max, .. } = runner.state().waiting_for else {
@@ -271,13 +280,7 @@ fn street_spasm_overload_counts_trinisphere() {
 fn street_spasm_overloaded_for_zero_pays_three_mana() {
     let (mut runner, spasm) = board(Untapped, 3, ManaColor::Red, street_spasm);
     cast(&mut runner, spasm);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::AlternativeCastChoice {
-            keyword: AlternativeCastKeyword::Overload,
-            ..
-        }
-    ));
+    assert_choice(&runner, AlternativeCastKeyword::Overload);
     runner
         .act(GameAction::ChooseAlternativeCast {
             choice: AlternativeCastDecision::Alternative,
@@ -318,51 +321,146 @@ fn broodguard_elite_with_defiler_of_vigor_counts_trinisphere() {
     );
 }
 
+/// Lantern Flare in hand, a creature to target, and a Mountain.
+fn lantern_flare(scenario: &mut GameScenario) -> ObjectId {
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_vanilla(P1, 2, 2);
+    scenario
+        .add_spell_to_hand(P0, "Lantern Flare", true)
+        .from_oracle_text_with_keywords(&["cleave"], LANTERN_FLARE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+        .id()
+}
+
 /// Lantern Flare costs {1}{W}, or {R}{W} for X = 0 with cleave ({X}{R}{W}). A Mountain stands
 /// beside the Plains each row counts.
 #[test]
 fn lantern_flare_cleave_counts_trinisphere() {
     assert_offers(
         ManaColor::White,
-        |scenario| {
-            scenario.add_basic_land(P0, ManaColor::Red);
-            scenario.add_vanilla(P1, 2, 2);
-            scenario
-                .add_spell_to_hand(P0, "Lantern Flare", true)
-                .from_oracle_text_with_keywords(&["cleave"], LANTERN_FLARE)
-                .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
-                .id()
-        },
+        lantern_flare,
         &[(Untapped, 1, false), (Untapped, 2, true), (Absent, 1, true)],
     );
 }
 
+/// [`board`] with Nyxborn Hydra in P0's graveyard and Muldrotha, the Gravetide.
+fn nyxborn_hydra_board(
+    trinisphere: Trinisphere,
+    lands: usize,
+    others: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId) {
+    let (mut runner, hydra) = board(trinisphere, lands, ManaColor::Green, |scenario| {
+        real_card(scenario, P0, "Muldrotha, the Gravetide", Zone::Battlefield);
+        others(scenario);
+        scenario
+            .add_creature_to_graveyard(P0, "Nyxborn Hydra", 0, 1)
+            .from_oracle_text_with_keywords(&["bestow", "reach", "trample"], NYXBORN_HYDRA)
+            .with_mana_cost(parse_mtgjson_mana_cost("{X}{G}"))
+            .with_subtypes(vec!["Hydra"])
+            .id()
+    });
+    // The graveyard builder makes a Creature; Nyxborn Hydra is an Enchantment Creature.
+    let object = runner.state_mut().objects.get_mut(&hydra).unwrap();
+    object.card_types.core_types.push(CoreType::Enchantment);
+    object.base_card_types = object.card_types.clone();
+    (runner, hydra)
+}
+
 /// Muldrotha, the Gravetide lets P0 cast Nyxborn Hydra from the graveyard: for {G} with X = 0, or
-/// bestowed on Muldrotha for {G}{G} (CR 702.103a).
+/// bestowed on Muldrotha for {G}{G} (CR 702.103a). With Lurrus of the Dream-Den as a second
+/// permission, bestow is an option of its own.
 #[test]
 fn nyxborn_hydra_bestowed_from_the_graveyard_counts_trinisphere() {
-    for (trinisphere, lands, expected) in
-        [(Untapped, 2, false), (Untapped, 3, true), (Absent, 1, true)]
-    {
-        let (mut runner, hydra) = board(trinisphere, lands, ManaColor::Green, |scenario| {
-            real_card(scenario, P0, "Muldrotha, the Gravetide", Zone::Battlefield);
-            scenario
-                .add_creature_to_graveyard(P0, "Nyxborn Hydra", 0, 1)
-                .from_oracle_text_with_keywords(&["bestow", "reach", "trample"], NYXBORN_HYDRA)
-                .with_mana_cost(parse_mtgjson_mana_cost("{X}{G}"))
-                .with_subtypes(vec!["Hydra"])
-                .id()
-        });
-        // The graveyard builder makes a Creature; Nyxborn Hydra is an Enchantment Creature.
-        let object = runner.state_mut().objects.get_mut(&hydra).unwrap();
-        object.card_types.core_types.push(CoreType::Enchantment);
-        object.base_card_types = object.card_types.clone();
-        assert_eq!(
-            offered(&runner, hydra),
-            expected,
-            "Trinisphere {trinisphere:?}, {lands} lands"
-        );
+    for lurrus in [false, true] {
+        for (trinisphere, lands, expected) in
+            [(Untapped, 2, false), (Untapped, 3, true), (Absent, 1, true)]
+        {
+            let (runner, hydra) = nyxborn_hydra_board(trinisphere, lands, |scenario| {
+                if lurrus {
+                    real_card(scenario, P0, "Lurrus of the Dream-Den", Zone::Battlefield);
+                }
+            });
+            assert_eq!(
+                offered(&runner, hydra),
+                expected,
+                "Trinisphere {trinisphere:?}, {lands} lands, Lurrus {lurrus}"
+            );
+        }
     }
+}
+
+fn ironworks(scenario: &mut GameScenario) -> ObjectId {
+    real_card(scenario, P0, "Krark-Clan Ironworks", Zone::Battlefield)
+}
+
+/// Krark-Clan Ironworks ("Sacrifice an artifact: Add {C}{C}.") can sacrifice itself for the
+/// generic mana Trinisphere adds, so two Mountains pay {1}{R}{R} (CR 601.2g).
+#[test]
+fn street_spasm_overloaded_with_krark_clan_ironworks_under_trinisphere() {
+    let (runner, spasm) = board(Untapped, 2, ManaColor::Red, street_spasm);
+    assert!(!offered(&runner, spasm));
+
+    let (mut runner, (spasm, ironworks)) = board(Untapped, 2, ManaColor::Red, |scenario| {
+        (street_spasm(scenario), ironworks(scenario))
+    });
+    assert!(offered(&runner, spasm));
+    cast(&mut runner, spasm);
+    assert_choice(&runner, AlternativeCastKeyword::Overload);
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("overload is payable");
+    announce_x(&mut runner, 0, 1);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a mana ability can be activated during payment");
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![ironworks],
+            })
+            .expect("Krark-Clan Ironworks is an artifact");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&spasm].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Graveyard);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
+/// Two Forests and Krark-Clan Ironworks pay {1}{G}{G}.
+#[test]
+fn nyxborn_hydra_bestowed_with_krark_clan_ironworks_under_trinisphere() {
+    let (mut runner, hydra) = nyxborn_hydra_board(Untapped, 2, |scenario| {
+        ironworks(scenario);
+    });
+    assert!(offered(&runner, hydra));
+    cast(&mut runner, hydra);
+    assert_choice(&runner, AlternativeCastKeyword::Bestow);
+}
+
+/// A Plains, a Mountain and Krark-Clan Ironworks make four mana, so the cleave cost {X}{R}{W} is
+/// payable for X up to 2. Only a cleaved cast announces X.
+#[test]
+fn lantern_flare_cleaved_with_krark_clan_ironworks_under_trinisphere() {
+    let (mut runner, flare) = board(Untapped, 1, ManaColor::White, |scenario| {
+        ironworks(scenario);
+        lantern_flare(scenario)
+    });
+    assert!(offered(&runner, flare));
+    cast(&mut runner, flare);
+    announce_x(&mut runner, 0, 2);
 }
 
 /// Improvise pays generic mana of the total cost (CR 702.126a), which Trinisphere raises from {B}

@@ -15515,11 +15515,9 @@ impl CastTotals {
 /// CR 601.2f + CR 118.9d: the single authority that prices a cast's mana base,
 /// printed or alternative, the way the cost lock will. Every reduction,
 /// including a Defiler's, joins the ordered set (saturating at {0}) and the
-/// floor (Trinisphere) applies last. CR 601.2b + CR 107.3a: an {X} in the base
-/// is priced at the lowest value the object lets its caster announce, which
-/// gives the cheapest total this pricing can reach. `with_defiler` is priced
-/// when `pricing.defiler` is `Offerable` and a matching Defiler's life is
-/// payable. Callers apply their own payability check.
+/// floor (Trinisphere) applies last. `with_defiler` is priced when
+/// `pricing.defiler` is `Offerable` and a matching Defiler's life is payable.
+/// Callers apply their own payability check.
 pub(super) fn cast_mana_totals(
     state: &GameState,
     player: PlayerId,
@@ -15527,30 +15525,21 @@ pub(super) fn cast_mana_totals(
     base: CastBase<'_>,
     pricing: &CastPricing<'_>,
 ) -> CastTotals {
-    let x = spell_announced_x_floor(state, object_id, 0);
-    let at_lowest_x = |base: &ManaCost| {
-        let mut base = base.clone();
-        base.concretize_x(x);
-        base
-    };
     let price = |extra: Vec<CostReductionEntry>| {
         let ctx = CostFinalizeContext::with_extra(extra);
         match base {
-            CastBase::Printed(base) => {
-                let base = at_lowest_x(base);
-                apply_cost_modifiers_to_base_with(
-                    state,
-                    player,
-                    object_id,
-                    base.clone(),
-                    pricing.variant,
-                    pricing.permission,
-                    &ctx,
-                )
-                .unwrap_or(base)
-            }
+            CastBase::Printed(base) => apply_cost_modifiers_to_base_with(
+                state,
+                player,
+                object_id,
+                base.clone(),
+                pricing.variant,
+                pricing.permission,
+                &ctx,
+            )
+            .unwrap_or_else(|| base.clone()),
             CastBase::Announced(base) => {
-                let mut total = at_lowest_x(base);
+                let mut total = base.clone();
                 apply_all_cost_modifiers_with(
                     state,
                     player,
@@ -28111,6 +28100,8 @@ fn can_cast_prepared_now_with_probe(
     // graveyard is castable exactly when the cast handler's offer for it is,
     // priced under the permission this option is announced under: one
     // authority for the menu, the single-option auto-route and the handler.
+    // CR 601.2b + CR 601.2f: that offer leaves a symbolic {X} without the cost
+    // floor (Trinisphere), so the mana is also judged at the lowest X.
     if let Some(castable) = graveyard_rider_option_castable(
         state,
         player,
@@ -28121,7 +28112,9 @@ fn can_cast_prepared_now_with_probe(
             .as_ref()
             .map(GraveyardAuthorityResolution::authority),
     ) {
-        return castable && spell_has_legal_targets_with_probe(state, obj.id, player, probe);
+        return castable
+            && prepared_mana_is_payable(state, player, prepared, probe)
+            && spell_has_legal_targets_with_probe(state, obj.id, player, probe);
     }
 
     // CR 702.172a / CR 702.183a: Spree and Tiered spells must afford at least
@@ -28203,14 +28196,14 @@ fn can_cast_prepared_now_with_probe(
     // CR 601.2a + CR 601.2f: when the graveyard's printed-cost option also
     // stands for the card's one Blitz / Bestow alternative (no separate option
     // was added; the cast handler's two-way choice makes it), that option is
-    // castable by either route, judged by the same offer the handler reads.
+    // castable by either route, judged as the option it would be on the menu.
     if targets_ok
         && matches!(
             prepared.casting_variant,
             CastingVariant::GraveyardPermission { .. }
         )
         && graveyard_permission_option_folds_rider(state, player, obj.id)
-        && graveyard_alternative_cost_castable(state, player, obj)
+        && graveyard_alternative_cost_castable(state, player, obj, probe)
     {
         return true;
     }
@@ -35247,20 +35240,35 @@ fn alternative_cost_offer_payable(
 /// CR 601.2a + CR 601.2f + CR 118.9: the single graveyard-permission casting
 /// candidate is prepared against the printed cost, but the cast handler also
 /// takes it for the card's own Blitz or Bestow cost from the graveyard. It is
-/// castable when that alternative is on offer and payable, judged by the same
-/// offers the handler reads.
+/// castable when that alternative, prepared as its own casting option, is
+/// (`graveyard_rider_option_castable` and the mana at the lowest X).
 fn graveyard_alternative_cost_castable(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
+    probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    if obj.zone != Zone::Graveyard {
-        return false;
-    }
-    blitz_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
-        .is_some_and(|offer| offer.affordable)
-        || bestow_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
-            .is_some_and(|offer| offer.offerable)
+    graveyard_rider_candidates(state, player, obj.id, obj)
+        .iter()
+        .any(|rider| {
+            prepare_casting_variant(
+                state,
+                player,
+                obj.id,
+                rider.variant,
+                CastingMode::Actual,
+                rider.announcement.as_ref(),
+                rider.election(),
+            )
+            .is_ok_and(|option| {
+                can_cast_prepared_now_with_probe(
+                    &option.transformed_state,
+                    player,
+                    &option.prepared,
+                    probe,
+                )
+            })
+        })
 }
 
 /// CR 601.2a + CR 601.2b + CR 118.9b: the card's own alternative-cost casts
