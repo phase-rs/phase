@@ -1042,7 +1042,7 @@ fn declaration_offerable_reserving(
 
 /// CR 107.3a: whether the cast announces an X in its printed cost, its current
 /// cost, or a declared additional mana cost (Kicker {X}).
-pub(super) fn pending_announces_x(pending: &PendingCast) -> bool {
+fn pending_announces_x(pending: &PendingCast) -> bool {
     pending.base_cost.as_ref().is_some_and(cost_has_x)
         || cost_has_x(&pending.cost)
         || pending.declared_mana_additions.iter().any(cost_has_x)
@@ -18964,7 +18964,7 @@ fn sacrificed_this_way_condition_matches(
         && condition_matches_with_additional_cost_paid(state, condition, controller, spell_id)
 }
 
-fn condition_requires_additional_cost_paid(condition: &StaticCondition) -> bool {
+pub(super) fn condition_requires_additional_cost_paid(condition: &StaticCondition) -> bool {
     match condition {
         StaticCondition::AdditionalCostPaid => true,
         StaticCondition::And { conditions } | StaticCondition::Or { conditions } => conditions

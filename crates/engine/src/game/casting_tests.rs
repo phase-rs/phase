@@ -58653,7 +58653,7 @@ mod malcolm_blight_x {
     }
 
     #[test]
-    fn tapped_elves_reject_the_unfunded_cast_after_one_x() {
+    fn tapped_elves_reject_the_unfunded_cast_before_trying_x() {
         check_bounds(Mana::TappedElves, Emblem::None);
     }
 
@@ -58722,17 +58722,14 @@ mod malcolm_blight_x {
     }
 
     fn check_bounds(mana: Mana, emblem: Emblem) {
-        let attempts = [4, 1_000].map(|life| check_offer(life, mana, emblem));
-        assert_eq!(
-            attempts,
-            [1, 1],
-            "{mana:?}, {emblem:?}: X attempts at caps 4 and 1,000"
-        );
+        for life in [4, 1_000] {
+            check_offer(life, mana, emblem);
+        }
     }
 
     // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but Thalia
     // and Thorn each add {1} regardless of the announced Blight X.
-    fn check_offer(life: i32, mana: Mana, emblem: Emblem) -> u32 {
+    fn check_offer(life: i32, mana: Mana, emblem: Emblem) {
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain).with_life(P0, life);
@@ -58895,6 +58892,12 @@ mod malcolm_blight_x {
             Mana::TappedElvesAndRuby(P0) => Some(0),
             _ => None,
         };
+        // A payable cast works at the first X. An unpayable one tries none.
+        assert_eq!(
+            work.trial_x_values,
+            u32::from(expected_spent.is_some()),
+            "{mana:?}, {emblem:?}: X values tried at {life} life"
+        );
         if let Some(spent) = expected_spent {
             assert!(
                 matches!(state.waiting_for, WaitingFor::OptionalEffectChoice {
@@ -58982,7 +58985,6 @@ mod malcolm_blight_x {
             .objects
             .values()
             .all(|obj| obj.casting_permissions.is_empty()));
-        work.trial_x_values
     }
 }
 
@@ -59277,46 +59279,184 @@ mod malcolm_cost_selection {
         assert!(state.pending_cast.is_none());
     }
 
-    // CR 601.2d: Fire Covenant can have up to X targets. Every X and every
-    // choice of targets for it counts.
+    // CR 601.2g + CR 601.2h: no X and no target of Fire Covenant pays Thalia's
+    // {1}, so neither is tried without mana.
     #[test]
-    fn fire_covenant_stops_trying_x_and_targets_at_the_budget() {
-        for (life, offered) in [(2, false), (1_000, true)] {
+    fn fire_covenant_without_mana_is_refused_before_trying_an_x() {
+        for life in [2, 1_000] {
             let cast = discard_spell_at(life, "Fire Covenant", &[], &[THALIA]);
-            assert_eq!(cast.is_offered(), offered, "{life} life");
-            assert_eq!(cast.x_max, Some(life as u32));
-            assert!(cast.x_values > 1 && cast.targets > 0);
-            let tried = cast.x_values + cast.targets;
-            assert!(tried <= 64, "{tried} tries at {life} life");
+            assert!(!cast.is_offered(), "{life} life");
+            assert_eq!(
+                (cast.x_max, cast.x_values, cast.targets),
+                (Some(life as u32), 0, 0),
+                "{life} life"
+            );
+            let cast = discard_spell_at(life, "Fire Covenant", &[("Island", 1)], &[THALIA]);
+            assert!(cast.is_offered(), "{life} life with an Island");
+            assert!(cast.x_values > 0);
         }
     }
 
-    // CR 701.68a: each creature can take the counters, and none pays the {1}.
+    // CR 601.2g + CR 601.2h: Thalia's {1} is out of reach whichever creature
+    // takes the counters, so none is tried.
     #[test]
-    fn soul_immolation_stops_trying_creatures_at_the_budget() {
-        for (bears, tried, offered) in [(20, 22, false), (100, 64, true)] {
+    fn soul_immolation_without_mana_is_refused_before_trying_a_creature() {
+        for bears in [1, 20, 100] {
             let cast = discard_spell("Soul Immolation", &[(BEARS, bears)], &[THALIA]);
+            assert!(!cast.is_offered(), "{bears} Grizzly Bears");
+            assert!(cast.x_max.is_some(), "the check reached X");
             assert_eq!(
-                (cast.x_values, cast.x_values + cast.selections),
-                (1, tried),
+                (cast.x_values, cast.selections),
+                (0, 0),
                 "{bears} Grizzly Bears"
             );
-            assert_eq!(cast.is_offered(), offered, "{bears} Grizzly Bears");
         }
     }
 
-    // Without mana the optional blight isn't offered, so each target is one try.
+    // The Island pays the {1}, or the Statuary's improvise does (CR 702.126a).
     #[test]
-    fn cinder_strike_stops_trying_targets_at_the_budget() {
-        for (bears, tried, offered) in [(1, 4, false), (40, 64, true)] {
-            let opposing = [&[THALIA][..], &vec![BEARS; bears][..]].concat();
-            let cast = discard_spell("Cinder Strike", &[(BEARS, bears)], &opposing);
-            assert_eq!(
-                (cast.targets, cast.selections, cast.is_offered()),
-                (tried, 0, offered),
-                "{bears} Grizzly Bears each"
+    fn soul_immolation_with_mana_or_improvise_resolves_after_one_try() {
+        for funding in ["Island", "Inspiring Statuary"] {
+            for bears in [1, 100] {
+                let others = [(funding, 1), (BEARS, bears)];
+                let mut cast = discard_spell("Soul Immolation", &others, &[THALIA]);
+                assert!(cast.is_offered(), "{funding}, {bears} Grizzly Bears");
+                assert_eq!(
+                    (cast.x_values, cast.selections),
+                    (1, 1),
+                    "{funding}, {bears} Grizzly Bears"
+                );
+                if funding != "Island" {
+                    continue;
+                }
+                let [island, blighted, ..] = cast.others[..] else {
+                    panic!("expected the Island and a Grizzly Bears");
+                };
+                let r = &mut cast.r;
+                r.act(GameAction::DecideOptionalEffect { accept: true })
+                    .unwrap();
+                r.act(GameAction::ChooseX { value: 1 }).unwrap();
+                assert!(matches!(
+                    &r.state().waiting_for,
+                    WaitingFor::BlightChoice { creatures, .. } if creatures.contains(&blighted)
+                ));
+                r.act(GameAction::SelectCards {
+                    cards: vec![blighted],
+                })
+                .unwrap();
+                assert!(r.state().objects[&island].tapped);
+                assert_eq!(r.state().stack.len(), 1);
+                assert_eq!(r.state().stack[0].id, cast.spell);
+                assert_eq!(r.life(P1), 18);
+                r.resolve_top();
+                assert_eq!(r.life(P1), 17);
+                assert_eq!(r.state().objects[&cast.spell].zone, Zone::Graveyard);
+            }
+        }
+    }
+
+    // CR 601.2g + CR 601.2h: Thalia's {1} is out of reach whichever creature
+    // Cinder Strike targets and whether or not it is blighted.
+    #[test]
+    fn cinder_strike_without_mana_is_refused_before_trying_a_target() {
+        for (islands, tried) in [(0, 0), (1, 1)] {
+            for bears in [1, 40] {
+                let others = [("Island", islands), (BEARS, bears)];
+                let opposing = [&[THALIA][..], &vec![BEARS; bears][..]].concat();
+                let cast = discard_spell("Cinder Strike", &others, &opposing);
+                assert_eq!(
+                    (cast.targets, cast.is_offered()),
+                    (tried, islands == 1),
+                    "{islands} Islands, {bears} Grizzly Bears each"
+                );
+            }
+        }
+    }
+
+    // CR 700.2a: neither the modes of Cryptic Command nor their targets change
+    // Thalia's {1}.
+    #[test]
+    fn cryptic_command_without_mana_is_refused_before_trying_a_mode() {
+        for (islands, offered) in [(0, false), (1, true)] {
+            for bears in [1, 100] {
+                let opposing = [&[THALIA][..], &vec![BEARS; bears][..]].concat();
+                let cast = discard_spell("Cryptic Command", &[("Island", islands)], &opposing);
+                assert_eq!(
+                    cast.is_offered(),
+                    offered,
+                    "{islands} Islands, {bears} Grizzly Bears"
+                );
+                if !offered {
+                    assert_eq!((cast.visited, cast.targets), (0, 0));
+                }
+            }
+        }
+    }
+
+    // P0 attacks with Etali and exiles Reach Through Mists ("Draw a card.").
+    // Returns whether they may cast it, and the work of that check.
+    fn etali_offers_reach(
+        others: &[&str],
+        spliceable: usize,
+    ) -> (bool, ResolutionCastProjectionMeasurements) {
+        use crate::game::combat::AttackTarget;
+
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let etali = s.add_real_card(P0, "Etali, Primal Storm", Zone::Battlefield, db);
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        for name in others {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        for _ in 0..spliceable {
+            s.add_real_card(P0, "Psychic Puppetry", Zone::Hand, db);
+        }
+        s.add_real_card(P0, "Forest", Zone::Library, db);
+        let reach = s.add_real_card(P1, "Reach Through Mists", Zone::Library, db);
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        r.advance_to_combat();
+        r.declare_attackers(&[(etali, AttackTarget::Player(P1))])
+            .unwrap();
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].source_id, etali);
+        reset_resolution_cast_projection_measurements();
+        r.resolve_top();
+        let work = resolution_cast_projection_measurements();
+        assert!(work.trial_casts > 0);
+        let state = r.state();
+        assert_eq!(state.objects[&reach].zone, Zone::Exile);
+        let offered = matches!(&state.waiting_for, WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        } if candidates == &[reach]);
+        assert!(offered || matches!(state.waiting_for, WaitingFor::Priority { player: P0 }));
+        (offered, work)
+    }
+
+    // CR 702.47b: any number of cards can be spliced. Without blue mana no set
+    // of Psychic Puppetry is payable, and ten have 1,023 sets.
+    #[test]
+    fn etali_stops_trying_splice_cards_at_the_budget() {
+        for (spliceable, expected) in [(1, false), (10, true)] {
+            let (offered, work) = etali_offers_reach(&["Killian, Ink Duelist"], spliceable);
+            assert_eq!(offered, expected, "{spliceable} Psychic Puppetry");
+            assert!(work.trial_splices > 0);
+            assert!(
+                work.trial_splices + work.visited_target_assignments <= 64,
+                "{spliceable} Psychic Puppetry: {work:?}"
             );
         }
+    }
+
+    // CR 702.47a: a splice cost only adds to the Statue's {2}, so without a
+    // discount no card is tried.
+    #[test]
+    fn etali_tries_no_splice_card_without_a_discount() {
+        let (offered, work) = etali_offers_reach(&["Island"], 10);
+        assert!(!offered);
+        assert_eq!(work.trial_splices, 0);
     }
 
     // CR 601.2c: Cone of Flame's choices of targets have two prices, with and
@@ -59463,8 +59603,13 @@ mod malcolm_cost_selection {
 
     #[test]
     fn mana_estimate_is_complete_only_for_plain_sources() {
+        use crate::game::mana_sources::{reserved_offer_coverage, ManaCoverage};
+
         let db = crate::test_support::shared_card_db();
-        for (rows, falls_short) in [(COUNTED, false), (NOT_COUNTED, true)] {
+        for (rows, expected) in [
+            (COUNTED, ManaCoverage::Complete),
+            (NOT_COUNTED, ManaCoverage::MayFallShort),
+        ] {
             for &(first, cards) in rows {
                 let mut s = GameScenario::new();
                 let zone = match first {
@@ -59489,8 +59634,8 @@ mod malcolm_cost_selection {
                     &[]
                 };
                 assert_eq!(
-                    mana_estimate_may_fall_short(state, P0, spell, held),
-                    falls_short,
+                    reserved_offer_coverage(state, P0, spell, held),
+                    expected,
                     "{first:?} {cards:?}"
                 );
             }
@@ -60377,8 +60522,7 @@ fn elected_alternative_cost_suppresses_the_alternative_cost_axis() {
 /// Instant: "As an additional cost to cast this spell, reveal a colorless
 /// creature card from your hand.\nExile target creature if its power is less
 /// than or equal to the revealed card's power."), absent from the test cards.
-/// The required additional cost is what routes the resolution trial to this
-/// bound. Control: with As Foretold's slot spent, the bound refuses.
+/// Control: with As Foretold's slot spent, the bound refuses.
 #[test]
 fn resolution_trial_mana_lower_bound_defers_to_an_offered_alternative_cost() {
     let db = crate::test_support::shared_card_db();

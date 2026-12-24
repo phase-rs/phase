@@ -111,6 +111,7 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) visited_target_assignments: u32,
     pub(crate) trial_target_assignments: u32,
     pub(crate) trial_cost_selections: u32,
+    pub(crate) trial_splices: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
     pub(crate) prospective_spell_face_mv_reads: u32,
 }
@@ -129,6 +130,7 @@ impl ResolutionCastProjectionMeasurements {
         visited_target_assignments: 0,
         trial_target_assignments: 0,
         trial_cost_selections: 0,
+        trial_splices: 0,
         target_helper_fallback_clone_flushes: 0,
         prospective_spell_face_mv_reads: 0,
     };
@@ -15261,131 +15263,6 @@ pub(super) fn reserved_assignment_payable(
     )
 }
 
-/// CR 601.2g + CR 605.3a: whether `player` could make more mana for `object_id`
-/// than [`reserved_assignment_payable`] counts with the permanents `held` for
-/// the spell's other costs, so that its "no" proves nothing.
-/// It counts floating mana and abilities that only add a fixed amount, once for
-/// `{T}` (with or without sacrifices) or as often as their sacrifice can be paid
-/// (Blood Pet, Ashnod's Altar), and one ability per permanent. Any other source
-/// answers yes, usable now or not: the payment can make it usable (a sacrificed
-/// Blood Pet is a card for Titans' Nest to exile). So do triggered mana and
-/// production replacements (CR 605.4a + CR 106.12b), and convoke, improvise or
-/// delve (CR 702.51a + CR 702.126a + CR 702.66a).
-fn mana_estimate_may_fall_short(
-    state: &GameState,
-    player: PlayerId,
-    object_id: ObjectId,
-    held: &[(ObjectId, ReservedUse)],
-) -> bool {
-    use super::mana_sources::has_tap_component;
-    use crate::types::ability::{DelayedTriggerCondition, ManaProduction};
-    use crate::types::triggers::trigger_mode_observes_mana_event;
-
-    if spell_tap_payment_mode(state, player, object_id).is_some()
-        || super::replacement::produced_mana_may_be_replaced(state)
-        || state
-            .battlefield
-            .iter()
-            .chain(state.command_zone.iter())
-            .filter_map(|id| state.objects.get(id))
-            .flat_map(|object| object.trigger_definitions.iter_all())
-            .any(|entry| trigger_mode_observes_mana_event(&entry.definition.mode))
-        || state.delayed_triggers.iter().any(|delayed| {
-            matches!(
-                &delayed.condition,
-                DelayedTriggerCondition::WheneverEvent { trigger, .. }
-                    if trigger_mode_observes_mana_event(&trigger.mode)
-            )
-        })
-    {
-        return true;
-    }
-
-    let mut sources = witness_mana_ability_candidates(state, player);
-    // A tapped permanent's {T} ability adds nothing more. A mana ability that
-    // untaps something isn't counted below, so it already answers yes.
-    sources.retain(|(id, _, ability)| {
-        *id != object_id && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
-    });
-    sources.iter().any(|(id, _, ability)| {
-        let Effect::Mana { produced, .. } = &*ability.effect else {
-            return true;
-        };
-        let adds_only_fixed_mana = ability.sub_ability.is_none()
-            && ability.activation_restrictions.is_empty()
-            && matches!(
-                produced,
-                ManaProduction::Fixed { .. }
-                    | ManaProduction::Mixed { .. }
-                    | ManaProduction::ChoiceAmongCombinations { .. }
-                    | ManaProduction::Colorless {
-                        count: QuantityExpr::Fixed { .. },
-                    }
-                    | ManaProduction::AnyOneColor {
-                        count: QuantityExpr::Fixed { .. },
-                        ..
-                    }
-                    | ManaProduction::AnyCombination {
-                        count: QuantityExpr::Fixed { .. },
-                        ..
-                    }
-                    | ManaProduction::ChosenColor {
-                        count: QuantityExpr::Fixed { .. },
-                        ..
-                    }
-                    | ManaProduction::AnyInCommandersColorIdentity {
-                        count: QuantityExpr::Fixed { .. },
-                        ..
-                    }
-            );
-        let counted_cost = match &ability.cost {
-            Some(AbilityCost::Tap) => true,
-            Some(AbilityCost::Composite { costs }) => {
-                has_tap_component(&ability.cost)
-                    && costs
-                        .iter()
-                        .all(|cost| matches!(cost, AbilityCost::Tap | AbilityCost::Sacrifice(_)))
-            }
-            Some(AbilityCost::Sacrifice(cost)) => cost.requirement.fixed_count().is_some(),
-            _ => false,
-        };
-        // Only one ability of a permanent is counted, and not always the larger
-        // one (Crystal Vein). A creature can also tap for mana and then be
-        // sacrificed for more. Two basic land types make one mana either way.
-        let taps_for_one_mana = matches!(&ability.cost, Some(AbilityCost::Tap))
-            && matches!(produced, ManaProduction::Fixed { colors, .. } if colors.len() == 1);
-        let counted_among_siblings =
-            taps_for_one_mana || sources.iter().filter(|(other, ..)| other == id).count() == 1;
-        // CR 604.1: sacrificing a permanent can end or start its static ability
-        // and so free another source (Anger gives Llanowar Elves haste). CR
-        // 118.10: one held for the spell can't also be sacrificed for mana.
-        let mut can_sacrifice_static = false;
-        if let Some(cost) = &ability.cost {
-            cost.for_each_cost_node(&mut |node| {
-                if let AbilityCost::Sacrifice(sacrifice) = node {
-                    can_sacrifice_static |= find_eligible_sacrifice_targets(
-                        state,
-                        player,
-                        *id,
-                        None,
-                        &sacrifice.target,
-                    )
-                    .iter()
-                    .filter(|&fuel| held.iter().all(|(id, _)| id != fuel))
-                    .any(|fuel| {
-                        state.objects[fuel]
-                            .static_definitions
-                            .iter_all()
-                            .next()
-                            .is_some()
-                    });
-                }
-            });
-        }
-        !(adds_only_fixed_mana && counted_cost && counted_among_siblings) || can_sacrifice_static
-    })
-}
-
 /// CR 601.2f + CR 118.9d: how a mana base is priced. `variant` and
 /// `permission` select variant-conditional modifiers and the permission's own
 /// rider; `accepted` holds reductions the board can't show (an accepted
@@ -19136,16 +19013,25 @@ fn free_resolution_cast_passes(
         }
         // A constrained cast (Breaching Dragonstorm) or a copy tries every
         // announcement of a spell with a required cost (Ruthless Disposal).
-        let used = TrialCount::new(!(replays_announcement && has_required_cost));
+        let used = TrialCount::new(if replays_announcement && has_required_cost {
+            TrialCounting::Exempt
+        } else {
+            TrialCounting::Counted
+        });
         (!check_payment && !check_x_targets)
             || trial_resolution_required_cost(state, player, object_id, prompt, &used)
     })
 }
 
-/// CR 601.2f + CR 601.2h: bound the generic obligation by assuming every
-/// target-dependent reduction applies and omitting all target-dependent
-/// increases. The bound requires generic-only increases and ordinary mana
-/// payment.
+/// CR 601.2f + CR 601.2g + CR 601.2h: whether the spell's mana is out of reach
+/// whatever its caster still chooses. This is the one check that settles a
+/// shortfall before the trial tries modes, targets, X values, creatures or
+/// spliced cards.
+///
+/// The least the spell can cost is its generic mana with every target-dependent
+/// reduction and without target-dependent increases. Costs still owed only add
+/// to that, and mana abilities come before those costs, so paying one can't fund
+/// the spell. A cast whose price or payment can still get easier answers no.
 fn resolution_trial_mana_lower_bound_is_unpayable(
     state: &GameState,
     player: PlayerId,
@@ -19165,35 +19051,61 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
         ManaCost::Cost { shards, .. } => shards.is_empty(),
         _ => cost.is_without_paying_mana(),
     };
+    let additional_costs: &[AbilityCost] = match &object.additional_cost {
+        None => &[],
+        Some(AdditionalCost::Required(cost) | AdditionalCost::Optional { cost, .. }) => {
+            std::slice::from_ref(cost)
+        }
+        Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
+        // Vine Gecko makes a kicked spell cheaper.
+        Some(AdditionalCost::Kicker { .. }) => return false,
+    };
+    let keywords = effective_spell_keywords_for(state, player, pending.object_id, false);
     if pending.casting_variant != CastingVariant::Normal
-        || object.modal.is_some()
-        || !effective_spell_keywords_for(state, player, pending.object_id, false).is_empty()
-        || static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
-        || pending.additional_cost_flow.is_some()
-        || pending.deferred_required_additional_cost.is_some()
-        || !pending.additional_cost_queue.is_empty()
         || pending.additional_cost_payment_mode.is_some()
-        || pending.deferred_target_selection
         // CR 118.9: an alternative cost still to be offered replaces the
         // bounded mana cost, which is outside this proof.
         || casting_costs::pending_alternative_cost_is_offered(state, player, pending)
         || !generic_only(base_cost)
-        || !pending.declared_mana_additions.iter().all(generic_only)
         || !object.strive_cost.as_ref().is_none_or(generic_only)
-        || casting_costs::required_resolution_cost_passes(object.additional_cost.as_ref(), |cost| {
-            // A branch with non-generic mana or another payment method is
-            // outside this proof. Let its ordinary trial decide.
-            casting_costs::split_declared_mana_addition_and_residual(
-                Some(state),
-                Some(pending),
-                cost.clone(),
+        // Torgaar, Famine Incarnate costs less for each creature sacrificed.
+        || object.static_definitions.iter_all().any(|definition| {
+            definition
+                .condition
+                .as_ref()
+                .is_some_and(casting_costs::condition_requires_additional_cost_paid)
+        })
+        || keywords.iter().any(|keyword| {
+            matches!(
+                keyword,
+                Keyword::Assist
+                    | Keyword::Delve
+                    | Keyword::Harmonize(_)
+                    | Keyword::Offering(_)
+                    | Keyword::Waterbend
             )
-            .map_or(true, |split| {
-                split.payment_mode.is_some() || !split.declared.iter().all(generic_only)
-            })
         })
     {
         return false;
+    }
+    // Whether the spell has, or can still get, colored mana in its cost: a mode,
+    // a keyword or an additional cost can add it, and so can a spliced card.
+    let mut may_cost_colored = object.modal.is_some()
+        || !keywords.is_empty()
+        || !pending.declared_mana_additions.iter().all(generic_only)
+        || !splice::eligible_splice_cards(state, player, pending.object_id).is_empty();
+    for cost in additional_costs {
+        match casting_costs::split_declared_mana_addition_and_residual(
+            Some(state),
+            Some(pending),
+            cost.clone(),
+        ) {
+            Ok(split) if split.payment_mode.is_none() => {
+                may_cost_colored |= !split.declared.iter().all(generic_only);
+            }
+            // Waterbend lets creatures and artifacts help to pay.
+            _ => return false,
+        }
     }
 
     let ctx = CostFinalizeContext::from_pending(pending);
@@ -19224,13 +19136,30 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
     let mut lower_bound = pending
         .declared_mana_additions
         .iter()
+        // A colored addition (Psychic Puppetry's splice cost) only adds more.
+        .filter(|addition| generic_only(addition))
         .fold(base_cost.clone(), |cost, addition| {
             super::restrictions::add_mana_cost(&cost, addition)
         });
     apply_non_floor_cost_modifiers_using(&mut lower_bound, &modifiers, ctx.election());
-    apply_cost_floors(&mut lower_bound, &collect_cost_floors(&view, None, false));
+    // Trinisphere counts colored mana too, and with K'rrik, Son of Yawgmoth life
+    // can pay for {B}. So a total with colored mana can take less than three mana.
+    if !may_cost_colored {
+        apply_cost_floors(&mut lower_bound, &collect_cost_floors(&view, None, false));
+    }
 
+    // CR 702.51a + CR 702.126a: convoke or improvise can help to pay, granted
+    // too (Inspiring Statuary).
     !can_feasibly_pay_mana_cost(state, player, Some(pending.object_id), &lower_bound)
+        && spell_tap_payment_mode(state, player, pending.object_id).is_none_or(|mode| {
+            !can_feasibly_pay_mana_cost_with_tap_payment_mode(
+                state,
+                player,
+                pending.object_id,
+                &lower_bound,
+                mode,
+            )
+        })
 }
 
 /// CR 601.2f: each target contributes a truth value to every primitive
@@ -19318,22 +19247,33 @@ fn resolution_target_cost_tests<'a>(
 /// Past it the cast stays offered and the real payment decides.
 struct TrialCount {
     tried: Cell<usize>,
-    /// Off while announcements are exempt. The first X, blight or payment
-    /// choice turns it on for the rest of the trial.
-    counting: Cell<bool>,
+    counting: Cell<TrialCounting>,
+}
+
+/// Whether a trial cast counts the options it tries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrialCounting {
+    /// Announcements aren't counted. The first X, blight or payment choice, or
+    /// the first spliced card, starts the count for the rest of the trial.
+    Exempt,
+    Counted,
 }
 
 impl TrialCount {
-    fn new(counting: bool) -> Self {
+    fn new(counting: TrialCounting) -> Self {
         Self {
             tried: Cell::new(0),
             counting: Cell::new(counting),
         }
     }
 
+    fn start(&self) {
+        self.counting.set(TrialCounting::Counted);
+    }
+
     /// Whether the limit is already reached. Otherwise counts one more option.
     fn is_spent(&self) -> bool {
-        self.counting.get()
+        self.counting.get() == TrialCounting::Counted
             && self.tried.replace(self.tried.get() + 1) >= casting_costs::CARD_HOLD_PROBE_BUDGET
     }
 
@@ -19541,7 +19481,8 @@ fn trial_resolution_mana_beside_held(
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
     !held.is_empty()
-        && (mana_estimate_may_fall_short(state, player, pending.object_id, &held)
+        && (super::mana_sources::reserved_offer_coverage(state, player, pending.object_id, &held)
+            == super::mana_sources::ManaCoverage::MayFallShort
             || reserved_assignment_payable(
                 state,
                 player,
@@ -19601,7 +19542,25 @@ fn trial_resolution_required_cost(
             | WaitingFor::BlightChoice { .. }
             | WaitingFor::PayCost { .. }
     ) {
-        used.counting.set(true);
+        used.start();
+    }
+    #[cfg(test)]
+    if let WaitingFor::ChooseXValue { max, .. } = &prompt {
+        record_resolution_cast_projection_measurement(|measurements| {
+            measurements.trial_x_max = Some(*max);
+        });
+    }
+    // CR 601.2g + CR 601.2h: no mode, X, creature or spliced card pays for
+    // Thalia's {1}, so settle that before trying any.
+    if matches!(
+        prompt,
+        WaitingFor::ModeChoice { .. }
+            | WaitingFor::SpliceOffer { .. }
+            | WaitingFor::ChooseXValue { .. }
+            | WaitingFor::BlightChoice { .. }
+    ) && resolution_trial_mana_lower_bound_is_unpayable(state, player, pending)
+    {
+        return false;
     }
     match &prompt {
         WaitingFor::ModeChoice {
@@ -19709,26 +19668,61 @@ fn trial_resolution_required_cost(
                 }
             } else if !casting_costs::resolution_required_residual_passes_before_targets(
                 state, player, object_id,
-            ) || resolution_trial_mana_lower_bound_is_unpayable(state, player, pending)
+            ) {
+                // Targets cannot supply a missing residual.
+                return false;
+            }
+            // Where a target can impose a cost (Terror of the Peaks), keep
+            // trying the choices of targets, grouped by price.
+            if !static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
+                && resolution_trial_mana_lower_bound_is_unpayable(state, player, pending)
             {
-                // Targets cannot supply a missing residual or beat the
-                // best possible target discount.
                 return false;
             }
             trial_resolution_target_assignments(state, player, pending, target_slots, used)
         }
-        // CR 702.47a: declining splice leaves the spell's printed costs due.
-        WaitingFor::SpliceOffer { pending_cast, .. } => {
-            let mut trial = state.clone();
-            splice::resolve_offer(
-                &mut trial,
+        // CR 702.47a + CR 601.2f: splicing only adds to the total, so decline
+        // first. A spliced card can still make up for its cost with a target:
+        // Psychic Puppetry on Reach Through Mists earns Killian's discount.
+        WaitingFor::SpliceOffer {
+            pending_cast,
+            eligible,
+            ..
+        } => {
+            let answer = |eligible: &[ObjectId], card| {
+                trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
+                    splice::resolve_offer(
+                        trial,
+                        player,
+                        (**pending_cast).clone(),
+                        eligible.to_vec(),
+                        card,
+                        events,
+                    )
+                })
+            };
+            if answer(&[], None) {
+                return true;
+            }
+            if !target_dependent_cost_reduction_present(
+                state,
                 player,
-                (**pending_cast).clone(),
-                Vec::new(),
-                None,
-                &mut Vec::new(),
-            )
-            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next, used))
+                object_id,
+                pending.casting_variant,
+            ) {
+                return false;
+            }
+            // Declining is the whole search for an exempt cast, and it is over.
+            used.start();
+            // CR 702.47b: several cards can be spliced, each once. Offering
+            // only the later ones again tries each set once.
+            used.any(eligible.iter().enumerate(), |(index, &card)| {
+                #[cfg(test)]
+                record_resolution_cast_projection_measurement(|measurements| {
+                    measurements.trial_splices += 1;
+                });
+                answer(&eligible[index..], Some(card))
+            })
         }
         // CR 107.3a + CR 601.2h: an X in an additional cost may have a
         // legal range even when no value can pay the remaining mana.
@@ -19738,51 +19732,23 @@ fn trial_resolution_required_cost(
             max,
             convoke_mode,
             ..
-        } => {
-            let Some(root) = state
-                .pending_cast
-                .as_deref()
-                .filter(|root| root.object_id == object_id && root.ability.controller == player)
-            else {
-                return false;
-            };
+        } => used.any(*min..=*max, |value| {
             #[cfg(test)]
             record_resolution_cast_projection_measurement(|measurements| {
-                measurements.trial_x_max = Some(*max);
+                measurements.trial_x_values += 1;
             });
-            // CR 601.2g + CR 601.2h + CR 701.68a: mana abilities precede
-            // payment. With a fixed mana cost and no targets, increasing
-            // Blight X cannot fund the cast if the minimum is unaffordable.
-            let blight_only = matches!(
-                casting_costs::next_pending_required_cost(root),
-                Some(AbilityCost::Blight {
-                    count: crate::types::ability::BlightCount::AnnouncedX { .. },
-                })
-            ) && root.additional_cost_queue.is_empty()
-                && root.deferred_required_additional_cost.is_none()
-                && !casting_costs::cost_has_x(&state.objects[&object_id].mana_cost)
-                && !casting_costs::pending_announces_x(root)
-                && spend_only_on_x_info(state, object_id).0.is_none()
-                && build_target_slots(state, &root.ability).is_ok_and(|slots| slots.is_empty());
-            let last = if blight_only { *min } else { *max };
-            used.any(*min..=last, |value| {
-                #[cfg(test)]
-                record_resolution_cast_projection_measurement(|measurements| {
-                    measurements.trial_x_values += 1;
-                });
-                trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
-                    super::engine::handle_choose_x(
-                        trial,
-                        *caster,
-                        *min,
-                        *max,
-                        *convoke_mode,
-                        value,
-                        events,
-                    )
-                })
+            trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
+                super::engine::handle_choose_x(
+                    trial,
+                    *caster,
+                    *min,
+                    *max,
+                    *convoke_mode,
+                    value,
+                    events,
+                )
             })
-        }
+        }),
         // CR 701.68a + CR 601.2h: a legal recipient witnesses only the
         // Blight leg. Continue through replacement and mana payment.
         WaitingFor::BlightChoice {
@@ -36768,7 +36734,7 @@ fn automatic_untap_cost_preserved_after_mana_payment(
 /// mana abilities such as Elvish Spirit Guide. Readiness is intentionally not
 /// filtered here: a bound cost like Apprentice Wizard's `{U}` may become
 /// payable after an earlier witness step produces the mana.
-fn witness_mana_ability_candidates(
+pub(super) fn witness_mana_ability_candidates(
     state: &GameState,
     player: PlayerId,
 ) -> Vec<(ObjectId, usize, AbilityDefinition)> {
