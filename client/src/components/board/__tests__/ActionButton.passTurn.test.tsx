@@ -626,11 +626,11 @@ describe("End turn while its own look is still fading", () => {
       const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
       const colour = () => vi.mocked(main().animate).mock.calls.filter(([frames]) => JSON.stringify(frames).includes("backgroundColor"));
 
-      seatLocalPlayer(0, priorityState(1));
+      act(() => seatLocalPlayer(0, priorityState(1)));
       act(() => { vi.advanceTimersByTime(2500); });
       expect(main()).toHaveTextContent("Waiting");
       expect(colour()).toHaveLength(0);
-      seatLocalPlayer(0, priorityState(0));
+      act(() => seatLocalPlayer(0, priorityState(0)));
       expect(main()).toHaveTextContent("Go to Combat");
       expect(colour()).toHaveLength(1);
       // No opacity: the press guard would take it for words still hidden.
