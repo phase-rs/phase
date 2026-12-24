@@ -14853,17 +14853,73 @@ fn a_spell_copy_remade_with_its_copied_decisions_is_paired_and_a_retargeted_one_
     );
 }
 
-/// CR 707.10c + CR 400.7: a remade copy of Chain of Smog whose copied target names the object
-/// the repetition minted before the spent copy (as Narset's Reversal's copy names the previous
-/// copy) pairs with the spent copy when it names that object's successor; one naming an older
-/// object keeps comparing by id and stays unpaired.
+/// CR 707.10c + CR 400.7: on Narset's Reversal's board each copy names the copy made before it,
+/// so a remade copy naming the successor of the object the repetition minted before the spent
+/// copy pairs with it; one naming an older object keeps comparing by id and stays unpaired.
 #[test]
 fn a_remade_copy_targeting_the_repetitions_minted_object_is_paired() {
+    let db = crate::test_support::shared_card_db();
+    let (_, f1) = crate::analysis::corpus::reversal_staff_emeritus_board(db, None)
+        .expect("the board's cards")
+        .played_to();
+    let copies = |frame: &GameState| -> Vec<(ObjectId, Option<Vec<TargetRef>>)> {
+        frame
+            .stack
+            .iter()
+            .filter(|entry| frame.objects.get(&entry.id).is_some_and(|o| o.is_token))
+            .map(|entry| (entry.id, entry.ability().map(|a| a.targets.clone())))
+            .collect()
+    };
+    let mut runner = crate::game::scenario::GameRunner::from_state(f1.clone());
+    runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+    // Decline the board's offer, if it stands, and retarget each copy at the newest spell it may,
+    // as the board does.
+    crate::test_support::drive_until(
+        &mut runner,
+        |s| {
+            let made = copies(s);
+            matches!(s.waiting_for, WaitingFor::Priority { player } if player == P0)
+                && s.stack.len() == f1.stack.len()
+                && !made.is_empty()
+                && made.iter().all(|(id, _)| !f1.objects.contains_key(id))
+        },
+        |action| match action {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } => id.0 as i32,
+            GameAction::DeclineShortcut => 1,
+            _ => 0,
+        },
+    );
+    let f2 = runner.state().clone();
+    let (spent, made) = (copies(&f1), copies(&f2));
+    let [(previous, _), (_, ref newest_targets)] = made[..] else {
+        panic!("reach: two copies a repetition, got {made:?}");
+    };
+    assert_eq!(
+        newest_targets,
+        &Some(vec![TargetRef::Object(previous)]),
+        "{spent:?} -> {made:?}"
+    );
+    assert_eq!(
+        remade_objects(&f1, &f2),
+        spent
+            .iter()
+            .zip(&made)
+            .map(|((spent, _), (made, _))| (*spent, *made))
+            .collect::<Vec<_>>(),
+        "{spent:?} -> {made:?}"
+    );
+
     let (mut runner, chain) = chain_of_smog_board("Professor Onyx");
     cast_chain_of_smog(&mut runner, chain);
     let f1 = next_chain_of_smog_copy(&mut runner, P0);
     let f2 = next_chain_of_smog_copy(&mut runner, P0);
     let copy = |frame: &GameState| lone_spell_copy(frame).expect("a lone copy");
+    let (spent, shift) = (copy(&f1), f2.next_object_id - f1.next_object_id);
+    assert_eq!(remade_objects(&f1, &f2), vec![(spent, copy(&f2))], "reach");
+    // A hostile shape no printed card produces (Chain of Smog's copy targets a player); Narset's
+    // Reversal is the nearest printed card.
     let aimed = |frame: &GameState, target: ObjectId| {
         let mut frame = frame.clone();
         match &mut frame.stack[0].kind {
@@ -14875,13 +14931,6 @@ fn a_remade_copy_targeting_the_repetitions_minted_object_is_paired() {
         }
         frame
     };
-    let (spent, shift) = (copy(&f1), f2.next_object_id - f1.next_object_id);
-    assert!(shift > 0, "reach: the repetition mints objects");
-    let minted = ObjectId(spent.0 - 1);
-    assert_eq!(
-        remade_objects(&aimed(&f1, minted), &aimed(&f2, ObjectId(minted.0 + shift))),
-        vec![(spent, copy(&f2))]
-    );
     let older = ObjectId(spent.0 - shift - 1);
     assert_eq!(
         remade_objects(&aimed(&f1, older), &aimed(&f2, ObjectId(older.0 + shift))),

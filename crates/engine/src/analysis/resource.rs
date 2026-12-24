@@ -31093,6 +31093,7 @@ mod tests {
     /// didn't create a token this way", `And([LastCreated, Typed{Token}])`, only of the token its
     /// resolution made, so it reads no grown Arbor token; the same count over a set that is not a
     /// subset of what it made (`Typed{Token}`, `Or(LastCreated, …)`, `Not(LastCreated)`) does.
+    /// The swapped counts are hostile shapes, not printed text; Springheart Nantuko is the nearest printed card.
     #[test]
     fn the_growth_reader_walk_skips_a_conjunction_naming_only_the_readers_own_tokens() {
         use crate::game::scenario::GameScenario;
