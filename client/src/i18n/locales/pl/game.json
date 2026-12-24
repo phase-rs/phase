@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analiza silnika",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Analiza",
     "rulings": "Interpretacje",
     "rulingCount_one": "{{count}} interpretacja",
@@ -1977,9 +1978,11 @@
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
+      "titleUnless": "Chyba że — Odrzuć kartę",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Chyba że",
         "connive": "Connive",
         "additionalCost": "Koszt dodatkowy",
         "manaAbility": "Zdolność manowa"
@@ -2317,6 +2320,12 @@
       },
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
+    },
+    "casualty": {
+      "question": "Zapłacić za casualty {{power}}?",
+      "pay": "Zapłać za casualty {{power}}",
+      "description": "Poświęć stwora o sile {{power}} lub większej",
+      "without": "Kontynuuj bez casualty"
     },
     "bargain": {
       "question": "Negocjować to zaklęcie?",

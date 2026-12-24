@@ -10139,6 +10139,7 @@ fn collect_pending_triggers_with_collection(
                                     );
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
+                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
                                             cost: unless_cost,
                                             payer: TargetFilter::TriggeringSpellController,
                                         });
@@ -58554,6 +58555,7 @@ pub mod tests {
         contexts.push(candidate(&mut state, "(a) accepted", &|_| {}));
         contexts.push(candidate(&mut state, "(b) unless_pay", &|pending| {
             pending.ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
@@ -62316,7 +62318,7 @@ pub mod tests {
             fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::Cost {
                         generic: 0,
                         shards: vec![],
@@ -62393,7 +62395,7 @@ pub mod tests {
                 (
                     id,
                     Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::generic(1),
                     },
                 )
@@ -62654,7 +62656,7 @@ pub mod tests {
         // A printed Suspend card carries the keyword and the two triggers that
         // `synthesize_suspend` gives every printed Suspend card (CR 702.62a).
         let suspend = Keyword::Suspend {
-            count: 4,
+            count: crate::types::keywords::SuspendCount::Fixed(4),
             cost: ManaCost::generic(1),
         };
         let mut face = crate::types::card::CardFace {
@@ -62814,7 +62816,7 @@ pub mod tests {
                 .any(|keyword| keyword.kind() == KeywordKind::Suspend)
         };
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: crate::types::keywords::SuspendCount::Fixed(0),
             cost: ManaCost::generic(1),
         };
 
@@ -63466,7 +63468,7 @@ pub mod tests {
                 source,
                 suspended,
                 Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::generic(1),
                 },
             ));
@@ -63546,7 +63548,7 @@ pub mod tests {
                 fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::default(),
                     },
                 }],
@@ -63693,7 +63695,7 @@ pub mod tests {
                     fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Suspend {
-                            count: 0,
+                            count: crate::types::keywords::SuspendCount::Fixed(0),
                             cost: ManaCost::Cost {
                                 generic: 0,
                                 shards: vec![],
@@ -64606,7 +64608,7 @@ pub mod tests {
             Keyword::DoubleTeam,
             Keyword::Soulbond,
             Keyword::Suspend {
-                count: 1,
+                count: crate::types::keywords::SuspendCount::Fixed(1),
                 cost: ManaCost::default(),
             },
             Keyword::Afflict(1),
@@ -72867,6 +72869,7 @@ mod milled_observer_life_gain_tests {
                 "unless_pay",
                 edited(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
