@@ -725,6 +725,7 @@ describe("StackTargetArcs", () => {
   it.each([
     ["bounced", objectsOf({ ...grizzlyBears(2), zone: "Hand" })],
     ["gone from the coming state", objectsOf()],
+    ["flickered", objectsOf(grizzlyBears(2))],
   ])("lets the arrow of a %s target go once", (_, coming) => {
     const { came, went } = watched({ Object: 42 }, coming);
     expect({ came, went }).toEqual(gone);
@@ -748,7 +749,15 @@ describe("StackTargetArcs", () => {
     expect(watched({ Player: 1 }, coming)).toMatchObject(stays);
   });
 
-  it("forgets the departed target once its spell has left the stack, and in another game", () => {
+  it("draws the arrow again when the next board still has the target, as after a cancelled cast", () => {
+    const { look } = watched({ Object: 42 }, objectsOf());
+    expect(drawn()).toBeUndefined();
+    act(() => { useGameStore.setState((s) => ({ lastCommittedSeq: s.lastCommittedSeq + 1 })); });
+    look();
+    expect(drawn()).toBeTruthy();
+  });
+
+  it("forgets the departed target once its spell has left the stack", () => {
     const { view, look } = watched({ Object: 42 }, objectsOf());
     expect(drawn()).toBeUndefined();
     const slots = { "7": { ...details["7"], targets: [{ target: { Object: 42 }, label: "it" }] } };

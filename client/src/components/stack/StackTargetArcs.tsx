@@ -22,7 +22,7 @@ const NONE: readonly ArrowRelation[] = [];
 const NONE_DEPARTED: ReadonlySet<string> = new Set();
 
 /** Whether the state the animation is heading to has this card gone: the spell is still there
- *  and no longer names it, or the card is leaving its zone. The spell's own leaving says
+ *  and no longer calls the target current, or the card is leaving its zone. The spell's own leaving says
  *  nothing: a target that survives it keeps its arrow until the row goes. */
 function departs(coming: GameState, source: ObjectId, slot: number, target: Extract<TargetRef, { Object: ObjectId }>, shown: GameObject | undefined): boolean {
   const still = coming.derived?.stack_entry_details?.[String(source)];
@@ -60,11 +60,12 @@ export function StackTargetArcs({
   const flightVeiledObjectIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
   const coming = useAnimationStore((s) => s.animationNewState);
-  const session = useGameStore((s) => `${s.gameSessionGeneration}:${s.rewindCount}`);
-  // An arrow whose target has departed stays gone while its spell is on the stack, though the
-  // card is shown again or the coming state is dropped before the state itself arrives.
-  const [latch, setLatch] = useState({ session, keys: NONE_DEPARTED });
-  const latched = latch.session === session ? latch.keys : NONE_DEPARTED;
+  const board = useGameStore((s) => `${s.gameSessionGeneration}:${s.rewindCount}:${s.lastCommittedSeq}`);
+  // An arrow whose target has departed stays gone though the card is shown again or the coming
+  // state is dropped, until the next board arrives. That board says itself what is still a
+  // target: a cancelled cast can give one back.
+  const [latch, setLatch] = useState({ board, keys: NONE_DEPARTED });
+  const latched = latch.board === board ? latch.keys : NONE_DEPARTED;
   // A hold reveals itself when its cast flight lands without changing the veil
   // it already holds in common with the flight, so re-read the hold on the
   // hold's own reveal tick rather than waiting for an unrelated render.
@@ -105,8 +106,8 @@ export function StackTargetArcs({
 
   const stacked = new Set(stack.map(({ id }) => String(id)));
   const kept = [...latched].filter((key) => stacked.has(key.split("|")[0]));
-  if (departed.length > 0 || kept.length !== latch.keys.size || latch.session !== session) {
-    setLatch({ session, keys: new Set([...kept, ...departed]) });
+  if (departed.length > 0 || kept.length !== latch.keys.size || latch.board !== board) {
+    setLatch({ board, keys: new Set([...kept, ...departed]) });
   }
 
   return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={panelLeaving || isCollapsed ? NONE : relations} focus={null} striking={false} run={null} damageDone={false} />;
