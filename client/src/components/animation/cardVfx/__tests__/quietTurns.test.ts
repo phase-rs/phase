@@ -138,6 +138,22 @@ describe("quiet turns", () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
+  it.each([["a press", () => { window.dispatchEvent(new PointerEvent("pointerdown")); }, () => {}], ...HOLDS])(
+    "go back to waiting when %s between the check and the work",
+    async (_what, start, stop) => {
+      const settled = asked();
+      // Only the frame's check runs: it finds the board quiet and queues the work.
+      vi.advanceTimersToNextTimer();
+      expect(settled).not.toHaveBeenCalled();
+      start();
+      await pass(QUIET_MS - FRAMES_MS);
+      expect(settled).not.toHaveBeenCalled();
+      stop();
+      await pass(QUIET_MS + FRAMES_MS);
+      expect(settled).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("wait for two still frames where one frame outlasts the shorter rest", async () => {
     missed = true;
     vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 125));

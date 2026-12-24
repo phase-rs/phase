@@ -80,18 +80,24 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
     attributeFilter: ["style"],
   });
 
+  /** Whether a player acts or something plays. */
+  function held(): boolean {
+    const now = performance.now();
+    const { isDragging, diceRoll } = useUiStore.getState();
+    if (useAnimationStore.getState().isPlaying || isDragging || diceRoll) {
+      heldAt = now;
+      moved();
+      return true;
+    }
+    return now - pressedAt < QUIET_MS;
+  }
+
   function isQuiet(): boolean {
     const now = performance.now();
     // A hidden tab checks nothing: its time is no wait either.
     const waitedMs = Math.min(now - checkedAt, 250);
     checkedAt = now;
-    const { isDragging, diceRoll } = useUiStore.getState();
-    if (useAnimationStore.getState().isPlaying || isDragging || diceRoll) {
-      heldAt = now;
-      moved();
-      return false;
-    }
-    if (now - pressedAt < QUIET_MS || now - heldAt < MISSED_QUIET_MS) return false;
+    if (held() || now - heldAt < MISSED_QUIET_MS) return false;
     if (patienceMs <= 0) return true;
     if (cardsInMotion()) moved();
     else stillFrames += 1;
@@ -106,8 +112,13 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   const quiet = () => new Promise<void>((resolve) => {
     if (ended) return;
     checkedAt = performance.now();
+    // A press or a played step can come between the check and the task.
+    const work = () => {
+      if (held()) raf = requestAnimationFrame(check);
+      else resolve();
+    };
     const check = () => {
-      if (isQuiet()) task = setTimeout(resolve, 0);
+      if (isQuiet()) task = setTimeout(work, 0);
       else raf = requestAnimationFrame(check);
     };
     raf = requestAnimationFrame(check);
