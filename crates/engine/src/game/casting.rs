@@ -15515,8 +15515,10 @@ impl CastTotals {
 /// CR 601.2f + CR 118.9d: the single authority that prices a cast's mana base,
 /// printed or alternative, the way the cost lock will. Every reduction,
 /// including a Defiler's, joins the ordered set (saturating at {0}) and the
-/// floor (Trinisphere) applies last. `with_defiler` is priced when
-/// `pricing.defiler` is `Offerable` and a matching Defiler's life is payable.
+/// floor (Trinisphere) applies last. CR 601.2b + CR 107.3a: an {X} in the base
+/// is priced at the lowest value the object lets its caster announce, which
+/// gives the cheapest total. `with_defiler` is priced when `pricing.defiler`
+/// is `Offerable` and a matching Defiler's life is payable.
 /// Callers apply their own payability check.
 pub(super) fn cast_mana_totals(
     state: &GameState,
@@ -15525,21 +15527,30 @@ pub(super) fn cast_mana_totals(
     base: CastBase<'_>,
     pricing: &CastPricing<'_>,
 ) -> CastTotals {
+    let x = spell_announced_x_floor(state, object_id, 0);
+    let at_lowest_x = |base: &ManaCost| {
+        let mut base = base.clone();
+        base.concretize_x(x);
+        base
+    };
     let price = |extra: Vec<CostReductionEntry>| {
         let ctx = CostFinalizeContext::with_extra(extra);
         match base {
-            CastBase::Printed(base) => apply_cost_modifiers_to_base_with(
-                state,
-                player,
-                object_id,
-                base.clone(),
-                pricing.variant,
-                pricing.permission,
-                &ctx,
-            )
-            .unwrap_or_else(|| base.clone()),
+            CastBase::Printed(base) => {
+                let base = at_lowest_x(base);
+                apply_cost_modifiers_to_base_with(
+                    state,
+                    player,
+                    object_id,
+                    base.clone(),
+                    pricing.variant,
+                    pricing.permission,
+                    &ctx,
+                )
+                .unwrap_or(base)
+            }
             CastBase::Announced(base) => {
-                let mut total = base.clone();
+                let mut total = at_lowest_x(base);
                 apply_all_cost_modifiers_with(
                     state,
                     player,
@@ -27656,9 +27667,10 @@ fn granted_alternative_cost(
 }
 
 /// CR 601.2b + CR 601.2f + CR 107.3a: `prepared` with X at the lowest value its caster
-/// may announce, reductions applied after X as they are when it's paid. `None` when its
-/// cost has no {X} or X may be 0, the value the payability checks already use.
-fn prepared_at_x_floor(
+/// may announce, reductions and then floors (Trinisphere) applied after X as they are when
+/// it's paid. The total is non-decreasing in X, so no announcement is cheaper. `None` when
+/// its cost has no {X}.
+fn prepared_at_lowest_x(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
@@ -27667,13 +27679,11 @@ fn prepared_at_x_floor(
         return None;
     }
     let pending = prepared_declaration_pending(prepared, player);
-    let floor = announced_x_floor(state, &pending);
-    (floor > 0).then(|| {
-        let mut at_floor = prepared.clone();
-        at_floor.base_mana_cost.concretize_x(floor);
-        at_floor.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(floor));
-        at_floor
-    })
+    let x = announced_x_floor(state, &pending);
+    let mut at_x = prepared.clone();
+    at_x.base_mana_cost.concretize_x(x);
+    at_x.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(x));
+    Some(at_x)
 }
 
 /// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its
@@ -27685,8 +27695,8 @@ fn prepared_mana_is_payable(
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    let at_x_floor = prepared_at_x_floor(state, player, prepared);
-    let prepared = at_x_floor.as_ref().unwrap_or(prepared);
+    let at_lowest_x = prepared_at_lowest_x(state, player, prepared);
+    let prepared = at_lowest_x.as_ref().unwrap_or(prepared);
     can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
         player,
@@ -27907,15 +27917,7 @@ fn can_cast_prepared_now_with_probe(
                 Err(_) => false,
             }
         });
-        return overload_targets_ok
-            && can_feasibly_pay_harmonize_mana_cost_with_probe(
-                state,
-                player,
-                prepared.object_id,
-                prepared.casting_variant,
-                &prepared.mana_cost,
-                probe,
-            );
+        return overload_targets_ok && prepared_mana_is_payable(state, player, prepared, probe);
     }
 
     // CR 702.34a + CR 118.3 + CR 601.2h: Flashback's alternative cost must be

@@ -1093,15 +1093,13 @@ fn declaration_offerable_with_payment_root(
     // CR 601.2f + CR 106.6: a declared kicker {X} is part of the total this previews.
     let cost_x_state = super::casting::pending_cost_x_terms_state(state, &pending);
     let state = cost_x_state.as_ref().unwrap_or(state);
-    // CR 601.2h + CR 107.3a: an unannounced X with a floor can be announced only
-    // at or above it, and the total is non-decreasing in X (CR 601.2f), so the
-    // declaration is payable for some legal X iff it is payable at the floor.
+    // CR 601.2h + CR 107.3a: an unannounced X can be announced only at or above
+    // its lowest legal value, and the total is non-decreasing in X (CR 601.2f), so
+    // the declaration is payable for some legal X iff it is payable at that value.
+    // A symbolic {X} would skip the cost floor (Trinisphere).
     // `pending` is this preview's own clone; the live cast is untouched.
     if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
-        let floor = super::casting::announced_x_floor(state, &pending);
-        if floor > 0 {
-            pending.ability.chosen_x = Some(floor);
-        }
+        pending.ability.chosen_x = Some(super::casting::announced_x_floor(state, &pending));
     }
     // CR 601.2f + CR 702.119a + CR 702.48c: preview against the total the cast
     // will lock in, including the reduction an Emerge or Offering sacrifice
