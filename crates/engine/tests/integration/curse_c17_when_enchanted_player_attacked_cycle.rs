@@ -739,8 +739,8 @@ fn curse_of_opulence_resolves_after_curse_leaves_battlefield() {
     move_to_zone(runner.state_mut(), curse_id, Zone::Graveyard, &mut events);
 
     // The live attachment is severed on leaving the battlefield, so the
-    // resolution can only take "that player" from the player latched when the
-    // ability triggered.
+    // resolution cannot take "that player" from it. The player latched when the
+    // ability triggered is still P1.
     let curse = &runner.state().objects[&curse_id];
     assert_eq!(curse.zone, Zone::Graveyard);
     assert!(
