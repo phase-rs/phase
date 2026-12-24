@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 
 import type { GameEvent, GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
+import { applyCardSlam } from "../../../components/animation/CardSlamAnimation.tsx";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
@@ -1140,6 +1141,47 @@ describe("DamageDealt under reduced motion", () => {
     expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(17);
   });
 });
+
+// Without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack.
+describe.each([["without card effects", "none"], ["when the card effects decline", "decline"]] as const)(
+  "a spell's hit %s",
+  (_name, mode) => {
+    const onStack = () => {
+      const card = document.createElement("div");
+      card.setAttribute("data-stack-entry", String(X));
+      return card;
+    };
+    const hit = (target: { Object: number } | { Player: number }) => effectFor({
+      type: "DamageDealt",
+      data: { source_id: X, target, amount: 2, is_combat: false },
+    });
+    const targets = [
+      ["a creature", { Object: Y }, "landDamageHit:2:false"],
+      ["a second creature", { Object: TOKEN }, "landDamageHit:2:false"],
+      ["a player", { Player: 1 }, "landDamageHit:2:true"],
+    ] as const;
+
+    it.each(targets)("leaves the card on the stack and still lands on %s", (_target, target, landed) => {
+      seed(gameState(damageSource, damageTarget, boardObject(TOKEN)), gameState(damageSource));
+      vi.mocked(applyCardSlam).mockClear();
+
+      const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
+
+      expect(applyCardSlam).not.toHaveBeenCalled();
+      expect(calls).toContain(landed);
+    });
+
+    it.each(targets)("still swings a source on the battlefield at %s", (_target, target, landed) => {
+      seed(gameState(damageSource, damageTarget, boardObject(TOKEN)), gameState(damageSource));
+      vi.mocked(applyCardSlam).mockClear();
+
+      const { calls } = run(hit(target), mode, { cardElement: boardObjectElement });
+
+      expect(applyCardSlam).toHaveBeenCalledTimes(1);
+      expect(calls).toContain(landed);
+    });
+  },
+);
 
 describe("commit-owned spell landing", () => {
   it.each([
