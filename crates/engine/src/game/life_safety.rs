@@ -312,8 +312,9 @@ pub fn preview_candidate_life_safety(
 }
 
 /// CR 601.2g–h + CR 119.4: the answer can leave its payment queued
-/// behind the mana window. Pay only the life the armed answer appended, on
-/// the preview clone and through the same replacement and receipt path.
+/// behind the mana window. Once it commits to a life payment, pay all the
+/// life the spell then owes on the preview clone, through the same replacement
+/// and receipt path. An amount the team can't cover counts as all of its life.
 fn preview_queued_life_payment(state: &mut GameState) {
     let Some(ArmedLifeCostRoot::OptionalAdditionalCost(witness)) =
         &state.life_safety_probe.armed_root
@@ -337,18 +338,24 @@ fn preview_queued_life_payment(state: &mut GameState) {
     if pending.object_id != before.object_id || pending.card_id != before.card_id {
         return;
     }
-    let committed = pending
-        .unpaid_spell_costs
+    let owed = |leg: &crate::types::game_state::UnpaidSpellCost| match &leg.cost {
+        AbilityCost::PayLife { amount } => i64::from(
+            super::quantity::resolve_quantity_with_targets(state, amount, &pending.ability).max(0),
+        ),
+        _ => 0,
+    };
+    let queue = &pending.unpaid_spell_costs;
+    if queue
         .iter()
         .skip(before.unpaid_spell_costs.len())
-        .find_map(|leg| match &leg.cost {
-            AbilityCost::PayLife { amount } => Some(amount),
-            _ => None,
-        });
-    if let Some(amount) = committed {
-        let resolved =
-            super::quantity::resolve_quantity_with_targets(state, amount, &pending.ability).max(0)
-                as u32;
+        .any(|leg| owed(leg) > 0)
+    {
+        let resolved = queue
+            .iter()
+            .map(owed)
+            .fold(0, i64::saturating_add)
+            .min(super::players::team_life_sum(state, witness.player).max(0))
+            as u32;
         super::life_costs::pay_life_as_cast_or_activation_cost(
             state,
             witness.player,

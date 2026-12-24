@@ -227,7 +227,8 @@ struct PreparedPayment {
     payer: PlayerId,
     /// S0: the state after the pass that finalizes the payment.
     without: GameState,
-    cost_answers: Vec<GameAction>,
+    /// What each cost prompt offered, with the answer given.
+    cost_answers: Vec<(CostPromptOffer, GameAction)>,
     /// The mana actions the payer is offered in S0.
     offered: Vec<GameAction>,
 }
@@ -397,8 +398,9 @@ fn prepare(
     on_work(Work::Apply);
     let mut cost_answers = Vec::new();
     let without = finalize_with_spell_costs(state, &GameAction::PassPriority, |prompt| {
+        let offer = cost_prompt_offer(prompt)?;
         let action = super::candidate_actions(prompt).into_iter().next()?.action;
-        cost_answers.push(action.clone());
+        cost_answers.push((offer, action.clone()));
         on_work(Work::Apply);
         Some(action)
     })
@@ -419,6 +421,23 @@ fn prepare(
         cost_answers,
         offered,
     })
+}
+
+/// The complete set of objects a cost prompt lets the payer choose from, and
+/// how much of it the cost takes. The AI's listed answers are only a sample.
+type CostPromptOffer = (Vec<ObjectId>, usize);
+
+/// `None` for a prompt whose choices aren't a set of objects.
+fn cost_prompt_offer(prompt: &GameState) -> Option<CostPromptOffer> {
+    match &prompt.waiting_for {
+        WaitingFor::PayCost { choices, count, .. } => Some((choices.clone(), *count)),
+        WaitingFor::CollectEvidenceChoice {
+            cards,
+            minimum_mana_value,
+            ..
+        } => Some((cards.clone(), *minimum_mana_value as usize)),
+        _ => None,
+    }
 }
 
 /// The activation's steps against a prepared decision: deferral, the
@@ -483,8 +502,13 @@ fn certify_prepared(
     // The default finisher after the activation pays the same way.
     on_work(Work::Apply);
     let mut answers = prepared.cost_answers.iter();
-    let with = finalize_with_spell_costs(&activated, &GameAction::PassPriority, |_| {
-        let answer = answers.next()?;
+    // An activation that changes what can pay the other costs isn't surplus: a
+    // creature sacrificed for mana can be exiled for escape.
+    let with = finalize_with_spell_costs(&activated, &GameAction::PassPriority, |prompt| {
+        let (offer, answer) = answers.next()?;
+        if cost_prompt_offer(prompt).as_ref() != Some(offer) {
+            return None;
+        }
         on_work(Work::Apply);
         Some(answer.clone())
     })

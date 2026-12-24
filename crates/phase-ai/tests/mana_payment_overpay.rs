@@ -738,7 +738,15 @@ fn mana_window_escape_ogre() {
 #[test]
 fn mana_window_final_payment() {
     let db = payment_fixture();
-    for (life, index) in [(20, 0), (5, 1)] {
+    // Terror of the Peaks taxes 3 more life: 5 + 3 is lethal at 8, and more
+    // than the caster has at 7.
+    for (life, index, opposing) in [
+        (20, 0, "Grizzly Bears"),
+        (5, 1, "Grizzly Bears"),
+        (20, 0, "Terror of the Peaks"),
+        (8, 1, "Terror of the Peaks"),
+        (7, 1, "Terror of the Peaks"),
+    ] {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain).with_life(P0, life);
         for name in [
@@ -749,7 +757,7 @@ fn mana_window_final_payment() {
         ] {
             sc.add_real_card(P0, name, Zone::Battlefield, db);
         }
-        let target = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let target = sc.add_real_card(P1, opposing, Zone::Battlefield, db);
         let spell = sc.add_real_card(P0, "Final Payment", Zone::Hand, db);
         let mut r = sc.build();
         r.act(GameAction::CastSpell {
@@ -777,7 +785,57 @@ fn mana_window_final_payment() {
                 &mut SmallRng::seed_from_u64(0)
             ),
             Some(GameAction::DecideOptionalCost { index }),
-            "at {life} life"
+            "at {life} life against {opposing}"
         );
     }
+}
+
+/// CR 601.2g-h: Blood Pet sacrificed for mana is one more card escape can exile, so the player can
+/// keep Treasure Cruise. The activation changes what pays for the spell and isn't surplus.
+#[test]
+fn mana_window_escape_fodder_is_not_surplus() {
+    // Eleven Islands: more cards than the AI lists selections from.
+    for islands in [2, 11] {
+        escape_fodder_is_not_surplus(islands);
+    }
+}
+
+fn escape_fodder_is_not_surplus(islands: usize) {
+    let db = payment_fixture();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    sc.add_basic_land(P0, ManaColor::Red);
+    sc.add_real_card(P0, "Blood Pet", Zone::Battlefield, db);
+    for _ in 0..islands {
+        sc.add_real_card(P0, "Island", Zone::Graveyard, db);
+    }
+    sc.add_real_card(P0, "Treasure Cruise", Zone::Graveyard, db);
+    let spell = sc.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
+    let mut r = sc.build();
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P1)),
+    })
+    .unwrap();
+    let tap = |r: &GameRunner, land: bool| {
+        activatable_mana_actions_for_player(r.state(), P0)
+            .into_iter()
+            .find(|a| matches!(a, GameAction::TapLandForMana { .. }) == land)
+            .unwrap()
+    };
+    let mountain = tap(&r, true);
+    r.act(mountain).unwrap();
+    let pet = tap(&r, false);
+    assert_eq!(
+        surplus_mana_activation(r.state(), &pet),
+        SurplusManaActivation::NotCertified(SurplusNotCertified::FinisherDiverges),
+        "{islands} Islands"
+    );
 }

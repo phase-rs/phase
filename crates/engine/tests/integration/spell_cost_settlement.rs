@@ -1644,3 +1644,91 @@ fn mana_window_escape_delve_x() {
     confirm(&mut r);
     exile(&mut r, spell, fuel[4..].to_vec(), 6);
 }
+
+// CR 601.2h: Teval gives Thrill of Possibility delve. The costs can be paid in
+// any order, so the discarded card can be the third card exiled for escape.
+#[test]
+fn delve_counts_a_card_the_spell_will_discard() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Red]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Teval, Arbiter of Virtue", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Thrill of Possibility", Zone::Graveyard, db);
+    let discarded = s.add_real_card(P0, "Island", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::TapForConvoke {
+        object_id: fuel[0],
+        mana_type: ManaType::Colorless,
+    })
+    .unwrap();
+    confirm(&mut r);
+    for _ in 0..2 {
+        let WaitingFor::PayCost { choices, count, .. } = &r.state().waiting_for else {
+            break;
+        };
+        assert!(!choices.contains(&fuel[0]));
+        let cards = choices[..*count].to_vec();
+        r.act(GameAction::SelectCards { cards }).unwrap();
+    }
+    assert!(r.state().pending_cast.is_none(), "{}", r.waiting_for_kind());
+    assert!(r.state().stack.iter().any(|entry| entry.id == spell));
+    for id in fuel.iter().chain([&discarded]) {
+        assert_eq!(r.state().objects[id].zone, Zone::Exile);
+    }
+}
+
+// CR 118.3 + CR 701.59a: sixty other cards, three of them worth the evidence.
+// Escape takes three lands, so a land can still be chosen for delve.
+#[test]
+fn delve_reserves_evidence_in_a_large_graveyard() {
+    let db = crate::support::shared_card_db().unwrap();
+    for bears_first in [true, false] {
+        let mut s = board(&[ManaType::Black; 2]);
+        s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+        s.add_real_card(P0, "Teval, Arbiter of Virtue", Zone::Battlefield, db);
+        let spell = s.add_real_card(P0, "Deadly Cover-Up", Zone::Graveyard, db);
+        // The evidence rider targets a card in an opponent's graveyard.
+        s.add_real_card(P1, "Forest", Zone::Graveyard, db);
+        let mut names = vec!["Grizzly Bears"; 3];
+        names.extend(["Island"; 57]);
+        if !bears_first {
+            names.reverse();
+        }
+        let cards: Vec<_> = names
+            .iter()
+            .map(|name| (*name, s.add_real_card(P0, name, Zone::Graveyard, db)))
+            .collect();
+        let of = |wanted: &str| -> Vec<ObjectId> {
+            cards
+                .iter()
+                .filter(|(name, _)| *name == wanted)
+                .map(|(_, id)| *id)
+                .collect()
+        };
+        let (bears, lands) = (of("Grizzly Bears"), of("Island"));
+        let mut r = s.build();
+        announce(&mut r, spell, CastPaymentMode::Manual);
+        assert_eq!(r.waiting_for_kind(), "OptionalCostChoice");
+        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+        assert!(!r.state().is_delve_selectable(P0, bears[0]));
+        for &object_id in &lands[..3] {
+            r.act(GameAction::TapForConvoke {
+                object_id,
+                mana_type: ManaType::Colorless,
+            })
+            .unwrap();
+        }
+        confirm(&mut r);
+        for _ in 0..2 {
+            let cards = match &r.state().waiting_for {
+                WaitingFor::CollectEvidenceChoice { .. } => bears.clone(),
+                WaitingFor::PayCost { .. } => lands[3..6].to_vec(),
+                _ => break,
+            };
+            r.act(GameAction::SelectCards { cards }).unwrap();
+        }
+        assert!(r.state().pending_cast.is_none(), "{}", r.waiting_for_kind());
+        assert!(r.state().stack.iter().any(|entry| entry.id == spell));
+    }
+}

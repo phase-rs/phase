@@ -17416,24 +17416,50 @@ pub(crate) fn remaining_delve_capacity(
         return None;
     }
     let count = legs.iter().map(|leg| leg.count).sum::<usize>();
-    let free = available.checked_sub(count)?;
+    // CR 601.2h: costs can be paid in any order, so a discarded card can then
+    // be exiled. Which card it will be isn't known yet, and settlement judges it.
+    let discarded = pending
+        .unpaid_spell_costs
+        .iter()
+        .map(|leg| match &leg.cost {
+            AbilityCost::Discard {
+                count: QuantityExpr::Fixed { value },
+                ..
+            } => (*value).max(0) as usize,
+            _ => 0,
+        })
+        .sum::<usize>();
+    let free = (available + discarded).checked_sub(count)?.min(available);
+    if discarded > 0 {
+        return Some(free);
+    }
     legs.sort_by_key(|leg| leg.candidates.len());
 
-    // CR 701.59a: after each disjoint assignment, the highest mana values
-    // meet the evidence threshold with the fewest additional cards.
+    // CR 701.59a: evidence needs a total mana value, so exile the cheapest
+    // cards for the other costs, then count the fewest cards that reach it.
     let threshold: u32 = pending
         .unpaid_spell_costs
         .iter()
         .filter_map(|leg| super::mana_abilities::collect_evidence_cost_amount(&leg.cost))
         .sum();
+    let mana_value = |id: &ObjectId| state.objects[id].effective_mana_value();
     let mut evidence = if threshold == 0 {
         Vec::new()
     } else {
         super::effects::collect_evidence::evidence_candidates(state, player, Some(spell))
     };
-    evidence.sort_by_key(|id| std::cmp::Reverse(state.objects[id].effective_mana_value()));
+    evidence.retain(|id| !held.iter().any(|(card, _)| card == id));
+    if evidence.iter().map(mana_value).sum::<u32>() < threshold {
+        return None;
+    }
+    evidence.sort_by_key(|id| std::cmp::Reverse(mana_value(id)));
+    if threshold > 0 {
+        for leg in &mut legs {
+            leg.candidates.sort_by_key(mana_value);
+        }
+    }
     let best = std::cell::Cell::new(None);
-    assign_reserved_legs(
+    let verdict = assign_reserved_legs(
         &legs,
         &|_| false,
         &mut held,
@@ -17449,16 +17475,17 @@ pub(crate) fn remaining_delve_capacity(
                 if reserved.iter().any(|(card, _)| card == id) {
                     continue;
                 }
-                needed = needed.saturating_sub(state.objects[id].effective_mana_value());
+                needed = needed.saturating_sub(mana_value(id));
                 remaining = remaining.saturating_sub(usize::from(fuel.contains(id)));
             }
             if needed == 0 {
-                best.set(best.get().max(Some(remaining)));
+                best.set(Some(remaining));
             }
-            needed == 0 && (threshold == 0 || legs.is_empty())
+            needed == 0
         },
     );
-    best.get()
+    // An exhausted search proves nothing, so leave the choice to settlement.
+    best.get().or(verdict.is_none().then_some(free))
 }
 
 /// CR 118.3 + CR 601.2h: a card moved to pay this leg cannot pay a
