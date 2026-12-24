@@ -759,13 +759,10 @@ fn concedes_inside_surviving_work(state: &GameState, action: &GameAction) -> boo
         && departed_choice_sits_in_surviving_work(state, &leaving)
 }
 
-/// CR 704.3 + CR 800.4a: whether a player lost the game in a step while a replacement's
-/// substitute was still being carried out. A player whose loss is due is removed as soon as
-/// a resolution asks them something, in the step that asks, so no earlier state shows the
-/// choice. The events do: a replacement applied, no object finished resolving after it, the
-/// player left, and only then, before anyone passed priority, did that object finish (or it
-/// is still resolving). This also finds a loss at an ordinary choice that followed a
-/// replacement.
+/// Detects a recorded step where the engine's #962 safety net removed a player during a
+/// replacement's substitute. A replacement applied, the player left, and the resolving object
+/// then finished before the next priority pass or is still resolving. This also detects a loss
+/// at a later choice in that resolution.
 fn loses_inside_a_substitute(state: &GameState, events: &[GameEvent]) -> bool {
     events
         .iter()
@@ -3916,10 +3913,10 @@ mod tests {
             .expect("a bystander's concession replays");
     }
 
-    /// CR 704.3 + CR 800.4a: P0's Traumatic Critique ("deals X damage to any target. Draw two
-    /// cards, then discard a card.") deals P1 lethal damage. Notion Thief makes the first draw
-    /// P1's, and P1 loses as soon as their Abundance would ask, in the step that resolves the
-    /// spell. P0 still draws the second card, and discards it; an older engine dropped it.
+    /// P0's Traumatic Critique deals lethal damage to P1, and Notion Thief redirects the first
+    /// draw to P1. The engine's #962 safety net removes P1 when Abundance asks during
+    /// resolution. P0 still draws and discards the second card. Older recordings are refused at
+    /// that step.
     #[test]
     fn older_replay_refuses_a_loss_inside_another_players_draw() {
         let (p0, p1) = (PlayerId(0), PlayerId(1));

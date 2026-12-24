@@ -7740,6 +7740,9 @@ fn coin_keep_groups_take_one_coin_of_each_flip() {
     }
     scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
     let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+    for land in ["Forest", "Island"] {
+        scenario.add_real_card(P0, land, Zone::Hand, db);
+    }
     let mut runner = scenario.build();
     drop(runner.cast(flock).x(2).commit());
     let seed = (0..10_000)
@@ -7781,6 +7784,26 @@ fn coin_keep_groups_take_one_coin_of_each_flip() {
         [(0, 1, 1), (1, 1, 1)]
     );
     assert_eq!(candidates.len(), 4);
+
+    // CR 402.3: rearranging a hand leaves the open coin decision as it was, so it keeps
+    // its id and the client keeps the picks made so far.
+    let mut reordered = state.clone();
+    let mut order: Vec<_> = state.players[0].hand.iter().copied().collect();
+    order.reverse();
+    assert_eq!(order.len(), 2);
+    apply(
+        &mut reordered,
+        P0,
+        GameAction::ReorderHand {
+            order: order.clone(),
+        },
+    )
+    .expect("a hand reorder is accepted at the coin prompt");
+    assert!(reordered.players[0].hand.iter().eq(order.iter()));
+    assert_eq!(
+        priority_view(&reordered).opportunities[0].interaction_id,
+        view.opportunities[0].interaction_id
+    );
 
     let mut kept = state.clone();
     let applied = submit_interaction(

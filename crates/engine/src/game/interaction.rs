@@ -1092,8 +1092,8 @@ pub(crate) enum InteractionContinuity {
     /// [`standing_preference_continuity`]).
     Fresh,
     /// Same Priority window, ids rotate (legal-action indices may move, CR 402.3 hand order):
-    /// rebound, no new window. A declaration prompt names objects, not hand positions, so a hand
-    /// reorder there is `Preserve` (see [`same_window_continuity`]).
+    /// rebound, no new window. A declaration or coin keep prompt doesn't name hand positions, so
+    /// a hand reorder there is `Preserve` (see [`same_window_continuity`]).
     SameWindow,
     /// Same window, same ids: the open interaction stands.
     Preserve,
@@ -1294,14 +1294,15 @@ fn un_action_continuity(state: &GameState, action: &UnAction) -> InteractionCont
 }
 
 /// CR 402.3: a hand reorder rotates the ids where the decision's choices index into hand order
-/// (a Priority window's legal-action list, a discard choice). A declaration names objects, not
-/// hand positions, so the decision stands exactly as it was and keeps its ids: a partial
-/// answer staged against it (the declare-blockers draft) survives a reorder by either seat.
+/// (a Priority window's legal-action list, a discard choice). A declaration names objects and a
+/// coin keep choice names flipped coins, not hand positions, so the decision stands exactly as
+/// it was and keeps its ids: a partial answer staged against it (the declare-blockers draft, the
+/// coins picked so far) survives a reorder by either seat.
 fn same_window_continuity(waiting_for: &WaitingFor) -> InteractionContinuity {
     match waiting_for {
-        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. } => {
-            InteractionContinuity::Preserve
-        }
+        WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. } => InteractionContinuity::Preserve,
         _ => InteractionContinuity::SameWindow,
     }
 }
