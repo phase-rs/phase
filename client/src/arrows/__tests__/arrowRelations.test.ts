@@ -102,46 +102,48 @@ describe("blockRelations", () => {
 });
 
 describe("targetRelations", () => {
-  const BOLT = 7;
-  const COUNTERSPELL = 8;
+  const SPELL = 7;
+  const OTHER = 8;
   const objects = buildObjectMap(
     { ...buildGameObject({ name: "Grizzly Bears", id: 42, controller: 2 }), zone: "Battlefield" },
-    { ...buildGameObject({ name: "Hill Giant", id: 43, controller: 2 }), zone: "Graveyard" },
+    { ...buildGameObject({ name: "Hill Giant", id: 43, controller: 0, owner: 0 }), zone: "Graveyard" },
   );
-  const relations = (targets: StackTargetDisplay[], shown: Partial<Parameters<typeof targetRelations>[1]> = {}) =>
-    targetRelations([buildStackEntry({ id: COUNTERSPELL, source_id: COUNTERSPELL }), buildStackEntry({ id: BOLT, source_id: BOLT })], {
-      details: { [BOLT]: { source_name: "Lightning Bolt", kind_label: "Spell", targets } },
+  /** The arrows of `spell`, on the stack above another entry. */
+  const relations = (spell: string, targets: StackTargetDisplay[], shown: Partial<Parameters<typeof targetRelations>[1]> = {}) =>
+    targetRelations([buildStackEntry({ id: OTHER, source_id: OTHER }), buildStackEntry({ id: SPELL, source_id: SPELL })], {
+      details: { [SPELL]: { source_name: spell, kind_label: "Spell", targets } },
       objects,
-      activeEntryId: BOLT,
+      activeEntryId: SPELL,
       held: new Set(),
       representatives: new Map(),
       ...shown,
     });
 
   it("has one arrow for each target, objects and players alike", () => {
-    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Player: 3 }, label: "Player 4" }])).toMatchObject([
-      { key: "7-0", tone: "target", source: BOLT, objectIds: [BOLT, 42], waiting: false },
-      { key: "7-1", tone: "target", source: BOLT, seat: 3, playerIds: [3], waiting: false },
+    expect(relations("Arc Trail", [{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Player: 3 }, label: "Player 4" }])).toMatchObject([
+      { key: "7-0", tone: "target", source: SPELL, objectIds: [SPELL, 42], waiting: false },
+      { key: "7-1", tone: "target", source: SPELL, seat: 3, playerIds: [3], waiting: false },
     ]);
   });
 
   it("leaves out a target that is no longer the same object", () => {
-    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears", current: false }])).toEqual([]);
+    expect(relations("Lightning Bolt", [{ target: { Object: 42 }, label: "Grizzly Bears", current: false }])).toEqual([]);
   });
 
   it("falls back to the controller's plate for a permanent only", () => {
-    const [bears, giant] = relations([{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Object: 43 }, label: "Hill Giant" }]);
+    const [bears] = relations("Lightning Bolt", [{ target: { Object: 42 }, label: "Grizzly Bears" }]);
+    const [giant] = relations("Disentomb", [{ target: { Object: 43 }, label: "Hill Giant" }]);
     expect(bears.to).toContain('div[data-player-hud="2"]');
     expect(giant.to.join()).not.toContain("data-player-hud");
   });
 
   it("points at the card drawn for a targeted spell, and starts on a held cast's copy", () => {
-    const [arrow] = relations([{ target: { Object: 12 }, label: "Shock" }], { representatives: new Map([[12, 10]]), held: new Set([BOLT]) });
+    const [arrow] = relations("Counterspell", [{ target: { Object: 12 }, label: "Shock" }], { representatives: new Map([[12, 10]]), held: new Set([SPELL]) });
     expect(arrow.to).toEqual(['[data-stack-entry="10"]']);
     expect(arrow.from).toEqual(['[data-pending-cast-hold="7"]']);
   });
 
   it("marks the arrows of an entry that isn't looked at as waiting", () => {
-    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears" }], { activeEntryId: COUNTERSPELL })).toMatchObject([{ waiting: true }]);
+    expect(relations("Lightning Bolt", [{ target: { Object: 42 }, label: "Grizzly Bears" }], { activeEntryId: OTHER })).toMatchObject([{ waiting: true }]);
   });
 });

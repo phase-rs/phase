@@ -30,10 +30,10 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 }));
 
 const stack = [buildStackEntry({ id: 7, source_id: 7 })];
-function targetDetails(current?: boolean): Record<string, StackEntryDisplay> {
+function targetDetails(current?: boolean, spell = "Lightning Bolt"): Record<string, StackEntryDisplay> {
   return {
     "7": {
-      source_name: "Lightning Bolt",
+      source_name: spell,
       kind_label: "Spell",
       targets: [{
         target: { Object: 42 },
@@ -71,11 +71,11 @@ function anchor(attribute: string, value: string, x: number): HTMLElement {
   return el;
 }
 
-function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack, collapsed = false, active = 7) {
+function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack, collapsed = false, active = 7, rows: ReadonlyMap<number, number> = representatives) {
   return (
     <StackPanelLeavingContext.Provider value={leaving}>
       <StackTargetArcs stack={entries} activeEntryId={active} isCollapsed={collapsed}
-        detailsByEntry={detailsByEntry} stackEntryRepresentatives={representatives} />
+        detailsByEntry={detailsByEntry} stackEntryRepresentatives={rows} />
     </StackPanelLeavingContext.Provider>
   );
 }
@@ -324,6 +324,7 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     const view = render(arcs(false));
     settle();
+    expectTipOn(100);
     view.rerender(arcs(false, { "7": { ...details["7"], targets: [{ target: { Object: 43 }, label: "Hill Giant" }] } }));
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(document.querySelector('[data-arrow-key="7-0"]')).toHaveAttribute("opacity", "0");
@@ -453,6 +454,7 @@ describe("StackTargetArcs", () => {
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(7, "except-Stack"); });
+      settle();
       expect(drawn()).toEqual(resting);
     } finally {
       act(() => release?.());
@@ -676,15 +678,20 @@ describe("StackTargetArcs", () => {
     expect(drawn()!.tip.x).toBeGreaterThan(210);
   });
 
-  /** Bolt's arrow to `target`, watched from before the resolution until after it: how often it came and went. */
-  function watched(target: { Object: number } | { Player: number }, coming: Partial<GameState>, shown: GameObject = grizzlyBears(1)) {
+  interface Scene { spell: string; target: () => void; entries: typeof stack }
+  const bolt: Scene = { spell: "Lightning Bolt", target: () => anchor("data-object-id", "42", 100), entries: stack };
+  // Counterspell's target is a row of the stack, Disentomb's a card in the graveyard pile.
+  const counterspell: Scene = { spell: "Counterspell", target: () => anchor("data-stack-entry", "42", 100), entries: [buildStackEntry({ id: 42, source_id: 42 }), ...stack] };
+  const disentomb: Scene = { spell: "Disentomb", target: () => anchor("data-grouped-ids", "42", 100), entries: stack };
+  /** The spell's arrow to `target`, watched from before the resolution until after it: how often it came and went. */
+  function watched(target: { Object: number } | { Player: number }, coming: Partial<GameState>, shown: GameObject = grizzlyBears(1), scene: Scene = bolt) {
     anchor("data-stack-entry", "7", 500);
-    anchor("data-object-id", "42", 100);
+    scene.target();
     anchor("data-player-hud", "1", 700);
-    const slots = { "7": { ...details["7"], targets: [{ target, label: "it" }] } };
-    const state = buildGameState({ objects: buildObjectMap(shown), stack });
+    const slots = { "7": { ...targetDetails(undefined, scene.spell)["7"], targets: [{ target, label: "it" }] } };
+    const state = buildGameState({ objects: buildObjectMap(shown), stack: scene.entries });
     setGameStoreForTest({ gameState: state });
-    const view = render(arcs(false, slots));
+    const view = render(arcs(false, slots, scene.entries, false, 7, new Map(scene.entries.map(({ id }) => [id, id]))));
     let seen = false;
     const count = { came: 0, went: 0 };
     const look = () => {
@@ -718,28 +725,35 @@ describe("StackTargetArcs", () => {
   });
 
   it("keeps a surviving target's arrow while the spell resolves", () => {
-    const { came, went } = watched({ Object: 42 }, {});
+    // Shock's 2 damage leaves a 3/3 alive.
+    const giant = gameObjectFactory.withId(42).named("Hill Giant").creature(3, 3).onBattlefield().params({ incarnation: 1 }).build();
+    const { came, went } = watched({ Object: 42 }, {}, giant, { ...bolt, spell: "Shock" });
     expect({ came, went }).toEqual(stays);
   });
 
+  // Unsummon returns a creature to its owner's hand, Cloudshift exiles one and returns it at
+  // once, and a token that Lightning Bolt kills is gone altogether.
+  const onBears = (spell: string): Scene => ({ ...bolt, spell });
   it.each([
-    ["bounced", objectsOf({ ...grizzlyBears(2), zone: "Hand" })],
-    ["gone from the coming state", objectsOf()],
-    ["flickered", objectsOf(grizzlyBears(2))],
-  ])("lets the arrow of a %s target go once", (_, coming) => {
-    const { came, went } = watched({ Object: 42 }, coming);
+    ["bounced", onBears("Unsummon"), objectsOf({ ...grizzlyBears(2), zone: "Hand" }), grizzlyBears(1)],
+    ["flickered", onBears("Cloudshift"), objectsOf(grizzlyBears(2)), grizzlyBears(1)],
+    ["gone, as a killed token is,", bolt, objectsOf(), { ...grizzlyBears(1), is_token: true }],
+  ])("lets the arrow of a %s target go once", (_, scene, coming, shown) => {
+    const { came, went } = watched({ Object: 42 }, coming, shown, scene);
     expect({ came, went }).toEqual(gone);
   });
 
+  const shockOnStack: GameObject = { ...gameObjectFactory.withId(42).named("Shock").instant().params({ incarnation: 1 }).build(), zone: "Stack" };
+  const deadBears: GameObject = { ...grizzlyBears(1), zone: "Graveyard" };
   it.each([
-    ["a countered spell", "Stack"],
-    ["a card taken from a graveyard", "Graveyard"],
-  ] as const)("judges %s by the zone it was in", (_, zone) => {
-    const shown = { ...grizzlyBears(1), zone };
-    expect(watched({ Object: 42 }, objectsOf(shown), shown)).toMatchObject(stays);
+    ["Shock that Counterspell counters", counterspell, shockOnStack, "Graveyard"],
+    ["Grizzly Bears that Disentomb returns", disentomb, deadBears, "Hand"],
+  ] as const)("judges %s by the zone it was in", (_, scene, shown, to) => {
+    // First the spell leaves without doing anything, countered itself: its target stays where it was.
+    expect(watched({ Object: 42 }, { ...objectsOf(shown), stack: scene.entries.filter(({ id }) => id !== 7) }, shown, scene)).toMatchObject(stays);
     cleanup();
     document.body.innerHTML = "";
-    expect(watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Exile" }), shown)).toMatchObject(gone);
+    expect(watched({ Object: 42 }, objectsOf({ ...shown, zone: to, incarnation: 2 }), shown, scene)).toMatchObject(gone);
   });
 
   it.each([
@@ -750,7 +764,7 @@ describe("StackTargetArcs", () => {
   });
 
   it("draws the arrow again when the next board still has the target, as after a cancelled cast", () => {
-    const { look } = watched({ Object: 42 }, objectsOf());
+    const { look } = watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Graveyard" }));
     expect(drawn()).toBeUndefined();
     act(() => { useGameStore.setState((s) => ({ lastCommittedSeq: s.lastCommittedSeq + 1 })); });
     look();
@@ -758,7 +772,7 @@ describe("StackTargetArcs", () => {
   });
 
   it("forgets the departed target once its spell has left the stack", () => {
-    const { view, look } = watched({ Object: 42 }, objectsOf());
+    const { view, look } = watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Graveyard" }));
     expect(drawn()).toBeUndefined();
     const slots = { "7": { ...details["7"], targets: [{ target: { Object: 42 }, label: "it" }] } };
     view.rerender(arcs(false, slots, []));
@@ -773,7 +787,7 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     anchor("data-object-id", "43", 300);
     const giant = gameObjectFactory.withId(43).named("Hill Giant").creature(3, 3).onBattlefield().build();
-    const slots = { "7": { ...details["7"], targets: [{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Object: 43 }, label: "Hill Giant" }] } };
+    const slots = { "7": { ...targetDetails(undefined, "Arc Trail")["7"], targets: [{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Object: 43 }, label: "Hill Giant" }] } };
     setGameStoreForTest({ gameState: buildGameState({ objects: buildObjectMap(grizzlyBears(1), giant), stack }) });
     render(arcs(false, slots));
     settle();
@@ -793,7 +807,7 @@ describe("StackTargetArcs", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     anchor("data-player-hud", "1", 700);
-    render(arcs(false, { "7": { ...details["7"], targets: [...details["7"].targets!, { target: { Player: 1 }, label: "Opponent" }] } }));
+    render(arcs(false, { "7": { ...targetDetails(undefined, "Arc Trail")["7"], targets: [...targetDetails(undefined, "Arc Trail")["7"].targets!, { target: { Player: 1 }, label: "Opponent" }] } }));
     settle();
     expectTipOn(100);
     const plate = drawn("7-1")!.tip;
