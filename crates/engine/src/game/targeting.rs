@@ -2839,7 +2839,10 @@ pub(crate) fn source_attachment_host_provenance(
     let Some(source) = captured_source_ref(state, ability) else {
         return HostProvenance::Unknown;
     };
-    if let Some(object) = live_battlefield_source(state, source) {
+    let live_source = state.objects.get(&source.object_id).filter(|object| {
+        object.zone == Zone::Battlefield && ObjectIncarnationRef::from_object(object) == source
+    });
+    if let Some(object) = live_source {
         return object
             .attached_to
             .and_then(|target| target.as_object())
@@ -2847,7 +2850,13 @@ pub(crate) fn source_attachment_host_provenance(
             .map_or(HostProvenance::Unknown, HostProvenance::Live);
     }
     let records = &state.zone_changes_this_turn;
-    let Some(departure) = source_departure_index(state, source) else {
+    let Some(departure) = records.iter().rposition(|record| {
+        record.object_id == source.object_id
+            && record.from_zone == Some(Zone::Battlefield)
+            && record
+                .trigger_source_context()
+                .is_some_and(|context| context.identity.reference == source)
+    }) else {
         return HostProvenance::Unknown;
     };
     let source_departure = &records[departure];
@@ -2898,50 +2907,6 @@ pub(crate) fn source_attachment_host_provenance(
             host: records[record].object_id,
             record,
         })
-}
-
-/// CR 400.7: the exact incarnation `source`, while it is on the battlefield.
-fn live_battlefield_source(
-    state: &GameState,
-    source: ObjectIncarnationRef,
-) -> Option<&crate::game::game_object::GameObject> {
-    state.objects.get(&source.object_id).filter(|object| {
-        object.zone == Zone::Battlefield && ObjectIncarnationRef::from_object(object) == source
-    })
-}
-
-/// CR 400.7 + CR 608.2h: the index in `zone_changes_this_turn` of the record of
-/// the exact incarnation `source` leaving the battlefield, its last known
-/// information.
-fn source_departure_index(state: &GameState, source: ObjectIncarnationRef) -> Option<usize> {
-    state.zone_changes_this_turn.iter().rposition(|record| {
-        record.object_id == source.object_id
-            && record.from_zone == Some(Zone::Battlefield)
-            && record
-                .trigger_source_context()
-                .is_some_and(|context| context.identity.reference == source)
-    })
-}
-
-/// CR 303.4b + CR 113.7a + CR 400.7 + CR 608.2h: the player the ability's source
-/// enchants. The player-host sibling of [`source_attachment_host_provenance`]:
-/// the captured source incarnation answers from its current attachment while it
-/// is on the battlefield, else from its exact departure record. A source that
-/// left and returned is a new object, so what it enchants now is never read.
-/// `None` when that attachment is not to a player.
-pub(crate) fn source_enchanted_player(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> Option<PlayerId> {
-    let source = captured_source_ref(state, ability)?;
-    let attached = match live_battlefield_source(state, source) {
-        Some(object) => object.attached_to,
-        None => state.zone_changes_this_turn[source_departure_index(state, source)?].attached_to,
-    };
-    match attached? {
-        crate::game::game_object::AttachTarget::Player(player) => Some(player),
-        crate::game::game_object::AttachTarget::Object(_) => None,
-    }
 }
 
 fn live_battlefield_object(state: &GameState, id: ObjectId) -> Option<ObjectIncarnationRef> {

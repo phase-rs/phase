@@ -880,13 +880,14 @@ pub(crate) fn matches_player_scope_in_trigger_context(
 /// when the source isn't attached to a player (defensive — the parser only
 /// stamps `OpponentAttackingEnchantedPlayer` on the curse cycle's aura riders).
 ///
-/// This answers from the source's object id alone, so for a source that left and
-/// returned it reads what the new object enchants (CR 400.7). Every caller of
+/// This answers from the source's object id alone. While that object is on the
+/// battlefield it reads the current attachment: nobody for an unattached source,
+/// and the new host for one that left and returned (CR 400.7). Once the object
+/// has left, it reads the latest departure record. Every caller of
 /// `matches_player_scope` gets this reading, including the damage and speed
 /// recipient collectors, which no printed card reaches with this scope. A
 /// resolving `player_scope` rider goes through [`player_scope_members`] instead,
-/// which reads the exact source the ability came from
-/// (`targeting::source_enchanted_player`).
+/// which reads the player latched when the ability triggered.
 pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
     match crate::game::targeting::resolve_event_context_target_for_event_or_state(
         state,
@@ -39064,22 +39065,23 @@ pub(crate) fn player_scope_members(
             .copied()
             .map(|chosen| apnap.into_iter().filter(|pid| *pid == chosen).collect())
             .unwrap_or_default(),
-        // CR 113.7a + CR 400.7 + CR 608.2h: "that player" is the player enchanted
-        // by the exact source the ability came from. The generic predicate knows
-        // only the source's object id, so it would read what a Curse that left
-        // and returned enchants now.
-        PlayerFilter::OpponentAttackingEnchantedPlayer => {
-            crate::game::targeting::source_enchanted_player(state, ability)
-                .map(|enchanted| {
-                    apnap
-                        .into_iter()
-                        .filter(|pid| {
-                            is_opponent_attacking_player(state, ability.controller, *pid, enchanted)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
+        // CR 608.2c + CR 508.3b: "that player" is the player enchanted when the
+        // ability triggered, latched on `trigger_source`. The Curse may since be
+        // unattached (CR 704.5p), gone, or returned as a new object (CR 400.7),
+        // and none of that changes who was attacked.
+        PlayerFilter::OpponentAttackingEnchantedPlayer => ability
+            .trigger_source
+            .as_ref()
+            .and_then(|source| source.attached_to?.as_player())
+            .map(|enchanted| {
+                apnap
+                    .into_iter()
+                    .filter(|pid| {
+                        is_opponent_attacking_player(state, ability.controller, *pid, enchanted)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         _ => apnap
             .into_iter()
             .filter(|pid| {
