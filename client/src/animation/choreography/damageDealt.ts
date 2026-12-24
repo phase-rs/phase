@@ -17,6 +17,9 @@ import { touchPoint } from "../swingPath.ts";
 /** Radius of a burst's bright core and ring while the number it changes is new. */
 const BURST_REACH_PX = 56;
 
+/** A card on the stack never leaves its place to deal damage: its hit flies no card. */
+const staysPut = (card: HTMLElement): boolean => card.closest("[data-stack-entry]") !== null;
+
 /** Combat copies use the measured, already advanced card in either renderer.
  * Non-combat damage keeps its existing cause-specific presentation below. */
 const presentCombatDamage: Choreography = (effect, context) => {
@@ -148,6 +151,12 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // A hit on a player whose life readout pops the amount draws no second number.
   const showNumber = () => showsDamageNumber(stepEffects, target);
 
+  const afterFlight = (land: () => void) => {
+    const delayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
+    if (delayMs > 0) classic.scheduleStepTimeout(land, delayMs);
+    else land();
+  };
+
   // A still cue owns its actual timer; dependent totals do not predict it.
   const landStillHit = () => {
     const land = landings.registerHit(effect, () => {
@@ -192,7 +201,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     });
     // One start for the slam and its blow, so both land on one frame.
     const slamStartMs = performance.now();
-    const slammed = sourceEl
+    const onStack = sourceEl !== null && staysPut(sourceEl);
+    const slammed = sourceEl && !onStack
       ? applyCardSlam(
           sourceEl,
           pos.x,
@@ -204,6 +214,10 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           land,
         )
       : false;
+    if (onStack) {
+      afterFlight(land);
+      return;
+    }
     if (slammed) {
       const impactDelayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
       const slam = { amount, pace, startMs: slamStartMs, impactDelayMs };
@@ -250,7 +264,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       classic.landDamageHit(pos, amount, "Player" in target, showNumber());
     });
     const slamStartMs = performance.now();
-    const slammed = sourceEl
+    const onStack = sourceEl !== null && staysPut(sourceEl);
+    const slammed = sourceEl && !onStack
       ? applyCardSlam(
           sourceEl,
           pos.x,
@@ -263,6 +278,10 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           life,
         )
       : false;
+    if (onStack) {
+      afterFlight(land);
+      return;
+    }
     if (slammed) {
       landBlow = cardVfx.presentBlow(
         {
