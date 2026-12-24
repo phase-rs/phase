@@ -1295,7 +1295,12 @@ fn samut_split_second_rejects_a_stale_resolution_cast_pick() {
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
-        state.objects.get_mut(&samut).unwrap().controller = P1;
+        let samut_obj = state.objects.get_mut(&samut).unwrap();
+        // CR 613.1b: `flush_layers` derives `controller` from
+        // `base_controller.unwrap_or(owner)`, so the fixture moves both fields
+        // (owner stays P1) for the flip to survive the layer pass.
+        samut_obj.base_controller = Some(P1);
+        samut_obj.controller = P1;
         mark_layers_full(state);
         flush_layers(state);
     }
@@ -1340,7 +1345,11 @@ fn samut_split_second_rejects_a_stale_resolution_cast_pick() {
 
     {
         let state = runner.state_mut();
-        state.objects.get_mut(&samut).unwrap().controller = P0;
+        let samut_obj = state.objects.get_mut(&samut).unwrap();
+        // CR 613.1b: move the Layer-2 baseline with the live controller so the
+        // flip survives `flush_layers` (owner stays P1).
+        samut_obj.base_controller = Some(P0);
+        samut_obj.controller = P0;
         mark_layers_full(state);
         flush_layers(state);
     }
