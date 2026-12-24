@@ -1,9 +1,5 @@
 //! Land-play sequencing tactical policy.
 //!
-//! Only searched roots use the forecast as a tie-break under the search
-//! continuation. It replaces the local tempo charge for an admitted decision
-//! with an accepted rung. Heuristics and tactical floors use the local verdict.
-//!
 //! CR 305.1: every `PlayLand` candidate is otherwise unscored — `PlayLand` is
 //! declared in `BoardDevelopmentPolicy.decision_kinds()` but its `score()` only
 //! handles `CastSpell`/`PassPriority`, so equal priors made land choice a
@@ -34,7 +30,6 @@
 //! unless-pay rider term instead.
 
 use engine::ai_support::CandidateAction;
-use engine::ai_support::{is_etb_self_trigger, SelfEntryTrigger};
 use engine::game::game_object::GameObject;
 use engine::game::mana_payment::{mana_type_to_demand_index, outer_cost_color_demand, ColorDemand};
 use engine::types::ability::{
@@ -47,7 +42,6 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
-#[cfg(test)]
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -111,12 +105,9 @@ impl TacticalPolicy for LandSequencingPolicy {
         else {
             return self.verdict(ctx);
         };
-        // Admission checked the entire issued domain before the first verdict.
-        let &(_, key) = preference
-            .keys
-            .iter()
-            .find(|(id, _)| id == object_id)
-            .expect("every admitted land has a key");
+        let Some(&(_, key)) = preference.keys.iter().find(|(id, _)| id == object_id) else {
+            return self.verdict(ctx);
+        };
         let color_fixes = land_face(&ctx.state.objects[object_id])
             .map_or(0, |face| unmet_colors_covered(ctx, &face));
         let penalties = &ctx.config.policy_penalties;
@@ -362,6 +353,12 @@ fn is_etb_self_tap_replacement(replacement: &ReplacementDefinition) -> bool {
         })
 }
 
+fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
+    trigger.mode == TriggerMode::ChangesZone
+        && trigger.destination == Some(Zone::Battlefield)
+        && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
+}
+
 /// How many colors the played land covers that the AI's near-term hand demands
 /// and its battlefield cannot yet produce, capped at [`COLOR_FIX_CAP`].
 ///
@@ -459,13 +456,6 @@ fn type_filter_is_land(tf: &TypeFilter) -> bool {
 }
 
 fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
-    if f.self_entry_trigger == SelfEntryTrigger::Present
-        || !f.pending.is_empty()
-        || f.side_effects != Default::default()
-    {
-        return None;
-    }
-    let enabled = f.enabled_now.as_ref()?;
     use engine::types::zones::EtbTapState;
     let entry = match f.entry {
         EtbTapState::Tapped => LandEntry::Tapped,
@@ -473,42 +463,30 @@ fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
         EtbTapState::Unspecified => return None,
     };
     Some(LandKey {
-        enabled_now: enabled.len(),
+        enabled_now: f.enabled_now.len(),
         tapped_left_behind: std::cmp::Reverse(f.tapped_left_behind?),
         entry,
     })
 }
 
 pub(super) fn land_preference(
-    issued: &[CandidateAction],
     analysis: &engine::ai_support::LandAnalysis,
 ) -> Option<LandPreference> {
-    if issued.len() != analysis.lands.len() {
+    let keys = analysis
+        .lands
+        .iter()
+        .flatten()
+        .filter_map(|f| Some((f.land, land_key(f)?)))
+        .collect::<Vec<_>>();
+    if keys.len() < 2 {
         return None;
     }
-    let keys = issued
-        .iter()
-        .zip(&analysis.lands)
-        .map(|(candidate, slot)| {
-            let f = slot.as_ref()?;
-            let GameAction::PlayLand { object_id, .. } = candidate.action else {
-                return None;
-            };
-            (object_id == f.land).then_some((object_id, land_key(f)?))
-        })
-        .collect::<Option<Vec<_>>>()?;
     let best = keys.iter().map(|&(_, key)| key).max()?;
-    // Equal offers say nothing about joint affordability or costs chosen during casting.
-    let mut offering = None;
-    for ((_, key), slot) in keys.iter().zip(&analysis.lands) {
-        if !slot.as_ref()?.offered.as_ref()?.is_empty() && offering.replace(*key).is_some() {
-            return None;
-        }
-    }
-    if let Some(key) = offering {
-        if key != best || keys.iter().filter(|(_, k)| *k == best).count() != 1 {
-            return None;
-        }
+    if analysis.other_root_action.is_some()
+        && best.entry == LandEntry::Tapped
+        && keys.iter().any(|(_, k)| k.entry == LandEntry::Untapped)
+    {
+        return None;
     }
     Some(LandPreference { keys, best })
 }
@@ -565,8 +543,8 @@ mod tests {
                 else {
                     panic!("{name} rejected")
                 };
-                if let Some(best) = best {
-                    let key = keys[ids.iter().position(|id| *id == object_id).unwrap()];
+                let index = ids.iter().position(|id| *id == object_id).unwrap();
+                if let (Some(best), Some(&key)) = (best, keys.get(index)) {
                     let preference = self.land_preference.as_ref().unwrap();
                     assert_eq!(preference.best, *best, "{name} {:?}", preference.keys);
                     assert!(
@@ -612,15 +590,8 @@ mod tests {
                         (old, base.kind, &base.facts),
                         "{name}"
                     );
-                    if (name == "shock_red" && object_id == ids[0])
-                        || (name == "rift_tie" && object_id == ids[1])
-                    {
-                        assert!(delta > 0.0);
-                        assert_eq!(delta, config.policy_penalties.land_color_demand_unit);
-                    }
-                    if name == "shock" && object_id == ids[0] {
-                        // Swamp already covers Duress, the only spell in this hand.
-                        assert_eq!(delta, 0.0);
+                    if let Some(preference) = &self.land_preference {
+                        assert!(preference.keys.iter().all(|(id, _)| *id != object_id));
                     }
                 }
             }

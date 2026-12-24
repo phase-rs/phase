@@ -8,53 +8,30 @@ use crate::game::{
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
     replacement,
-    restrictions::spell_confined_to_sorcery_timing,
+    static_abilities::additional_land_drops,
     turn_control,
-    visibility::{
-        identity_projection_for_viewer, redact_face_down_identity_from_observer, IdentityProjection,
-    },
 };
 use crate::types::{
-    ability::{AbilityCost, ReplacementMode, ResolvedAbility, TargetFilter, TriggerDefinition},
+    ability::{AbilityCost, ReplacementMode},
     actions::GameAction,
     card_type::CoreType,
-    game_state::{GameState, NamedChoiceSourceBinding, StackEntryKind, WaitingFor},
+    game_state::{GameState, NamedChoiceSourceBinding, WaitingFor},
     identifiers::ObjectId,
     phase::Phase,
     player::PlayerId,
-    triggers::TriggerMode,
     zones::{EtbTapState, Zone},
 };
 use crate::util::deadline::Deadline;
-use std::collections::{BTreeMap, BTreeSet};
 
-/// CR 603.6a: a printed self-entry ability can exist even when no trigger
-/// remains on the stack (CR 603.3d: no legal target).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SelfEntryTrigger {
-    Absent,
-    Present,
+// CR 604.1: a land play can change which static abilities apply.
+fn applying_statics(state: &GameState) -> impl Iterator<Item = (ObjectId, usize)> + '_ {
+    state.battlefield.iter().flat_map(move |&id| {
+        active_static_definitions_indexed(state, &state.objects[&id], None)
+            .map(move |(index, _)| (id, index))
+    })
 }
 
-pub fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
-    trigger.mode == TriggerMode::ChangesZone
-        && trigger.destination == Some(Zone::Battlefield)
-        && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
-}
-
-fn entry_definitions(face: &GameObject) -> Option<SelfEntryTrigger> {
-    // CR 604.1: a static ability can change a player rule without changing
-    // any object. CR 305.9: playing a creature land also adds a creature.
-    if !face.base_static_definitions.is_empty()
-        || !face.static_definitions.is_empty()
-        || face
-            .base_card_types
-            .core_types
-            .contains(&CoreType::Creature)
-        || face.card_types.core_types.contains(&CoreType::Creature)
-    {
-        return None;
-    }
+fn supports_entry(face: &GameObject) -> bool {
     // CR 707.5: copying can change the entrant's abilities. CR 614.12a:
     // leave optional life payments to the actual entry choice.
     for definitions in [
@@ -72,34 +49,10 @@ fn entry_definitions(face: &GameObject) -> Option<SelfEntryTrigger> {
                 )
             })
         {
-            return None;
+            return false;
         }
     }
-    let mut entry = SelfEntryTrigger::Absent;
-    for trigger in face.base_trigger_definitions.iter().chain(
-        face.trigger_definitions
-            .as_slice()
-            .iter()
-            .map(|t| &t.definition),
-    ) {
-        if is_etb_self_trigger(trigger) {
-            entry = SelfEntryTrigger::Present;
-        } else if trigger.mode != TriggerMode::Attacks
-            || !matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
-        {
-            // CR 603.2: later events can trigger obligations invisible at entry,
-            // including cumulative upkeep (CR 702.24a) and exalted (CR 702.83a).
-            // Only an attack by this land itself is exempt.
-            return None;
-        }
-    }
-    Some(entry)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpellTiming {
-    SorceryOnly,
-    InstantPossible,
+    true
 }
 
 /// CR 305.1: the successor of a simulated hand land play, including entry choices.
@@ -107,122 +60,15 @@ enum SpellTiming {
 pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
-    pub self_entry_trigger: SelfEntryTrigger,
-    /// CR 603.3: all triggers left on the stack, including their sources and continuations.
-    pub pending: Vec<ResolvedAbility>,
-    /// Non-land, non-mana actions other than passing, as issued at actor
-    /// priority with an empty stack. A pending stack leaves both lists absent.
-    pub offered: Option<Vec<GameAction>>,
-    pub enabled_now: Option<Vec<ObjectId>>,
+    /// Hand and command-zone sources castable at empty-stack priority.
+    pub enabled_now: Vec<ObjectId>,
     pub tapped_left_behind: Option<u8>,
-    pub side_effects: LandSideEffects,
-}
-
-/// Observations at priority, excluding the entrant.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct LandSideEffects {
-    /// Objects added, removed or observably changed, counted once per ID.
-    pub changed_objects: usize,
-    /// Seats changed beyond the hand play and land count.
-    pub changed_players: usize,
-    /// Player designation sets that changed outside the Player records.
-    pub changed_designations: usize,
-    /// Battlefield definitions that started or stopped applying.
-    pub changed_statics: usize,
-}
-
-// CR 604.1: a static's condition can change without changing its source.
-fn applying_statics(state: &GameState) -> BTreeSet<(ObjectId, usize)> {
-    state
-        .battlefield
-        .iter()
-        .flat_map(|&id| {
-            active_static_definitions_indexed(state, &state.objects[&id], None)
-                .map(move |(index, _)| (id, index))
-        })
-        .collect()
-}
-
-impl LandSideEffects {
-    // CR 117.5: state-based actions run before priority. CR 400.7: a card
-    // returning to the same zone can still be a new object.
-    fn between(
-        root: &GameState,
-        next: &GameState,
-        land: ObjectId,
-        root_statics: &BTreeSet<(ObjectId, usize)>,
-        root_projection: &BTreeMap<ObjectId, IdentityProjection>,
-    ) -> Self {
-        // CR 400.2 + CR 708.5: compare identities only when the actor may
-        // see them in both states. Player records track zone membership and order.
-        let next_projection = identity_projection_for_viewer(next, root.active_player);
-        // CR 613.1: continuous effects can change characteristics in place.
-        let changed_or_gone = root
-            .objects
-            .iter()
-            .filter(|&(id, old)| {
-                if *id == land {
-                    return false;
-                }
-                let Some(new) = next.objects.get(id) else {
-                    return true;
-                };
-                let projection = root_projection.get(id);
-                if projection != next_projection.get(id) {
-                    return true;
-                }
-                match projection {
-                    Some(IdentityProjection::Hidden) => old.zone != new.zone,
-                    // CR 708.2a + CR 708.5: face-down characteristics remain
-                    // public even when the actor cannot look underneath.
-                    Some(IdentityProjection::FaceDownRedacted) => {
-                        let mut before = old.clone();
-                        let mut after = new.clone();
-                        redact_face_down_identity_from_observer(&mut before);
-                        redact_face_down_identity_from_observer(&mut after);
-                        before != after
-                    }
-                    None | Some(IdentityProjection::FaceDownRevealed) => old != new,
-                }
-            })
-            .count();
-        let appeared = next
-            .objects
-            .keys()
-            .filter(|id| **id != land && !root.objects.contains_key(id))
-            .count();
-        // CR 305.1 + CR 305.2a: only the active player's hand and play count
-        // change for the hand play itself. Compare every other field as-is.
-        let changed_players = root.players.len().abs_diff(next.players.len())
-            + root
-                .players
-                .iter()
-                .zip(&next.players)
-                .filter(|&(old, new)| {
-                    if old.id != root.active_player {
-                        return old != new;
-                    }
-                    let mut expected = old.clone();
-                    expected.hand.retain(|&id| id != land);
-                    expected.lands_played_this_turn += 1;
-                    &expected != new
-                })
-                .count();
-        Self {
-            changed_objects: changed_or_gone + appeared,
-            changed_players,
-            // CR 702.131c + CR 702.195b: each designation is held independently by players.
-            changed_designations: usize::from(root.city_blessing != next.city_blessing)
-                + usize::from(root.enduring_story != next.enduring_story),
-            changed_statics: root_statics
-                .symmetric_difference(&applying_statics(next))
-                .count(),
-        }
-    }
 }
 
 #[derive(Debug)]
 pub struct LandAnalysis {
+    /// One root action other than playing a land, passing or activating a mana ability.
+    pub other_root_action: Option<GameAction>,
     /// Aligned with the issued plays. An unsupported entry leaves its slot empty.
     pub lands: Vec<Option<LandPlayFacts>>,
     pub work: LandAnalysisWork,
@@ -232,15 +78,9 @@ pub struct LandAnalysisLimits {
     pub max_lands: u8,
     pub max_spell_sources: u8,
 }
-/// Counts calls, not payment routes or elapsed time. Priority enumerations include
-/// their own cast checks. Separately, for each frozen spell source
-/// we call the same cast verdict as priority candidate generation at most once
-/// per empty-stack successor (at most the number of issued lands). A new
-/// land can change the route tree. Deadline checks between operations cannot
-/// interrupt a verdict, including its filter-land search.
+/// Counts operations. A deadline cannot interrupt an individual cast verdict.
 #[derive(Default, PartialEq, Eq, Debug, Clone, Copy)]
 pub struct LandAnalysisWork {
-    pub timing_checks: u32,
     pub priority_queries: u32,
     pub entry_simulations: u32,
     pub continuation_submissions: u32,
@@ -324,7 +164,6 @@ pub fn analyze_land_plays_with_work(
         return None;
     }
     // CR 903.8: include only this player's commanders. Freeze source identities before simulation.
-    // CR 715.3a: include land fronts so the timing fence sees their Adventures.
     let sources = hand
         .iter()
         .copied()
@@ -346,58 +185,51 @@ pub fn analyze_land_plays_with_work(
         work,
         sources: &sources,
     };
-    for &source in &sources {
-        if scan.spell_timing(state, source)? == SpellTiming::InstantPossible {
-            return None;
-        }
-    }
-    if scan
-        .priority_actions(state)?
-        .any(|action| !matches!(action, GameAction::PlayLand { .. }))
-    {
-        return None;
-    }
-    let root_statics = applying_statics(state);
-    let root_projection = identity_projection_for_viewer(state, actor);
+    count(deadline, &mut scan.work.priority_queries)?;
+    let other_root_action = candidate_actions(state)
+        .into_iter()
+        .map(|c| c.action)
+        .find(|a| {
+            !matches!(a, GameAction::PlayLand { .. } | GameAction::PassPriority)
+                && !activates_mana_ability(state, a)
+        });
+    let statics = applying_statics(state).collect::<Vec<_>>();
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
-        // CR 712.12: both comparisons use the same elected land face.
+        // CR 712.12: inspect the elected land face.
         let original = &state.objects[&land];
         let projected = land_face_played(original);
         let face = projected.as_ref().unwrap_or(original);
-        let Some(self_entry_trigger) = entry_definitions(face) else {
+        if !supports_entry(face) {
             facts.push(None);
             continue;
-        };
+        }
         let Some((next, entry)) = scan.enter(state, land, &c.action)? else {
             facts.push(None);
             continue;
         };
-        // CR 613.1d + CR 613.1f: layers can change the entrant itself.
-        let entrant = &next.objects[&land];
-        if entrant.card_types != face.card_types
-            || entrant.abilities != face.abilities
-            || entrant.static_definitions != face.static_definitions
-            || entrant.trigger_definitions != face.trigger_definitions
-            || entrant.keywords != face.keywords
+        // CR 305.2a: this forecast covers only the last allowance of the turn.
+        if next.lands_played_this_turn
+            < next
+                .max_lands_per_turn
+                .saturating_add(additional_land_drops(&next, actor))
+        {
+            return None;
+        }
+        // CR 702.131c + CR 702.195b: player designations live outside the player record.
+        if state.city_blessing != next.city_blessing
+            || state.enduring_story != next.enduring_story
+            || applying_statics(&next).ne(statics.iter().copied())
         {
             facts.push(None);
             continue;
         }
-        let (offered, enabled_now) = if next.stack.is_empty() {
-            let mut actions = Vec::new();
-            for action in scan.priority_actions(&next)? {
-                // CR 305.2: an additional land play exceeds this one-play forecast.
-                if matches!(action, GameAction::PlayLand { .. }) {
-                    return None;
-                }
-                actions.push(action);
-            }
-            (Some(actions), Some(scan.castable(&next)?))
+        let enabled_now = if next.stack.is_empty() {
+            scan.castable(&next)?
         } else {
-            (None, None)
+            Vec::new()
         };
-        let mut tapped_left_behind = Some(0);
+        let mut outlook = Vec::new();
         for &other in &ids {
             if other == land
                 || next
@@ -408,45 +240,39 @@ pub fn analyze_land_plays_with_work(
                 continue;
             }
             count(deadline, &mut scan.work.outlook_queries)?;
-            match replacement::self_entry_tap_outlook(&next, other, actor) {
-                Some(EtbTapState::Tapped) => tapped_left_behind = tapped_left_behind.map(|n| n + 1),
-                Some(EtbTapState::Untapped) => {}
-                None | Some(EtbTapState::Unspecified) => {
-                    tapped_left_behind = None;
-                    break;
-                }
-            }
+            outlook.push((
+                other,
+                replacement::self_entry_tap_outlook(&next, other, actor),
+            ));
         }
-        let side_effects =
-            LandSideEffects::between(state, &next, land, &root_statics, &root_projection);
-        // CR 305.1: the play itself never goes on the stack. Decline the slot
-        // if a non-trigger object or inconsistent source would go unreported.
-        let pending = next
-            .stack
-            .into_iter()
-            .map(|entry| match entry.kind {
-                StackEntryKind::TriggeredAbility { ability, .. }
-                    if entry.source_id == ability.source_id
-                        && entry.controller == ability.controller =>
-                {
-                    Some(*ability)
-                }
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
-        facts.push(pending.map(|pending| LandPlayFacts {
-            pending,
-            self_entry_trigger,
-            land,
-            entry,
-            offered,
-            enabled_now,
-            tapped_left_behind,
-            side_effects,
-        }));
+        facts.push(Some((land, entry, enabled_now, outlook)));
     }
+    // Compare the same forecastable lands in every outlook. A choice we
+    // couldn't simulate must not invalidate the other plays.
+    let forecastable = facts.iter().flatten().map(|f| f.0).collect::<Vec<_>>();
+    let lands = facts
+        .into_iter()
+        .map(|slot| {
+            let (land, entry, enabled_now, outlook) = slot?;
+            let tapped_left_behind = outlook
+                .into_iter()
+                .filter(|(other, _)| forecastable.contains(other))
+                .try_fold(0, |n, (_, tap)| match tap? {
+                    EtbTapState::Tapped => Some(n + 1),
+                    EtbTapState::Untapped => Some(n),
+                    EtbTapState::Unspecified => None,
+                });
+            Some(LandPlayFacts {
+                land,
+                entry,
+                enabled_now,
+                tapped_left_behind,
+            })
+        })
+        .collect();
     (!deadline.expired()).then_some(LandAnalysis {
-        lands: facts,
+        other_root_action,
+        lands,
         work: *work,
     })
 }
@@ -465,45 +291,6 @@ struct Forecast<'a> {
     sources: &'a [ObjectId],
 }
 impl Forecast<'_> {
-    fn priority_actions<'s>(
-        &mut self,
-        state: &'s GameState,
-    ) -> Option<impl Iterator<Item = GameAction> + 's> {
-        count(self.deadline, &mut self.work.priority_queries)?;
-        Some(
-            candidate_actions(state)
-                .into_iter()
-                .map(|c| c.action)
-                .filter(|action| {
-                    !matches!(action, GameAction::PassPriority)
-                        && !activates_mana_ability(state, action)
-                }),
-        )
-    }
-
-    /// CR 304.1 + CR 702.8a: ask about instant timing on the current object at the root.
-    /// Casting owns face projection. To avoid duplicating it, any second nonland
-    /// face turns off the preference, including Adventure, Omen, split and modal
-    /// double-faced spells. This also excludes transforming cards even when the
-    /// back cannot be cast (CR 712.11). A land back leaves front timing unchanged.
-    fn spell_timing(&mut self, state: &GameState, id: ObjectId) -> Option<SpellTiming> {
-        let obj = state.objects.get(&id)?;
-        if !obj.card_types.core_types.contains(&CoreType::Land) {
-            count(self.deadline, &mut self.work.timing_checks)?;
-            if !spell_confined_to_sorcery_timing(state, self.actor, id) {
-                return Some(SpellTiming::InstantPossible);
-            }
-        }
-        if obj
-            .back_face
-            .as_ref()
-            .is_some_and(|back| !back.card_types.core_types.contains(&CoreType::Land))
-        {
-            return Some(SpellTiming::InstantPossible);
-        }
-        Some(SpellTiming::SorceryOnly)
-    }
-
     fn castable(&mut self, state: &GameState) -> Option<Vec<ObjectId>> {
         count(self.deadline, &mut self.work.cast_probes)?;
         let probe = PriorityCastProbe::new(state, self.actor);
@@ -603,136 +390,9 @@ impl Forecast<'_> {
 mod tests {
     use super::*;
     use crate::game::{
-        scenario::{GameScenario, P0, P1},
+        scenario::{GameScenario, P0},
         scenario_db::GameScenarioDbExt,
     };
-
-    #[test]
-    fn redacted_faces_compare_equal_across_concealed_cards() {
-        let db = crate::test_support::shared_card_db();
-        let position = |name| {
-            let mut s = GameScenario::new_n_player(2, 42);
-            s.at_phase(Phase::PreCombatMain);
-            let card = s.add_real_card(P1, name, Zone::Library, db);
-            let land = s.add_real_card(P0, "Forest", Zone::Hand, db);
-            let mut runner = s.build();
-            crate::game::morph::manifest(runner.state_mut(), P1, &mut vec![]).unwrap();
-            crate::game::layers::evaluate_layers(runner.state_mut());
-            (runner, card, land)
-        };
-        let (bears, card, land) = position("Grizzly Bears");
-        let (wastes, other, _) = position("Wastes");
-        assert_eq!(card, other);
-        let root = bears.state();
-        let next = wastes.state();
-        let projection = identity_projection_for_viewer(root, P0);
-        assert_eq!(projection[&card], IdentityProjection::FaceDownRedacted);
-        let mut a = root.objects[&card].clone();
-        let mut b = next.objects[&card].clone();
-        assert_ne!(a.back_face, b.back_face);
-        redact_face_down_identity_from_observer(&mut a);
-        redact_face_down_identity_from_observer(&mut b);
-        assert_eq!(a, b);
-        let compare = |state: &GameState| {
-            LandSideEffects::between(root, state, land, &applying_statics(root), &projection)
-                .changed_objects
-        };
-        assert_eq!(compare(next), 0);
-        let mut tapped = next.clone();
-        tapped.objects.get_mut(&card).unwrap().tapped = true;
-        assert_eq!(compare(&tapped), 1);
-    }
-
-    #[test]
-    fn hidden_identities_do_not_change_land_facts() {
-        let db = crate::test_support::shared_card_db();
-        for (owner, zone) in [(P0, Zone::Library), (P1, Zone::Hand), (P1, Zone::Library)] {
-            let position = |name| {
-                let mut s = GameScenario::new_n_player(4, 42);
-                s.at_phase(Phase::PreCombatMain);
-                s.add_real_card(P0, "Island", Zone::Hand, db);
-                s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
-                let card = s.add_real_card(owner, name, zone, db);
-                (s.build(), card)
-            };
-            let (root, card) = position("Forest");
-            let (other, alternate) = position("Mountain");
-            assert_eq!(card, alternate);
-            let root = root.state();
-            assert_ne!(root.objects[&card].name, other.state().objects[&card].name);
-            if zone == Zone::Library {
-                assert_eq!(root.library_of(owner).front(), Some(&card));
-            }
-            let plays = candidate_actions(root)
-                .into_iter()
-                .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
-                .collect::<Vec<_>>();
-            assert_eq!(plays.len(), 2);
-            let analyze = |state| {
-                analyze_land_plays(
-                    state,
-                    P0,
-                    &plays,
-                    LandAnalysisLimits {
-                        max_lands: 4,
-                        max_spell_sources: 16,
-                    },
-                    Deadline::none(),
-                )
-                .unwrap()
-                .lands
-            };
-            let facts = analyze(root);
-            assert_eq!(facts, analyze(other.state()));
-            assert_eq!(facts.len(), 2);
-            for (play, fact) in plays.iter().zip(facts) {
-                let fact = fact.unwrap();
-                assert_eq!(fact.side_effects, LandSideEffects::default());
-                let mut next = other.state().clone();
-                apply_interaction_for_simulation(&mut next, P0, P0, play.action.clone()).unwrap();
-                assert_eq!(next.objects[&fact.land].zone, Zone::Battlefield);
-                assert!(next.stack.is_empty());
-                assert!(matches!(
-                    next.waiting_for,
-                    WaitingFor::Priority { player: P0 }
-                ));
-
-                // Cross the paired roots so whole-object equality would see
-                // Forest vs Mountain even though neither identity is known.
-                let compare = |before: &GameState, after: &GameState| {
-                    LandSideEffects::between(
-                        before,
-                        after,
-                        fact.land,
-                        &applying_statics(before),
-                        &identity_projection_for_viewer(before, P0),
-                    )
-                };
-                assert_eq!(compare(root, &next), fact.side_effects);
-                let mut known = other.state().clone();
-                known.remember_card_identities([P0], &[card]);
-                assert_eq!(compare(&known, &next).changed_objects, 1);
-                let mut shown = next.clone();
-                shown.remember_card_identities([P0], &[card]);
-                assert_eq!(compare(other.state(), &shown).changed_objects, 1);
-                assert_eq!(compare(&known, &shown), fact.side_effects);
-                known = root.clone();
-                known.remember_card_identities([P0], &[card]);
-                assert_eq!(compare(&known, &shown).changed_objects, 1);
-
-                if (owner, zone) == (P1, Zone::Library) {
-                    // Construct the observable move separately: the forecast
-                    // stops at priority before a landfall trigger resolves.
-                    crate::game::zones::move_to_zone(&mut next, card, Zone::Hand, &mut Vec::new());
-                    assert!(next.players[1].hand.contains(&card));
-                    assert!(next.library_of(P1).is_empty());
-                    let moved = compare(other.state(), &next);
-                    assert_eq!(moved.changed_players, 1);
-                    assert_eq!(moved.changed_objects, 1);
-                }
-            }
-        }
-    }
 
     #[test]
     fn refused_before_work() {

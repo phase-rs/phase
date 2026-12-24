@@ -100,29 +100,16 @@ impl<'a> PolicySweep<'a> {
     /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws.
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
-    /// Require complete forecasts for two to four issued hand lands. Check
-    /// hand spell sources or own commanders in the command zone for instant
-    /// timing and newly enabled casts. Instant timing, or a second face that
-    /// is not a land face on any such source, rules out ranking. Allow only
-    /// land, mana or pass offers at root. Refuse if a further land play remains,
-    /// a land face is a creature, has a static definition or has any trigger
-    /// definition other than an attack trigger that watches the land itself,
-    /// or a play changes the entrant's types or abilities, another object,
-    /// a player beyond normal play accounting, a player designation set
-    /// (city's blessing, enduring story), or which battlefield statics apply.
-    /// Compare whole objects only when the actor can see their identities
-    /// in both states, counting visibility changes and observable moves.
-    /// Compare a face-down permanent another player controls without its hidden face.
-    /// Pending triggers also rule out ranking.
-    /// Only a unique best land may offer an action other than mana or passing.
+    /// On the last drop, rank at least two forecastable plays among two to
+    /// seven issued hand lands. Prefer more castable hand or commander sources
+    /// (zero with a trigger pending), then fewer forecastable taplands left,
+    /// then untapped entry. Plays changing active battlefield statics or player
+    /// designations and unsupported entries keep their local verdict. If the root
+    /// offers more than mana, passing and land plays, don't prefer tapped
+    /// entry over a ranked untapped alternative.
     ///
-    /// This misses mana uses offered only later in the turn cycle, including
-    /// abilities or casts awaiting a step, target or cost condition (combat
-    /// ninjutsu, flashback instants, spectacle before combat damage), effect
-    /// payments, attack or block costs, and cards or mana that arrive later.
-    /// Search can miss a land-dependent rule affecting a player or permanent
-    /// when only a filter's result changes, leaving objects, players, offers
-    /// and the set of applying statics unchanged.
+    /// This can miss holding up mana, joint or optional costs, noncast actions,
+    /// trigger outcomes and land-dependent changes to combat or player rules.
     pub(crate) fn admit_land_preference(
         &mut self,
         ai_player: PlayerId,
@@ -137,7 +124,7 @@ impl<'a> PolicySweep<'a> {
             return;
         }
         const LIMITS: LandAnalysisLimits = LandAnalysisLimits {
-            max_lands: 4,
+            max_lands: 7,
             max_spell_sources: 16,
         };
         let lands = self
@@ -155,7 +142,7 @@ impl<'a> PolicySweep<'a> {
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            self.land_preference = super::land_sequencing::land_preference(&lands, &analysis);
+            self.land_preference = super::land_sequencing::land_preference(&analysis);
         }
     }
 

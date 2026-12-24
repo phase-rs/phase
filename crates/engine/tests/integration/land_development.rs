@@ -2,8 +2,7 @@ use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
 use engine::ai_support::{
     analyze_land_plays, analyze_land_plays_with_work, candidate_actions, CandidateAction,
-    LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts, LandSideEffects,
-    SelfEntryTrigger,
+    LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
 };
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -203,11 +202,10 @@ fn entry_candidates_and_real_play() {
         assert_eq!(r.state().objects[&id].tapped, tapped, "{name}");
         assert_eq!(r.state().players[0].life, 40);
         if name == "Thran Portal" {
-            // The chosen-type static excludes either entry before any choice.
+            // Entry requires either an ordering decision or an untapped named choice.
             let facts = analyze(&root);
             assert!(matches!(facts.lands.as_slice(), [None]));
-            assert_eq!(facts.work.entry_simulations, 0);
-            assert_eq!(facts.work.continuation_submissions, 0);
+            assert_eq!(facts.work.entry_simulations, 1);
         } else if !(name == "Port Town" && witness == Some("Prairie Stream") && tapped) {
             let facts = analyze(&root);
             assert_eq!(
@@ -403,11 +401,12 @@ fn copy_land_analysis(graveyard_land: bool) -> (LandPlayFacts, Option<LandPlayFa
 }
 
 #[test]
-fn e4_copy_land_outlook() {
+fn unforecastable_copy_does_not_block_other_outlooks() {
     for available in [true, false] {
         let (basic, _) = copy_land_analysis(available);
         assert_eq!(
-            basic.tapped_left_behind, None,
+            basic.tapped_left_behind,
+            Some(0),
             "graveyard land: {available}"
         );
     }
@@ -418,7 +417,6 @@ fn modal_face_first_drop_is_unsupported() {
     let (mut r, ids) = position(&[], &["Branchloft Pathway"]);
     let analysis = analyze(r.state());
     assert!(matches!(analysis.lands.as_slice(), [None]));
-    assert_eq!(analysis.work.timing_checks, 0);
     assert_eq!(analysis.work.entry_simulations, 1);
     assert_eq!(analysis.work.continuation_submissions, 0);
     play(&mut r, ids[0]);
@@ -552,22 +550,15 @@ fn e4_outlook_and_e5_consumed_witness() {
             assert_eq!(fact(&a, ids[1]).tapped_left_behind, Some(0));
         }
     }
-    for (board, name) in [
-        (vec!["Island"], "Thran Portal"),
-        (vec!["Island"; 2], "Thran Portal"),
-        (vec![], "Blood Crypt"),
-        (vec![], "Tangled Florahedron"),
-        (vec![], "Branchloft Pathway"),
-        (vec!["Root Maze"], "Forest"),
-    ] {
-        let (r, ids) = position(&board, &["Swamp", name]);
-        assert_eq!(issued(r.state()).len(), 2, "{name}");
-        assert_eq!(
-            fact(&analyze(r.state()), ids[0]).tapped_left_behind,
-            None,
-            "{name}"
-        );
+    for name in ["Blood Crypt", "Branchloft Pathway", "Unclaimed Territory"] {
+        let (r, ids) = position(&[], &["Swamp", name, "Dimir Guildgate"]);
+        let a = analyze(r.state());
+        assert_eq!(a.lands.iter().flatten().count(), 2, "{name}");
+        assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1), "{name}");
+        assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
     }
+    let (r, ids) = position(&["Root Maze"], &["Swamp", "Forest"]);
+    assert_eq!(fact(&analyze(r.state()), ids[0]).tapped_left_behind, None);
     let (mut r, ids) = position(
         &[],
         &["Temple of Enlightenment", "Island", "Prairie Stream"],
@@ -590,67 +581,24 @@ fn e4_outlook_and_e5_consumed_witness() {
 }
 
 #[test]
-fn land_front_with_an_adventure_refuses_before_entry() {
-    let (mut r, ids) = position(&["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"]);
-    assert_timing_refusal(r.state(), 0);
-    play_to_priority(&mut r, ids[1]);
-    // CR 715.3a: the casting authority still offers Lasting Fayth after the sixth land.
-    assert!(candidate_actions(r.state())
-        .iter()
-        .any(|c| matches!(c.action, GameAction::CastSpell {object_id, ..} if object_id == ids[0])));
-}
-
-#[test]
-fn self_entry_definitions_survive_an_empty_stack() {
-    for (land, suppress) in [("Teetering Peaks", false), ("Simic Growth Chamber", true)] {
-        let db = shared_card_db().unwrap();
-        let mut scenario = GameScenario::new_n_player(2, 42);
-        scenario.at_phase(Phase::PreCombatMain);
-        if suppress {
-            scenario.add_real_card(P1, "Elesh Norn, Mother of Machines", Zone::Battlefield, db);
-        }
-        let id = scenario.add_real_card(P0, land, Zone::Hand, db);
-        let basic = scenario.add_real_card(P0, "Island", Zone::Hand, db);
-        let mut runner = scenario.build();
-        let analysis = analyze(runner.state());
-        let facts = fact(&analysis, id);
-        assert_eq!(facts.self_entry_trigger, SelfEntryTrigger::Present);
-        assert_eq!(
-            fact(&analysis, basic).self_entry_trigger,
-            SelfEntryTrigger::Absent
-        );
-        // CR 603.3d + CR 603.10: no legal target or suppression at entry
-        // leaves no pending trigger despite the land's definition.
-        assert!(facts.pending.is_empty());
-        play(&mut runner, id);
-        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
-        assert!(runner.state().stack.is_empty());
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { player: P0 }
-        ));
-    }
-}
-
-#[test]
-fn review_domain_pending() {
-    let (r, ids) = position(
-        &["Forest"; 6],
-        &["Undercity Sewers", "Forest", "Scion of Draco"],
+fn pending_entry_trigger_skips_cast_probe() {
+    let (mut r, ids) = position(
+        &["Island"],
+        &["Temple of Enlightenment", "Island", "Ponder"],
     );
     let a = analyze(r.state());
-    let sewers = fact(&a, ids[0]);
-    assert!(
-        matches!(sewers.pending.as_slice(), [trigger] if trigger.source_id == ids[0] && matches!(trigger.effect, engine::types::ability::Effect::Surveil { .. }))
-    );
-    assert_eq!(sewers.self_entry_trigger, SelfEntryTrigger::Present);
-    assert_eq!(
-        fact(&a, ids[1]).self_entry_trigger,
-        SelfEntryTrigger::Absent
-    );
-    assert_eq!(sewers.offered, None);
-    assert_eq!(sewers.enabled_now, None);
-    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
+    assert_eq!(a.work.cast_probes, 1);
+    assert_eq!(fact(&a, ids[0]).entry, EtbTapState::Tapped);
+    assert!(fact(&a, ids[0]).enabled_now.is_empty());
+    assert_eq!(fact(&a, ids[1]).enabled_now, [ids[2]]);
+    play(&mut r, ids[0]);
+    // CR 603.3: the entry trigger goes on the stack before priority.
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, ids[0]);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
 #[test]
@@ -661,8 +609,8 @@ fn review_affinity_enabled() {
     );
     let a = analyze(r.state());
     // CR 702.41a: the tapped artifact still reduces the cost by one.
-    assert_eq!(fact(&a, ids[0]).enabled_now.as_deref(), Some(&ids[2..3]));
-    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
+    assert_eq!(fact(&a, ids[0]).enabled_now, ids[2..3]);
+    assert!(fact(&a, ids[1]).enabled_now.is_empty());
 }
 
 #[test]
@@ -673,7 +621,7 @@ fn review_filter_work() {
     );
     let a = analyze(r.state());
     for id in &ids[..2] {
-        assert_eq!(fact(&a, *id).enabled_now, Some(vec![]));
+        assert!(fact(&a, *id).enabled_now.is_empty());
     }
     assert_eq!(
         a.work,
@@ -681,8 +629,7 @@ fn review_filter_work() {
             entry_simulations: 2,
             cast_probes: 2,
             cast_checks: 6,
-            timing_checks: 1,
-            priority_queries: 3,
+            priority_queries: 1,
             outlook_queries: 2,
             ..Default::default()
         }
@@ -713,7 +660,9 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
         n <= 4
     );
     if n <= 4 {
-        assert_root_cast_refusal(r.state(), ban);
+        assert!(
+            matches!(analyze(r.state()).other_root_action, Some(GameAction::CastSpell {object_id, ..}) if object_id == ban)
+        );
     }
     let outcome = r.cast(ban).resolve();
     assert!(
@@ -762,81 +711,13 @@ fn review_prohibited_modal_back() {
     prohibited_hand(4, "Tangled Florahedron", "Tangled Vale");
 }
 
-fn assert_timing_refusal(state: &GameState, checks: u32) {
-    let lands = issued(state);
-    assert_eq!(lands.len(), 2);
-    let mut work = LandAnalysisWork::default();
-    assert!(
-        analyze_land_plays_with_work(state, P0, &lands, LIMITS, Deadline::none(), &mut work)
-            .is_none()
-    );
-    assert_eq!(work.timing_checks, checks);
-    assert_eq!(work.entry_simulations, 0);
-    assert_eq!(work.priority_queries, 0);
-}
-
-#[test]
-fn timing_refuses_second_spell_faces_before_entry() {
-    for name in [
-        "Counterspell",
-        "Ambush Viper",
-        "Hypnotic Sprite",
-        "Horn of Valhalla",
-        "Delver of Secrets",
-        "Discovery",
-        "Flamescroll Celebrant",
-    ] {
-        let (r, _) = position(&["Island"; 2], &["Island", "Dimir Guildgate", name]);
-        assert_timing_refusal(r.state(), 1);
-    }
-    let (r, _) = position(
-        &["Teferi, Mage of Zhalfir", "Island"],
-        &["Island", "Dimir Guildgate", "Air Elemental"],
-    );
-    assert_timing_refusal(r.state(), 1);
-    let (r, _) = position(&["Island"], &["Island", "Dimir Guildgate", "Air Elemental"]);
-    let analysis = analyze(r.state());
-    assert_eq!(analysis.work.entry_simulations, 2);
-    assert_eq!(analysis.work.timing_checks, 1);
-}
-
-#[test]
-fn timing_only_includes_the_actors_own_commanders() {
-    let db = shared_card_db().unwrap();
-    for owner in [P0, P1] {
-        let mut scenario =
-            GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 4, 42);
-        scenario.at_phase(Phase::PreCombatMain);
-        for land in ["Island", "Dimir Guildgate"] {
-            scenario.add_real_card(P0, land, Zone::Hand, db);
-        }
-        let id = scenario.add_real_card(owner, "Teferi, Mage of Zhalfir", Zone::Command, db);
-        let mut runner = scenario.build();
-        // CR 903.8: only the owner can cast this commander from the command zone.
-        runner
-            .state_mut()
-            .objects
-            .get_mut(&id)
-            .unwrap()
-            .is_commander = true;
-        if owner == P0 {
-            assert_timing_refusal(runner.state(), 1);
-        } else {
-            assert_eq!(analyze(runner.state()).work.entry_simulations, 2);
-        }
-    }
-}
-
 #[test]
 fn remaining_land_offer_refuses_the_whole_forecast() {
     let hand = &["Forest", "Forest", "Simic Guildgate", "Cultivate"];
     let (control, _) = position(&["Forest"], hand);
     let analysis = analyze(control.state());
-    assert_eq!(analysis.work.priority_queries, 4);
-    assert!(analysis
-        .lands
-        .iter()
-        .all(|slot| slot.as_ref().unwrap().offered == Some(vec![])));
+    assert_eq!(analysis.work.priority_queries, 1);
+    assert!(analysis.other_root_action.is_none());
 
     // CR 305.2: Exploration allows a second play before Cultivate.
     let (mut runner, ids) = position(&["Forest", "Exploration"], hand);
@@ -852,7 +733,8 @@ fn remaining_land_offer_refuses_the_whole_forecast() {
         &mut work
     )
     .is_none());
-    assert_eq!(work.priority_queries, 2);
+    assert_eq!(work.priority_queries, 1);
+    assert_eq!(work.entry_simulations, 1);
     for (i, &id) in ids[..2].iter().enumerate() {
         play(&mut runner, id);
         assert!(runner.state().stack.is_empty());
@@ -867,110 +749,6 @@ fn remaining_land_offer_refuses_the_whole_forecast() {
             ),
             i == 1
         );
-    }
-}
-
-fn assert_root_cast_refusal(state: &GameState, spell: ObjectId) {
-    let lands = issued(state);
-    assert!(!lands.is_empty());
-    assert!(candidate_actions(state).iter().any(
-        |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
-    ));
-    let mut work = LandAnalysisWork::default();
-    assert!(
-        analyze_land_plays_with_work(state, P0, &lands, LIMITS, Deadline::none(), &mut work)
-            .is_none()
-    );
-    assert_eq!(work.priority_queries, 1);
-    assert_eq!(work.cast_probes, 0);
-    assert_eq!(work.cast_checks, 0);
-    assert_eq!(work.entry_simulations, 0);
-}
-
-#[test]
-fn priority_offers_follow_issued_actions_at_each_mana_threshold() {
-    for (board, basic, gate, spell) in [
-        (&[][..], "Island", "Dimir Guildgate", "Ancestral Vision"),
-        (&["Island"], "Island", "Dimir Guildgate", "Augury Raven"),
-        (
-            &["Forest"],
-            "Forest",
-            "Simic Guildgate",
-            "Beastbond Outcaster",
-        ),
-        (
-            &["Island", "Island", "Island", "Jayemdae Tome"],
-            "Island",
-            "Dimir Guildgate",
-            "Platinum Angel",
-        ),
-        (&[], "Swamp", "Dimir Guildgate", "Barren Moor"),
-    ] {
-        let (mut runner, ids) = position(board, &[basic, gate, spell]);
-        let analysis = analyze(runner.state());
-        let basic_offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
-        assert!(!basic_offers.is_empty(), "{spell}");
-        assert_eq!(fact(&analysis, ids[1]).offered, Some(vec![]), "{spell}");
-        play(&mut runner, ids[0]);
-        assert!(
-            runner.state().stack.is_empty()
-                && matches!(
-                    runner.state().waiting_for,
-                    WaitingFor::Priority { player: P0 }
-                )
-        );
-        let issued = candidate_actions(runner.state())
-            .into_iter()
-            .map(|c| c.action)
-            .filter(|action| match action {
-                GameAction::ActivateAbility { source_id, .. } => {
-                    if spell == "Platinum Angel" {
-                        runner.state().objects[source_id].name == "Jayemdae Tome"
-                    } else {
-                        *source_id == ids[2]
-                    }
-                }
-                GameAction::Foretell { object_id, .. } => *object_id == ids[2],
-                _ => false,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(basic_offers, issued, "{spell}");
-    }
-    for (name, basic, gate, n) in [
-        ("Kavu Titan", "Forest", "Simic Guildgate", 4),
-        ("Mulldrifter", "Island", "Dimir Guildgate", 4),
-        ("Ponder", "Island", "Dimir Guildgate", 2),
-    ] {
-        let (r, ids) = position(&vec![basic; n], &[basic, gate, name]);
-        assert_root_cast_refusal(r.state(), ids[2]);
-    }
-}
-
-#[test]
-fn untapped_play_can_unlock_an_activation_on_either_land() {
-    for (untapped, tapped, source) in [
-        ("Spire Garden", "Rain-Slicked Copse", 1),
-        ("Command Beacon", "Clifftop Retreat", 0),
-    ] {
-        let (mut runner, ids) = position(&["Swamp"], &[untapped, tapped, "Cultivate"]);
-        let analysis = analyze(runner.state());
-        let offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
-        assert!(
-            matches!(offers, [GameAction::ActivateAbility {source_id,..}] if *source_id == ids[source])
-        );
-        assert_eq!(fact(&analysis, ids[1]).offered, Some(vec![]));
-        play(&mut runner, ids[0]);
-        assert!(
-            runner.state().stack.is_empty()
-                && matches!(
-                    runner.state().waiting_for,
-                    WaitingFor::Priority { player: P0 }
-                )
-        );
-        assert!(candidate_actions(runner.state()).iter().any(|c|
-            matches!(c.action, GameAction::ActivateAbility {source_id,..} if source_id == ids[source])
-                && !engine::ai_support::activates_mana_ability(runner.state(), &c.action)
-        ));
     }
 }
 
@@ -990,7 +768,8 @@ fn e6_new_casts() {
         let ruins = s.add_real_card(P0, "Foreboding Ruins", Zone::Hand, db);
         let spell = s.add_real_card(P0, "Bedevil", Zone::Hand, db);
         let mut runner = s.build();
-        assert_timing_refusal(runner.state(), 1);
+        let analysis = analyze(runner.state());
+        assert_eq!(fact(&analysis, ruins).enabled_now.contains(&spell), target);
         play(&mut runner, ruins);
         assert!(
             matches!(&runner.state().waiting_for,WaitingFor::RevealChoice{player:P0,cards,..} if cards.contains(&mountain))
@@ -1027,353 +806,20 @@ fn e6_new_casts() {
         let (mut r, ids) = position(&board, &hand);
         r.state_mut().players[0].life = 1;
         let a = analyze(r.state());
-        assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[2]]));
-        assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
-    }
-    for board in [vec![], vec!["Lotus Cobra"], vec!["Icetill Explorer"]] {
-        let (r, ids) = position(&board, &["Forest"]);
-        assert_eq!(
-            fact(&analyze(r.state()), ids[0]).enabled_now.is_some(),
-            board.is_empty()
-        );
+        assert_eq!(fact(&a, ids[1]).enabled_now, [ids[2]]);
+        assert!(fact(&a, ids[0]).enabled_now.is_empty());
     }
     let (r, ids) = position(
         &["Island", "Island"],
         &["Forest", "Rain-Slicked Copse", "Arcane Signet"],
     );
-    assert_root_cast_refusal(r.state(), ids[2]);
-}
-
-fn check_land_reader(reader: &str, board: &str, enabling: &str, boosted: (i32, i32)) {
-    use engine::game::object_reads::Reader;
-    let db = shared_card_db().unwrap();
-    let mut s = GameScenario::new_n_player(2, 42);
-    s.at_phase(Phase::PreCombatMain)
-        .with_life(P0, 20)
-        .with_life(P1, 2);
-    s.add_real_card(P0, board, Zone::Battlefield, db);
-    let creature = s.add_real_card(P0, reader, Zone::Battlefield, db);
-    let land = s.add_real_card(P0, enabling, Zone::Hand, db);
-    let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
-    let root = s.build();
-    let obj = &root.state().objects[&creature];
-    assert!(!obj.tapped && !obj.summoning_sick);
-    let stats = |state: &GameState| {
-        let obj = &state.objects[&creature];
-        (
-            obj.power(Reader::Outside).unwrap(),
-            obj.toughness(Reader::Outside).unwrap(),
-        )
-    };
-    assert_eq!(stats(root.state()), (1, 1));
-    let facts = analyze(root.state());
-    for (id, expected) in [(gate, (1, 1)), (land, boosted)] {
-        let mut fork = GameRunner::from_state(root.state().clone());
-        play(&mut fork, id);
-        assert!(fork.state().stack.is_empty());
-        assert!(matches!(
-            fork.state().waiting_for,
-            WaitingFor::Priority { player: P0 }
-        ));
-        assert_eq!(fork.state().objects[&id].zone, Zone::Battlefield);
-        // CR 613.4c: the conditional bonus changes the creature in layer 7c.
-        assert_eq!(stats(fork.state()), expected);
-        assert_eq!(
-            fact(&facts, id).side_effects,
-            LandSideEffects {
-                changed_objects: usize::from(id == land),
-                changed_statics: usize::from(id == land),
-                ..Default::default()
-            }
-        );
-    }
-}
-
-fn armor_position(name: &str, zone: Zone) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
-    let db = shared_card_db().unwrap();
-    let mut s = GameScenario::new_n_player(2, 42);
-    s.at_phase(Phase::PreCombatMain);
-    let creature = s.add_real_card(P1, name, zone, db);
-    use engine::types::mana::{ManaType, ManaUnit};
-    let armor = s.add_real_card(P0, "Blanchwood Armor", Zone::Hand, db);
-    s.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 3],
-    );
-    let forest = s.add_real_card(P0, "Forest", Zone::Hand, db);
-    let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
-    let mut runner = s.build();
-    let state = runner.state_mut();
-    if zone == Zone::Library {
-        // CR 701.40a: manifest gives either card the same face-down 2/2 body.
-        engine::game::morph::manifest(state, P1, &mut vec![]).unwrap();
-    }
-    // CR 303.4e: the Aura and the enchanted creature have different controllers.
-    runner.cast(armor).target_object(creature).resolve();
-    let state = runner.state();
-    assert!(state.stack.is_empty());
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::Priority { player: P0 }
-    ));
-    assert_eq!(state.objects[&armor].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&armor].controller, P0);
-    assert!(state.objects[&creature].attachments.contains(&armor));
-    assert_eq!(state.objects[&creature].controller, P1);
-    assert_eq!(state.objects[&creature].face_down, zone == Zone::Library);
-    (runner, creature, forest, gate)
-}
-
-#[test]
-fn armor_changes_public_stats_face_up_and_face_down() {
-    use engine::game::object_reads::Reader;
-    for zone in [Zone::Battlefield, Zone::Library] {
-        let (root, creature, forest, gate) = armor_position("Grizzly Bears", zone);
-        let stats = |s: &GameState| {
-            let obj = &s.objects[&creature];
-            (
-                obj.power(Reader::Outside).unwrap(),
-                obj.toughness(Reader::Outside).unwrap(),
-            )
-        };
-        let facts = analyze(root.state());
-        for (land, expected) in [(gate, (2, 2)), (forest, (3, 3))] {
-            let mut fork = GameRunner::from_state(root.state().clone());
-            assert_eq!(stats(fork.state()), (2, 2));
-            play(&mut fork, land);
-            assert_eq!(fork.state().objects[&land].zone, Zone::Battlefield);
-            assert!(fork.state().stack.is_empty());
-            assert!(matches!(
-                fork.state().waiting_for,
-                WaitingFor::Priority { player: P0 }
-            ));
-            // CR 109.5 + CR 613.4c: Armor counts its controller's Forests in layer 7c.
-            assert_eq!(stats(fork.state()), expected);
-            assert_eq!(
-                fact(&facts, land).side_effects,
-                LandSideEffects {
-                    changed_objects: usize::from(land == forest),
-                    ..Default::default()
-                },
-                "{zone:?} {land:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn concealed_face_does_not_change_land_facts() {
-    let (bears, a, forest, gate) = armor_position("Grizzly Bears", Zone::Library);
-    let (wastes, b, _, _) = armor_position("Wastes", Zone::Library);
-    assert_eq!(a, b);
-    assert_ne!(
-        bears.state().objects[&a].back_face,
-        wastes.state().objects[&b].back_face
-    );
-    let facts = analyze(bears.state());
-    assert_eq!(facts.lands, analyze(wastes.state()).lands);
-    assert_eq!(fact(&facts, forest).side_effects.changed_objects, 1);
-    assert_eq!(fact(&facts, gate).side_effects.changed_objects, 0);
-}
-
-#[test]
-fn presence_kird_ape() {
-    check_land_reader("Kird Ape", "Mountain", "Forest", (2, 3));
-}
-
-#[test]
-fn presence_wild_nacatl() {
-    check_land_reader("Wild Nacatl", "Forest", "Mountain", (2, 2));
-}
-
-fn check_fenced_entrant(name: &str) {
-    let (r, ids) = position(&["Island", "Island"], &[name, "Dimir Guildgate"]);
-    let plays = issued(r.state());
     let a = analyze(r.state());
-    assert_eq!(plays.len(), 2);
-    assert_eq!(a.lands.len(), 2);
-    assert_eq!(fact(&a, ids[1]).entry, EtbTapState::Tapped);
-    let slot = plays
-        .iter()
-        .position(
-            |p| matches!(p.action, GameAction::PlayLand { object_id, .. } if object_id == ids[0]),
-        )
-        .unwrap();
-    assert!(a.lands[slot].is_none(), "{name}");
-    assert_eq!(a.work.entry_simulations, 1);
-}
-
-#[test]
-fn presence_reliquary_tower() {
-    check_fenced_entrant("Reliquary Tower");
-}
-
-#[test]
-fn presence_urborg() {
-    check_fenced_entrant("Urborg, Tomb of Yawgmoth");
-}
-
-#[test]
-fn presence_dryad_arbor() {
-    check_fenced_entrant("Dryad Arbor");
-}
-
-#[test]
-fn side_effects_include_lethal_damage_after_hand_shrinks() {
-    use engine::game::object_reads::Reader;
-    for damage in [0, 2] {
-        let (mut r, ids) = position(&["Maro"], &["Island", "Forest", "Swamp"]);
-        let maro = r.state().battlefield[0];
-        // CR 613.4a: establish the hand-size characteristic before the land play.
-        engine::game::layers::evaluate_layers(r.state_mut());
-        assert_eq!(r.state().objects[&maro].toughness(Reader::Outside), Some(3));
-        r.state_mut()
-            .objects
-            .get_mut(&maro)
-            .unwrap()
-            .set_damage_marked(damage);
-        let facts = analyze(r.state());
-        assert_eq!(facts.lands.len(), 3);
-        // CR 704.5g: lethal damage adds Maro to its owner's graveyard
-        // and removes its static definition from the battlefield.
-        let dies = usize::from(damage == 2);
-        for id in &ids {
-            assert_eq!(
-                fact(&facts, *id).side_effects,
-                LandSideEffects {
-                    changed_objects: 1,
-                    changed_players: dies,
-                    changed_statics: dies,
-                    ..Default::default()
-                }
-            );
-        }
-        play(&mut r, ids[0]);
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::Priority { player: P0 }
-        ));
-        assert!(r.state().stack.is_empty());
-        if damage == 0 {
-            assert_eq!(r.state().objects[&maro].toughness(Reader::Outside), Some(2));
-        }
-        // CR 704.5g: two marked damage become lethal at two toughness.
-        assert_eq!(
-            r.state().objects[&maro].zone,
-            if damage == 2 {
-                Zone::Graveyard
-            } else {
-                Zone::Battlefield
-            }
-        );
-    }
-}
-
-#[test]
-fn attack_trigger_must_watch_the_land_itself() {
-    use engine::types::{ability::TargetFilter, triggers::TriggerMode};
-    let db = shared_card_db().unwrap();
-    for (name, self_only) in [("Cathedral of War", false), ("Restless Ridgeline", true)] {
-        let mut s = GameScenario::new_n_player(2, 42);
-        s.at_phase(Phase::PreCombatMain);
-        s.with_life(P1, 3);
-        for n in ["Swamp", "Mountain", "Grizzly Bears"] {
-            s.add_real_card(P0, n, Zone::Battlefield, db);
-        }
-        let land = s.add_real_card(P0, name, Zone::Hand, db);
-        let cliffs = s.add_real_card(P0, "Blackcleave Cliffs", Zone::Hand, db);
-        let r = s.build();
-        let state = r.state();
-        assert!(!state.objects[&state.battlefield[2]].tapped);
-        // CR 702.83a: exalted can trigger on another creature attacking alone.
-        let [trigger] = state.objects[&land].base_trigger_definitions.as_slice() else {
-            panic!("expected one attack trigger on {name}")
-        };
-        assert_eq!(trigger.mode, TriggerMode::Attacks);
-        assert_eq!(
-            matches!(trigger.valid_card, Some(TargetFilter::SelfRef)),
-            self_only
-        );
-        let facts = analyze(state);
-        assert_eq!(fact(&facts, cliffs).entry, EtbTapState::Untapped);
-        assert_eq!(
-            facts.work.entry_simulations,
-            1 + u32::from(self_only),
-            "{name}"
-        );
-        assert_eq!(
-            facts.lands.iter().flatten().any(|f| f.land == land),
-            self_only
-        );
-    }
-}
-
-#[test]
-fn arch_observes_the_blessing_at_ten_permanents() {
-    for count in [8, 9] {
-        let (mut r, ids) = position(
-            &vec!["Island"; count],
-            &["Arch of Orazca", "Dimir Guildgate"],
-        );
-        for id in r.state().battlefield.clone() {
-            r.state_mut().objects.get_mut(&id).unwrap().tapped = true;
-        }
-        assert!(r.state().city_blessing.is_empty());
-        let facts = analyze(r.state());
-        for id in ids.iter().copied() {
-            let mut fork = GameRunner::from_state(r.state().clone());
-            play_to_priority(&mut fork, id);
-            // CR 702.131b: ascend on a permanent grants the blessing at ten permanents.
-            let blessed = id == ids[0] && count == 9;
-            assert_eq!(fork.state().city_blessing.contains(&P0), blessed);
-            assert_eq!(
-                fact(&facts, id).side_effects,
-                LandSideEffects {
-                    changed_designations: usize::from(blessed),
-                    ..Default::default()
-                }
-            );
-        }
-    }
-}
-
-#[test]
-fn artifact_land_can_grant_an_enduring_story() {
-    let (r, ids) = position(
-        &["Bombur, Gentle Dreamer", "Great Furnace"],
-        &["Seat of the Synod", "Island"],
+    assert!(
+        matches!(a.other_root_action, Some(GameAction::CastSpell { object_id, .. }) if object_id == ids[2])
     );
-    assert!(r.state().enduring_story.is_empty());
-    let facts = analyze(r.state());
-    for id in ids.iter().copied() {
-        let mut fork = GameRunner::from_state(r.state().clone());
-        play_to_priority(&mut fork, id);
-        // CR 702.195a: only the artifact land is a third qualifying permanent.
-        let storied = id == ids[0];
-        assert_eq!(fork.state().enduring_story.contains(&P0), storied);
-        assert_eq!(
-            fact(&facts, id).side_effects.changed_designations,
-            usize::from(storied)
-        );
+    for id in &ids[..2] {
+        assert_eq!(fact(&a, *id).enabled_now, [ids[2]]);
     }
-}
-
-#[test]
-fn phase_and_inactive_turn_conditions_are_fenced() {
-    let (r, ids) = position(&[], &["Glimmervoid", "Restless Ridgeline", "Halls of Mist"]);
-    let a = analyze(r.state());
-    assert_eq!(a.lands.len(), 3);
-    assert_eq!(a.work.entry_simulations, 1);
-    assert_eq!(
-        a.lands.iter().flatten().map(|f| f.land).collect::<Vec<_>>(),
-        [ids[1]]
-    );
-    let (mut r, ids) = position(&[], &["Starting Town", "Mistvault Bridge"]);
-    r.state_mut().players[0].turns_taken = 3;
-    let a = analyze(r.state());
-    assert_eq!(fact(&a, ids[0]).entry, EtbTapState::Untapped);
-    assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1));
-    assert_eq!(fact(&a, ids[1]).tapped_left_behind, None);
 }
 
 #[test]
@@ -1404,7 +850,7 @@ fn e8_command_and_library_sources() {
         assert_eq!(a.work.cast_checks, if include { 2 } else { 1 });
         assert_eq!(
             fact(&a, forest).enabled_now,
-            Some(own.into_iter().collect())
+            own.into_iter().collect::<Vec<_>>()
         );
     }
     for top in ["Island", "Ponder"] {
@@ -1432,7 +878,12 @@ fn e8_command_and_library_sources() {
                 assert!(
                     matches!(lands[0].action, GameAction::PlayLand { object_id, .. } if object_id == land)
                 );
-                assert_root_cast_refusal(r.state(), library);
+                let analysis = analyze(r.state());
+                assert!(analysis.other_root_action.is_some());
+                assert_eq!(fact(&analysis, land).enabled_now, [hand]);
+                assert!(candidate_actions(r.state()).iter().any(
+                    |c| matches!(c.action, GameAction::CastSpell {object_id,..} if object_id == library)
+                ));
                 assert_eq!(candidate_actions(r.state()).iter().any(
                     |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == hand)
                 ), spell == "Sol Ring");
@@ -1467,7 +918,7 @@ fn e9_limits_and_work() {
     );
     let a = analyze(r.state());
     for id in [ids[1], ids[3]] {
-        assert_eq!(fact(&a, id).enabled_now, Some(vec![ids[4]]));
+        assert_eq!(fact(&a, id).enabled_now, [ids[4]]);
     }
     assert_eq!(
         a.work,
@@ -1476,9 +927,8 @@ fn e9_limits_and_work() {
             continuation_submissions: 1,
             cast_probes: 2,
             cast_checks: 10,
-            timing_checks: 1,
-            priority_queries: 3,
-            outlook_queries: 3
+            priority_queries: 1,
+            outlook_queries: 9
         }
     );
 }
@@ -1514,67 +964,43 @@ fn play_to_priority(r: &mut GameRunner, id: ObjectId) {
 }
 
 #[test]
-fn animated_land_changes_types_and_can_gain_haste() {
-    use engine::types::{card_type::CoreType, keywords::Keyword};
-    for (board, name, haste) in [
-        (&["Kormus Bell", "Mass Hysteria"][..], "Swamp", true),
-        (&["Living Lands", "Island", "Island"], "Forest", false),
-    ] {
-        let (mut r, ids) = position(board, &[name, "Dimir Guildgate"]);
+fn arch_observes_the_blessing_at_ten_permanents() {
+    for count in [8, 9] {
+        let (mut r, ids) = position(
+            &vec!["Island"; count],
+            &["Arch of Orazca", "Dimir Guildgate"],
+        );
+        for id in r.state().battlefield.clone() {
+            r.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        assert!(r.state().city_blessing.is_empty());
         let facts = analyze(r.state());
-        assert_eq!(facts.work.entry_simulations, 2);
-        assert_eq!(
-            fact(&facts, ids[1]).side_effects,
-            LandSideEffects::default()
-        );
-        let creature = |s: &GameState| {
-            s.objects[&ids[0]]
-                .card_types
-                .core_types
-                .contains(&CoreType::Creature)
-        };
-        assert!(!creature(r.state()));
-        play_to_priority(&mut r, ids[0]);
-        // CR 613.1d + CR 613.1f: animation precedes granting haste to creatures.
-        assert!(creature(r.state()));
-        assert_eq!(
-            r.state().objects[&ids[0]]
-                .keywords
-                .contains(&Keyword::Haste),
-            haste
-        );
-        assert_eq!(facts.lands.iter().flatten().count(), 1);
+        for id in ids.iter().copied() {
+            let mut fork = GameRunner::from_state(r.state().clone());
+            play_to_priority(&mut fork, id);
+            // CR 702.131b: ascend on a permanent grants the blessing at ten permanents.
+            let blessed = id == ids[0] && count == 9;
+            assert_eq!(fork.state().city_blessing.contains(&P0), blessed);
+            assert_eq!(facts.lands.iter().flatten().any(|f| f.land == id), !blessed);
+        }
     }
 }
 
 #[test]
-fn speed_is_a_player_change_beyond_the_hand_and_land_count() {
-    for (name, speed) in [("Mountain", None), ("Amonkhet Raceway", Some(1))] {
-        let (mut r, ids) = position(
-            &["Mountain", "Mountain", "Grizzly Bears"],
-            &[name, "Dimir Guildgate"],
-        );
-        let facts = analyze(r.state());
-        let mut expected = r.state().players.clone();
-        assert_eq!(expected[0].speed, None);
-        play_to_priority(&mut r, ids[0]);
-        // CR 305.1 + CR 305.2a: account for exactly the hand play.
-        assert_eq!(expected[0].hand.remove(0), ids[0]);
-        expected[0].lands_played_this_turn += 1;
-        // CR 702.179a: the Raceway also starts its controller's speed.
-        expected[0].speed = speed;
-        assert_eq!(r.state().players, expected);
-        assert_eq!(
-            fact(&facts, ids[0]).side_effects,
-            LandSideEffects {
-                changed_players: usize::from(speed.is_some()),
-                ..Default::default()
-            }
-        );
-        assert_eq!(
-            fact(&facts, ids[1]).side_effects,
-            LandSideEffects::default()
-        );
+fn artifact_land_can_grant_an_enduring_story() {
+    let (r, ids) = position(
+        &["Bombur, Gentle Dreamer", "Great Furnace"],
+        &["Seat of the Synod", "Island"],
+    );
+    assert!(r.state().enduring_story.is_empty());
+    let facts = analyze(r.state());
+    for id in ids.iter().copied() {
+        let mut fork = GameRunner::from_state(r.state().clone());
+        play_to_priority(&mut fork, id);
+        // CR 702.195a: only the artifact land is a third qualifying permanent.
+        let storied = id == ids[0];
+        assert_eq!(fork.state().enduring_story.contains(&P0), storied);
+        assert_eq!(facts.lands.iter().flatten().any(|f| f.land == id), !storied);
     }
 }
 
@@ -1602,11 +1028,8 @@ fn mountain_switches_off_the_static_attack_restriction() {
             if id == ids[0] { vec![] } else { vec![0] }
         );
         assert_eq!(
-            fact(&facts, id).side_effects,
-            LandSideEffects {
-                changed_statics: usize::from(id == ids[0]),
-                ..Default::default()
-            }
+            facts.lands.iter().flatten().any(|f| f.land == id),
+            id != ids[0]
         );
     }
 }
