@@ -7,9 +7,9 @@
 //! ("once + X more"). The ungated whole-chain driver (`repeated_full_chain`,
 //! effects/mod.rs) then loops the full exile→return process X+1 times.
 //!
-//! Each loop iteration re-runs the whole chain against those targets: exile
-//! them, then return them (CR 400.7 — each returns as a new object, so they are
-//! summoning-sick afterward).
+//! Each loop iteration re-runs the whole chain: exile the creatures chosen
+//! for that iteration, then return them (CR 400.7 — each returns as a new
+//! object, so they are summoning-sick afterward).
 //!
 //! Discriminating assertions:
 //! - With M creatures and chosen X = N, the exile→return process runs exactly
@@ -98,8 +98,8 @@ fn exile_transitions(events: &[GameEvent]) -> usize {
 }
 
 /// Resolve Another Round with `chosen_x` and `num_creatures` P0 creatures on the
-/// battlefield, with the creatures pre-selected as the exile targets (the state
-/// the cast-time `MultiTargetSelection` produces). Returns
+/// battlefield, with the creatures pre-seeded as the exile's targets in place
+/// of its resolution-time choice. Returns
 /// `(exile_transitions, initial_ids, final_state)`.
 fn run_another_round(
     chosen_x: u32,
