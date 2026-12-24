@@ -21482,8 +21482,8 @@ fn trigger_unless_they_pay_binds_each_opponent_to_scoped_player() {
         );
 
     // CR 608.2f: the per-iteration scoped opponent pays, resolved via
-    // `ability.scoped_player` (not `state.active_player` as `Controller`
-    // would yield on a non-active opponent's behalf). Because that identity is
+    // `ability.scoped_player` (not `Controller`, which is the ability's
+    // controller rather than the scoped opponent). Because that identity is
     // bound by the fan-out, the payer travels with the scoped clause instead of
     // being hoisted onto the trigger definition, where nothing rebinds it.
     assert!(
