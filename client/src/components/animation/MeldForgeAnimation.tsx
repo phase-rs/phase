@@ -347,9 +347,12 @@ export function MeldForgeAnimation({
       );
       handoff = [fade, move];
       move.onfinish = end;
-      // A card that changes or leaves now must not show under the old face.
+      // A card that changes or leaves now must not show under the old face, nor
+      // one whose tile was rebuilt, as in its new controller's row: that tile
+      // stands in its place already.
       const guard = () => {
-        if (melded()) frame = requestAnimationFrame(guard);
+        const card = melded();
+        if (card && findTurnTile(card) === tile) frame = requestAnimationFrame(guard);
         else end();
       };
       frame = requestAnimationFrame(guard);

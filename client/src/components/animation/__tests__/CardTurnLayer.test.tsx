@@ -118,7 +118,7 @@ async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
-function commit(state: GameState, events: GameEvent[], extra: { rewindCount?: number } = {}) {
+function commit(state: GameState, events: GameEvent[], extra: { rewindCount?: number; lastCommittedSeq?: number } = {}) {
   act(() => {
     useGameStore.setState({ gameState: state, events, eventsPresented: true, ...extra });
   });
@@ -171,7 +171,7 @@ beforeEach(() => {
   useGameStore.getState().reset();
   useGameStore.setState({ lastCommittedSeq: 0, pendingUndoId: null });
   useAnimationStore.getState().clearQueue();
-  useAnimationStore.setState({ abandonedSnapshotSeq: 0 });
+  useAnimationStore.setState({ abandonedSnapshotSeq: 0, presentationSnapshotSeq: 0 });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
   vi.mocked(useCardImage).mockClear();
   pictures.artless.clear();
@@ -218,7 +218,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** What a skip does to the store. */
+const skip = () => useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
+
 const interruptions: Array<[string, () => void]> = [
+  ["a skip", skip],
   ["an undo", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
   ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
   ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
@@ -564,6 +568,69 @@ describe("CardTurnLayer", () => {
 
     expect(copies()).toHaveLength(0);
     expect(played).toHaveLength(0);
+  });
+
+  it("turns nothing for an update skipped before it committed, and turns the next one", async () => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    act(() => {
+      useAnimationStore.getState().enqueueSteps(
+        [{ effects: [{ event: transformed(1), duration: 200 }], duration: 200 }], 1, 1,
+      );
+      skip();
+    });
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)], { lastCommittedSeq: 1 });
+    await pass(100);
+    expect(copies()).toHaveLength(0);
+    expect(played).toHaveLength(0);
+
+    await arrive(1);
+    commit(stateOf(card(1, FRONT)), [transformed(1)], { lastCommittedSeq: 2 });
+    expect(copies()).toHaveLength(1);
+  });
+
+  it("keeps a turn going when the queue only drains", async () => {
+    await startTurn();
+    act(() => { useAnimationStore.getState().advanceStep(); });
+    await pass(50);
+
+    expect(copies()).toHaveLength(1);
+  });
+
+  /** Tile 1's picture counts as loaded, so a copy paints its pixels. */
+  function paintable() {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+    const picture = ownImage(1);
+    Object.defineProperty(picture, "complete", { configurable: true, value: true });
+    Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 626 });
+    Object.defineProperty(picture, "naturalHeight", { configurable: true, value: 457 });
+    return { drawImage, picture };
+  }
+
+  it("copies a pile's tile once, however many of its cards turn", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => index + 1);
+    await board(stateOf(...ids.map((id) => card(id, FRONT))), [{ id: 1, members: ids }]);
+    const { drawImage } = paintable();
+    commit(stateOf(...ids.map((id) => card(id, BACK, { transformed: true }))), ids.map(transformed));
+    await pass(50);
+
+    expect(copies()).toHaveLength(1);
+    expect(drawImage).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives each tile the old side when a pile splits as it turns", async () => {
+    const view = await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    const { drawImage, picture } = paintable();
+    act(() => {
+      bothTransform();
+      view.regroup([{ id: 1 }, { id: 2 }]);
+    });
+    await pass(50);
+
+    for (const id of [1, 2]) expect(tile(id).querySelector(".card-turn-copy")?.textContent).toContain(FRONT);
+    // A cloned canvas is blank: the second is painted from the first.
+    expect(drawImage.mock.calls.map(([source]) => source))
+      .toEqual([picture, tile(1).querySelector(".card-turn-copy canvas")]);
   });
 
   const bothTransform = () => commit(

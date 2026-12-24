@@ -35,11 +35,23 @@ export function tileFaceOf(object: GameObject): TileFace {
 const shown = new Map<string, { face: string; src: string | null }>();
 let shownSession: number | undefined;
 
+/** Drops the permanents that left, so tokens and blinks do not pile up. */
+function forgetDeparted(): void {
+  const objects = useGameStore.getState().gameState?.objects;
+  if (!objects) return;
+  for (const occurrence of shown.keys()) {
+    const [id, incarnation] = occurrence.split(":").map(Number);
+    const object = objects[id];
+    if (object?.zone !== "Battlefield" || (object.incarnation ?? 0) !== incarnation) shown.delete(occurrence);
+  }
+}
+
 function remember({ session, occurrence, face }: TileFace, src: string | null): void {
   if (session !== shownSession) {
     shown.clear();
     shownSession = session;
   }
+  if (!shown.has(occurrence)) forgetDeparted();
   shown.set(occurrence, { face, src });
 }
 

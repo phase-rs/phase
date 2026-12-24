@@ -200,6 +200,17 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   return copy;
 }
 
+/** A second copy of a pile's old side, for a card that left it. A cloned canvas
+ *  is blank, so its pixels are painted again. */
+export function cloneTileCopy(copy: HTMLElement): HTMLElement {
+  const clone = copy.cloneNode(true) as HTMLElement;
+  const painted = copy.querySelectorAll<HTMLCanvasElement>(`.${TURN_CANVAS_CLASS}`);
+  for (const [index, canvas] of [...clone.querySelectorAll<HTMLCanvasElement>(`.${TURN_CANVAS_CLASS}`)].entries()) {
+    canvas.getContext("2d")?.drawImage(painted[index], 0, 0);
+  }
+  return clone;
+}
+
 /** Sizes the copied markers to the tile the copy lies on: another row's tiles
  *  can be larger or smaller than the one it was taken from. */
 export function fitMarkers(copy: HTMLElement, tile: HTMLElement): void {

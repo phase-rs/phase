@@ -770,6 +770,29 @@ describe("ArtCropCard on a board tile", () => {
     expect(picture().style.opacity).toBe("");
   });
 
+  it("forgets a permanent that left once another tile paints", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const before = useGameStore.getState().gameState!.objects[101];
+    const token = { ...before, id: 102, name: "Elephant" };
+    const show = (...objects: GameObject[]) => useGameStore.setState({
+      gameState: { objects: Object.fromEntries(objects.map((object) => [object.id, object])) } as never,
+    });
+    const first = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(first.container.querySelector('img[src="old.png"]')!);
+    first.unmount();
+
+    show(token);
+    const second = render(<ArtCropCard objectId={102} keepsFace />);
+    await arrive(second.container.querySelector('img[src="old.png"]')!);
+    second.unmount();
+
+    // Only a remembered face would hold this one's picture back.
+    show({ ...before, name: "The Legend of Kuruk", transformed: false });
+    mockUseCardImage.mockReturnValue(ready("new.png"));
+    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
+    expect(container.querySelector<HTMLElement>('img[src="new.png"]')!.style.opacity).toBe("");
+  });
+
   it("hides no picture at speed zero", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     const { picture } = await showThenTurn();

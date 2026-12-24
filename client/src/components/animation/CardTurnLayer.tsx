@@ -4,6 +4,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
 import {
   animateTileParts,
+  cloneTileCopy,
   copyTileFace,
   dropPileParts,
   faceKey,
@@ -35,7 +36,7 @@ const CLOSE_EASING = "cubic-bezier(0.5,0,1,0.6)";
 const OPEN_EASING = "cubic-bezier(0,0.5,0.4,1)";
 
 interface Turn extends TurningObject {
-  /** The old side, taken before React repainted. */
+  /** The old side, taken before React repainted. Cards of one pile share it until placed. */
   copy: HTMLElement;
   /** The face being turned to. */
   face: string;
@@ -86,6 +87,8 @@ export function CardTurnLayer() {
     const turns = new Map<ObjectId, Turn>();
     /** One turn to a tile. */
     const owners = new Map<HTMLElement, Turn>();
+    /** The newest update whose presentation was skipped before it committed. */
+    let skippedSeq = -1;
 
     const load = (probe: Probe) => setProbes((current) =>
       current.some(({ key }) => key === probe.key) ? current : [...current, probe]);
@@ -203,6 +206,13 @@ export function CardTurnLayer() {
         if (!tile || placed.has(tile) || !tileMembers(tile).every((member) => turn.batch.has(member))) release(turn);
         else placed.set(tile, turn);
       }
+      // A pile that split: each tile needs the old side to itself, taken before
+      // the first tile changes it.
+      const used = new Set<HTMLElement>();
+      for (const turn of placed.values()) {
+        if (used.has(turn.copy)) turn.copy = cloneTileCopy(turn.copy);
+        used.add(turn.copy);
+      }
       for (const [tile, turn] of placed) {
         // An attachment turns with its host, not a second time inside it.
         if ([...placed.keys()].some((host) => host !== tile && host.contains(tile))) release(turn);
@@ -246,16 +256,21 @@ export function CardTurnLayer() {
         }
       }
       if (!published || !previous.gameState || !next.gameState || next.pendingUndoId !== null) return;
+      if (next.lastCommittedSeq <= skippedSeq) return;
       const timing = turnTiming();
       if (!timing) return;
       const turning = turningObjects(previous.gameState, next.gameState, next.events);
       const batch = new Set(turning.map(occurrenceKey));
+      // One copy to a tile, however many cards of its pile turn.
+      const copies = new Map<HTMLElement, HTMLElement>();
       for (const object of turning) {
         const tile = findTurnTile(object);
         // A tile another presentation has hidden has nothing to copy.
         if (again.has(object.id) || !tile || covered.has(tile) || tile.classList.contains("invisible")) continue;
+        const copy = copies.get(tile) ?? copyTileFace(tile);
+        copies.set(tile, copy);
         turns.set(object.id, {
-          ...object, copy: copyTileFace(tile), face: faceKey(next.gameState.objects[object.id]),
+          ...object, copy, face: faceKey(next.gameState.objects[object.id]),
           timing, batch, tile: null, moving: false, animations: [],
         });
       }
@@ -264,8 +279,13 @@ export function CardTurnLayer() {
     // Start loading a transform's new face when its step starts. Only for a card
     // face up before and after: nothing hidden is requested ahead of the update.
     const unsubscribeSteps = useAnimationStore.subscribe((next, previous) => {
-      if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration
-        || (!next.activeStep && next.queue.length === 0)) {
+      if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration) {
+        skippedSeq = Math.max(skippedSeq, next.presentationSnapshotSeq);
+        releaseAll();
+        retireProbes(() => true);
+        return;
+      }
+      if (!next.activeStep && next.queue.length === 0) {
         retireProbes(() => true);
         return;
       }

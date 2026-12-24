@@ -85,12 +85,20 @@ async function arrive() {
   await act(async () => { fireEvent.load(tile().querySelector("img")!); });
 }
 
+/** The melded card's tile, rebuilt in another row when its controller changes. */
+function SeatTile() {
+  const controller = useGameStore((s) => s.gameState?.objects[SURVIVOR]?.controller);
+  return (
+    <div key={controller} data-permanent-card={SURVIVOR} data-object-incarnation={2}>
+      <ArtCropCard objectId={SURVIVOR} keepsFace />
+    </div>
+  );
+}
+
 function forge(onComplete = vi.fn(), signal?: AbortSignal, cues: ForgeCues = { cancelled: false }) {
   const view = render(
     <>
-      <div data-permanent-card={SURVIVOR} data-object-incarnation={2}>
-        <ArtCropCard objectId={SURVIVOR} keepsFace />
-      </div>
+      <SeatTile />
       <MeldForgeAnimation
         center={{ x: 200, y: 200 }}
         cardSize={{ width: 80, height: 112 }}
@@ -238,6 +246,42 @@ describe("MeldForgeAnimation handoff", () => {
 
     expect(played.every(({ animation }) => animation.cancel.mock.calls.length > 0)).toBe(true);
     expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets go when the melded card changes sides during the fade", async () => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+    await arrive();
+    await pass(50);
+    const landing = tile();
+    expect(played).toHaveLength(2);
+
+    act(() => { useGameStore.setState({ gameState: stateWith(melded({ controller: 1 })) }); });
+    expect(tile()).not.toBe(landing);
+    await pass(20);
+
+    expect(played.every(({ animation }) => animation.cancel.mock.calls.length > 0)).toBe(true);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("meld-forge-animation")).not.toBeVisible();
+  });
+
+  it("keeps the tile unseen when the melded card changes sides while its picture loads", async () => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+    const waiting = tile();
+
+    act(() => { useGameStore.setState({ gameState: stateWith(melded({ controller: 1 })) }); });
+    expect(tile()).not.toBe(waiting);
+    // Frame callbacks run before the browser paints.
+    await pass(20);
+
+    expect(tile()).toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(onComplete).not.toHaveBeenCalled();
+    await arrive();
+    await pass(50);
+    expect(played.map(({ element }) => element)).toContain(tile());
   });
 
   // Ending takes the fade back, and React removes the forge only after the next paint.
