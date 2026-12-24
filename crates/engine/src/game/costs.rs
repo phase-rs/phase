@@ -4528,19 +4528,27 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         AbilityCost::PerCounter { .. } => false,
         // CR 614.17b + CR 701.21a + CR 701.9a: a sacrifice or discard an
         // opponent's spell or ability asks of a protected payer can't happen
-        // (Tamiyo, Collector of Tales; Sigarda, Host of Herons).
+        // (Tamiyo, Collector of Tales; Sigarda, Host of Herons). A sacrifice
+        // count is a fixed number or a floor the board must meet, never zero in
+        // print, so the cost always includes the event.
         AbilityCost::Sacrifice(_) => crate::game::static_abilities::forced_action_muzzled(
             state,
             ability.cause_controller(),
             payer,
             crate::types::ability::CostCategory::SacrificesPermanent,
         ),
-        AbilityCost::Discard { .. } => crate::game::static_abilities::forced_action_muzzled(
-            state,
-            ability.cause_controller(),
-            payer,
-            crate::types::ability::CostCategory::Discards,
-        ),
+        // CR 701.9a: a discard moves a card. A count that resolves to zero
+        // (Perplex's "discards their hand" with an empty hand) moves none, so
+        // there is no event to refuse and the payer may still choose to pay.
+        AbilityCost::Discard { count, .. } => {
+            resolved_cost_count(resolve_quantity_with_targets(state, count, ability)) > 0
+                && crate::game::static_abilities::forced_action_muzzled(
+                    state,
+                    ability.cause_controller(),
+                    payer,
+                    crate::types::ability::CostCategory::Discards,
+                )
+        }
         // No event a can't-effect is consulted for is performed while paying any
         // remaining variant.
         AbilityCost::Mana { .. }

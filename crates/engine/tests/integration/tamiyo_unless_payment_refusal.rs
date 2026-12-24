@@ -12,7 +12,7 @@
 //! The engine asks for an unless payment on four routes. Each one is driven
 //! here through public actions:
 //!
-//! - one payer: Painful Quandary, Mogis, Tergrid's Lantern;
+//! - one payer: Painful Quandary, Mogis, Tergrid's Lantern, Perplex;
 //! - the APNAP poll of a player scope: Torment of Hailfire;
 //! - the poll of simultaneous instances: Rottenmouth Viper;
 //! - the aggregate token poll: Acererak the Archlich's clause (see
@@ -203,6 +203,65 @@ fn mogis_offers_a_protected_player_no_sacrifice() {
         payer.assert_kept_everything(&runner);
         assert_eq!(runner.life(P0), 18, "{protection}: Mogis deals its damage");
     }
+}
+
+/// P0 casts Shock at P1, holding `others` more cards, and P1 answers with
+/// Perplex ("Counter target spell unless its controller discards their hand.").
+fn perplexed_shock(protection: Option<&str>, others: usize) -> (GameRunner, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if let Some(name) = protection {
+        real(&mut scenario, P0, name, Zone::Battlefield);
+    }
+    let shock = real(&mut scenario, P0, "Shock", Zone::Hand);
+    let held = (0..others)
+        .map(|_| scenario.add_card_to_hand(P0, "Filler Card"))
+        .collect();
+    let perplex = real(&mut scenario, P1, "Perplex", Zone::Hand);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red)]);
+    scenario.with_mana_pool(
+        P1,
+        vec![
+            mana(ManaType::Blue),
+            mana(ManaType::Black),
+            mana(ManaType::Colorless),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.cast(shock).target_player(P1).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("Shock's controller passes to the opponent");
+    runner.cast(perplex).target_object(shock).resolve();
+    (runner, held)
+}
+
+/// Discarding an empty hand discards nothing, so Tamiyo has nothing to stop.
+#[test]
+fn perplex_lets_an_empty_handed_tamiyo_controller_keep_their_spell() {
+    for protection in [Some(TAMIYO), None] {
+        let (mut runner, _) = perplexed_shock(protection, 0);
+        assert_eq!(offered(&runner, P0), [Payment::Discard], "{protection:?}");
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("an empty hand may be discarded");
+        runner.advance_until_stack_empty();
+
+        assert_resolved(&runner);
+        assert_eq!(runner.life(P1), 18, "{protection:?}: Shock resolves");
+    }
+}
+
+#[test]
+fn perplex_offers_a_tamiyo_controller_holding_cards_no_discard() {
+    let (runner, held) = perplexed_shock(Some(TAMIYO), 1);
+    assert_resolved(&runner);
+    assert_eq!(runner.state().objects[&held[0]].zone, Zone::Hand);
+    assert_eq!(runner.life(P1), 20, "Shock is countered");
+
+    let (runner, _) = perplexed_shock(None, 1);
+    assert_eq!(offered(&runner, P0), [Payment::Discard]);
 }
 
 /// P0 activates Tergrid's Lantern ("Target player loses 3 life unless they
