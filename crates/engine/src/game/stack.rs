@@ -1311,6 +1311,7 @@ pub(super) fn restore_alternative_spell_face_before_zone_delivery(
         object_id,
         Vec::new(),
         super::zones::ExitLkiScope::Latest,
+        None,
     );
     restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }

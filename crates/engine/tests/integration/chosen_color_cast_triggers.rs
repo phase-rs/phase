@@ -36,7 +36,8 @@ use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
-    ReplayHeader, ReplayLog, PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    ReplayHeader, ReplayLog, EQUIP_NUMBERING_FORMAT_VERSION, PLACED_COPY_COLOR_FORMAT_VERSION,
+    REPLAY_FORMAT_VERSION,
 };
 use engine::types::resolution::FrameKind;
 use engine::types::resolved_commands::ResolvedRulesCommand;
@@ -1985,12 +1986,19 @@ fn an_old_recording_stops_at_the_new_color_prompt() {
     };
     assert_eq!(
         [
+            outcome(true, EQUIP_NUMBERING_FORMAT_VERSION - 1),
             outcome(true, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
             outcome(true, REPLAY_FORMAT_VERSION),
             outcome(false, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
         ],
-        ["stopped at the prompt", "Some(Green)", "Some(Green)"],
-        "claim: old Mirrorlake, current Mirrorlake, old Quasiduplicate"
+        [
+            "stopped at the prompt",
+            "stopped at the prompt",
+            "Some(Green)",
+            "Some(Green)"
+        ],
+        "claim: Mirrorlake before the equip format, Mirrorlake from the last format \
+         before this one, current Mirrorlake, old Quasiduplicate"
     );
 }
 
