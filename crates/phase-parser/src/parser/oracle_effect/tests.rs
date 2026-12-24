@@ -40775,6 +40775,192 @@ fn committed_choice_guess_chooses_single_opponent_before_guess() {
     );
 }
 
+const EXPEL_THE_INTERLOPERS: &str = "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the chosen number.";
+
+/// The number the ability's controller chose, not one stored on the source object.
+const CONTROLLERS_NUMBER: QuantityRef = QuantityRef::PlayerChosenNumber {
+    player: PlayerScope::Controller,
+};
+
+fn compared_with(stat: PtStat, comparator: Comparator, number: QuantityRef) -> FilterProp {
+    FilterProp::PtComparison {
+        stat,
+        scope: PtValueScope::Current,
+        comparator,
+        value: QuantityExpr::Ref { qty: number },
+    }
+}
+
+/// Every creature with `property`, and no other condition.
+fn creatures_with(property: FilterProp) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::creature().properties(vec![property]))
+}
+
+/// The number is chosen one sentence earlier in the same spell, so the comparison reads it from
+/// the player who chose it. The spell itself has no number stored.
+#[test]
+fn expel_the_interlopers_compares_power_with_the_number_its_controller_chose() {
+    let destroys_by = |number| Effect::DestroyAll {
+        target: creatures_with(compared_with(PtStat::Power, Comparator::GE, number)),
+        cant_regenerate: false,
+    };
+
+    let parsed = parse_named_face(EXPEL_THE_INTERLOPERS, "Expel the Interlopers", &["Sorcery"]);
+    let spell = parsed.abilities.first().expect("one spell ability");
+    assert!(
+        matches!(
+            spell.effect.as_ref(),
+            Effect::Choose {
+                choice_type: ChoiceType::NumberRange {
+                    min: 0,
+                    max: Some(10),
+                    ..
+                },
+                chooser: ControllerRef::You,
+                ..
+            }
+        ),
+        "reach guard, the controller chooses from 0 to 10: {spell:#?}"
+    );
+    let destruction = spell.sub_ability.as_deref().expect("the second sentence");
+    assert_eq!(
+        destruction.effect.as_ref(),
+        &destroys_by(CONTROLLERS_NUMBER)
+    );
+
+    // Control: without the choice, the same sentence still reads the stored number.
+    let alone = parse_effect_chain(
+        "Destroy all creatures with power greater than or equal to the chosen number.",
+        AbilityKind::Spell,
+    );
+    assert_eq!(
+        alone.effect.as_ref(),
+        &destroys_by(QuantityRef::ChosenNumber)
+    );
+
+    // Control: after the choice, a comparison with any other quantity keeps that quantity. No
+    // printed card has this pair of sentences; the nearest is Expel the Interlopers itself.
+    let hand_size = parse_effect_chain(
+        "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the number of cards in your hand.",
+        AbilityKind::Spell,
+    );
+    let destruction = hand_size
+        .sub_ability
+        .as_deref()
+        .expect("the second sentence");
+    assert_eq!(
+        destruction.effect.as_ref(),
+        &destroys_by(QuantityRef::ZoneCardCount {
+            zone: ZoneRef::Hand,
+            card_types: Vec::new(),
+            scope: CountScope::Controller,
+            filter: None,
+        })
+    );
+}
+
+/// CR 607.2d: the choice Talion makes as it enters and "the chosen number" in its trigger are
+/// linked, so mana value, power and toughness are all compared with the number stored on Talion.
+#[test]
+fn talion_compares_a_spell_with_the_number_stored_on_it() {
+    let parsed = parse_named_face(
+        "Flying\nAs Talion enters, choose a number between 1 and 10.\nWhenever an opponent casts a spell with mana value, power, or toughness equal to the chosen number, that player loses 2 life and you draw a card.",
+        "Talion, the Kindly Lord",
+        &["Creature"],
+    );
+    let triggers = to_json(&parsed.triggers);
+    let references = |tag: &str| serialized_effects(&triggers, tag).len();
+    assert_eq!(
+        (references("ChosenNumber"), references("PlayerChosenNumber")),
+        (3, 0),
+        "{triggers:#}"
+    );
+}
+
+/// The antecedent is a single number, chosen by the ability's controller. Each card after the
+/// first is turned away by exactly one of the gates. Ashuza's Breath exists only in the Dreamcast
+/// game; no paper card is known to repeat the choice, so that row only checks the parser gate.
+#[test]
+fn chosen_number_antecedent_needs_a_single_number_from_the_controller() {
+    const WHEEL_OF_MISFORTUNE: &str = "Each player secretly chooses a number 0 or greater, then all players reveal those numbers simultaneously and determine the highest and lowest numbers revealed this way. Wheel of Misfortune deals damage equal to the highest number to each player who chose that number. Each player who didn't choose the lowest number discards their hand, then draws seven cards.";
+    const CHOICE_OF_DAMNATIONS: &str = "Target opponent chooses a number. You may have that player lose that much life. If you don't, that player sacrifices all but that many permanents of their choice.";
+    const ASHUZAS_BREATH: &str = "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.";
+    const KINDRED_DOMINANCE: &str =
+        "Choose a creature type. Destroy all creatures that aren't of the chosen type.";
+
+    for (row, text, expected) in [
+        (
+            "the controller chooses one number",
+            EXPEL_THE_INTERLOPERS,
+            Some(CONTROLLERS_NUMBER),
+        ),
+        ("every player chooses", WHEEL_OF_MISFORTUNE, None),
+        ("an opponent chooses", CHOICE_OF_DAMNATIONS, None),
+        ("one number for each creature", ASHUZAS_BREATH, None),
+        ("a creature type is chosen", KINDRED_DOMINANCE, None),
+    ] {
+        let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
+        assert!(
+            ir.clauses
+                .iter()
+                .any(|clause| matches!(clause.parsed.effect, Effect::Choose { .. })),
+            "reach guard, {row}: {:#?}",
+            ir.clauses
+        );
+        assert_eq!(
+            chain_chosen_number_antecedent(&ir.clauses),
+            expected,
+            "{row}"
+        );
+    }
+}
+
+/// No printed card has either sentence after a number choice; the nearest is Expel the
+/// Interlopers. Both are bound so that a later card does not silently compare with 0.
+#[test]
+fn the_chosen_number_binds_in_a_pair_and_in_a_mass_subject() {
+    let after_the_choice = |sentence: &str| {
+        let def = parse_effect_chain(
+            &format!("Choose a number between 0 and 10. {sentence}"),
+            AbilityKind::Spell,
+        );
+        let next = def.sub_ability.as_deref().expect("the second sentence");
+        next.effect.as_ref().clone()
+    };
+
+    // One property that holds two comparisons, and both read the chosen number.
+    assert_eq!(
+        after_the_choice(
+            "Destroy all creatures with power or toughness greater than or equal to the chosen number."
+        ),
+        Effect::DestroyAll {
+            target: creatures_with(FilterProp::AnyOf {
+                props: vec![
+                    compared_with(PtStat::Power, Comparator::GE, CONTROLLERS_NUMBER),
+                    compared_with(PtStat::Toughness, Comparator::GE, CONTROLLERS_NUMBER),
+                ],
+            }),
+            cant_regenerate: false,
+        }
+    );
+
+    // An "all ..." subject is parsed on a `clone_player_antecedents` copy of the context.
+    assert_eq!(
+        after_the_choice(
+            "All creatures with power less than or equal to the chosen number get -1/-1 until end of turn."
+        ),
+        Effect::PumpAll {
+            power: PtValue::Fixed(-1),
+            toughness: PtValue::Fixed(-1),
+            target: creatures_with(compared_with(
+                PtStat::Power,
+                Comparator::LE,
+                CONTROLLERS_NUMBER
+            )),
+        }
+    );
+}
+
 #[test]
 fn gollum_guess_rejects_their_library_variant() {
     let def = parse_effect_chain(

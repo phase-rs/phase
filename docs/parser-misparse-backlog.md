@@ -303,7 +303,6 @@ per-player target announcement.
 - Euroakus
 - Everett K. Ross, Hapless Attaché
 - Executioner's Swing
-- Expel the Interlopers
 - Extirpate
 - Eye of Singularity
 - Faerie Artisans
@@ -4127,7 +4126,6 @@ are outside the detector's class.
 - Emrakul, the World Anew
 - Encase in Ice
 - Evil's Thrall
-- Expel the Interlopers (forward)
 - Extinction
 - Extinction Event
 - Fascist Art Director
