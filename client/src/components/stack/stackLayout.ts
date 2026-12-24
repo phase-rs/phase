@@ -1,4 +1,6 @@
+import type { ObjectId } from "../../adapter/types.ts";
 import { screenScale } from "../../utils/screenScale.ts";
+import { visibleRect, type PresentingBounds } from "../../utils/visibleRect.ts";
 
 // The tag hugs the title line above it: the title starts 9px down the card and
 // is 1.25 lines of text, and the tag sits just under it, so the gap stays the
@@ -321,3 +323,41 @@ export function stackCalloutWidthPx(cardHeight: number): number {
 
 /** Narrowest the callout may be before it moves to the panel's other side. */
 export const STACK_CALLOUT_MIN_WIDTH_PX = CALLOUT_MIN_WIDTH_PX;
+
+/** Strict rectangle overlap check: touching edges do not count as covering. */
+export function boundsOverlap(a: PresentingBounds, b: PresentingBounds): boolean {
+  return a.right > a.left && a.bottom > a.top
+    && b.right > b.left && b.bottom > b.top
+    && a.left < b.right && a.right > b.left
+    && a.top < b.bottom && a.bottom > b.top;
+}
+
+function permanentMatchesEligibleIds(el: Element, eligibleIds: ReadonlySet<ObjectId>): boolean {
+  const rawId = el.getAttribute("data-permanent-card");
+  if (rawId !== null && eligibleIds.has(Number(rawId))) return true;
+  const grouped = el.getAttribute("data-grouped-ids");
+  if (!grouped) return false;
+  return grouped.split(/\s+/).some((token) => token !== "" && eligibleIds.has(Number(token)));
+}
+
+/** Whether any stack surface rect overlaps a visible eligible battlefield permanent
+ *  (including grouped permanent piles). */
+export function stackRectsCoverEligibleTarget(
+  stackRects: readonly PresentingBounds[],
+  eligibleIds: ReadonlySet<ObjectId>,
+  scope: ParentNode,
+  stackPanel?: Element | null,
+): boolean {
+  if (eligibleIds.size === 0 || stackRects.length === 0) return false;
+  const usableStackRects = stackRects.filter((r) => r.right > r.left && r.bottom > r.top);
+  if (usableStackRects.length === 0) return false;
+  for (const el of scope.querySelectorAll("[data-permanent-card]")) {
+    if (stackPanel?.contains(el)) continue;
+    if (!permanentMatchesEligibleIds(el, eligibleIds)) continue;
+    const cardRect = visibleRect(el);
+    if (usableStackRects.some((stackRect) => boundsOverlap(stackRect, cardRect))) {
+      return true;
+    }
+  }
+  return false;
+}
