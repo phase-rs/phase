@@ -332,7 +332,7 @@ fn assert_jon_riders_on(runner: &GameRunner, creature: ObjectId) {
     assert!(is_goaded(runner, creature), "it is goaded");
 }
 
-/// Jon's first ability never acts on Jon itself.
+/// Jon stays untouched when a different creature or no creature is chosen.
 #[track_caller]
 fn assert_jon_untouched(runner: &GameRunner, jon: ObjectId) {
     let object = &runner.state().objects[&jon];
