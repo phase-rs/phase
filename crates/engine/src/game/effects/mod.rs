@@ -23988,15 +23988,13 @@ fn optional_instruction_is_infeasible(
         } => transform_effect::optional_self_transform_is_impossible(state, ability),
         // CR 118.3 + CR 119.4 + CR 608.2d: a player without the resources can't pay, so an
         // unaffordable optional payment is an impossible option and is never offered.
-        // Scaled costs are excluded (mirrors `is_synchronous_mana_pay_cost`): a
-        // pay-any-amount scale resolves times=0 to a trivially payable {0}
-        // (pay.rs), so the offer is always possible and never decidable here.
-        Effect::PayCost {
-            cost,
-            payer,
-            scale: None,
-            ..
-        } if optional_pay_cost_affordability_is_decidable(cost) => {
+        // A scale with X is excluded: the payer chooses the amount and may choose 0
+        // (pay.rs), so that offer is always possible. Any other scale is a count,
+        // and the whole counted cost must be payable.
+        Effect::PayCost { cost, payer, scale }
+            if optional_pay_cost_affordability_is_decidable(cost)
+                && !scale.as_ref().is_some_and(QuantityExpr::contains_x) =>
+        {
             let Some(payer) =
                 crate::game::targeting::resolve_effect_player_ref(state, ability, payer)
             else {
@@ -24004,11 +24002,16 @@ fn optional_instruction_is_infeasible(
             };
             let mut payment_ability = ability.clone();
             payment_ability.controller = payer;
+            let counted = pay::counted_payment_cost(
+                state,
+                hydrate_event_context_targets(state, ability).as_ref(),
+                payer,
+            );
             !crate::game::costs::can_pay(
                 state,
                 payer,
                 ability.source_id,
-                cost,
+                counted.as_ref().unwrap_or(cost),
                 // CR 614.17b: an offer is by definition a fresh choice to pay.
                 &crate::game::costs::PaymentScope::Resolution {
                     ability: &payment_ability,
@@ -34670,7 +34673,8 @@ fn resolve_chain_body(
                 return Ok(progress);
             }
         }
-        let hydrated_ability = ability_with_event_context_targets(state, ability);
+        let mut hydrated_ability = ability_with_event_context_targets(state, ability);
+        pay::fix_counted_payment_cost(state, &mut hydrated_ability);
         let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
         let source_display_name = crate::types::display_only::DisplayOnly::new(
             crate::game::triggers::prompt_source_display_name(

@@ -82,6 +82,7 @@ use crate::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use crate::types::un_actions::PhrasePace;
 use crate::types::zones::Zone;
 
+use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
@@ -15623,8 +15624,9 @@ pub(crate) fn parse_say_phrase_payment(input: &str) -> OracleResult<'_, (String,
 }
 
 /// CR 118.1 + CR 107.1c + CR 107.3f: the cost named by a `pay ` residue, plus
-/// the resolution-time multiplier when the clause scales that cost by an
-/// amount the player chooses (`pay any amount of {R}`).
+/// the resolution-time multiplier when the clause scales that cost, by an
+/// amount the player chooses (`pay any amount of {R}`) or by a count
+/// (`pay {1} for each artifact they control`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PayResidueCost {
     pub(crate) cost: AbilityCost,
@@ -15826,6 +15828,20 @@ pub(super) fn parse_cost_resource_ast(
         nom_on_lower(text, lower, |input| value((), tag("pay ")).parse(input))
     {
         let rest = &lower[lower.len() - rest_orig.len()..];
+        // CR 118.1 + CR 608.2h: "pay <mana symbols> for each <clause>" (Rogue
+        // Skycaptain) is the printed cost once per counted object. A clause with
+        // no quantity reading leaves the payment unread, never the printed cost
+        // alone; so does an `{X}` cost, whose amount isn't a count.
+        if let Ok((clause, cost)) = terminated(pay_mana_symbols, tag(" for each ")).parse(rest) {
+            if cost.has_x() {
+                return None;
+            }
+            let scale = parse_for_each_clause_expr_with_context(clause, ctx)?;
+            return Some(CostResourceImperativeAst::Pay {
+                cost: AbilityCost::Mana { cost },
+                scale: Some(scale),
+            });
+        }
         if let Some(PayResidueCost { cost, scale }) = parse_pay_residue_cost(rest, rest_orig) {
             return Some(CostResourceImperativeAst::Pay { cost, scale });
         }
@@ -37928,6 +37944,77 @@ mod tests {
                 scale: None,
             })
         ));
+    }
+
+    /// CR 118.1 + CR 608.2h: "pay <mana symbols> for each <clause>" is the
+    /// printed cost scaled by the count: the acting player's artifacts
+    /// (Overencumbered), the source's wage counters (Rogue Skycaptain).
+    #[test]
+    fn pay_mana_symbols_for_each_scales_by_the_count() {
+        for (text, generic, qty) in [
+            (
+                "pay {1} for each artifact they control",
+                1,
+                QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Artifact)
+                            .controller(ControllerRef::ScopedPlayer),
+                    ),
+                },
+            ),
+            (
+                "pay {2} for each wage counter on it",
+                2,
+                QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(crate::types::counter::CounterType::Generic(
+                        "wage".to_string(),
+                    )),
+                },
+            ),
+        ] {
+            assert_eq!(
+                parse_cost_resource_ast(text, text, &mut ParseContext::default()),
+                Some(CostResourceImperativeAst::Pay {
+                    cost: AbilityCost::Mana {
+                        cost: crate::types::mana::ManaCost::generic(generic),
+                    },
+                    scale: Some(QuantityExpr::Ref { qty }),
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    /// A clause with no quantity reading (Goblin Polka Band; Feather, Radiant
+    /// Arbiter) leaves the payment unread, and so does an `{X}` cost.
+    #[test]
+    fn pay_mana_symbols_for_each_declines_an_unread_count() {
+        for text in [
+            "pay {R} for each target",
+            "pay {2} for each of those creatures",
+            "pay {X} for each artifact they control",
+        ] {
+            assert_eq!(
+                parse_cost_resource_ast(text, &text.to_lowercase(), &mut ParseContext::default()),
+                None,
+                "{text}"
+            );
+        }
+        // Reach-guard: the same costs without the count are read.
+        for text in ["pay {R}", "pay {2}", "pay {X}"] {
+            assert!(
+                matches!(
+                    parse_cost_resource_ast(
+                        text,
+                        &text.to_lowercase(),
+                        &mut ParseContext::default()
+                    ),
+                    Some(CostResourceImperativeAst::Pay { scale: None, .. })
+                ),
+                "{text}"
+            );
+        }
     }
 
     /// Lowering carries the residue's scale onto `Effect::PayCost`; an

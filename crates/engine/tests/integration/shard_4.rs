@@ -561,6 +561,7 @@ mod optional_chain_link_prompt_description;
 mod optional_discard_infeasibility;
 mod optional_effect_captured_source_name;
 mod optional_effect_remember_legal_actions;
+mod optional_payment_counted_scale;
 mod optional_replacement_decline_keeps_resident_drain;
 mod optional_replacement_decline_unreplaced_event;
 mod oracle_of_the_alpha_conjure_power_nine;
