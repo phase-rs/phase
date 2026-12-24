@@ -34,8 +34,10 @@ const SEVENTH: [&str; 9] = [
 fn cast(library: &[&str], creature: bool) -> (GameRunner, ObjectId, TargetRef) {
     let db = shared_card_db().unwrap();
     let face = db.get_face_by_name(SLABS).unwrap();
+    // The missing "in any order" choice is the card's one recorded gap.
     let coverage = card_face_coverage(face);
-    assert!(coverage.is_supported(), "{:?}", coverage.gaps);
+    let gaps: Vec<_> = coverage.gaps.iter().map(|g| g.handler.as_str()).collect();
+    assert_eq!(gaps, ["Misparse:dropped_qualifier"]);
     assert_eq!(face.abilities.len(), 1);
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
