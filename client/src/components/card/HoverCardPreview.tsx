@@ -93,6 +93,8 @@ export function HoverCardPreview({
       cardName={previewCard?.name ?? null}
       scryfallId={previewCard?.scryfallId}
       sourcePrinting={previewCard?.sourcePrinting}
+      backFaceName={previewCard?.backFaceName}
+      showsOtherFace={previewCard?.showsOtherFace}
       dockSide={forceDockSide || effectiveMode === "side"}
       dockPosition={dockPosition}
       onDismiss={onDismiss}

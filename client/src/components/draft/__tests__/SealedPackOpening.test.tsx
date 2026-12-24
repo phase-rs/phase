@@ -289,9 +289,9 @@ describe("SealedPackOpening", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
     const [, caption] = await screen.findAllByText("Delver of Secrets");
-    fireEvent.mouseEnter(caption);
+    fireEvent.pointerEnter(caption.closest("[data-deck-card-hover]")!, { pointerType: "mouse" });
     expect(preview.card).toMatchObject({ name: "Delver of Secrets" });
-    fireEvent.mouseLeave(caption.closest("[data-deck-card-hover]")!);
+    fireEvent.pointerLeave(caption.closest("[data-deck-card-hover]")!, { pointerType: "mouse" });
     expect(preview.card).toBeNull();
 
     expect(screen.getAllByRole("button", { name: /Show other face/ })).toHaveLength(1);

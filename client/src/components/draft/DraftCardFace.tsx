@@ -7,10 +7,12 @@ import { loadScryfallData, resolveAlternateCardFaceSync, resolveOracleIdSync } f
 import { useEffectiveOffline } from "../../stores/connectivityStore";
 import type { CardHoverInfo } from "../card/CardPreview";
 
-/** The hover-preview identity of a drafted card, pinned to its printing. */
-export const draftCardHoverInfo = (card: DraftCardInstance): CardHoverInfo => ({
+/** The hover-preview identity of a drafted card, pinned to its printing and to
+ *  the other face when that is the side shown. */
+export const draftCardHoverInfo = (card: DraftCardInstance, otherFaceName?: string): CardHoverInfo => ({
   name: card.name,
   sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number },
+  ...(otherFaceName !== undefined && { backFaceName: otherFaceName, showsOtherFace: true }),
 });
 
 export function useDraftCardFace(
@@ -48,6 +50,7 @@ export function useDraftCardFace(
 
   return {
     ...image,
+    otherFaceName: activeAlternate ? alternateFace.name : undefined,
     displayName: activeAlternate ? alternateFace.name : cardName,
     hasAlternateFace: alternateFace !== null && alternateFace !== undefined,
     toggleFace: () => setShowAlternate((current) => !current),

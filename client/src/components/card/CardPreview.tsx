@@ -95,6 +95,9 @@ export interface CardHoverInfo {
   name: string;
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  backFaceName?: string;
+  /** Opens on the `backFaceName` face, for a surface showing that side. */
+  showsOtherFace?: boolean;
 }
 
 export type CardPreviewDockPosition = "top-right" | "middle-right";
@@ -722,6 +725,7 @@ function CardPreviewInner({
     faceIndex: !obj && backCatalogName ? 0 : otherFaceIndex,
     oracleId: otherFaceOracleId,
     faceName: otherFaceName,
+    sourcePrinting: showOtherFace && !obj ? sourcePrinting : undefined,
     ownerPrinting: showOtherFace ? ownerPrinting : undefined,
   });
 
