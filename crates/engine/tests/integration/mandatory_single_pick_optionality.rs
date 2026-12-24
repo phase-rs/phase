@@ -34,8 +34,12 @@ fn recorded(
                 optional,
                 asked_by,
                 ..
-            } if entry.seat == seat && answered == action => Some((*optional, asked_by.is_some())),
-            _ => None,
+            } => {
+                (entry.seat == seat && answered == action).then(|| (*optional, asked_by.is_some()))
+            }
+            EntryKind::Play { .. }
+            | EntryKind::Resolution { .. }
+            | EntryKind::Remembered { .. } => None,
         })
 }
 
@@ -280,8 +284,12 @@ fn swashbuckler_one_or_more_treasures_is_recorded_as_a_required_answer() {
         recorded(runner.state(), P0, &accept),
         Some((AnswerOptionality::Optional, true))
     );
+    // CR 701.21a: only the chosen Treasure is sacrificed.
+    assert_eq!(zone_of(&runner, treasures[0]), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, treasures[1]), Zone::Battlefield);
     assert!(matches!(
         runner.state().waiting_for,
-        WaitingFor::TriggerTargetSelection { .. }
+        WaitingFor::TriggerTargetSelection { player: P0, source_id: Some(source), .. }
+            if source == swashbuckler
     ));
 }
