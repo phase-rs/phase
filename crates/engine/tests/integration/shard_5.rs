@@ -228,6 +228,7 @@ mod spellbook_draft_real_cards;
 mod spellbook_view_disclosure;
 mod spellstutter_sprite_counter_with_x;
 mod spelunking_shockland_order;
+mod spend_restriction_activate_abilities_of_type;
 mod spend_restriction_type_lists;
 mod sphinx_of_uthuun_etb_pile_separation;
 mod sphinx_s_approach;
