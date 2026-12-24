@@ -1006,8 +1006,13 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
                 .state()
                 .resolution_stack
                 .iter()
-                .any(|frame| matches!(frame, ResolutionFrame::CopyToken(_))),
-        "reach guard: a copy asks above its instruction: {:?}",
+                .any(|frame| matches!(frame, ResolutionFrame::CopyToken(_)))
+            && runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| matches!(frame, ResolutionFrame::CoinFlip(_))),
+        "reach guard: a copy asks above its instruction and the parked run: {:?}",
         runner.state().resolution_stack
     );
     reload(&mut runner);

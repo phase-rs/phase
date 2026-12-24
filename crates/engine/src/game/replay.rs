@@ -3696,6 +3696,61 @@ mod tests {
         }
     }
 
+    /// CR 800.4a: three players. P0, who controls Krark's Thumb, flips for P1's Planar Chaos,
+    /// and P1 concedes while P0 chooses a coin. An older engine left the run parked, so its
+    /// recording is refused at the concession.
+    #[test]
+    fn older_replay_refuses_a_concession_at_a_parked_keep_choice() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(p0, "Forest", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(p0, "Krark's Thumb", Zone::Battlefield, db);
+        scenario.add_enchantment_from_oracle(
+            p1,
+            "Planar Chaos",
+            "Whenever a player casts a spell, that player flips a coin. If they lose the \
+             flip, counter that spell.",
+        );
+        let bears = scenario.add_real_card(p0, "Grizzly Bears", Zone::Hand, db);
+        let mut runner = scenario.build();
+        drop(runner.cast(bears).commit());
+        for _ in 0..3 {
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+        let initial = runner.state().clone();
+        assert!(
+            matches!(initial.waiting_for, WaitingFor::CoinFlipKeepChoice { player, .. } if player == p0)
+                && initial
+                    .active_coin_flip_frame()
+                    .is_some_and(|run| run.controller == p1),
+            "reach guard: {:?}",
+            initial.waiting_for
+        );
+
+        let mut log = ReplayLog::new(ReplayHeader {
+            player_count: 3,
+            ..two_player_header(initial.rng_seed)
+        });
+        log.push_action(p1, GameAction::Concede { player_id: p1 });
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("a current recording replays");
+        assert!(after.game_end.is_none() && after.resolution_stack.is_empty());
+
+        log.format_version = Some(SIMULTANEOUS_FLIP_FORMAT_VERSION - 1);
+        let error = player_from(&initial, log)
+            .seek(1)
+            .expect_err("an older recording is refused at the concession");
+        assert!(
+            matches!(&error, ReplayError::Desync { index: 0, message }
+                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+            "{error:?}"
+        );
+    }
+
     fn settled_face_only_coins(events: &[GameEvent]) -> usize {
         events
             .iter()
