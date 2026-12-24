@@ -48,7 +48,7 @@ test.beforeAll(async () => {
 });
 
 type ClickSample = { trusted: boolean; inBounds: boolean; reachedCancel: boolean; opacity: number };
-type Observation = Window & { cancelRequests: number; modeClicks: ClickSample[] };
+type Observation = Window & { cancelRequests: number; modeClicks: ClickSample[]; heldFade?: Animation };
 
 async function loadChoice(page: Page) {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -59,11 +59,8 @@ async function loadChoice(page: Page) {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
-        // 2x global x 2x effects (the supported maximum for each, per
-        // preferencesStore.ts) gives an 800ms exit window to poll the
-        // departing Cancel's opacity against, without an unsupported value.
-        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 2,
-        pacingMultipliers: { effects: 2, combat: 1, banners: 1 }, priorityPassingMode: "FullControl",
+        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 1,
+        pacingMultipliers: { effects: 1, combat: 1, banners: 1 }, priorityPassingMode: "FullControl",
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
       },
     }));
@@ -116,6 +113,22 @@ test("Boros Charm Cancel submits only while the mode choice is live", async ({ p
         opacity: cancel.isConnected ? Number(getComputedStyle(overlay).opacity) : 0,
       });
     }, { capture: true });
+    // Hold the overlay's next animation, its exit fade, half way. A slow runner
+    // can look at the page less often than the whole fade lasts.
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (this: Element, ...args: Parameters<Element["animate"]>) {
+      const animation = animate.apply(this, args);
+      const observed = window as unknown as Observation;
+      if (this === overlay && !observed.heldFade) {
+        observed.heldFade = animation;
+        // After the motion library has finished setting it up, before any frame.
+        queueMicrotask(() => {
+          animation.pause();
+          animation.currentTime = Number(animation.effect!.getComputedTiming().duration) / 2;
+        });
+      }
+      return animation;
+    };
   });
   const box = (await button.boundingBox())!;
   const x = box.x + box.width / 2;
@@ -130,7 +143,7 @@ test("Boros Charm Cancel submits only while the mode choice is live", async ({ p
   await expect.poll(async () => {
     const current = await opacity();
     return current > 0 && current < 1;
-  }, { intervals: [20] }).toBe(true);
+  }, { intervals: [20], message: "the departing dialog's fade is held half way" }).toBe(true);
   await page.mouse.click(x, y);
 
   const [live, departing] = await page.evaluate(() => {
@@ -141,6 +154,7 @@ test("Boros Charm Cancel submits only while the mode choice is live", async ({ p
   expect(departing).toMatchObject({ trusted: true, inBounds: true, reachedCancel: false });
   expect(departing.opacity).toBeGreaterThan(0);
   expect(departing.opacity).toBeLessThan(1);
+  await page.evaluate(() => (window as unknown as Observation).heldFade!.play());
   await expect.poll(() => button.evaluate((cancel) => cancel.isConnected)).toBe(false);
   expect(await cancelRequests()).toBe(1);
 });

@@ -15,7 +15,7 @@ export function capturedDeclaration(name: DeclarationFrame = "Capsize") {
   const actor = viewers[chooser] as { choice_presentation?: ChoicePresentation };
   const frame = frames[name];
   const interaction = "interaction" in frame ? frame.interaction as unknown as ViewerInteraction : undefined;
-  if (name.startsWith("Bargain") || name.startsWith("Casualty")) {
+  if (name.startsWith("Teamwork") || name.startsWith("Conspire") || name.startsWith("Bargain") || name.startsWith("Casualty")) {
     expect(interaction?.authorizedSubmitters).toEqual([chooser]);
     expect(interaction?.canSubmit).toBe(true);
     expect(interaction?.opportunities).toHaveLength(1);
@@ -31,11 +31,12 @@ function isDeclarationFrame(name: typeof declarationCases[number]): name is Decl
   return Object.hasOwn(frames, name);
 }
 
-export function protocolDeclaration(prior: boolean) {
-  return capturedDeclaration(prior ? "Bargain" : "CasualtyJoin");
+export function protocolDeclaration(prior: boolean, current: "Teamwork" | "Conspire") {
+  return capturedDeclaration(prior ? "CasualtyJoin" : current);
 }
 
 export const actionFrames = [
+  "Teamwork", "TeamworkDelegated", "TeamworkHidden", "Conspire", "ConspireDelegated", "ConspireHidden",
   "Casualty", "CasualtyJoin", "CasualtyLight", "CasualtyDelegated", "CasualtyHidden",
   "Bargain", "BargainTorch", "BargainDelegated", "BargainHidden",
   "Repeat", "Squad", "SquadAgain", "Replicate", "ReplicateAgain",
@@ -55,7 +56,12 @@ export function declarationProjection(name: typeof declarationCases[number]) {
     ["SquadAgain", "ReplicateAgain", "Arco1", "Pyro1", "Spree1", "Leap1"],
     ["Arco2", "Pyro2", "Spree2", "Leap2"],
   ].findIndex((group) => group.includes(name));
-  if (name.startsWith("Casualty") && name !== "CasualtyHidden") {
+  if (name.startsWith("Teamwork") && name !== "TeamworkHidden") {
+    const power = name === "Teamwork" ? 4 : name === "TeamworkBeast" ? 1 : name === "TeamworkHeroes" ? 5 : name === "TeamworkHeroic" ? 3 : 2;
+    expect(view?.question).toEqual({ type: "PayKeywordCost", family: { type: "Once", cost: { type: "Teamwork", power } } });
+  } else if (name.startsWith("Conspire") && name !== "ConspireHidden") {
+    expect(view?.question).toEqual({ type: "PayKeywordCost", family: { type: "Once", cost: { type: "Conspire" } } });
+  } else if (name.startsWith("Casualty") && name !== "CasualtyHidden") {
     const power = ["Casualty", "CasualtyChat", "CasualtyOwner", "CasualtyDelegated"].includes(name)
       ? 1 : ["CasualtyProfits", "CasualtyShipment"].includes(name) ? 3 : 2;
     expect(view?.question).toEqual({ type: "PayKeywordCost", family: { type: "Once", cost: { type: "Casualty", power } } });
