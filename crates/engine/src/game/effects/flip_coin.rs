@@ -2436,7 +2436,9 @@ mod tests {
 
     /// CR 705.2: a run that counts heads pays them together like a run that counts wins, but
     /// none of its flips is won or lost: not in an event, and not in the result a later "if
-    /// you lose the flip" reads.
+    /// you lose the flip" reads. No printed card puts counters for its heads, so the effect is a
+    /// literal; the nearest is Ral Zarek ("Take an extra turn after this one for each coin that
+    /// comes up heads"), whose extra turns are added one head at a time.
     #[test]
     fn a_face_only_run_pays_its_heads_together_without_a_win_or_a_loss() {
         let mut state = GameState::new_two_player(42);

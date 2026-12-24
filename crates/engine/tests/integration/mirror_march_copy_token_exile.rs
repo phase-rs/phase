@@ -24,6 +24,7 @@
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, GameRng, WaitingFor};
@@ -31,12 +32,11 @@ use engine::types::keywords::KeywordKind;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::support::only_coin_set;
+use crate::support::{only_coin_set, shared_card_db};
 
 const CRAZED_FIRECAT: &str = "When this creature enters, flip a coin until you lose a flip. Put a +1/+1 counter on this creature for each flip you won.";
 const MIRROR_MARCH: &str = "Whenever a nontoken creature you control enters, flip a coin until you lose a flip. For each flip you won, create a token that's a copy of that creature. Those tokens gain haste. Exile them at the beginning of the next end step.";
 const TAVERN_SCOUNDREL: &str = "Whenever you win a coin flip, create two Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")\n{1}, {T}, Sacrifice another permanent: Flip a coin.";
-const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 const KRARKS_THUMB: &str = "If you would flip a coin, instead flip two coins and ignore one.";
 
 /// CR 707.2 + CR 603.7c (#5966): with Mirror March out, a nontoken creature
@@ -229,12 +229,15 @@ fn crazed_firecat_immediate_loss_puts_no_counters() {
 /// one, not one per flip.
 #[test]
 fn hardened_scales_adds_one_counter_to_a_whole_crazed_firecat_run() {
+    let db = shared_card_db().expect("printed integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
-    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
-    let firecat = scenario
-        .add_creature_to_hand_from_oracle(P0, "Crazed Firecat", 4, 4, CRAZED_FIRECAT)
-        .id();
+    scenario.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db);
+    // {5}{R}{R}
+    for _ in 0..7 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let firecat = scenario.add_real_card(P0, "Crazed Firecat", Zone::Hand, db);
     let mut runner = scenario.build();
     // Seed 2 flips win, win, lose.
     runner.state_mut().rng = GameRng::seed_from_u64(2);

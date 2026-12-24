@@ -3802,12 +3802,7 @@ mod tests {
             scenario.add_real_card(p0, "Forest", Zone::Battlefield, db);
         }
         scenario.add_real_card(p0, "Krark's Thumb", Zone::Battlefield, db);
-        scenario.add_enchantment_from_oracle(
-            p1,
-            "Planar Chaos",
-            "Whenever a player casts a spell, that player flips a coin. If they lose the \
-             flip, counter that spell.",
-        );
+        scenario.add_real_card(p1, "Planar Chaos", Zone::Battlefield, db);
         let bears = scenario.add_real_card(p0, "Grizzly Bears", Zone::Hand, db);
         let mut runner = scenario.build();
         drop(runner.cast(bears).commit());
@@ -3844,7 +3839,7 @@ mod tests {
         );
     }
 
-    /// CR 800.4a + CR 121.6b: Notion Thief makes the first card of P0's "Draw two cards" P1's,
+    /// CR 800.4a + CR 121.6b: Notion Thief makes the first card of P0's Divination P1's,
     /// and P1 concedes when their Abundance asks. P0 still draws the second card. An older
     /// engine dropped it, so its recording is refused there. P2, who is asked nothing, may
     /// concede in either.
@@ -3861,12 +3856,12 @@ mod tests {
         }
         scenario.add_real_card(p1, "Notion Thief", Zone::Battlefield, db);
         scenario.add_real_card(p1, "Abundance", Zone::Battlefield, db);
-        let counsel = scenario
-            .add_spell_to_hand_from_oracle(p0, "Counsel", true, "Draw two cards.")
-            .with_mana_cost(crate::types::mana::ManaCost::zero())
-            .id();
+        for _ in 0..3 {
+            scenario.add_real_card(p0, "Island", Zone::Battlefield, db);
+        }
+        let divination = scenario.add_real_card(p0, "Divination", Zone::Hand, db);
         let mut runner = scenario.build();
-        drop(runner.cast(counsel).commit());
+        drop(runner.cast(divination).commit());
         for _ in 0..3 {
             runner.act(GameAction::PassPriority).expect("a legal pass");
         }
@@ -3921,9 +3916,10 @@ mod tests {
             .expect("a bystander's concession replays");
     }
 
-    /// CR 704.3 + CR 800.4a: P0's spell deals P1 lethal damage, then P0 draws two cards. Notion
-    /// Thief makes the first P1's, and P1 loses as soon as their Abundance would ask, in the
-    /// step that resolves the spell. P0 still draws the second card; an older engine dropped it.
+    /// CR 704.3 + CR 800.4a: P0's Traumatic Critique ("deals X damage to any target. Draw two
+    /// cards, then discard a card.") deals P1 lethal damage. Notion Thief makes the first draw
+    /// P1's, and P1 loses as soon as their Abundance would ask, in the step that resolves the
+    /// spell. P0 still draws the second card, and discards it; an older engine dropped it.
     #[test]
     fn older_replay_refuses_a_loss_inside_another_players_draw() {
         let (p0, p1) = (PlayerId(0), PlayerId(1));
@@ -3941,23 +3937,18 @@ mod tests {
                 scenario.add_real_card(p1, "Notion Thief", Zone::Battlefield, db);
             }
             scenario.add_real_card(p1, "Abundance", Zone::Battlefield, db);
-            let burst = scenario
-                .add_spell_to_hand_from_oracle(
-                    p0,
-                    "Burst",
-                    true,
-                    "Burst deals 3 damage to target player. Draw two cards.",
-                )
-                .with_mana_cost(crate::types::mana::ManaCost::zero())
-                .id();
+            for land in ["Island", "Mountain", "Forest", "Forest", "Forest"] {
+                scenario.add_real_card(p0, land, Zone::Battlefield, db);
+            }
+            let critique = scenario.add_real_card(p0, "Traumatic Critique", Zone::Hand, db);
             let mut runner = scenario.build();
-            drop(runner.cast(burst).target_player(p1).commit());
+            drop(runner.cast(critique).x(3).target_player(p1).commit());
             for _ in 0..2 {
                 runner.act(GameAction::PassPriority).expect("a legal pass");
             }
             runner.state().clone()
         };
-        let replay = |initial: &GameState, version| {
+        let replay = |initial: &GameState, version, discard: Option<GameAction>| {
             let last = initial
                 .waiting_for
                 .acting_player()
@@ -3968,19 +3959,32 @@ mod tests {
             });
             log.format_version = Some(version);
             log.push_action(last, GameAction::PassPriority);
-            player_from(initial, log).seek(1).cloned()
+            if let Some(discard) = discard {
+                log.push_action(p0, discard);
+            }
+            let mut player = player_from(initial, log);
+            player.seek(player.len()).cloned()
         };
         let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
 
         let stolen = game(true);
-        let after = replay(&stolen, REPLAY_FORMAT_VERSION).expect("a current recording replays");
+        // P0 discards the card they drew, beside Traumatic Critique.
+        let drew_and_discarded = |state: &GameState| {
+            let player = &state.players[usize::from(p0.0)];
+            let mut graveyard: Vec<_> = player
+                .graveyard
+                .iter()
+                .map(|id| state.objects[id].name.as_str())
+                .collect();
+            graveyard.sort_unstable();
+            assert_eq!(graveyard, ["Forest", "Traumatic Critique"]);
+            assert_eq!((player.library.len(), player.hand.len()), (2, 0));
+        };
+        let after =
+            replay(&stolen, REPLAY_FORMAT_VERSION, None).expect("a current recording replays");
         assert!(after.players[1].is_eliminated && after.game_end.is_none());
-        assert_eq!(
-            after.players[p0.0 as usize].hand.len(),
-            1,
-            "P0 draws the second card"
-        );
-        let error = replay(&stolen, before).expect_err("an older recording is refused");
+        drew_and_discarded(&after);
+        let error = replay(&stolen, before, None).expect_err("an older recording is refused");
         assert!(
             matches!(&error, ReplayError::Desync { index: 0, message }
                 if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
@@ -4047,7 +4051,7 @@ mod tests {
         };
         let after = batch(REPLAY_FORMAT_VERSION).expect("a current batch replays");
         assert!(after.players[1].is_eliminated && after.game_end.is_none());
-        assert_eq!(after.players[p0.0 as usize].hand.len(), 1);
+        drew_and_discarded(&after);
         let error = batch(before).expect_err("an older batch is refused");
         assert!(
             matches!(&error, ReplayError::Desync { index: 0, message }
@@ -4081,10 +4085,20 @@ mod tests {
             );
         }
 
-        // Without Notion Thief nothing is replaced: P1 loses after the spell, in any format.
-        let after = replay(&game(false), before).expect("an ordinary loss replays");
+        // Without Notion Thief nothing is replaced: P1 loses once P0 has drawn two cards and
+        // discarded one, in any format.
+        let ordinary = game(false);
+        let asked = replay(&ordinary, before, None).expect("the resolution replays");
+        let WaitingFor::DiscardChoice { player, cards, .. } = &asked.waiting_for else {
+            panic!("reach guard: {:?}", asked.waiting_for);
+        };
+        assert_eq!((*player, cards.len()), (p0, 2));
+        let discard = GameAction::SelectCards {
+            cards: cards[..1].to_vec(),
+        };
+        let after = replay(&ordinary, before, Some(discard)).expect("an ordinary loss replays");
         assert!(after.players[1].is_eliminated);
-        assert_eq!(after.players[p0.0 as usize].hand.len(), 2);
+        assert_eq!(after.players[p0.0 as usize].hand.len(), 1);
     }
 
     fn settled_face_only_coins(events: &[GameEvent]) -> usize {

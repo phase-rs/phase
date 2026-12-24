@@ -21,7 +21,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolution::{PendingCoinFlipKind, ResolutionFrame, ResolutionStateWire};
@@ -32,7 +32,18 @@ use crate::support::shared_card_db;
 
 const W: bool = true;
 const L: bool = false;
-const KRARKS_THUMB: &str = "If you would flip a coin, instead flip two coins and ignore one.";
+
+/// `amount` mana for `player`: `colored`, and the rest colorless.
+fn add_mana(scenario: &mut GameScenario, player: PlayerId, colored: &[ManaType], amount: usize) {
+    let mana = colored
+        .iter()
+        .copied()
+        .chain(std::iter::repeat(ManaType::Colorless))
+        .take(amount)
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect();
+    scenario.with_mana_pool(player, mana);
+}
 
 /// Pin the next coins to `coins`.
 fn pin(runner: &mut GameRunner, coins: &[bool]) {
@@ -440,8 +451,10 @@ fn may_gain(amount: i32) -> Box<AbilityDefinition> {
 }
 
 /// Resolve "flip `flips`; won: `win_effect`; lost: you may gain 10 life; then draw a
-/// card" with `coins` pinned, under Krark's Thumb if `thumb`. No printed card asks at each flip of a run and
-/// then goes on, so the spell is an effect literal.
+/// card" with `coins` pinned, under Krark's Thumb if `thumb`. No printed card asks at each
+/// flip of a run and then goes on, so the spell is an effect literal. The nearest is Yusri,
+/// Fortune's Flame, which has a branch for each result and an instruction after them, but
+/// neither branch asks.
 fn resolve_asking_run(
     flips: CoinFlipRun,
     win_effect: Box<AbilityDefinition>,
@@ -454,7 +467,8 @@ fn resolve_asking_run(
         scenario.add_card_to_library_top(P0, card);
     }
     if thumb {
-        scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARKS_THUMB);
+        let db = shared_card_db().expect("printed integration card database");
+        scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
     }
     let mut spell = AbilityDefinition::new(
         AbilityKind::Spell,
@@ -580,7 +594,9 @@ fn asking_branches_after_a_keep_choice_run_before_the_rest_of_the_spell() {
 
 /// "Flip two coins. For each flip you win, flip two coins. For each of those flips you
 /// win, you may gain 1 life. Then draw a card": the inner run of the first branch
-/// finishes, pauses included, before the second branch flips.
+/// finishes, pauses included, before the second branch flips. No printed card starts a run
+/// of several flips inside a flip's branch; the nearest is Game of Chaos, whose branches ask
+/// whether to flip one more coin.
 #[test]
 fn a_run_inside_a_branch_finishes_before_the_next_branch() {
     let two = || CoinFlipRun::Exactly {
@@ -613,30 +629,19 @@ fn a_run_inside_a_branch_finishes_before_the_next_branch() {
 
 /// A run past the batch cap (2,000 coins) asks once per batch, flips every coin, and
 /// never leaves a last batch of one flip. 1,001 pairs would fill the first batch with
-/// 1,000 and leave one.
+/// 1,000 and leave one. The run is Flock of Rabid Sheep's.
 #[test]
 fn a_run_past_the_batch_cap_asks_once_per_batch() {
+    let db = shared_card_db().expect("printed integration card database");
     for (count, batches) in [(1_200, [1_000, 200]), (1_001, [999, 2])] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARKS_THUMB);
-        let mut builder = scenario.add_spell_to_hand(P0, "Many Flips", true);
-        builder.with_ability_definition(AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::FlipCoins {
-                flips: CoinFlipRun::Exactly {
-                    count: QuantityExpr::Fixed { value: count },
-                    call: Default::default(),
-                },
-                win_effect: None,
-                lose_effect: None,
-                flipper: TargetFilter::Controller,
-            },
-        ));
-        builder.with_mana_cost(ManaCost::zero());
-        let spell = builder.id();
+        scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+        // {X}{G}{G}
+        add_mana(&mut scenario, P0, &[ManaType::Green; 2], count + 2);
+        let spell = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
         let mut runner = scenario.build();
-        drop(runner.cast(spell).commit());
+        drop(runner.cast(spell).x(count as u32).commit());
 
         for _ in 0..4 {
             if matches!(
@@ -665,7 +670,7 @@ fn a_run_past_the_batch_cap_asks_once_per_batch() {
                 .collect::<Vec<_>>(),
             [&Prompt::Keep(batches[0]), &Prompt::Keep(batches[1])]
         );
-        assert_eq!(drive.flips.len(), count as usize);
+        assert_eq!(drive.flips.len(), count);
         assert_eq!(finished_runs(&drive, spell), 1);
     }
 }
@@ -796,9 +801,6 @@ fn a_run_ends_when_its_controller_leaves_at_a_prompt() {
     }
 }
 
-/// Planar Chaos, verbatim.
-const PLANAR_CHAOS: &str = "At the beginning of your upkeep, flip a coin. If you lose the flip, sacrifice this enchantment.\nWhenever a player casts a spell, that player flips a coin. If they lose the flip, counter that spell.";
-
 /// A three-player game with full enough libraries, at P0's precombat main phase.
 fn three_players() -> GameScenario {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -836,7 +838,7 @@ fn a_keep_choice_ends_when_the_runs_controller_or_its_flipper_leaves() {
             scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
         }
         scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
-        scenario.add_enchantment_from_oracle(P1, "Planar Chaos", PLANAR_CHAOS);
+        scenario.add_real_card(P1, "Planar Chaos", Zone::Battlefield, db);
         let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
         let mut runner = scenario.build();
         drop(runner.cast(bears).commit());
@@ -1135,6 +1137,15 @@ fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> V
         );
     }
     if prompt == AbundancePrompt::BottomOrder {
+        // The next draw of the same instruction asks before the first one's reveal.
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ) {
+            runner
+                .act(GameAction::ChooseReplacement { index: 1 })
+                .expect("P1 may draw the second card as usual");
+        }
         if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             runner
                 .act(GameAction::PassPriority)
@@ -1188,9 +1199,23 @@ fn cards_drawn_by(events: &[GameEvent], player: PlayerId) -> usize {
         .count()
 }
 
-/// P0 casts an instant with `text` while P1 controls Notion Thief and Abundance and P2
-/// watches. Returns the spell.
-fn cast_beside_thief_and_abundance(text: &str, coins: &[bool]) -> (GameRunner, ObjectId) {
+/// How many Glimmer tokens `player` controls: Glimmerburst's instruction after its draw.
+fn glimmers(runner: &GameRunner, player: PlayerId) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.name == "Glimmer" && object.controller == player)
+        .count()
+}
+
+/// P0 casts the spell that `add_spell` puts into their hand while P1 controls Notion Thief
+/// and Abundance and P2 watches. Returns the spell.
+fn cast_beside_thief_and_abundance(
+    add_spell: impl FnOnce(&mut GameScenario) -> ObjectId,
+    coins: &[bool],
+) -> (GameRunner, ObjectId) {
     let db = shared_card_db().expect("printed integration card database");
     let mut scenario = three_players();
     for card in ["Forest", "Grizzly Bears", "Hill Giant"] {
@@ -1198,10 +1223,7 @@ fn cast_beside_thief_and_abundance(text: &str, coins: &[bool]) -> (GameRunner, O
     }
     scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Counsel", true, text)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let spell = add_spell(&mut scenario);
     let mut runner = scenario.build();
     pin(&mut runner, coins);
     drop(runner.cast(spell).commit());
@@ -1212,8 +1234,13 @@ fn cast_beside_thief_and_abundance(text: &str, coins: &[bool]) -> (GameRunner, O
 /// CR 800.4a + CR 608.2c: P0 flips three coins and wins the first and the third. Notion
 /// Thief turns the first draw into P1's, and P1 leaves while their Abundance asks. That draw
 /// is gone, but the run belongs to P0: the third flip still draws a card, now for P0, and
-/// then P0 gains the life. The spell has the wording of Yusri, Fortune's Flame, whose
-/// chosen number of flips the engine does not read yet.
+/// then P0 gains the life.
+///
+/// The spell is constructed because no printed card reaches this prompt with a later flip's
+/// draw still owed. The nearest is Yusri, Fortune's Flame ("Flip that many coins. For each
+/// flip you win, draw a card."): its count is read as an event's amount, and nothing shows
+/// that the chosen number reaches it. Mutalith Vortex Beast's "flip a coin for each opponent
+/// you have" is read as one flip without a branch.
 #[test]
 fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     for prompt in [
@@ -1223,7 +1250,17 @@ fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
         AbundancePrompt::BottomOrder,
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
-            "Flip three coins. For each flip you win, draw a card. You gain 3 life.",
+            |scenario| {
+                scenario
+                    .add_spell_to_hand_from_oracle(
+                        P0,
+                        "Counsel",
+                        true,
+                        "Flip three coins. For each flip you win, draw a card. You gain 3 life.",
+                    )
+                    .with_mana_cost(ManaCost::zero())
+                    .id()
+            },
             &[W, L, W],
         );
         assert!(
@@ -1265,18 +1302,25 @@ fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     }
 }
 
-/// CR 800.4a + CR 608.2c: the same without a coin. P0's "Draw two cards. You gain 3 life."
-/// loses only the card Notion Thief gave to the player who left.
+/// CR 800.4a + CR 608.2c: the same without a coin. P0's Glimmerburst ("Draw two cards. Create
+/// a 1/1 white Glimmer enchantment creature token.") loses only the card Notion Thief gave to
+/// the player who left.
 #[test]
 fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
+    let db = shared_card_db().expect("printed integration card database");
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
         AbundancePrompt::RevealOwed,
     ] {
-        let (mut runner, spell) =
-            cast_beside_thief_and_abundance("Draw two cards. You gain 3 life.", &[]);
-        let life = runner.state().players[0].life;
+        let (mut runner, spell) = cast_beside_thief_and_abundance(
+            |scenario| {
+                add_mana(scenario, P0, &[ManaType::Blue], 4);
+                scenario.add_real_card(P0, "Glimmerburst", Zone::Hand, db)
+            },
+            &[],
+        );
+        assert_eq!(glimmers(&runner, P0), 0, "reach guard: the token is owed");
 
         let events = p1_leaves_at_abundance(&mut runner, prompt);
 
@@ -1286,7 +1330,7 @@ fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
             1,
             "{prompt:?}: the second draw"
         );
-        assert_eq!(runner.state().players[0].life, life + 3, "{prompt:?}");
+        assert_eq!(glimmers(&runner, P0), 1, "{prompt:?}");
         assert_eq!(
             runner.state().objects[&spell].zone,
             Zone::Graveyard,
@@ -1295,7 +1339,7 @@ fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
     }
 }
 
-/// CR 800.4a: P0's own spell makes P1 draw two cards. P0's Notion Thief takes the first, and
+/// CR 800.4a: P0's own Inspiration makes P1 draw two cards. P0's Notion Thief takes the first, and
 /// P0 leaves while their Abundance asks. The spell leaves with P0, so P1 draws nothing.
 #[test]
 fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
@@ -1304,10 +1348,8 @@ fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
         let mut scenario = three_players();
         scenario.add_real_card(P0, "Notion Thief", Zone::Battlefield, db);
         scenario.add_real_card(P0, "Abundance", Zone::Battlefield, db);
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(P0, "Counsel", true, "Target player draws two cards.")
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        add_mana(&mut scenario, P0, &[ManaType::Blue], 4);
+        let spell = scenario.add_real_card(P0, "Inspiration", Zone::Hand, db);
         let mut runner = scenario.build();
         drop(runner.cast(spell).target_player(P1).commit());
         pass_to_prompt(&mut runner);
@@ -1344,11 +1386,13 @@ fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
     }
 }
 
-/// CR 800.4a: P0's spell lets each player draw a card. P1 uses their own Abundance on their
-/// own draw and leaves there. The spell is P0's, so P2 still draws and P0 gains the life.
+/// CR 800.4a: P0 casts Urza's Guilt ("Each player draws two cards, then discards three cards,
+/// then loses 4 life."). P1 uses their own Abundance on their own draw and leaves there. The
+/// spell is P0's, so P2 still draws, and the two others still discard and lose the life.
 #[test]
 fn a_spell_goes_on_when_a_player_leaves_inside_their_own_replaced_draw() {
     let db = shared_card_db().expect("printed integration card database");
+    let p2 = PlayerId(2);
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
@@ -1359,31 +1403,28 @@ fn a_spell_goes_on_when_a_player_leaves_inside_their_own_replaced_draw() {
             scenario.add_real_card(P1, card, Zone::Library, db);
         }
         scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(
-                P0,
-                "Counsel",
-                true,
-                "Each player draws a card. You gain 3 life.",
-            )
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Black], 4);
+        let spell = scenario.add_real_card(P0, "Urza's Guilt", Zone::Hand, db);
         let mut runner = scenario.build();
         drop(runner.cast(spell).commit());
         pass_to_prompt(&mut runner);
-        let life = runner.state().players[0].life;
+        assert_eq!(
+            [0, 2].map(|seat: usize| runner.state().players[seat].hand.len()),
+            [2, 0],
+            "reach guard: P0 drew, and P2's draw is owed"
+        );
+        let life = [P0, p2].map(|player| runner.life(player));
 
-        p1_leaves_at_abundance(&mut runner, prompt);
+        let events = p1_leaves_at_abundance(&mut runner, prompt);
 
-        let state = runner.state();
-        assert_eq!(state.players[0].hand.len(), 1, "{prompt:?}: P0 drew");
-        assert_eq!(state.players[2].hand.len(), 1, "{prompt:?}: P2 draws");
-        assert_eq!(state.players[0].life, life + 3, "{prompt:?}");
+        assert_eq!(cards_drawn_by(&events, p2), 2, "{prompt:?}: P2 draws");
+        for (player, life) in [P0, p2].into_iter().zip(life) {
+            let seat = &runner.state().players[usize::from(player.0)];
+            assert!(seat.hand.is_empty(), "{prompt:?}: {player:?} discards");
+            assert_eq!(seat.life, life - 4, "{prompt:?}: {player:?}");
+        }
     }
 }
-
-const COMMANDEER: &str =
-    "Gain control of target noncreature spell. You may choose new targets for it.";
 
 /// Pass, keeping every stolen spell's targets, until another prompt opens.
 fn pass_declining_to_prompt(runner: &mut GameRunner) {
@@ -1400,10 +1441,10 @@ fn pass_declining_to_prompt(runner: &mut GameRunner) {
     panic!("no prompt opened");
 }
 
-/// CR 800.4a + CR 109.4 + CR 608.2m: P1's "Draw two cards. You gain 3 life." resolves under P2,
-/// who took it with Commandeer. Notion Thief takes the first draw back for P1, who leaves
-/// while Abundance asks. P1's card leaves the game with them, but the spell is P2's: they
-/// draw the second card and gain the life.
+/// CR 800.4a + CR 109.4 + CR 608.2m: P1's Glimmerburst resolves under P2, who took it with
+/// Commandeer. Notion Thief takes the first draw back for P1, who leaves while Abundance
+/// asks. P1's card leaves the game with them, but the spell is P2's: they draw the second
+/// card and create the token.
 #[test]
 fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
     let db = shared_card_db().expect("printed integration card database");
@@ -1412,14 +1453,10 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
         let mut scenario = three_players();
         scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
         scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(P1, "Counsel", true, "Draw two cards. You gain 3 life.")
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let commandeer = scenario
-            .add_spell_to_hand_from_oracle(p2, "Commandeer", true, COMMANDEER)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        add_mana(&mut scenario, P1, &[ManaType::Blue], 4);
+        let spell = scenario.add_real_card(P1, "Glimmerburst", Zone::Hand, db);
+        add_mana(&mut scenario, p2, &[ManaType::Blue; 2], 7);
+        let commandeer = scenario.add_real_card(p2, "Commandeer", Zone::Hand, db);
         let mut runner = scenario.build();
         runner.act(GameAction::PassPriority).expect("P0 passes");
         drop(runner.cast(spell).commit());
@@ -1431,7 +1468,7 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
             p2,
             "reach guard: P2 controls the spell"
         );
-        let life = runner.state().players[2].life;
+        assert_eq!(glimmers(&runner, p2), 0, "reach guard: the token is owed");
 
         let events = p1_leaves_at_abundance(&mut runner, prompt);
 
@@ -1440,13 +1477,13 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
             1,
             "{prompt:?}: the second draw"
         );
-        assert_eq!(runner.state().players[2].life, life + 3, "{prompt:?}");
+        assert_eq!(glimmers(&runner, p2), 1, "{prompt:?}");
     }
 }
 
-/// CR 800.4a: P0's "Target player draws two cards." targets P0, and P1 takes it with
-/// Commandeer. P1's Notion Thief makes P0's first draw theirs, and P1 leaves while Abundance asks. Their control of the spell ends, so it is P0's
-/// again, and P0 draws the second card.
+/// CR 800.4a: P0's Inspiration targets P0, and P1 takes it with Commandeer. P1's Notion Thief
+/// makes P0's first draw theirs, and P1 leaves while Abundance asks. Their control of the
+/// spell ends, so it is P0's again, and P0 draws the second card.
 #[test]
 fn a_stolen_spell_goes_on_when_its_thief_leaves_inside_the_draw_they_replaced() {
     let db = shared_card_db().expect("printed integration card database");
@@ -1454,14 +1491,10 @@ fn a_stolen_spell_goes_on_when_its_thief_leaves_inside_the_draw_they_replaced() 
         let mut scenario = three_players();
         scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
         scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(P0, "Counsel", true, "Target player draws two cards.")
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let commandeer = scenario
-            .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        add_mana(&mut scenario, P0, &[ManaType::Blue], 4);
+        let spell = scenario.add_real_card(P0, "Inspiration", Zone::Hand, db);
+        add_mana(&mut scenario, P1, &[ManaType::Blue; 2], 7);
+        let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
         let mut runner = scenario.build();
         drop(runner.cast(spell).target_player(P0).commit());
         runner.act(GameAction::PassPriority).expect("P0 passes");
