@@ -225,6 +225,8 @@ interface PendingRemoteUpdate {
   hiddenAtArrival: boolean;
   /** Each caller's update, with what was known when it arrived. */
   arrivals: UpdateArrival[];
+  /** Arrivals before this index no longer owe their cast and token sounds. */
+  cuesFrom: number;
   onlyPriorityPasses: boolean;
   /** Every caller merged into this entry; settled together, in arrival order. */
   waiters: RemoteWaiter[];
@@ -1775,7 +1777,7 @@ async function processRemoteUpdateInner(
   arrivals: UpdateArrival[],
   generation: DispatchGeneration,
   rewindPublication?: RewindPublication,
-  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged">,
+  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "cuesFrom">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
   // One update keeps its own list, which `animatedBatches` and `presentBatchOnce` know it by.
@@ -1869,7 +1871,7 @@ async function processRemoteUpdateInner(
   if (queued?.merged && !stale && !isDocumentHidden()) {
     // `runAction` already sounded this seat's own animated action. One it recorded
     // silently (a hidden tab, a saying) still owes its sound here.
-    const owed = arrivals.filter((arrival) => arrival.owesCues && !animatedBatches.has(arrival.events)
+    const owed = arrivals.slice(queued.cuesFrom).filter((arrival) => arrival.owesCues && !animatedBatches.has(arrival.events)
       && arrival.seq >= committedSeqBefore);
     for (const cue of summonCues(owed)) audioManager.playSfx(cue);
   }
@@ -1957,6 +1959,7 @@ function enqueueRemoteUpdate(
         merged: false,
         hiddenAtArrival,
         arrivals: [arrival],
+        cuesFrom: 0,
         onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
@@ -1969,7 +1972,7 @@ function enqueueRemoteUpdate(
     // hidden update that supplies the newest board retires the ones still owed.
     if (snapshot.seq >= last.snapshot.seq) {
       last.snapshot = snapshot;
-      if (hiddenAtArrival) for (const earlier of last.arrivals) earlier.owesCues = false;
+      if (hiddenAtArrival) last.cuesFrom = last.arrivals.length;
     } else {
       arrival.owesCues = false;
     }

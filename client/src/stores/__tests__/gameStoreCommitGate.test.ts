@@ -152,6 +152,7 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
       const late = delivery();
       commit(nextSnapshotSeq(), []);
       expect(commit(older, [late])).toBe(false);
+      expect(recorded()).toEqual([1, 1]);
       commit(nextSnapshotSeq(), [late]);
       expect(recorded()).toEqual([1, 1]);
     });

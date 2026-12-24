@@ -528,6 +528,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   it.each([
     { description: "drops a stale tail's cue", order: [1, 2, 3, 5, 4, 6], castTurn: 4, sounds: 0 },
     { description: "keeps the winning tail's cue", order: [1, 2, 3, 4, 6, 5], castTurn: 6, sounds: 1 },
+    { description: "drops an older arrival's cue", order: [1, 2, 3, 4, 6, 5], castTurn: 5, sounds: 0 },
   ])("$description when the burst arrives out of order", async ({ order, castTurn, sounds }) => {
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
     const revisions = [1, 2, 3, 4, 5, 6].map(snapshot);
@@ -539,6 +540,21 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(useGameStore.getState().gameState?.turn_number).toBe(6);
     expect(useGameStore.getState().eventHistory).toContainEqual(cast);
     expect(playSfx.mock.calls.filter(([type]) => type === "SpellCast")).toHaveLength(sounds);
+  });
+
+  it("retires a merged cast's cue when a newer update arrives in a hidden tab", async () => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const calls = [1, 2, 3, 4, 5].map((turn) => processRemoteUpdate(snapshot(turn), lifeEvent()));
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 1, object_id: 7 } };
+    calls.push(processRemoteUpdate(snapshot(6), [cast]));
+    setDocumentHidden(true);
+    calls.push(processRemoteUpdate(snapshot(7), lifeEvent()));
+    setDocumentHidden(false);
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().eventHistory).toContainEqual(cast);
+    expect(playSfx.mock.calls.map(([type]) => type)).not.toContain("SpellCast");
   });
 
   it("does not replay a hidden arrival when the remote burst drains in the foreground", async () => {

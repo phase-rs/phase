@@ -12,7 +12,7 @@ export interface UpdateArrival extends EventArrival {
   events: GameEvent[];
   logEntries?: GameLogEntry[];
   seq: number;
-  /** Whether a merged entry still owes this update's cast and token sounds. */
+  /** Whether a merged entry may play this update's cast and token sounds; its `cuesFrom` can still retire them. */
   owesCues: boolean;
 }
 
