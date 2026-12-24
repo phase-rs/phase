@@ -23562,9 +23562,10 @@ fn reality_smasher_spell_source_and_counter_shape() {
 #[test]
 fn trigger_becomes_target_of_spell_you_control() {
     // SHAPE — CR 109.5: the other controller relation is also spell-only.
+    // Stormchaser Drake refers to itself as “this creature”.
     let trigger = parse_trigger_line(
         "Whenever this creature becomes the target of a spell you control, draw a card.",
-        "Stormchaser Drake",
+        "Test",
     );
     assert_eq!(trigger.mode, TriggerMode::BecomesTarget);
     assert_eq!(
