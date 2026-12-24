@@ -19276,7 +19276,9 @@ fn node_or_branch_takes_pick_by_target(ability: &ResolvedAbility) -> bool {
 ///  * no EARLIER producer contributed — an ancestor that published an EMPTY set
 ///    (an `Unimplemented` root) is not a producer, so test contents, not the id;
 ///  * no LATER node in this chain is itself in publisher position — the same
-///    `next_sub_needs_tracked_set` predicate the publish site is gated on.
+///    `next_sub_needs_tracked_set` predicate the publish site is gated on,
+///    except that an in-place reader of the chain set
+///    ([`acts_on_chain_set_in_place`]) does not count.
 ///
 /// CR 700.2 + CR 608.2c: leg 2 stops at a mode boundary
 /// ([`crosses_modal_boundary`]). A later MODE's producer is a different
@@ -19330,17 +19332,13 @@ fn is_sole_chain_producer(state: &GameState, ability: &ResolvedAbility) -> bool 
 /// branch executes, so counting both can only DECLINE a publish, never cause a
 /// wrong one).
 ///
-/// CHAIN-WIDE, NOT NEAREST-ANTECEDENT — and that is the sharp edge. Any later
-/// publisher position anywhere below this node declines the head, including the
-/// shape `head -> consumer{TrackedSet} -> consumer2{TrackedSet}`, where BOTH
-/// consumers wanted this head's population and both get nothing. No corpus row
-/// hits it today, but the loaded gun is named: **Motivated Pony**'s third node
-/// is `Unimplemented { name: "they" }` ("and they get an additional +2/+2").
-/// The day that clause parses into any tracked-set consumer, this leg declines
-/// the head, the untap regresses, and
-/// `motivated_pony_untaps_only_the_attacking_creatures_it_pumped` goes red. The
-/// fix at that point is to scope the leg to the nearest antecedent (CR 608.2c's
-/// actual rule) rather than to relax the test.
+/// CHAIN-WIDE, NOT NEAREST-ANTECEDENT. Any later publisher position anywhere
+/// below this node declines the head, with one exception: an in-place reader of
+/// the chain set ([`acts_on_chain_set_in_place`]). In
+/// `head -> untap{TrackedSet} -> pump{TrackedSet}` (Motivated Pony: "untap those
+/// creatures and they get an additional +2/+2") both consumers name this head's
+/// population, so the untap does not compete for the anaphor. Every other
+/// publisher-position node still declines the head.
 ///
 /// CR 700.2: chain-wide, but NOT past a mode boundary. Without that stop, two
 /// publishing modes A → B make leg 2 walk past A's own consumer into B's root,
@@ -19367,18 +19365,39 @@ fn node_or_later_is_publisher_position(node: &ResolvedAbility) -> bool {
     if crosses_modal_boundary(node) {
         return false;
     }
-    // CR 603.7: production's own predicate, unmodified — a node whose
-    // consumer merely DEFERS (a `CreateDelayedTrigger
+    // CR 603.7: production's own predicate, minus in-place readers of the chain
+    // set (`acts_on_chain_set_in_place`) — a node whose consumer merely DEFERS (a `CreateDelayedTrigger
     // { uses_tracked_set: true }`, which acts at a later time) still
     // counts as a publisher position here. Excluding deferring consumers
     // from this leg would let a head publish across a `CopyTokenOf` +
     // delayed-exile chain (Twinflame, Myra the Magnificent), putting the
     // ORIGINAL creature into the set the delayed "exile those tokens"
     // then binds — measured, not predicted.
-    next_sub_needs_tracked_set(node)
+    (next_sub_needs_tracked_set(node) && !acts_on_chain_set_in_place(&node.effect))
         || node
             .child_links()
             .any(|(_, child)| node_or_later_is_publisher_position(child))
+}
+
+/// CR 608.2c + CR 611.2c + CR 701.26a/b: an instruction that only taps, untaps or
+/// changes the power/toughness of the chain's published set moves nothing and
+/// introduces no new population: a later "those creatures"/"they" still names
+/// the earlier producer's set, so this node does not compete for the anaphor.
+fn acts_on_chain_set_in_place(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::SetTapState {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        } | Effect::PumpAll {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        }
+    )
 }
 
 /// CR 608.2c: what a `ParentTarget` anaphor at a node names, relative to a
@@ -19491,9 +19510,10 @@ fn node_or_branch_references_tracked_set(
 
 /// Returns true if the effect references the most recent tracked set through
 /// any quantity (`QuantityRef::TrackedSetSize`) or filter (`TargetFilter::TrackedSet`)
-/// position. Walks all quantity and filter fields — works for any effect in the
-/// class (GainLife, DealDamage, Token, Mill, Draw, PutCounter, GrantCastingPermission, …)
-/// without enumerating variants.
+/// position. Walks all quantity fields without enumerating variants. Filters are
+/// seen through `Effect::target_filter()`; a mass effect whose population that
+/// accessor hides is seen only if it has its own arm below, and not every such
+/// effect has one (`DamageAll`, `DestroyAll` and `GainControlAll` do not).
 fn effect_references_tracked_set(effect: &Effect) -> bool {
     // Quantity positions — `Effect::for_each_quantity_expr` is the exhaustive
     // authority over EVERY `QuantityExpr` an effect carries, including the
@@ -19566,6 +19586,15 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         }
     }
     if let Effect::GoadAll { target } = effect {
+        if filter_references_tracked_set(target) {
+            return true;
+        }
+    }
+    // CR 611.2c + CR 608.2c: a mass pump over the chain set ("they get +N/+M")
+    // consumes it. `Effect::target_filter()` hides `PumpAll`'s population, so
+    // without this arm the producer never publishes (Rhystic Shield, Savage
+    // Offensive).
+    if let Effect::PumpAll { target, .. } = effect {
         if filter_references_tracked_set(target) {
             return true;
         }
@@ -21844,7 +21873,7 @@ fn producing_origin_for(
         live.incarnation
     };
     Some(TrackedMemberOrigin {
-        departed_from: from,
+        departed_from: Some(from),
         departure_incarnation,
     })
 }
@@ -22401,9 +22430,10 @@ fn publish_new_tracked_set(
 /// CR 608.2c: A look/reveal instruction replaces the chain's result with its own,
 /// including an empty one, so a later `ParentTarget`/`LastRevealed` reader never
 /// sees an earlier producer's cards.
-pub(crate) fn publish_reveal_result(state: &mut GameState, ids: Vec<ObjectId>) {
-    publish_fresh_tracked_set(state, ids.clone());
+pub(crate) fn publish_reveal_result(state: &mut GameState, ids: Vec<ObjectId>) -> TrackedSetId {
+    let set = publish_fresh_tracked_set(state, ids.clone());
     record_revealed_result(state, ids);
+    set
 }
 
 /// CR 608.2c + CR 701.20: the single writer through which a look/reveal
@@ -23147,6 +23177,20 @@ fn pin_member_loop_tail_to_set(ability: &mut ResolvedAbility, set_id: TrackedSet
     if let Effect::ChangeZoneAll { target, .. } = &mut sub.effect {
         // Single authority for rewriting the tracked-set sentinel inside a
         // filter (recursing And/Or/Not), shared with the delayed-trigger binder.
+        target.rebind_tracked_set_sentinel(set_id);
+    }
+}
+
+/// CR 608.2c + CR 611.2c + CR 118.12a: a mass pump parked at an unless-payment
+/// prompt keeps naming the chain set it would have read unpaused. The unpaid
+/// resume re-enters the chain at depth 0, which forgets the chain set, and the
+/// sentinel would then fall back to the latest NON-EMPTY set, skipping an
+/// empty chain set. Binds only the parked instruction's own population.
+fn pin_parked_mass_pump_to_chain_set(
+    pending: &mut ResolvedAbility,
+    chain_set: Option<TrackedSetId>,
+) {
+    if let (Some(set_id), Effect::PumpAll { target, .. }) = (chain_set, &mut pending.effect) {
         target.rebind_tracked_set_sentinel(set_id);
     }
 }
@@ -39473,6 +39517,7 @@ pub(crate) fn unless_payment_prompt(
     crate::game::un_actions::arm_say_payment(state, &resolved_cost);
     let mut pending = ability.clone();
     pending.unless_pay = None;
+    pin_parked_mass_pump_to_chain_set(&mut pending, state.chain_tracked_set_id);
     // CR 118.12a + CR 608.2c: surface the object the gated effect acts on. A
     // member-driven loop rebinds each iteration's member into the first object
     // slot, so every per-card prompt names its own card.
@@ -47867,7 +47912,7 @@ mod tests {
                 .get(&discarded)
                 .and_then(|origins| origins.get(&oak)),
             Some(&TrackedMemberOrigin {
-                departed_from: Zone::Hand,
+                departed_from: Some(Zone::Hand),
                 departure_incarnation: live_incarnation - 1,
             }),
             "the discard binds the verified hand departure"
@@ -62069,6 +62114,219 @@ mod tests {
         );
     }
 
+    // CR 608.2c + CR 701.20a: an earlier disclosure is synthetic. Neither
+    // Denied! nor Blood Oath includes that extra instruction.
+    fn resolve_whole_hand_after_prior_reveal(
+        state: &mut GameState,
+        reveal: &ResolvedAbility,
+        prior: ObjectId,
+        expected: &[ObjectId],
+    ) {
+        publish_scoped_reveal(state, PlayerId(0), vec![prior]);
+        record_revealed_result(state, vec![prior]);
+        let old = state.chain_tracked_set_id.unwrap();
+        let before = state.revealed_publications;
+        let mut events = Vec::new();
+        reveal_hand::resolve(state, reveal, &mut events).unwrap();
+        let current = state.chain_tracked_set_id.unwrap();
+        assert_ne!(old, current);
+        assert!(state.scoped_reveal_sets.is_empty());
+        assert_eq!(state.tracked_object_sets[&current], expected);
+        assert_eq!(state.last_revealed_ids, expected);
+        assert_eq!(state.revealed_publications, before + 1);
+
+        assert!(resolution_next_needs_tracked_set(state, reveal));
+        assert_eq!(
+            affected_objects_from_events(state, reveal, &reveal.effect, &events),
+            expected
+        );
+        publish_tracked_set_for_resolution(
+            state,
+            reveal,
+            TrackedSetPublicationInput::ResolvedEvents {
+                ability: reveal,
+                events: &events,
+                selection: &[],
+            },
+        );
+        assert_eq!(state.chain_tracked_set_id, Some(current));
+        assert_eq!(state.tracked_object_sets[&current], expected);
+        assert_eq!(state.tracked_object_sets[&old], vec![prior]);
+        assert_eq!(state.revealed_publications, before + 1);
+    }
+
+    #[test]
+    fn named_hand_reveal_replaces_prior_members_even_when_empty() {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Choose a card name, then target spell's controller reveals their hand. If a card with the chosen name is revealed this way, counter that spell.",
+            AbilityKind::Spell,
+        );
+        let mut state = GameState::new_two_player(42);
+        let prior = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Lightning Bolt".into(),
+            Zone::Hand,
+        );
+        let spell = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Shock".into(),
+            Zone::Stack,
+        );
+        let mut root = build_resolved_from_def(&def, ObjectId(0), PlayerId(0));
+        let reveal = root
+            .sub_ability
+            .as_deref_mut()
+            .unwrap()
+            .sub_ability
+            .as_deref_mut()
+            .unwrap();
+        reveal.set_unpinned_targets(vec![TargetRef::Object(spell)]);
+        resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[]);
+        let miss = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Forest".into(),
+            Zone::Hand,
+        );
+        resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[miss]);
+    }
+
+    // CR 608.2f: any combined publication belongs to the clause, so a seat's
+    // reveal publishes nothing of its own.
+    #[test]
+    fn noxious_vapors_seat_publishes_nothing_of_its_own() {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Each player reveals their hand, chooses one card of each color from it, then discards all other nonland cards.",
+            AbilityKind::Spell,
+        );
+        let mut state = GameState::new_two_player(42);
+        let template = build_resolved_from_def(&def, ObjectId(0), PlayerId(0));
+        for seat in [PlayerId(0), PlayerId(1)] {
+            let card = create_object(&mut state, CardId(1), seat, "Forest".into(), Zone::Hand);
+            let reveal = bind_scoped_seat(&template, PlayerId(0), seat);
+            reveal_hand::resolve(&mut state, &reveal, &mut Vec::new()).unwrap();
+            assert!(state.revealed_cards.contains(&card));
+            assert_eq!(state.chain_tracked_set_id, None);
+        }
+    }
+
+    #[test]
+    fn blood_oath_counts_only_live_types_in_the_disclosed_hand() {
+        use crate::game::quantity::resolve_quantity_with_targets;
+        use crate::game::zones::move_to_zone;
+        use crate::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Choose a card type. Target opponent reveals their hand. Blood Oath deals 3 damage to that player for each card of the chosen type revealed this way. (Artifact, battle, creature, enchantment, instant, kindred, land, planeswalker, and sorcery are card types.)",
+            "Blood Oath", &[], &["Instant".into()], &[],
+        );
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Blood Oath".into(),
+            Zone::Stack,
+        );
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .chosen_attributes
+            .push(ChosenAttribute::CardType(CoreType::Creature));
+        let prior = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".into(),
+            Zone::Hand,
+        );
+        state.objects.get_mut(&prior).unwrap().card_types.core_types = vec![CoreType::Creature];
+        let mut root = build_resolved_from_def(&parsed.abilities[0], source, PlayerId(0));
+        let reveal = root.sub_ability.as_deref_mut().unwrap();
+        reveal.set_unpinned_targets(vec![TargetRef::Player(PlayerId(1))]);
+        let damage = reveal.sub_ability.as_deref().unwrap();
+        let Effect::DealDamage { amount, .. } = &damage.effect else {
+            panic!("Blood Oath damage")
+        };
+        let amount = |state: &GameState| resolve_quantity_with_targets(state, amount, damage);
+        resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[]);
+        assert_eq!(amount(&state), 0);
+
+        // CR 400.7 + CR 701.20b: both cards just returned from the battlefield
+        // and are read as they are in hand. The formerly animated land is only
+        // a land. The creature still counts, though its departure snapshot
+        // cannot answer the chosen card type.
+        let land = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Mutavault".into(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&land).unwrap().card_types.core_types =
+            vec![CoreType::Land, CoreType::Creature];
+        move_to_zone(&mut state, land, Zone::Hand, &mut Vec::new());
+        state.objects.get_mut(&land).unwrap().card_types.core_types = vec![CoreType::Land];
+        assert!(state.lki_cache[&land]
+            .card_types
+            .contains(&CoreType::Creature));
+        let bear = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(1),
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        move_to_zone(&mut state, bear, Zone::Hand, &mut Vec::new());
+        assert!(state.lki_cache.contains_key(&bear));
+        state.objects.get_mut(&bear).unwrap().card_types.core_types = vec![CoreType::Creature];
+        resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[land, bear]);
+        assert_eq!(amount(&state), 3);
+        let set = state.chain_tracked_set_id.unwrap();
+        let wire = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+        let restored = serde_json::from_value::<PersistedGameState>(wire)
+            .unwrap()
+            .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+            .unwrap()
+            .finalize_immediately()
+            .unwrap();
+        assert_eq!(
+            restored.tracked_set_member_origins[&set],
+            state.tracked_set_member_origins[&set]
+        );
+        assert_eq!(amount(&restored), 3);
+
+        // Synthetic continuation, nearest Blood Oath. CR 608.2h: a later
+        // exile in the chain binds its own battlefield departure snapshot.
+        move_to_zone(&mut state, land, Zone::Battlefield, &mut Vec::new());
+        state.objects.get_mut(&land).unwrap().card_types.core_types =
+            vec![CoreType::Land, CoreType::Creature];
+        move_to_zone(&mut state, land, Zone::Exile, &mut Vec::new());
+        state.objects.get_mut(&land).unwrap().card_types.core_types = vec![CoreType::Land];
+        publish_tracked_set_with_causes(&mut state, vec![(land, Some(ThisWayCause::Exiled))]);
+        assert_eq!(
+            state.tracked_set_member_origins[&set][&land].departed_from,
+            Some(Zone::Battlefield)
+        );
+        let exiled_creatures = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                caused_by: Some(ThisWayCause::Exiled),
+                destination: Some(Zone::Exile),
+            },
+        };
+        assert_eq!(
+            resolve_quantity_with_targets(&state, &exiled_creatures, damage),
+            1
+        );
+    }
+
     /// CR 701.20a + CR 608.2f: an Indomitable Creativity-style
     /// `RevealUntil(kept_destination=Exile)` publishes only the kept card as
     /// the chain tracked set. Without the `RevealUntil` destination filter in
@@ -67361,6 +67619,124 @@ mod tests {
             "non-vacuity: with nothing consuming downstream the head DOES publish, so the \
              veto above is caused by the publisher position and not by the split itself"
         );
+    }
+
+    /// CR 608.2c + CR 611.2c: a node that only taps, untaps or pumps the chain set
+    /// introduces no population, so it does not take "those creatures"/"they"
+    /// away from the head. (a) is Motivated Pony's order and (b) its reverse; (c) and
+    /// (d) are the controls: a real later producer still competes, both as the next node
+    /// and below an in-place reader. No printed card has the shapes of (b), (c) or (d).
+    /// The nearest are Motivated Pony ("untap those creatures and they get an additional
+    /// +2/+2 until end of turn") for (b), and Outlaws' Fury ("Creatures you control get
+    /// +2/+0 until end of turn. ... exile the top card of your library.") for (c) and (d).
+    #[test]
+    fn in_place_readers_do_not_compete_for_the_anaphor() {
+        let state = GameState::new_two_player(7);
+        let chain_set = || TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let creatures = || TargetFilter::Typed(TypedFilter::creature());
+        let pump = |target: TargetFilter| Effect::PumpAll {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target,
+        };
+        let untap = |target: TargetFilter, scope: EffectScope| Effect::SetTapState {
+            target,
+            scope,
+            state: TapStateChange::Untap,
+        };
+        // Links the effects head-first into one `sub_ability` chain.
+        let chain = |effects: Vec<Effect>| {
+            effects
+                .into_iter()
+                .rev()
+                .fold(None, |tail: Option<Box<ResolvedAbility>>, effect| {
+                    let mut node = ResolvedAbility::new(effect, vec![], ObjectId(1), PlayerId(0));
+                    node.sub_ability = tail;
+                    Some(Box::new(node))
+                })
+                .expect("every case names at least one effect")
+        };
+
+        let untap_then_pump = chain(vec![
+            pump(creatures()),
+            untap(chain_set(), EffectScope::Single),
+            pump(chain_set()),
+        ]);
+        assert!(
+            is_sole_chain_producer(&state, &untap_then_pump),
+            "(a) untapping the set does not compete with the head that froze it"
+        );
+
+        let pump_then_untap = chain(vec![
+            pump(creatures()),
+            pump(chain_set()),
+            untap(chain_set(), EffectScope::Single),
+        ]);
+        assert!(
+            is_sole_chain_producer(&state, &pump_then_untap),
+            "(b) pumping the set does not compete with the head that froze it"
+        );
+
+        let own_population = chain(vec![
+            pump(creatures()),
+            untap(creatures(), EffectScope::All),
+            pump(chain_set()),
+        ]);
+        assert!(
+            !is_sole_chain_producer(&state, &own_population),
+            "(c) a mass untap with its own population is the nearer antecedent"
+        );
+
+        let producer_below_reader = chain(vec![
+            pump(creatures()),
+            untap(chain_set(), EffectScope::Single),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: LibraryPosition::Top,
+                face_down: false,
+                actor: Default::default(),
+            },
+            pump(chain_set()),
+        ]);
+        assert!(
+            !is_sole_chain_producer(&state, &producer_below_reader),
+            "(d) an in-place reader does not hide the real producer below it"
+        );
+    }
+
+    /// CR 608.2c + CR 611.2c: "they get +N/+M" after a mass pump reads the set that
+    /// pump froze, so the head must publish it. A second mass pump with its own
+    /// population reads nothing from the chain.
+    #[test]
+    fn a_mass_pump_over_the_chain_set_is_a_reader() {
+        let pump = |target: TargetFilter| {
+            ResolvedAbility::new(
+                Effect::PumpAll {
+                    power: PtValue::Fixed(0),
+                    toughness: PtValue::Fixed(1),
+                    target,
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            )
+        };
+        let creatures = || TargetFilter::Typed(TypedFilter::creature());
+        let head_then = |target: TargetFilter| {
+            let mut head = pump(creatures());
+            head.sub_ability = Some(Box::new(pump(target)));
+            head
+        };
+
+        assert!(next_sub_needs_tracked_set(&head_then(
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            }
+        )));
+        assert!(!next_sub_needs_tracked_set(&head_then(creatures())));
     }
 
     /// CR 608.2c (maintainer review, #7484): the event-less `GenericEffect`

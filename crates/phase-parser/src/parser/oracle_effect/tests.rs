@@ -83459,6 +83459,84 @@ fn they_after_mass_effect_binds_that_population_not_trigger_source() {
     }
 }
 
+/// CR 608.2c + CR 611.2c: Motivated Pony. "untap those creatures and they get an
+/// additional +2/+2 until end of turn" is two instructions on the one population
+/// the first sentence froze, and the Food condition gates both: it sits on the
+/// untap, and the pump is that instruction's continuation.
+#[test]
+fn motivated_pony_food_clause_pumps_the_untapped_set() {
+    let parsed = parse_oracle_text(
+        "Trample, haste\nWhenever this creature attacks, attacking creatures get +1/+1 until end of turn. If a Food entered the battlefield under your control this turn, untap those creatures and they get an additional +2/+2 until end of turn.",
+        "Motivated Pony",
+        &["Trample".to_string(), "Haste".to_string()],
+        &["Creature".to_string()],
+        &["Horse".to_string()],
+    );
+    assert_eq!(outer_gap_names(&parsed), Vec::<String>::new());
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("one attack trigger: {:?}", parsed.triggers);
+    };
+    let chain_set = TargetFilter::TrackedSet {
+        id: TrackedSetId(0),
+    };
+
+    let head = trigger.execute.as_deref().expect("the trigger has a body");
+    assert_eq!(
+        *head.effect,
+        Effect::PumpAll {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Attacking {
+                    defender: None,
+                    scope: Default::default()
+                }
+            ])),
+        }
+    );
+    assert_eq!(head.condition, None);
+
+    let untap = head.sub_ability.as_deref().expect("the untap node");
+    assert_eq!(
+        *untap.effect,
+        Effect::SetTapState {
+            target: chain_set.clone(),
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        }
+    );
+    assert_eq!(untap.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(
+        untap.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::BattlefieldEntriesThisTurn {
+                    player: PlayerScope::Controller,
+                    filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                        "Food".to_string()
+                    ))),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        })
+    );
+
+    let pump = untap.sub_ability.as_deref().expect("the pump node");
+    assert_eq!(
+        *pump.effect,
+        Effect::PumpAll {
+            power: PtValue::Fixed(2),
+            toughness: PtValue::Fixed(2),
+            target: chain_set,
+        }
+    );
+    assert_eq!(pump.sub_link, SubAbilityLink::ContinuationStep);
+    assert_eq!(pump.condition, None);
+    assert_eq!(pump.duration, Some(Duration::UntilEndOfTurn));
+    assert!(pump.sub_ability.is_none());
+}
+
 /// CR 608.2c (issue #5985) — sibling coverage across the mass-population
 /// family. A later "They <grant>" clause must bind to whatever population the
 /// EARLIER mass clause acted on, for every `*All` / scope-`All` producer — not just

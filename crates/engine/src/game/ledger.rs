@@ -1774,7 +1774,7 @@ mod tests {
             origins: Some(vec![(
                 ObjectId(3),
                 TrackedMemberOrigin {
-                    departed_from: Zone::Battlefield,
+                    departed_from: Some(Zone::Battlefield),
                     departure_incarnation: 1,
                 },
             )]),
@@ -1867,7 +1867,7 @@ mod tests {
         assert_eq!(
             row.origins.as_ref().map(|origins| origins
                 .iter()
-                .map(|(id, origin)| (*id, origin.departed_from))
+                .map(|(id, origin)| (*id, origin.departed_from.unwrap()))
                 .collect::<Vec<_>>()),
             Some(exiled.iter().map(|id| (*id, Zone::Battlefield)).collect())
         );

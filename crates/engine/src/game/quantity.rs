@@ -526,7 +526,7 @@ fn characteristic_view_for_object(
 enum TrackedMemberRead<'s> {
     /// Stamped producing transition with a recorded departure snapshot.
     Snapshot(&'s crate::types::game_state::LKISnapshot, u64),
-    /// Stamped producing transition from a zone that records no LKI
+    /// Live observation or producing transition from a zone that records no LKI
     /// (hand/library/graveyard): the live object is authoritative — the
     /// legacy cache slot necessarily describes an EARLIER, unrelated
     /// departure and must not be consulted.
@@ -556,6 +556,9 @@ fn tracked_member_read_authority(
     });
     match origin {
         None => TrackedMemberRead::Legacy,
+        // CR 701.20b: an observation has no departure to look up. A later
+        // producing move replaces the origin with its own departure.
+        Some(origin) if origin.departed_from.is_none() => TrackedMemberRead::Live,
         Some(origin) => match state
             .lki_by_incarnation
             .get(&object_id)
@@ -567,7 +570,9 @@ fn tracked_member_read_authority(
             // origin has no snapshot BY CONSTRUCTION, so live is
             // authoritative and the legacy slot is provably some other
             // departure.
-            None if zone_departure_records_lki(origin.departed_from) => TrackedMemberRead::Legacy,
+            None if origin.departed_from.is_some_and(zone_departure_records_lki) => {
+                TrackedMemberRead::Legacy
+            }
             None => TrackedMemberRead::Live,
         },
     }
@@ -24332,7 +24337,7 @@ mod tests {
             [(
                 oak,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Hand,
+                    departed_from: Some(Zone::Hand),
                     departure_incarnation: 2,
                 },
             )]
@@ -24433,7 +24438,7 @@ mod tests {
         a.tracked_set_member_origins.entry(set).or_default().insert(
             oak,
             TrackedMemberOrigin {
-                departed_from: Zone::Battlefield,
+                departed_from: Some(Zone::Battlefield),
                 departure_incarnation: 1,
             },
         );
@@ -24521,7 +24526,7 @@ mod tests {
                 .insert(
                     oak,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -24594,7 +24599,7 @@ mod tests {
                 .insert(
                     member,
                     TrackedMemberOrigin {
-                        departed_from: zone,
+                        departed_from: Some(zone),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -24848,7 +24853,7 @@ mod tests {
                 .insert(
                     oak,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: 99,
                     },
                 );
@@ -24951,7 +24956,7 @@ mod tests {
             .insert(
                 oak,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Battlefield,
+                    departed_from: Some(Zone::Battlefield),
                     departure_incarnation: origin_incarnation,
                 },
             );
@@ -25995,7 +26000,7 @@ mod tests {
                 .get(&set_id)
                 .and_then(|origins| origins.get(&brute)),
             Some(&crate::types::game_state::TrackedMemberOrigin {
-                departed_from: Zone::Battlefield,
+                departed_from: Some(Zone::Battlefield),
                 departure_incarnation: live_incarnation - 1,
             }),
             "reach guard: publication must stamp the verified battlefield departure"

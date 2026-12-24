@@ -37779,14 +37779,14 @@ pub fn record_captured_onsets_json(json: &str) -> String {
     serde_json::to_string(&document).expect("a committed capture re-serializes")
 }
 
-/// CR 608.2h + CR 400.7: the producing transition a tracked-set member is
-/// bound to — the zone it departed and the pre-move incarnation that
-/// departure recorded under in `lki_by_incarnation`. Reads key on the
-/// incarnation; the zone documents the expected origin and selects the
-/// no-record fallback (live is authoritative for zones that record no LKI).
+/// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
+/// snapshot is read. A reveal observation reads the live object by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
-    pub departed_from: Zone,
+    /// CR 701.20b: None observes the live object without moving it.
+    #[serde(default)]
+    pub departed_from: Option<Zone>,
+    /// Key under which a departure of this incarnation records its snapshot.
     pub departure_incarnation: u64,
 }
 
@@ -38827,18 +38827,10 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_causes: im::HashMap<TrackedSetId, im::HashMap<ObjectId, ThisWayCause>>,
 
-    /// CR 608.2h + CR 400.7: the producing transition each tracked-set member
-    /// was stamped with at publication — the zone it departed and the
-    /// pre-move incarnation that departure recorded under. Characteristic
-    /// and member-filter reads bind to THIS record (via
-    /// `lki_by_incarnation`), never to "the latest older departure by ID":
-    /// a storage id reused by a genuinely new hand/graveyard-origin object
-    /// must not inherit an earlier departure's characteristics (an old pump
-    /// on a discarded card). Origins whose zone records no LKI departure
-    /// (hand/library/graveyard) read live, which is authoritative there.
-    /// Stamped only for zone-transition producer actions, alongside the
-    /// cause stamp; selection sets and legacy saves carry no entry and keep
-    /// the live-or-cache read. Pruned with membership at the same sites.
+    /// CR 608.2h + CR 400.7: a producing departure binds characteristic reads
+    /// to that incarnation's snapshot. A live observation reads the object by
+    /// id, until a later producing departure replaces it and its cause.
+    /// Unstamped selections and legacy saves keep the live-or-cache fallback.
     #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_origins:
@@ -56416,7 +56408,9 @@ impl GameState {
         // origin reads what the resolved set reads for its member.
         let live_anchored = |member: ObjectId, origin: &TrackedMemberOrigin| {
             let incarnation = origin.departure_incarnation;
-            (crate::game::quantity::zone_departure_records_lki(origin.departed_from)
+            (origin
+                .departed_from
+                .is_some_and(crate::game::quantity::zone_departure_records_lki)
                 && self
                     .objects
                     .get(&member)
