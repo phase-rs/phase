@@ -792,6 +792,18 @@ function measureOpponentHand(container: HTMLElement, ids: readonly ObjectId[], p
   }
 }
 
+/** How far the hand's row still has to glide sideways (`--band-centre-shift` in index.css), in
+ *  viewport pixels: a draw aims at where the hand is going, not at where it happens to be. */
+function remainingHandGlide(container: HTMLElement): number {
+  const row = container.closest<HTMLElement>("[data-flex-zone='playerHandRow']");
+  const glide = row?.getAnimations?.().find((running) => (running as CSSTransition).transitionProperty === "left");
+  if (!row || !glide) return 0;
+  const end = parseFloat(String((glide.effect as KeyframeEffect | null)?.getKeyframes().at(-1)?.left));
+  const left = parseFloat(getComputedStyle(row).left);
+  if (!Number.isFinite(end) || !Number.isFinite(left)) return 0;
+  return (end - left) * (row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1);
+}
+
 /** The predicted committed hand, measured without touching the live cards or
  * their pointer capture. The inert row stays in the seat's own CSS context. */
 export function measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose> {
@@ -924,6 +936,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     }
   }
   container.append(row);
+  const glide = remainingHandGlide(container);
   try {
     const probe = peekProbe?.getBoundingClientRect();
     const peek = probe ? { width: probe.width, drop: probe.width * HAND_CARD_HEIGHT_SCALE - probe.height } : null;
@@ -936,7 +949,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
       const y = resting ? resting.y : metrics.restingY + fan.arc(position);
       slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
       const pose = measureCardPose(slot, viewportOrigin);
-      if (pose.w > 0 && pose.h > 0) poses.set(id, pose);
+      if (pose.w > 0 && pose.h > 0) poses.set(id, { ...pose, x: pose.x + glide });
     }
   } finally {
     row.remove();
