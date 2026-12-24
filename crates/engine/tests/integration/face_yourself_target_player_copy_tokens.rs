@@ -182,7 +182,7 @@ fn order_token_triggers_onto_stack(
     if let WaitingFor::OrderTriggers { player, triggers } = runner.state().waiting_for.clone() {
         assert_eq!(
             player, P0,
-            "CR 109.5: P0 controls the granted token triggers controlled by its tokens"
+            "CR 603.3a: P0 controlled each token when its granted ability triggered"
         );
         assert_eq!(
             triggers.len(),
@@ -280,6 +280,24 @@ fn permanent_sacrifices(events: &[GameEvent]) -> Vec<(ObjectId, PlayerId)> {
         .collect()
 }
 
+/// How many times `token` moved from the battlefield to the graveyard.
+fn moves_to_graveyard(events: &[GameEvent], token: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Battlefield),
+                    to: Zone::Graveyard,
+                    ..
+                } if *object_id == token
+            )
+        })
+        .count()
+}
+
 /// CR 603.2b + CR 603.4 + CR 111.7 + CR 704.5d: with no planeswalker on the
 /// battlefield, each token's granted "At the beginning of the end step, if you
 /// don't control a planeswalker, sacrifice this token." ability triggers at the
@@ -327,6 +345,11 @@ fn face_yourself_copies_each_creature_target_player_controls_with_haste_then_sac
                 .count(),
             1,
             "CR 701.21a: P0 (the token's controller, CR 109.5) must sacrifice token {token:?} exactly once; got {sacrifices:?}"
+        );
+        assert_eq!(
+            moves_to_graveyard(&events, token),
+            1,
+            "CR 701.21a: token {token:?} must go from the battlefield to the graveyard"
         );
         assert!(
             !state.objects.contains_key(&token),
@@ -509,7 +532,7 @@ fn face_yourself_tokens_survive_when_wandering_emperor_is_cast_in_response_to_en
     assert_eq!(
         state.objects[&emperor].zone,
         Zone::Battlefield,
-        "CR 306.5b: The Wandering Emperor must resolve onto the battlefield"
+        "CR 608.3a: The Wandering Emperor must resolve onto the battlefield"
     );
     assert_eq!(state.objects[&emperor].controller, P0);
     assert!(
@@ -575,10 +598,9 @@ fn face_yourself_tokens_survive_when_wandering_emperor_is_cast_in_response_to_en
     );
 }
 
-/// CR 109.5: "you" in the granted trigger refers to the controller of the
-/// token/triggered ability (P0), not the spell's target player P1 and not the
-/// third player P2. A planeswalker controlled only by P1 or P2 does not satisfy
-/// the condition, so the tokens are sacrificed at the end step.
+/// CR 109.5 + CR 603.4: "you" refers to P0, who controlled the token when the
+/// ability triggered. A planeswalker controlled only by P1 or P2 leaves the
+/// condition true, so P0 sacrifices the tokens at the end step.
 #[test]
 fn face_yourself_sacrifices_tokens_when_only_non_caster_controls_planeswalker() {
     for owner in [P1, P2] {
@@ -622,6 +644,11 @@ fn face_yourself_sacrifices_tokens_when_only_non_caster_controls_planeswalker() 
                     .count(),
                 1,
                 "CR 701.21a: P0 (the token's controller, CR 109.5) must sacrifice token {token:?} exactly once; got {sacrifices:?}"
+            );
+            assert_eq!(
+                moves_to_graveyard(&events, token),
+                1,
+                "CR 701.21a: token {token:?} must go from the battlefield to the graveyard"
             );
             assert!(
                 !state.objects.contains_key(&token),

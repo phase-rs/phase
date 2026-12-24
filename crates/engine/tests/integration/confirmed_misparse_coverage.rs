@@ -785,6 +785,81 @@ fn sand_scout_stale_census_row_is_retired() {
     );
 }
 
+const FACE_YOURSELF_KEY: &str = "face yourself";
+
+/// Face Yourself is not in the committed fixture, so build its face through the
+/// production MTGJSON -> Oracle path from its verbatim Oracle text and printed
+/// type line ({5}{R}{R} Sorcery).
+fn face_yourself_face() -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let card = AtomicCard {
+        name: "Face Yourself".to_string(),
+        mana_cost: Some("{5}{R}{R}".to_string()),
+        colors: vec!["R".to_string()],
+        color_identity: vec!["R".to_string()],
+        power: None,
+        toughness: None,
+        loyalty: None,
+        defense: None,
+        text: Some(
+            "For each creature target player controls, create a token that's a copy of that creature, except it has haste and \"At the beginning of the end step, if you don't control a planeswalker, sacrifice this token.\""
+                .to_string(),
+        ),
+        layout: "normal".to_string(),
+        type_line: Some("Sorcery".to_string()),
+        types: vec!["Sorcery".to_string()],
+        subtypes: Vec::new(),
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 7.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&card, None)
+}
+
+/// Face Yourself's `target_wrong` census row is retired: the committed registry
+/// leaves the exported face unmarked and coverage reports it supported.
+/// Runtime witness: `face_yourself_target_player_copy_tokens.rs`.
+#[test]
+fn face_yourself_stale_census_row_is_retired() {
+    let raw: Map<String, Value> = [(
+        FACE_YOURSELF_KEY.to_string(),
+        serde_json::to_value(face_yourself_face()).unwrap(),
+    )]
+    .into_iter()
+    .collect();
+
+    let old = one_row(FACE_YOURSELF_KEY, MisparseClass::TargetWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[FACE_YOURSELF_KEY].supported);
+    assert_eq!(
+        handlers(&before[FACE_YOURSELF_KEY]),
+        ["Misparse:target_wrong"]
+    );
+
+    let committed = stamped_export(&marked, ConfirmedMisparses::committed());
+    let after = report(&database(&committed));
+    assert!(
+        after[FACE_YOURSELF_KEY].supported,
+        "{:?}",
+        after[FACE_YOURSELF_KEY].gap_details
+    );
+    assert!(after[FACE_YOURSELF_KEY].gap_details.is_empty());
+}
+
 /// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
 /// Equipment, attach it to this creature.") is retired: both clauses now parse
 /// and behave per Oracle (`thieving_skydiver_kicked_steal`).
