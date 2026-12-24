@@ -6,7 +6,7 @@ import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
-import { cancelPresentationTails, discardPresentationTail } from "../../../animation/presentationTail.ts";
+import { discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
 import { cancelDrawFlights, director } from "../../../animation/director.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
