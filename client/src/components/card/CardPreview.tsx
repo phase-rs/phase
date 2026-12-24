@@ -851,6 +851,18 @@ function CardPreviewInner({
           top: dockTop,
         };
 
+  const docksAtTop = dockSide && dockPosition !== "middle-right" && !position
+    && !usesOverlay && !handOrigin && !touchHoldCard;
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    if (!docksAtTop || !preview) return;
+    // A preview that followed the pointer onto a dialog kept the position
+    // written below, over the dialog's choices.
+    preview.style.left = "";
+    preview.style.right = dockRight;
+    preview.style.top = dockTop;
+  }, [docksAtTop, dockRight, dockTop]);
+
   useEffect(() => {
     // `dockSide` keeps the preview pinned to `defaultDesktopStyle` (the
     // top-right rail) by skipping the cursor-follow positioning entirely.
@@ -1404,7 +1416,9 @@ function CardPreviewInner({
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
             fromDialog={fromDialog}
-            maxPreviewHeight={`calc(100dvh - ${topInset} - ${margin}px)`}
+            // A dialog keeps the pointer, so its preview can't be scrolled by touch.
+            // Let it use the bottom margin too.
+            maxPreviewHeight={`calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview && !touchHoldCard}
             fittedWidth={touchHoldCard ? previewWidth : handWidth}

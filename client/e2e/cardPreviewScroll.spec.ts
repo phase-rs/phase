@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { GameObject, GameState } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
@@ -10,6 +11,12 @@ const scrollTop = (element: Locator) => element.evaluate((el) => el.scrollTop);
 // land row to exercise wheel forwarding from the battlefield.
 const cards = ["Forest", "Mountain"];
 const LAST_LEGEND = 208;
+const STAFF = "Staff of Domination";
+// The printed card as the engine parses it.
+const staffCard = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/s.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":"${STAFF.toLowerCase()}",`))!) as {
+  card: { mana_cost: GameObject["mana_cost"]; abilities: GameObject["abilities"] };
+}).card;
 
 async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift", surface?: "keyword" | "log" | "lands" | "support" | "chooser" | "legend") {
   const state = sceneState("board", 2);
@@ -39,8 +46,11 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
       (state.battlefield as number[]).push(id);
     }
   }
-  const activations = ["{1}: Untap this.", "{2}, {T}: You gain 1 life.", "{3}, {T}: Untap target creature.", "{4}, {T}: Tap target creature.", "{5}, {T}: Draw a card."];
-  if (surface === "chooser") forest.abilities = activations.map((description) => ({ kind: "Activated", description, effect: { type: "Unknown" } })) as unknown as GameObject["abilities"];
+  const staff = Object.values(objects).find((o) => o.name === "Sol Ring" && o.zone === "Battlefield")!;
+  if (surface === "chooser") {
+    const { mana_cost, abilities } = staffCard;
+    Object.assign(staff, { name: STAFF, base_name: STAFF, mana_cost, base_mana_cost: mana_cost, abilities, base_abilities: abilities, chosen_attributes: forest.chosen_attributes });
+  }
   if (surface === "legend") {
     // Enough candidates to put one under the docked preview.
     const candidates = [forest.id, mountain.id];
@@ -52,7 +62,7 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
     state.waiting_for = { type: "ChooseLegend", data: { player: 0, legend_name: forest.name, candidates } };
     state.derived = { ...(state.derived as object), legend_candidate_identities: Object.fromEntries(candidates.map((id) => [id, "Original"])) };
   }
-  const images = Object.fromEntries(cards.map((name, i) => [name.toLowerCase(), {
+  const images = Object.fromEntries([...cards, STAFF].map((name, i) => [name.toLowerCase(), {
     name, mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
     oracle_id: `00000000-0000-4000-8000-00000000000${i}`, face_names: [name.toLowerCase()],
     faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${i}.jpg` }],
@@ -62,8 +72,8 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
   }));
   const { actions, deliver } = await openOnlineFixture(page, state, {
     database, images, playerCount: 2,
-    ...(surface === "chooser" ? { legalActionsByObject: { [forest.id]: activations.map((_, ability_index) => ({
-      type: "ActivateAbility" as const, data: { source_id: forest.id, ability_index },
+    ...(surface === "chooser" ? { legalActionsByObject: { [staff.id]: staffCard.abilities.map((_, ability_index) => ({
+      type: "ActivateAbility" as const, data: { source_id: staff.id, ability_index },
     })) } } : {}),
     preferences: {
       cardPreviewMode, logPanelLastChoice: surface === "log" || surface === "chooser" ? "open" : "closed",
@@ -86,7 +96,7 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
   const preview = page.locator("[data-card-preview]");
   const info = preview.locator("[data-preview-info]");
   const hint = preview.getByText("PgUp / PgDn");
-  return { preview, info, hint, actions, first: source(forest), second: source(mountain) };
+  return { preview, info, hint, actions, first: source(surface === "chooser" ? staff : forest), second: source(mountain) };
 }
 
 for (const mode of ["side", "shift"] as const) {
@@ -235,7 +245,7 @@ test("a preview from the ability chooser stays clear of its rows with the log op
   const { preview, info, actions, first } = await openBoard(page, "follow", "chooser");
   await expect(page.locator("[data-game-log-panel]")).toBeVisible();
   await first.click();
-  const chooser = page.getByRole("dialog", { name: "Forest" });
+  const chooser = page.getByRole("dialog", { name: STAFF });
   const row = chooser.getByRole("button", { name: /Draw a card/ });
   await chooser.hover();
   await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
@@ -256,6 +266,24 @@ test("a preview from the ability chooser stays clear of its rows with the log op
       type: "ActivateAbility", data: expect.objectContaining({ ability_index: 4 }),
     }));
   }).toPass({ timeout: 4000 });
+});
+
+test("a preview from the ability chooser can use the window down to its bottom edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const { info, first } = await openBoard(page, "follow", "chooser");
+  await first.click();
+  const chooser = page.getByRole("dialog", { name: STAFF });
+  await chooser.hover();
+  const bottom = () => info.evaluate((el) => el.getBoundingClientRect().bottom);
+  const hidden = () => info.evaluate((el) => el.scrollHeight - el.clientHeight);
+  await expect.poll(hidden).toBe(0);
+  // The card face above the details keeps its size, so this window just fits the last row.
+  const height = Math.ceil(await bottom());
+  await page.setViewportSize({ width: 1280, height });
+  await chooser.hover();
+  await expect.poll(bottom).toBeGreaterThan(height - 2);
+  expect(await hidden()).toBe(0);
+  await expect(info.getByText("Card name: Lightning Bolt")).toBeInViewport({ ratio: 1 });
 });
 
 test("a preview over a wide chooser leaves its cards clickable", async ({ page }) => {
