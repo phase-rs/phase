@@ -2360,6 +2360,9 @@ test("a pinned dungeon closes on keyword, fan count, and opener presses", async 
   await expect(dungeon).toHaveCount(0);
   await expect(markerPanel(page, "Keywords", "Serra Angel")).toBeVisible();
 
+  // The keyword panel lies over the dungeon chip, so it is closed before the chip is pressed again.
+  await page.keyboard.press("Escape");
+  await expect(markerPanel(page, "Keywords", "Serra Angel")).toHaveCount(0);
   await opener.click();
   await expect(dungeon).toBeVisible();
   await page.getByRole("button", { name: /^Expand Mountain/ }).click();
