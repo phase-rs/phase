@@ -1424,7 +1424,7 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
     await page.waitForTimeout(5000);
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
-      const watch = { seen: new Set<string>(), now: "", since: 0 };
+      const watch = { seen: new Set<string>(), now: "", since: 0, frames: 0 };
       (window as unknown as { watch: typeof watch }).watch = watch;
       const look = () => {
         const now = Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
@@ -1432,15 +1432,24 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
           const widths = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => Math.round(card.offsetWidth * zoom));
           return `${area.getAttribute("data-testid")} zoom ${zoom.toFixed(3)} cards ${widths.join(",")}`;
         }).join("; ");
-        if (now !== watch.now) Object.assign(watch, { now, since: performance.now() });
+        if (now !== watch.now) Object.assign(watch, { now, since: performance.now(), frames: 0 });
+        watch.frames += 1;
         watch.seen.add(now);
         requestAnimationFrame(look);
       };
       look();
     });
-    // The seats are fitted one at a time and on a busy machine can still be stepping: start from a board that holds still.
-    await page.waitForFunction(() => performance.now() - (window as unknown as { watch: { since: number } }).watch.since > 2000, undefined, { timeout: 30_000 });
-    await page.evaluate(() => (window as unknown as { watch: { seen: Set<string> } }).watch.seen.clear());
+    // Each seat takes further looks at its own fit after it loads, and on a busy machine can still be stepping: start from a board that holds still.
+    await page.waitForFunction(() => {
+      const { since, frames } = (window as unknown as { watch: { since: number; frames: number } }).watch;
+      return performance.now() - since > 2000 && frames > 30;
+    }, undefined, { timeout: 30_000 });
+    // From the settled board on: the size before the tap stays on record.
+    await page.evaluate(() => {
+      const { seen, now } = (window as unknown as { watch: { seen: Set<string>; now: string } }).watch;
+      seen.clear();
+      seen.add(now);
+    });
     await page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: "Island" }).first().click({ force: true });
     await expect(page.getByTestId("player-area-0").locator("[data-tap-angle]")).toHaveCount(1);
     await page.waitForTimeout(4000);

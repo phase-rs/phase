@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { configure, act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -175,15 +175,18 @@ function foil(image: HTMLElement) {
   return image.nextElementSibling?.getAttribute("data-card-foil") ?? null;
 }
 
-// An image appears only after the pack's real-time exit animation and the catalog
-// and printing lookups, which on a busy machine take longer than waitFor's second.
+// Images appear only after the pack's real-time exit animation and the catalog and
+// printing lookups, which on a busy machine take longer than waitFor's second.
+configure({ asyncUtilTimeout: 5_000 });
+vi.setConfig({ testTimeout: 15_000 });
+
 async function exactImages(name: string, src: string, count = 1) {
   return waitFor(() => {
     const images = screen.getAllByAltText(name);
     expect(images).toHaveLength(count);
     for (const image of images) expect(image).toHaveAttribute("src", src);
     return images;
-  }, { timeout: 5_000 });
+  });
 }
 
 it("waits for connectivity on a cold mount, then paints the exact Retro copy and honors the viewer switch", async () => {
@@ -279,7 +282,7 @@ it.each([0, 1])("keeps both DMR 388 copies exact in Sealed opening and review wi
   expect(await exactImages(crypt.name, cryptImage, 2)).toEqual(review);
   fireEvent.click(toggle);
   await waitFor(() => expect(review.map(foil)).toEqual(shown));
-}, 15_000);
+});
 
 it("paints the physical pool copy and preserves the deck-side presentation", async () => {
   const deckCopy = { ...retro, instance_id: "dmr-388-deck" };
