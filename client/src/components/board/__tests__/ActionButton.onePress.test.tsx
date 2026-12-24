@@ -358,7 +358,8 @@ describe("one press makes one visible change", () => {
     later(3000);
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
     commit(board(1));
-    expect(off(screen.getByRole("button", { name: "Stop passing" }))).toBe(false);
+    const stop = screen.getByRole("button", { name: "Stop passing" });
+    expect([off(stop), dim(stop)]).toEqual([true, false]);
     fireEvent.click(screen.getByRole("button", { name: "Stop passing" }), { detail: 0 });
     expect(sent()).toEqual([]);
     later(260);
@@ -435,8 +436,9 @@ describe("a button that stops acting keeps its look for a moment", () => {
     commit(board(0, 1), true);
     await settle();
     later(100);
-    act(() => setAutomaticPass(false));
+    // The game loop says so as the next window arrives.
     commit(board(1));
+    act(() => setAutomaticPass(false));
     expect(dim()).toBe(false);
     later(49);
     expect(dim()).toBe(false);
@@ -446,8 +448,8 @@ describe("a button that stops acting keeps its look for a moment", () => {
     act(() => setAutomaticPass(true));
     commit(board(0), true);
     expect(dim()).toBe(true);
-    act(() => setAutomaticPass(false));
     commit(board(2));
+    act(() => setAutomaticPass(false));
     expect(dim()).toBe(true);
   });
 

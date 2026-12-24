@@ -1338,13 +1338,13 @@ test.describe("one press, one pass", () => {
   };
   const onStack = (page: Page) => page.evaluate(() => new Set(Array.from(document.querySelectorAll("[data-stack-entry]"), (entry) => entry.getAttribute("data-stack-entry"))).size);
   type Faces = Window & { faces: string[] };
-  /** Every face the main button shows from now on, frame by frame: its words, and whether it takes a press. */
+  /** Every face the main button shows from now on, frame by frame: its words, and whether it looks switched off. */
   const watchFaces = (page: Page) => page.evaluate(() => {
     const seen = window as unknown as Faces;
     seen.faces = [];
     const look = () => {
       const button = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-action-button-panel] [data-corner-slot="main"]')).find((each) => !each.closest(".corner-action-fading"));
-      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.matches(':disabled, [aria-disabled="true"]') ? " (off)" : ""}` : "none";
+      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.matches(':disabled, [aria-disabled="true"]:not([data-corner-still])') ? " (off)" : ""}` : "none";
       if (seen.faces.at(-1) !== face) seen.faces.push(face);
       requestAnimationFrame(look);
     };

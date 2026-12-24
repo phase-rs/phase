@@ -539,7 +539,7 @@ describe("End turn while its own look is still fading", () => {
       // An action goes to the server and stays out longer than the panel's hold, so End turn dims, and the answer
       // comes while the first picture still shows.
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       const [first] = pictures();
       expect(first).toBeDefined();
       act(() => useMultiplayerStore.setState({ actionPending: false }));
@@ -665,7 +665,7 @@ describe("End turn while its own look is still fading", () => {
       const panel = document.querySelector(".corner-action-panel");
 
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       expect(panel).toHaveAttribute("data-corner-moving");
       act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
       expect(panel).not.toHaveAttribute("data-corner-moving");
@@ -679,11 +679,18 @@ describe("End turn while its own look is still fading", () => {
 
       act(() => useMultiplayerStore.setState({ actionPending: true }));
       expect(document.querySelector(".corner-action-panel")).toHaveAttribute("data-corner-held");
-      expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
-      act(() => { vi.advanceTimersByTime(160); });
+      const both = () => ["End turn", "Go to Combat"].map((name) => screen.getByRole("button", { name }));
       // Switched off by attribute: `disabled` would take the focus from the button that was pressed.
-      expect(screen.getByRole("button", { name: "End turn" })).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByRole("button", { name: "Go to Combat" })).toHaveAttribute("aria-disabled", "true");
+      for (const button of both()) {
+        expect(button).toBeEnabled();
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAttribute("data-corner-still");
+      }
+      act(() => { vi.advanceTimersByTime(260); });
+      for (const button of both()) {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).not.toHaveAttribute("data-corner-still");
+      }
     });
   });
 
@@ -699,7 +706,7 @@ describe("End turn while its own look is still fading", () => {
 
       // The buttons change (the press outlasts the hold): down for the movement, back when it ends.
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       expect(panel).toHaveAttribute("data-corner-moving");
       act(() => { vi.advanceTimersByTime(1000); });
       expect(panel).not.toHaveAttribute("data-corner-moving");
