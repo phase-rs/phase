@@ -57363,10 +57363,11 @@ fn parse_effect_chain_ir_body(
         // the acting controller to each iterated player (see `resolve_ability_chain`
         // in game/effects/mod.rs) — so cloning the antecedent effect and
         // stamping the recognized scope reuses the SAME machinery as the
-        // explicit-verb riders of this exact cycle ("each opponent attacking
-        // that player gains 2 life"), requiring no new engine variant, resolver,
-        // or scope. Placed before the targeted-opponent form so the scoped
-        // fan-out wins (the two subjects are disjoint: "each …" vs "target …").
+        // cycle's explicit-verb rider (Curse of Bounty: "Each opponent attacking
+        // that player untaps all nonland permanents they control."), requiring no
+        // new engine variant, resolver, or scope. Placed before the
+        // targeted-opponent form so the scoped fan-out wins (the two subjects are
+        // disjoint: "each …" vs "target …").
         if let Some(prev_effect) = builder
             .clauses()
             .iter()
@@ -59696,7 +59697,12 @@ fn parse_effect_chain_ir_body(
                 _,
             ) => None,
             (true, Some(_), _) => Some(ControllerRef::Opponent),
-            (_, _, Some(PlayerFilter::Opponent)) => Some(ControllerRef::You),
+            // CR 109.5: the `player_scope` driver rebinds the controller to each
+            // iterated player, so the body's actor is "you". Narrowing the opponents
+            // to the attacking ones does not change how the body reads.
+            (_, _, Some(PlayerFilter::Opponent | PlayerFilter::OpponentAttackingEnchantedPlayer)) => {
+                Some(ControllerRef::You)
+            }
             (_, _, Some(PlayerFilter::Controller)) => Some(ControllerRef::You),
             _ => None,
         }
