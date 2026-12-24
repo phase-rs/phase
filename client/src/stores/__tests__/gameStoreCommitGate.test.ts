@@ -20,7 +20,7 @@ import {
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
-import { useGameStore } from "../gameStore";
+import { type EngineDelivery, useGameStore } from "../gameStore";
 
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 
@@ -117,6 +117,45 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
 
     expect(useGameStore.getState().waitingFor).toEqual(PRIORITY);
     expect(useGameStore.getState().lastCommittedSeq).toBe(snapshot.seq);
+  });
+
+  describe("deliveries", () => {
+    const delivery = (): EngineDelivery => ({
+      events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+      logEntries: [logEntry("cast")],
+    });
+    const commit = (seq: number, deliveries: EngineDelivery[], localResume?: never) =>
+      useGameStore.getState().commitEngineSnapshot(snapshotOf(PRIORITY, [], seq), { deliveries, localResume });
+    const recorded = () => {
+      const { eventHistory, logHistory } = useGameStore.getState();
+      return [eventHistory.length, logHistory.length];
+    };
+
+    it("records one delivery once, and an equal one from another message as well", () => {
+      const first = delivery();
+      commit(nextSnapshotSeq(), [first]);
+      commit(nextSnapshotSeq(), [{ ...first }, delivery()]);
+      expect(recorded()).toEqual([2, 2]);
+    });
+
+    it("leaves a delivery to the other route when the commit is refused", () => {
+      const refused = delivery();
+      const unclaimedResume = { claim: {} } as never;
+      expect(commit(nextSnapshotSeq(), [refused], unclaimedResume)).toBe(false);
+      expect(recorded()).toEqual([0, 0]);
+      commit(nextSnapshotSeq(), [refused]);
+      expect(recorded()).toEqual([1, 1]);
+    });
+
+    it("records a delivery whose pair is dropped as stale", () => {
+      const older = nextSnapshotSeq();
+      const late = delivery();
+      commit(nextSnapshotSeq(), []);
+      expect(commit(older, [late])).toBe(false);
+      expect(recorded()).toEqual([1, 1]);
+      commit(nextSnapshotSeq(), [late]);
+      expect(recorded()).toEqual([1, 1]);
+    });
   });
 
   it("drops a leftover cross-match commit (Bo3 game-2 case)", () => {

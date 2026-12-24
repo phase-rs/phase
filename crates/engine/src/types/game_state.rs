@@ -20105,7 +20105,8 @@ pub enum EmergeSacrificeQuality {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(tag = "type")]
 pub enum AlternativeCastKeyword {
-    /// Custom Warp keyword — exile-at-end-step rider; no CR section.
+    /// CR 702.185a: Pay the warp cost from hand and exile the resulting permanent
+    /// at the beginning of the next end step.
     Warp,
     /// CR 702.74a: ETB + sacrifice trigger fires when the resolving permanent
     /// was cast for its evoke cost.
@@ -20223,7 +20224,7 @@ pub struct CastingVariantChoiceOption {
     pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
-    /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
+    /// distinct instance of the same alternative-cast keyword (Deep Analysis'
     /// printed flashback and Lier's granted one). `Some` exactly when
     /// `keywords::instance_elected_kind(variant)` names the instance's kind;
     /// `None` for every other option.
