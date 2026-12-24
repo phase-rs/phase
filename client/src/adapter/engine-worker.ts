@@ -25,6 +25,7 @@ import init, {
   get_ai_action_proposal,
   get_ai_action_proposal_with_diagnostics,
   get_ai_tactical_action_proposal,
+  get_ai_loop_key_proposal,
   get_ai_tactical_action_proposal_with_diagnostics,
   get_ai_action_proposal_from_scores,
   get_ai_action_proposal_from_scores_with_diagnostics,
@@ -178,6 +179,7 @@ type EngineRequest =
   | { type: "getAiActionProposal"; id: number; difficulty: string; playerId: number }
   | { type: "getAiActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiTacticalActionProposal"; id: number; difficulty: string; playerId: number }
+  | { type: "getAiLoopKeyProposal"; id: number; seats: number[] }
   | { type: "getAiTacticalActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiScoredCandidates"; id: number; difficulty: string; playerId: number; seed: number }
   | { type: "getAiActionProposalFromScores"; id: number; scoresJson: string; difficulty: string; playerId: number; seed: number }
@@ -799,6 +801,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "getAiTacticalActionProposal": {
         result(msg.id, get_ai_tactical_action_proposal(msg.difficulty, msg.playerId) ?? null);
+        break;
+      }
+
+      case "getAiLoopKeyProposal": {
+        result(msg.id, get_ai_loop_key_proposal(Uint8Array.from(msg.seats)) ?? null);
         break;
       }
 

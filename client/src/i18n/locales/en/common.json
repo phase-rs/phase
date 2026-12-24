@@ -74,7 +74,10 @@
     "label": "Combo Detector (experimental)",
     "title": "Detect infinite loops: end mandatory loops automatically, offer shortcuts for loops a player controls, and show ∞ resources (off by default)",
     "off": "Off",
-    "interactive": "Interactive"
+    "interactive": "Interactive",
+    "tournament": "Tournament",
+    "interactiveTitle": "Mandatory loops end automatically; loops a player controls are offered as shortcuts.",
+    "tournamentTitle": "Hold Ctrl (⌘ on Mac) from your loop's first play until its last step resolves; only loops you play while holding it are offered to you. Mandatory loops end automatically only while a player is holding the key. An AI player holds it through each of its own turns."
   },
   "gameMenu": {
     "sections": {

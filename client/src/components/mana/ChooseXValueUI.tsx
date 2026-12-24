@@ -24,8 +24,7 @@ export function ChooseXValueUI() {
   const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
-  const cancelDispatch = useGameDispatch();
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isChooseX = waitingFor?.type === "ChooseXValue";
@@ -82,8 +81,8 @@ export function ChooseXValueUI() {
   }, [amount, dispatch]);
 
   const handleCancel = useCallback(() => {
-    void cancelDispatch({ type: "CancelCast" });
-  }, [cancelDispatch]);
+    void dispatch({ type: "CancelCast" });
+  }, [dispatch]);
 
   // CR 107.3a: X is chosen and announced by the spell's controller, so only that player gets
   // this panel; opponents observe via the stack ghost entry, not an interactive panel.

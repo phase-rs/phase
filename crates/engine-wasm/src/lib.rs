@@ -814,7 +814,7 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::{
     choose_action_with_issued_contract, score_candidates_for_parallel_worker,
-    select_safe_action_from_scores, AiSession, SessionCache,
+    select_from_worker_scores, AiSession, SessionCache, SubmissionOutcome,
 };
 thread_local! {
     /// Game state uses Cell<Option<T>> with take/set to avoid RefCell borrow poisoning.
@@ -843,8 +843,9 @@ thread_local! {
     /// fingerprint. The WASM bridge cannot hold the session on the stack across
     /// JS round-trips (unlike native `run_ai_actions`), so it caches here and
     /// reuses whenever `deck_pools` are unchanged. Invalidated on game
-    /// init/clear/resume; deliberately NOT invalidated on `restore_game_state`
-    /// so per-decision pool workers reuse the session.
+    /// init/clear/resume. A restore keeps its deck analysis and state-keyed
+    /// memos and drops the rest (`forget_ai_game_state`), so per-decision pool
+    /// workers reuse them.
     static AI_SESSION_CACHE: Cell<SessionCache> = const { Cell::new(SessionCache::new_empty()) };
     /// In-progress recording of GAME_STATE's actions for the Replay system.
     /// Auto-started by `initialize_game` and appended to by `submit_action` on
@@ -1178,14 +1179,23 @@ fn mint_ai_action_proposal(
     contract: AiDecisionContract,
     action: GameAction,
 ) -> JsValue {
+    ai_action_proposal(state, semantic_owner, contract, action)
+        .map_or(JsValue::NULL, |proposal| to_js(&proposal))
+}
+
+/// The natively callable body of [`mint_ai_action_proposal`].
+fn ai_action_proposal(
+    state: &GameState,
+    semantic_owner: PlayerId,
+    contract: AiDecisionContract,
+    action: GameAction,
+) -> Option<serde_json::Value> {
     if !contract.contains_action(state, &action) {
-        return JsValue::NULL;
+        return None;
     }
     let actor = contract.authorized_actor;
-    let Some(token) = issue_ai_proposal_token(contract) else {
-        return JsValue::NULL;
-    };
-    to_js(&serde_json::json!({
+    let token = issue_ai_proposal_token(contract)?;
+    Some(serde_json::json!({
         "token": token,
         "semanticOwner": semantic_owner.0,
         "actor": actor.0,
@@ -1209,6 +1219,17 @@ fn clear_ai_session_cache() {
     AI_SESSION_CACHE.with(|cell| {
         let mut cache = cell.take();
         cache.clear();
+        cell.set(cache);
+    });
+    clear_llm_memories();
+}
+
+/// Drop what the cached session learned or owes in the replaced game, keeping its deck analysis
+/// for the restored one: a pool worker restores before every decision.
+fn forget_ai_game_state() {
+    AI_SESSION_CACHE.with(|cell| {
+        let mut cache = cell.take();
+        cache.forget_game_state();
         cell.set(cache);
     });
     clear_llm_memories();
@@ -5948,7 +5969,7 @@ fn restore_local_game_state_with_intent(
     // state's history no longer matches the recorded action sequence.
     REPLAY_LOG.with(|cell| cell.set(None));
     invalidate_ai_proposals();
-    clear_llm_memories();
+    forget_ai_game_state();
     Ok(())
 }
 
@@ -7328,6 +7349,589 @@ mod restored_card_db_requirements_tests {
             serde_json::json!({ "type": "create" })
         );
 
+        clear_game_state();
+    }
+
+    // ── Zero-place shortens and session follow-ups on the LLM route ─────
+
+    fn installed_state() -> GameState {
+        with_installed_state(GameState::clone).expect("a game is installed")
+    }
+
+    fn build_for(seat: PlayerId) -> serde_json::Value {
+        build_llm_decision_request_inner("VeryHard", seat.0, THREADED_ENDPOINT, "[]", 0, in_step(0))
+            .expect("the decision request builds")
+    }
+
+    fn shorten_at(at_iteration: u32) -> GameAction {
+        GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Shorten { at_iteration },
+        }
+    }
+
+    fn issued_actions(contract: AiDecisionContract) -> Vec<GameAction> {
+        contract
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    }
+
+    /// The player's Cauldron Familiar dump at P0's offer, with Lightning Bolt ("Lightning Bolt
+    /// deals 3 damage to any target.") in P1's hand and a Mountain under P1's control, installed
+    /// once P0 declares twelve repetitions: P1 answers the proposal.
+    fn install_familiar_bolt_window() -> GameState {
+        let mut state = familiar_bolt_offer();
+        apply(&mut state, PlayerId(0), declare_twelve()).expect("P0 declares the shortcut");
+        install_game_state(Some(state));
+        installed_state()
+    }
+
+    fn declare_twelve() -> GameAction {
+        GameAction::DeclareShortcut {
+            count: engine::analysis::decision_template::IterationCount::Fixed(12),
+            template: None,
+        }
+    }
+
+    /// The Familiar dump of [`install_familiar_bolt_window`] before P0 declares.
+    fn familiar_bolt_offer() -> GameState {
+        use std::io::Read;
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/tests/fixtures/familiar_relic_turn5_2p.json.gz");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("the Familiar dump opens"))
+            .read_to_string(&mut json)
+            .expect("the Familiar dump inflates");
+        let json = engine::types::game_state::record_captured_onsets_json(&json);
+        let document: serde_json::Value =
+            serde_json::from_str(&json).expect("the Familiar dump is JSON");
+        let mut state = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+            document["gameState"].clone(),
+        )
+        .expect("the Familiar dump decodes")
+        .into_game_state()
+        .expect("the Familiar dump restores");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        for (name, zone) in [
+            ("Lightning Bolt", engine::types::zones::Zone::Hand),
+            ("Mountain", engine::types::zones::Zone::Battlefield),
+        ] {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+            let id = engine::game::deck_loading::create_object_from_card_face(
+                &mut state,
+                face,
+                PlayerId(1),
+            );
+            engine::game::zones::move_to_zone(&mut state, id, zone, &mut Vec::new());
+        }
+        state.layers_dirty = engine::types::game_state::LayersDirty::full();
+        state
+    }
+
+    /// LLM1: P1's heuristic fallback shortens the Familiar loop to place 0 and queues Lightning
+    /// Bolt at Samwise Gamgee; P1's next LLM decisions return that answer, one proposal at a time
+    /// without a request, each submitted by its token, and then ask the provider again.
+    #[test]
+    fn an_llm_seat_plays_the_answer_its_heuristic_fallback_queued() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let contract = AiDecisionContract::issue(&window, seat);
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+        let shorten = choose_action_with_issued_contract(
+            &window,
+            &config,
+            &mut ChaCha20Rng::seed_from_u64(0),
+            &ai_session_for(&window),
+            &contract,
+        );
+        assert_eq!(shorten, Some(shorten_at(0)));
+        let submitted = submit_action_inner(contract.authorized_actor, shorten_at(0))
+            .expect("the game is installed");
+        assert!(matches!(submitted, SubmittedAction::Applied { .. }));
+
+        let mut proposed = Vec::new();
+        let last = loop {
+            let built = build_for(seat);
+            if !built["proposal"].is_object() || proposed.len() == 3 {
+                break built;
+            }
+            assert!(built["request"].is_null(), "{built}");
+            let token = built["proposal"]["token"].as_str().expect("a token");
+            let actor = PlayerId(
+                u8::try_from(built["proposal"]["actor"].as_u64().expect("an actor"))
+                    .expect("a seat"),
+            );
+            let action: GameAction =
+                serde_json::from_value(built["proposal"]["action"].clone()).expect("a game action");
+            assert!(
+                matches!(
+                    submit_ai_action_proposal_inner(token, actor, action.clone()),
+                    AiProposalSubmission::Applied { .. }
+                ),
+                "{action:?} is applied by its token"
+            );
+            proposed.push(action);
+        };
+        assert!(last["request"].is_object(), "the queue is spent: {last}");
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed.as_slice(),
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{proposed:?}"
+        );
+        clear_game_state();
+    }
+
+    /// A proposal for `seat` minted by a production proposal route.
+    type Propose = fn(PlayerId) -> Option<(String, PlayerId, GameAction)>;
+
+    fn llm_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        let built = build_for(seat);
+        let proposal = built.get("proposal").filter(|p| p.is_object())?;
+        Some((
+            proposal["token"].as_str().expect("a token").to_string(),
+            PlayerId(u8::try_from(proposal["actor"].as_u64().expect("an actor")).expect("a seat")),
+            serde_json::from_value(proposal["action"].clone()).expect("a game action"),
+        ))
+    }
+
+    /// [`get_ai_action_proposal`] at VeryHard without its JS shell.
+    fn heuristic_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        with_installed_state_mut(|state| {
+            let contract = AiDecisionContract::issue(state, seat);
+            let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+            let action = choose_action_with_issued_contract(
+                state,
+                &config,
+                &mut ChaCha20Rng::seed_from_u64(0),
+                &ai_session_for(state),
+                &contract,
+            )?;
+            let actor = contract.authorized_actor;
+            issue_ai_proposal_token(contract).map(|token| (token, actor, action))
+        })
+        .expect("installed")
+    }
+
+    /// The hosted Familiar window after P0 declares twelve through the host and P1's AI shortens
+    /// to place 0 by its token.
+    fn install_hosted_familiar_shortened() {
+        let offer = familiar_bolt_offer();
+        set_multiplayer_mode(true);
+        install_game_state(Some(offer));
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers the offer");
+        assert_eq!(shorten, shorten_at(0));
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+    }
+
+    /// P1's proposals after its zero-place shorten, with `interrupt` run before proposal `at`.
+    fn answer_across(propose: Propose, at: usize, interrupt: impl Fn(Propose)) -> Vec<GameAction> {
+        install_hosted_familiar_shortened();
+        let mut proposed = Vec::new();
+        while proposed.len() < 3 {
+            if proposed.len() == at {
+                interrupt(propose);
+            }
+            let Some((token, actor, action)) = propose(PlayerId(1)) else {
+                break;
+            };
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action.clone()),
+                AiProposalSubmission::Applied { .. }
+            ));
+            proposed.push(action);
+            if installed_state().waiting_for
+                == (WaitingFor::Priority {
+                    player: PlayerId(1),
+                })
+            {
+                break;
+            }
+        }
+        proposed
+    }
+
+    /// A hosted takeback vote opened (after P1's next step is minted when `minted` holds) and
+    /// closed by `close`; a minted step's token is then stale.
+    fn close_a_vote(propose: Propose, minted: bool, close: fn() -> Result<TakebackReply, String>) {
+        let stale = minted.then(|| propose(PlayerId(1)).expect("a minted step"));
+        let reply = request_takeback_inner(PlayerId(0), vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        if !minted {
+            assert_eq!(propose(PlayerId(1)), None, "no mint during the vote");
+        }
+        let closed = close().expect("installed");
+        assert!(matches!(closed, TakebackReply::Resolved(_)), "{closed:?}");
+        if let Some((token, actor, action)) = stale {
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        }
+    }
+
+    fn deny() -> Result<TakebackReply, String> {
+        respond_takeback_inner(PlayerId(1), false, vec![])
+    }
+
+    fn cancel() -> Result<TakebackReply, String> {
+        cancel_takeback_inner(PlayerId(0))
+    }
+
+    fn assert_bolt_at_samwise(proposed: &[GameAction], case: &str) {
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed,
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{case}: {proposed:?}"
+        );
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives a hosted takeback vote that invalidates its
+    /// minted step or refuses its mint, on the LLM route and the heuristic route.
+    #[test]
+    fn a_queued_zero_place_answer_survives_a_closed_takeback_vote() {
+        for propose in [llm_route as Propose, heuristic_route] {
+            for (vote_at, minted, close) in [
+                (0, true, deny as fn() -> _),
+                (0, false, cancel as fn() -> _),
+                (1, true, cancel as fn() -> _),
+                (1, false, deny as fn() -> _),
+            ] {
+                let proposed = answer_across(propose, vote_at, |propose| {
+                    close_a_vote(propose, minted, close)
+                });
+                assert_bolt_at_samwise(&proposed, &format!("vote at {vote_at}, minted {minted}"));
+            }
+        }
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives P0 setting a phase stop between P1's mint and
+    /// submit, which applies an action and leaves P1's minted step stale.
+    #[test]
+    fn a_queued_zero_place_answer_survives_another_seats_preference_write() {
+        let set_a_stop = |propose: Propose| {
+            let (token, actor, action) = propose(PlayerId(1)).expect("a minted step");
+            let stops = vec![engine::types::phase::PhaseStop {
+                phase: Phase::Upkeep,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }];
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), GameAction::SetPhaseStops { stops }),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        };
+        for propose in [llm_route as Propose, heuristic_route] {
+            for write_at in 0..2 {
+                let proposed = answer_across(propose, write_at, set_a_stop);
+                assert_bolt_at_samwise(&proposed, &format!("stop set at {write_at}"));
+            }
+        }
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// Installs P0's Familiar offer and returns its checkpoint and local scope once P0 declares and
+    /// P1 shortens to its zero place, queueing Lightning Bolt.
+    fn queue_zero_place_bolt(case: &str) -> (String, String) {
+        install_game_state(Some(familiar_bolt_offer()));
+        let LocalCheckpointCapture::Captured {
+            json: checkpoint, ..
+        } = capture_local_checkpoint_inner(None).expect("the offer is captured")
+        else {
+            panic!("{case}: a fresh capture is not stale");
+        };
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers");
+        assert_eq!(shorten, shorten_at(0), "{case}");
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert!(
+            owes_bolt(),
+            "{case}: reach-guard: P1 owes the Bolt before the restore"
+        );
+        let scope = local_game_position_inner()
+            .expect("a position")
+            .and_then(|position| position.scope)
+            .expect("a local scope");
+        (checkpoint, scope)
+    }
+
+    /// Whether the main engine's session hands P1 Lightning Bolt as its next step.
+    fn owes_bolt() -> bool {
+        let state = installed_state();
+        let owed = phase_ai::take_session_follow_up(
+            &state,
+            &ai_session_for(&state),
+            &AiDecisionContract::issue(&state, PlayerId(1)),
+        );
+        matches!(&owed, Some(GameAction::CastSpell { object_id, .. })
+            if state.objects[object_id].name == "Lightning Bolt")
+    }
+
+    /// From the restored offer, P0 declines the shortcut and passes; at P1's priority, with Bolt
+    /// castable, nothing is owed.
+    fn assert_nothing_owed_at_p1_priority(case: &str) {
+        for pick in [
+            (|action: &GameAction| matches!(action, GameAction::DeclineShortcut))
+                as fn(&GameAction) -> bool,
+            |action| matches!(action, GameAction::PassPriority),
+        ] {
+            let action = issued_actions(AiDecisionContract::issue(&installed_state(), PlayerId(0)))
+                .into_iter()
+                .find(pick)
+                .expect("P0's contract issues the step");
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), action),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+        }
+        let state = installed_state();
+        let contract = AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            contract.candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::CastSpell { object_id, .. }
+                    if state.objects[object_id].name == "Lightning Bolt")
+            }),
+            "{case}: reach-guard: Bolt is castable at P1's priority"
+        );
+        assert_eq!(
+            phase_ai::take_session_follow_up(&state, &ai_session_for(&state), &contract),
+            None,
+            "{case}"
+        );
+    }
+
+    /// P1 shortens P0's Familiar loop to its zero place and queues Lightning Bolt on Samwise; an
+    /// undo or a restore to P0's offer leaves that answer unowed and reuses the session's memos.
+    #[test]
+    fn a_restore_drops_the_zero_place_answer_the_replaced_game_queued() {
+        type Restore = fn(&str, &str);
+        let undo: Restore = |checkpoint, scope| {
+            assert_eq!(
+                undo_to_checkpoint_inner(checkpoint, scope),
+                Ok(UndoOutcome::Restored)
+            );
+        };
+        let restore: Restore = |checkpoint, _| {
+            restore_game_state_inner(checkpoint).expect("the checkpoint restores");
+        };
+        for (route, restore_to) in [("undo", undo), ("restore", restore)] {
+            let (checkpoint, scope) = queue_zero_place_bolt(route);
+            let before = ai_session_for(&installed_state());
+            restore_to(&checkpoint, &scope);
+            assert_nothing_owed_at_p1_priority(route);
+            assert!(
+                Arc::ptr_eq(
+                    &before.projection_cache,
+                    &ai_session_for(&installed_state()).projection_cache
+                ),
+                "{route}: the restore does not rebuild the session"
+            );
+        }
+        clear_game_state();
+    }
+
+    /// A pool worker restores the exported game in its own instance before scoring; that leaves
+    /// P1's queued Bolt owed on the main engine, and an undo there drops it.
+    #[test]
+    fn a_pool_workers_restore_leaves_the_main_engines_queued_answer() {
+        let (checkpoint, scope) = queue_zero_place_bolt("pool");
+        let exported =
+            with_installed_state_mut(serialize_trusted_game_state).expect("a game is installed");
+        let worker_restore = move || {
+            let exported = exported.expect("the game exports");
+            load_minimal_test_card_database();
+            restore_game_state_inner(&exported).expect("the worker restores");
+            let _ = ai_session_for(&installed_state());
+            restore_game_state_inner(&exported).expect("the worker restores again");
+        };
+        std::thread::spawn(worker_restore)
+            .join()
+            .expect("the worker thread completes");
+        assert!(owes_bolt(), "the worker's restore leaves P1's answer owed");
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_nothing_owed_at_p1_priority("pool");
+        clear_game_state();
+    }
+
+    /// LLM2: P1's contract issues place 0, but the LLM seat, which proves no stop, is asked over
+    /// the Accept and place 1 only, and its reply naming option 1 is admitted as place 1.
+    #[test]
+    fn an_llm_seat_is_not_offered_the_zero_place_of_a_loop() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let accept = GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Accept,
+        };
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, seat)),
+            vec![accept.clone(), shorten_at(0), shorten_at(1)],
+            "reach-guard: the issued contract holds place 0"
+        );
+        assert_eq!(
+            issued_actions(phase_llm::llm_decision_contract(&window, seat)),
+            vec![accept, shorten_at(1)]
+        );
+        let built = build_for(seat);
+        assert_eq!(built["optionCount"], 2, "{built}");
+        let body = built["request"]["body"].as_str().expect("a request body");
+        assert!(body.contains("Shorten At Iteration 1"), "{body}");
+        assert!(!body.contains("Shorten At Iteration 0"), "{body}");
+
+        let resolved = resolve_llm_reply(seat, &built, 200, &anthropic_reply("msg_zero", 1));
+        let admitted: Option<GameAction> =
+            serde_json::from_value(resolved["proposal"]["action"].clone()).ok();
+        assert_eq!(admitted, Some(shorten_at(1)), "{resolved}");
+        clear_game_state();
+    }
+
+    /// LLM2, pre-cast: with its breakpoint withheld P1's only option at the pre-cast window is the
+    /// Accept, a forced move the heuristic plays.
+    #[test]
+    fn an_llm_seat_is_not_offered_a_precast_breakpoint() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::actions::PrecastCopyShortcutResponse;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::zones::Zone;
+        const CHAIN_OF_SMOG: &str = "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.";
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let fixture = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../data/mtgjson/test_fixture.json"),
+        )
+        .expect("the test fixture holds Witherbloom Apprentice");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.add_real_card(p1, "Lightning Bolt", Zone::Hand, &db);
+        scenario.add_real_card(p1, "Mountain", Zone::Battlefield, &db);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p0, "Witherbloom Apprentice", Zone::Battlefield, &fixture);
+        let chain = scenario
+            .add_spell_to_hand_from_oracle(p0, "Chain of Smog", false, CHAIN_OF_SMOG)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&chain].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: chain,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Chain of Smog is cast");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(p0)),
+            })
+            .expect("Chain of Smog targets its caster");
+        let WaitingFor::PrecastCopyShortcutOffer { epoch, .. } = runner.state().waiting_for else {
+            panic!("no pre-cast offer: {:?}", runner.state().waiting_for);
+        };
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("P0 proposes the route");
+        install_game_state(Some(runner.state().clone()));
+        let window = installed_state();
+        let (breakpoint, _) =
+            engine::ai_support::zero_place_shorten(&window, p1).expect("P1 is issued a breakpoint");
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, p1)),
+            vec![
+                GameAction::PrecastCopyShortcut {
+                    epoch,
+                    response: PrecastCopyShortcutResponse::Accept,
+                },
+                breakpoint,
+            ],
+            "reach-guard: the issued contract holds the breakpoint"
+        );
+        let built = build_for(p1);
+        assert!(built["request"].is_null(), "{built}");
+        assert_eq!(built["errorKind"]["kind"], "unsupportedDecision", "{built}");
+        clear_game_state();
+    }
+
+    /// A standing pass is minted like every proposal: none while a hosted takeback vote is open.
+    #[test]
+    fn a_standing_pass_mints_no_token_while_a_takeback_vote_is_open() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        install_llm_decision(p0);
+        set_multiplayer_mode(true);
+        install_game_state(Some(installed_state()));
+        let passed = submit_action_inner(p0, GameAction::PassPriority).expect("installed");
+        assert!(matches!(passed, SubmittedAction::Applied { .. }));
+        let state = installed_state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        let contract = phase_llm::llm_decision_contract(&state, p1);
+        LLM_DECISION_MEMORY.with(|cell| {
+            let mut memory = cell.borrow_mut();
+            memory.record_decision(p1, &GameAction::PassPriority, &state, &contract);
+            assert!(
+                memory.standing_pass_available(p1, &state, &contract),
+                "reach-guard: P1's standing pass is available"
+            );
+        });
+        let reply = request_takeback_inner(p0, vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        let tokens = || AI_PROPOSALS.with(|registry| registry.borrow().proposals.len());
+        let tokens_before = tokens();
+        let during_vote = build_for(p1);
+        assert!(during_vote.is_null(), "{during_vote}");
+        assert_eq!(tokens(), tokens_before);
+
+        cancel_takeback_inner(p0).expect("installed");
+        let after_vote = build_for(p1);
+        assert_eq!(
+            after_vote["proposal"]["action"],
+            serde_json::json!(GameAction::PassPriority),
+            "control: the standing pass mints once the vote is closed: {after_vote}"
+        );
+        set_multiplayer_mode(false);
         clear_game_state();
     }
 
@@ -11818,6 +12422,25 @@ pub fn get_ai_action_proposal(difficulty: &str, player_id: u8) -> Result<JsValue
     })?
 }
 
+/// Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
+/// report, or `null` when none is.
+#[wasm_bindgen]
+pub fn get_ai_loop_key_proposal(seats: Vec<u8>) -> Result<JsValue, JsValue> {
+    let proposal = ai_loop_key_proposal(&seats).map_err(|error| JsValue::from_str(&error))?;
+    Ok(proposal.map_or(JsValue::NULL, |proposal| to_js(&proposal)))
+}
+
+/// The natively callable body of [`get_ai_loop_key_proposal`].
+fn ai_loop_key_proposal(seats: &[u8]) -> Result<Option<serde_json::Value>, String> {
+    with_installed_state(|state| {
+        let ai_players: std::collections::HashSet<PlayerId> =
+            seats.iter().copied().map(PlayerId).collect();
+        let (seat, action) = phase_ai::auto_play::due_loop_recording_key(state, &ai_players)?;
+        let contract = AiDecisionContract::for_preference(state, seat, action.clone());
+        ai_action_proposal(state, seat, contract, action)
+    })
+}
+
 /// Mint a proposal using the existing tactical floor without entering
 /// rollout search. This is the engine-owned escape for a timed-out optional
 /// scorer; it still issues and validates the current decision contract.
@@ -12003,29 +12626,28 @@ pub fn get_ai_action_proposal_from_scores(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(action) =
-            select_safe_action_from_scores(state, &admissible_scores, config.temperature, &mut rng)
+        let Some(action) = select_from_worker_scores(
+            state,
+            &ai_session_for(state),
+            &contract,
+            scored,
+            config.temperature,
+            &mut rng,
+            false,
+        )
+        .action
         else {
             return Ok(JsValue::NULL);
         };
-
-        let actor = contract.authorized_actor;
-        let Some(token) = issue_ai_proposal_token(contract) else {
-            return Ok(JsValue::NULL);
-        };
-        Ok(to_js(&serde_json::json!({
-            "token": token,
-            "semanticOwner": semantic_owner.0,
-            "actor": actor.0,
-            "action": action,
-        })))
+        Ok(mint_ai_action_proposal(
+            state,
+            semantic_owner,
+            contract,
+            action,
+        ))
     })?
 }
 
@@ -12049,30 +12671,25 @@ pub fn get_ai_action_proposal_from_scores_with_diagnostics(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(selected_index) = phase_ai::select_safe_action_index_from_scores(
+        let selection = select_from_worker_scores(
             state,
-            &admissible_scores,
+            &ai_session_for(state),
+            &contract,
+            scored,
             config.temperature,
             &mut rng,
-        ) else {
+            true,
+        );
+        let Some(action) = selection.action else {
             return Ok(JsValue::NULL);
         };
-        let action = admissible_scores[selected_index].0.clone();
         let actor = contract.authorized_actor;
-        let mut receipt = phase_ai::decision_receipt::ranked_receipt(
-            &contract,
-            &admissible_scores,
-            Some(selected_index),
-            config.temperature,
-            action.clone(),
-        );
+        let mut receipt = selection
+            .receipt
+            .expect("a diagnostic selection must observe its selected action");
         attach_receipt_object_names(state, &mut receipt);
         let Some(token) = issue_ai_proposal_token(contract) else {
             return Ok(JsValue::NULL);
@@ -12218,7 +12835,7 @@ fn build_llm_decision_request_inner(
         let Some(semantic_owner) = ai_semantic_owner(state, PlayerId(player_id)) else {
             return serde_json::Value::Null;
         };
-        let contract = AiDecisionContract::issue(state, semantic_owner);
+        let contract = phase_llm::llm_decision_contract(state, semantic_owner);
         // Only the seat the engine authorizes to submit this decision is asked
         // it: its owner, or the owner's controller (CR 723.5). The `None`
         // short-circuit above already refuses every seat with no binding, so
@@ -12228,21 +12845,34 @@ fn build_llm_decision_request_inner(
         if contract.authorized_actor != PlayerId(player_id) || contract.candidates.is_empty() {
             return serde_json::Value::Null;
         }
-        let is_standing_pass = LLM_DECISION_MEMORY.with(|cell| {
-            cell.borrow()
-                .standing_pass_available(semantic_owner, state, &contract)
-        });
-        if is_standing_pass {
+        // A follow-up the seat's session owes is played before anything else is minted, as on
+        // every proposal route; the client plays the returned proposal without asking.
+        let owed = phase_ai::take_session_follow_up(state, &ai_session_for(state), &contract)
+            .map(|action| (action, "Session follow-up: the next step of a chosen line"));
+        let standing_pass = || {
+            LLM_DECISION_MEMORY
+                .with(|cell| {
+                    cell.borrow()
+                        .standing_pass_available(semantic_owner, state, &contract)
+                })
+                .then_some((
+                    GameAction::PassPriority,
+                    "Standing pass: no new information since previous pass decision",
+                ))
+        };
+        if let Some((action, reasoning)) = owed.or_else(standing_pass) {
             let actor = contract.authorized_actor;
-            let token = AI_PROPOSALS.with(|registry| registry.borrow_mut().insert(contract));
+            let Some(token) = issue_ai_proposal_token(contract) else {
+                return serde_json::Value::Null;
+            };
             return serde_json::json!({
                 "proposal": {
                     "token": token,
                     "semanticOwner": semantic_owner.0,
                     "actor": actor.0,
-                    "action": GameAction::PassPriority,
+                    "action": action,
                 },
-                "reasoning": "Standing pass: no new information since previous pass decision",
+                "reasoning": reasoning,
             });
         }
         let request = CARD_DB.with(|cell| {
@@ -12412,7 +13042,7 @@ fn admit_llm_reply(
     fingerprint: &str,
     reply: phase_llm::LlmReply<'_>,
 ) -> Result<AdmittedLlmReply, phase_llm::LlmError> {
-    let contract = AiDecisionContract::issue(state, semantic_owner);
+    let contract = phase_llm::llm_decision_contract(state, semantic_owner);
     // Status-aware: a non-2xx response is refused however its body parses,
     // so a gateway or proxy error cannot masquerade as a decision. The reply
     // is read against the options THIS contract issues, never against
@@ -12504,10 +13134,19 @@ fn submit_ai_action_proposal_inner(
             action.clone(),
             submitted_at_ms,
         );
-        if let AiProposalApplication::AppliedStackPass { result }
-        | AiProposalApplication::AppliedAction { result } = &application
-        {
-            with_hosted_takeback(|hosted| hosted.ledger.observe_transition(&result.events, state));
+        let settled = match &application {
+            AiProposalApplication::AppliedStackPass { result }
+            | AiProposalApplication::AppliedAction { result } => {
+                with_hosted_takeback(|hosted| {
+                    hosted.ledger.observe_transition(&result.events, state)
+                });
+                Some(SubmissionOutcome::Applied(&action))
+            }
+            AiProposalApplication::Rejected { .. } => Some(SubmissionOutcome::Rejected),
+            AiProposalApplication::Stale => None,
+        };
+        if let Some(outcome) = settled {
+            ai_session_for(state).settle_owed_steps(proposal.contract.semantic_owner, outcome);
         }
         (application, priority_owner)
     }) {
@@ -18057,6 +18696,158 @@ mod hosted_takeback_tests {
             request(P0, &[P3]),
             TakebackReply::Requested(vote(P0, &[P1]))
         );
+    }
+
+    /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
+    /// seat that owns no decision, and nothing is minted once the seat holds its own turns or
+    /// while a hosted takeback vote is open.
+    #[test]
+    fn an_ai_loop_key_proposal_is_minted_submitted_and_withheld() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut state = scenario.build().state().clone();
+        state.loop_detection = LoopDetectionMode::Tournament;
+        host(state);
+        let own_turns = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Held {
+                scope: PhaseStopScope::OwnTurn,
+            },
+        };
+        let proposal = ai_loop_key_proposal(&[1])
+            .expect("a game is installed")
+            .expect("P1's hold is due");
+        assert_eq!(proposal["actor"], 1);
+        assert_eq!(
+            proposal["action"],
+            serde_json::to_value(&own_turns).unwrap()
+        );
+        let token = proposal["token"].as_str().expect("a token").to_string();
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, P1, own_turns),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert_eq!(
+            installed().loop_keys_held,
+            [(P1, PhaseStopScope::OwnTurn)].into()
+        );
+        assert_eq!(ai_loop_key_proposal(&[1]), Ok(None));
+
+        bolt_3h_with_p0_vote_open();
+        with_installed_state_mut(|state| {
+            state.loop_detection = LoopDetectionMode::Tournament;
+        })
+        .expect("a game is installed");
+        assert!(
+            phase_ai::auto_play::due_loop_recording_key(
+                &installed(),
+                &std::collections::HashSet::from([P3])
+            )
+            .is_some(),
+            "reach: P3's hold is due"
+        );
+        assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
+    }
+
+    /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined
+    /// vote leaves the release standing. Every other action stays frozen.
+    #[test]
+    fn a_release_during_an_open_vote_is_applied() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            host(state);
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Held {
+                            scope: PhaseStopScope::AllTurns,
+                        },
+                    },
+                ),
+                None
+            );
+            assert!(
+                installed().records_loops_for(P0),
+                "{mode:?}: reach: P0's window is open"
+            );
+            pass(P0);
+            assert_eq!(
+                request(P0, &[P3]),
+                TakebackReply::Requested(vote(P0, &[P1]))
+            );
+            assert!(matches!(
+                submit(P1, GameAction::PassPriority),
+                SubmittedAction::Rejected { rejection } if rejection == not_allowed()
+            ));
+
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Released,
+                    },
+                ),
+                None
+            );
+            assert_eq!(
+                respond(P1, false, &[P3]),
+                resolved(TakebackResolution::Declined, Some(P1))
+            );
+            let state = installed();
+            assert!(state.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                state.records_loops_for(P0),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// CR 732.2a: a P2P host resume releases a guest's persisted key before any action, so a
+    /// stale window cannot decide a mandatory loop; Interactive restores carry no key.
+    #[test]
+    fn a_host_resume_releases_a_guests_loop_recording_key() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            state.set_loop_recording_key(
+                P1,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::AllTurns,
+                },
+            );
+            assert_eq!(
+                state.loop_keys_held.contains_key(&P1),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: reach: the snapshot holds P1's key"
+            );
+            assert!(state.records_loops_for(P1), "{mode:?}");
+
+            host(state);
+            let resumed = installed();
+            assert!(resumed.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                resumed.records_loops_for(P1),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
     }
 
     /// W1: on the current branch only the humans still in the game vote.
