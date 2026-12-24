@@ -1,0 +1,649 @@
+//! CR 602.1a + CR 107.3a + CR 601.2b via CR 602.2b: an activation cost that exiles cards from the
+//! graveyard announces its X, whether X is the number of cards (Necropolis Fiend, Ludevic, Taigam,
+//! Winter) or their mana value (Osgir), and whether or not the same X is also paid as `{X}` mana.
+//! The announced X then fixes the mana, the exile prompt and the effect, and the mana is paid before
+//! any card is exiled (CR 601.2g).
+//!
+//! Every card is the printed card from the integration fixture, placed with `add_real_card` and
+//! driven through the public `GameRunner` actions from `GameAction::ActivateAbility` until the stack
+//! is empty again.
+
+use engine::ai_support::legal_actions;
+use engine::database::card_db::CardDatabase;
+use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::{ExileCostSourceZone, Zone};
+
+use crate::support::shared_card_db;
+
+const OSGIR: &str = "Osgir, the Reconstructor";
+const FIEND: &str = "Necropolis Fiend";
+const LUDEVIC: &str = "Ludevic, Necrogenius";
+const TAIGAM: &str = "Taigam, Sidisi's Hand";
+const WINTER: &str = "Winter, Cursed Rider";
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("the committed integration card fixture is present")
+}
+
+struct Board {
+    runner: GameRunner,
+    source: ObjectId,
+    /// The `graveyard` cards, in the order they were asked for.
+    graveyard: Vec<ObjectId>,
+}
+
+/// P0 to act in the precombat main phase with `source` on the battlefield, `graveyard` in P0's
+/// graveyard and `mana` in P0's pool.
+fn board(source: &str, graveyard: &[&str], mana: &[ManaType]) -> Board {
+    board_with(source, graveyard, mana, |_| ()).0
+}
+
+fn board_with<T>(
+    source: &str,
+    graveyard: &[&str],
+    mana: &[ManaType],
+    extra: impl FnOnce(&mut GameScenario) -> T,
+) -> (Board, T) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, source, Zone::Battlefield, db());
+    let graveyard = graveyard
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db()))
+        .collect();
+    let extra = extra(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        mana.iter()
+            .map(|&kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let board = Board {
+        runner: scenario.build(),
+        source,
+        graveyard,
+    };
+    (board, extra)
+}
+
+impl Board {
+    fn activation(&self, payment_mode: CastPaymentMode) -> GameAction {
+        GameAction::ActivateAbility {
+            source_id: self.source,
+            ability_index: self.runner.state().objects[&self.source]
+                .abilities
+                .iter()
+                .position(|ability| {
+                    ability
+                        .description
+                        .as_deref()
+                        .is_some_and(|text| text.contains("from your graveyard"))
+                })
+                .expect("the source has the graveyard-exile ability"),
+            payment_mode,
+        }
+    }
+
+    fn activate(&mut self) {
+        let action = self.activation(CastPaymentMode::Auto);
+        self.runner.act(action).expect("the activation is legal");
+    }
+
+    fn is_offered(&self) -> bool {
+        legal_actions(self.runner.state()).contains(&self.activation(CastPaymentMode::Auto))
+    }
+
+    fn x_range(&self) -> (u32, u32) {
+        let WaitingFor::ChooseXValue {
+            player, min, max, ..
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected the X announcement, found {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        (*min, *max)
+    }
+
+    fn choose_x(&mut self, value: u32) {
+        self.runner
+            .act(GameAction::ChooseX { value })
+            .unwrap_or_else(|error| panic!("X={value} is payable: {error:?}"));
+    }
+
+    fn choose_target(&mut self, target: ObjectId) {
+        assert!(
+            matches!(
+                self.runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "expected the target prompt, found {:?}",
+            self.runner.state().waiting_for
+        );
+        self.runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("the target is legal");
+    }
+
+    /// The cards the graveyard-exile prompt offers, and how many it asks for.
+    fn exile_prompt(&self) -> (Vec<ObjectId>, usize) {
+        let WaitingFor::PayCost {
+            player,
+            kind:
+                PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Graveyard,
+                },
+            choices,
+            count,
+            ..
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected the graveyard-exile prompt, found {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        (choices.clone(), *count)
+    }
+
+    fn exile(&mut self, cards: &[ObjectId]) {
+        self.runner
+            .act(GameAction::SelectCards {
+                cards: cards.to_vec(),
+            })
+            .expect("the selection pays the exile cost");
+    }
+
+    fn snapshot(&self) -> serde_json::Value {
+        let mut state = serde_json::to_value(self.runner.state()).unwrap();
+        // What each library's owner knew at a zone change: stamps the scenario's setup left behind,
+        // which the first submitted action discards whether or not it is accepted.
+        state
+            .as_object_mut()
+            .unwrap()
+            .remove("zone_change_library_knowledge_stamps");
+        state
+    }
+
+    /// `action` is refused and leaves the game exactly as it was.
+    fn refuses(&mut self, action: GameAction) -> EngineError {
+        let before = self.snapshot();
+        let Err(error) = self.runner.act(action.clone()) else {
+            panic!("{action:?} must be refused");
+        };
+        assert_eq!(self.snapshot(), before, "a refused action changes nothing");
+        error
+    }
+
+    /// The ability reached the stack; resolve it and check that play returned to P0.
+    fn resolve(&mut self) {
+        assert_eq!(
+            self.runner.state().stack.len(),
+            1,
+            "the activation is on the stack, found {:?}",
+            self.runner.state().waiting_for
+        );
+        self.runner.advance_until_stack_empty();
+        assert!(self.runner.state().stack.is_empty());
+        assert!(
+            matches!(
+                self.runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ),
+            "P0 has priority, found {:?}",
+            self.runner.state().waiting_for
+        );
+    }
+
+    fn mana_left(&self) -> usize {
+        self.runner.state().players[usize::from(P0.0)]
+            .mana_pool
+            .total()
+    }
+
+    fn source_is_tapped(&self) -> bool {
+        self.runner.state().objects[&self.source].tapped
+    }
+
+    fn zones(&self, cards: &[ObjectId]) -> Vec<Zone> {
+        cards
+            .iter()
+            .map(|id| self.runner.state().objects[id].zone)
+            .collect()
+    }
+
+    fn size(&self, creature: ObjectId) -> (Option<i32>, Option<i32>) {
+        let object = &self.runner.state().objects[&creature];
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside),
+        )
+    }
+
+    fn tokens(&self) -> Vec<(String, PlayerId)> {
+        let state = self.runner.state();
+        state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .filter(|object| object.is_token)
+            .map(|object| (object.name.clone(), object.controller))
+            .collect()
+    }
+}
+
+const fn colorless<const N: usize>() -> [ManaType; N] {
+    [ManaType::Colorless; N]
+}
+
+/// Osgir: "{X}, {T}, Exile an artifact card with mana value X from your graveyard: Create two tokens
+/// that are copies of the exiled card."
+#[test]
+fn osgir_exiles_only_an_artifact_of_the_announced_mana_value() {
+    let mut b = board(
+        OSGIR,
+        &["Mind Stone", "Sol Ring", "Ornithopter"],
+        &colorless::<3>(),
+    );
+    let [mind_stone, sol_ring, ornithopter] = b.graveyard[..] else {
+        unreachable!()
+    };
+    b.activate();
+    assert_eq!(b.x_range(), (0, 2));
+    b.choose_x(2);
+    assert_eq!(b.exile_prompt(), (vec![mind_stone], 1));
+    assert_eq!(b.mana_left(), 1, "{{X}} was paid before the exile");
+
+    b.refuses(GameAction::SelectCards {
+        cards: vec![sol_ring],
+    });
+    b.exile(&[mind_stone]);
+    assert!(b.source_is_tapped());
+    b.resolve();
+
+    assert_eq!(
+        b.zones(&[mind_stone, sol_ring, ornithopter]),
+        [Zone::Exile, Zone::Graveyard, Zone::Graveyard]
+    );
+    assert_eq!(b.mana_left(), 1);
+    assert_eq!(
+        b.tokens(),
+        vec![("Mind Stone".to_string(), P0); 2],
+        "both tokens copy the exiled card, and no other"
+    );
+}
+
+/// An X inside the prompt's range that no card in the graveyard matches is refused (CR 601.2h), and
+/// the engine doesn't list it.
+#[test]
+fn osgir_refuses_an_in_range_x_without_a_matching_card() {
+    let mut b = board(OSGIR, &["Ornithopter", "Mind Stone"], &colorless::<2>());
+    b.activate();
+    assert_eq!(b.x_range(), (0, 2));
+
+    let mut listed: Vec<u32> = legal_actions(b.runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseX { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, [0, 2]);
+
+    let error = b.refuses(GameAction::ChooseX { value: 1 });
+    assert!(
+        matches!(&error, EngineError::InvalidAction(message)
+            if message == "X=1 cannot pay the activation cost"),
+        "{error:?}"
+    );
+
+    b.choose_x(2);
+    let mind_stone = b.graveyard[1];
+    assert_eq!(b.exile_prompt(), (vec![mind_stone], 1));
+    b.exile(&[mind_stone]);
+    b.resolve();
+    assert_eq!(b.tokens().len(), 2);
+}
+
+/// The prompt runs from the cheapest matching card to the dearest one the mana reaches.
+#[test]
+fn osgir_x_range_follows_the_graveyard_and_the_mana() {
+    for (graveyard, mana, expected) in [
+        (&["Mind Stone"][..], &colorless::<5>()[..], (2, 2)),
+        (&["Sol Ring", "Gilded Lotus"], &colorless::<3>(), (1, 3)),
+        (
+            &["Sol Ring", "Gilded Lotus", "Ornithopter"],
+            &colorless::<3>(),
+            (0, 3),
+        ),
+    ] {
+        let mut b = board(OSGIR, graveyard, mana);
+        b.activate();
+        assert_eq!(b.x_range(), expected, "{graveyard:?}");
+    }
+}
+
+/// CR 118.3: with every matching card dearer than the mana, the activation isn't offered and a
+/// direct submission changes nothing.
+#[test]
+fn osgir_is_not_offered_when_no_x_is_payable() {
+    let mut short = board(OSGIR, &["Mind Stone"], &colorless::<1>());
+    assert!(!short.is_offered());
+    let action = short.activation(CastPaymentMode::Auto);
+    short.refuses(action);
+
+    assert!(board(OSGIR, &["Mind Stone"], &colorless::<2>()).is_offered());
+}
+
+#[test]
+fn osgir_x_zero_copies_a_free_artifact() {
+    let mut b = board(OSGIR, &["Ornithopter", "Sol Ring"], &[]);
+    let ornithopter = b.graveyard[0];
+    assert!(b.is_offered());
+    b.activate();
+    assert_eq!(b.x_range(), (0, 0));
+    b.choose_x(0);
+    assert_eq!(b.exile_prompt(), (vec![ornithopter], 1));
+    b.exile(&[ornithopter]);
+    b.resolve();
+    assert_eq!(b.zones(&[ornithopter]), [Zone::Exile]);
+    assert_eq!(b.tokens(), vec![("Ornithopter".to_string(), P0); 2]);
+}
+
+/// "an artifact card ... from your graveyard": not a creature card, not another graveyard.
+#[test]
+fn osgir_offers_only_artifact_cards_from_his_controllers_graveyard() {
+    let (mut b, opposing) = board_with(
+        OSGIR,
+        &["Mind Stone", "Grizzly Bears"],
+        &colorless::<2>(),
+        |s| s.add_real_card(P1, "Mind Stone", Zone::Graveyard, db()),
+    );
+    let mind_stone = b.graveyard[0];
+    b.activate();
+    b.choose_x(2);
+    assert_eq!(b.exile_prompt(), (vec![mind_stone], 1));
+    b.refuses(GameAction::SelectCards {
+        cards: vec![opposing],
+    });
+    b.exile(&[mind_stone]);
+    b.resolve();
+    assert_eq!(b.zones(&[opposing]), [Zone::Graveyard]);
+}
+
+/// CR 601.2g: a manually paid activation opens its mana window before the exile prompt.
+#[test]
+fn osgir_manual_payment_opens_the_mana_window_before_the_exile() {
+    let mut b = board(OSGIR, &["Mind Stone"], &colorless::<2>());
+    let mind_stone = b.graveyard[0];
+    let action = b.activation(CastPaymentMode::Manual);
+    b.runner.act(action).expect("the activation is legal");
+    b.choose_x(2);
+    assert!(
+        matches!(b.runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected the mana window, found {:?}",
+        b.runner.state().waiting_for
+    );
+    assert_eq!(b.zones(&[mind_stone]), [Zone::Graveyard]);
+    b.runner
+        .act(GameAction::PassPriority)
+        .expect("the pool pays X=2");
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.exile_prompt(), (vec![mind_stone], 1));
+    b.exile(&[mind_stone]);
+    b.resolve();
+    assert_eq!(b.tokens().len(), 2);
+}
+
+/// Necropolis Fiend: "{X}, {T}, Exile X cards from your graveyard: Target creature gets -X/-X until
+/// end of turn."
+#[test]
+fn necropolis_fiend_x_sets_the_mana_the_count_and_the_size() {
+    let (mut b, giant) = board_with(
+        FIEND,
+        &["Mind Stone", "Sol Ring", "Ornithopter", "Grizzly Bears"],
+        &colorless::<3>(),
+        |s| s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+    );
+    let cards = b.graveyard.clone();
+    b.activate();
+    assert_eq!(b.x_range(), (0, 3));
+    b.choose_x(2);
+    b.choose_target(giant);
+    if matches!(b.runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        b.runner
+            .act(GameAction::PassPriority)
+            .expect("the pool pays X=2");
+    }
+    assert_eq!(
+        b.mana_left(),
+        1,
+        "X=2 is paid with mana, before the exile prompt"
+    );
+    assert_eq!(b.exile_prompt(), (cards.clone(), 2));
+    for wrong in [&cards[..1], &cards[..3]] {
+        b.refuses(GameAction::SelectCards {
+            cards: wrong.to_vec(),
+        });
+    }
+    b.exile(&cards[..2]);
+    assert!(b.source_is_tapped());
+    b.resolve();
+    assert_eq!(
+        b.zones(&cards),
+        [Zone::Exile, Zone::Exile, Zone::Graveyard, Zone::Graveyard]
+    );
+    assert_eq!(b.size(giant), (Some(1), Some(1)));
+}
+
+#[test]
+fn necropolis_fiend_x_is_capped_by_cards_and_by_mana() {
+    for (graveyard, mana, max) in [
+        (
+            &["Mind Stone", "Sol Ring", "Ornithopter", "Grizzly Bears"][..],
+            &colorless::<2>()[..],
+            2,
+        ),
+        (&["Mind Stone"], &colorless::<4>(), 1),
+    ] {
+        let mut b = board(FIEND, graveyard, mana);
+        b.activate();
+        assert_eq!(b.x_range(), (0, max));
+        b.refuses(GameAction::ChooseX { value: max + 1 });
+    }
+}
+
+/// CR 107.3a: nothing forbids X = 0. No cards are exiled, so no exile prompt appears.
+#[test]
+fn necropolis_fiend_x_zero_exiles_nothing() {
+    let (mut b, giant) = board_with(FIEND, &[], &[], |s| {
+        s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db())
+    });
+    b.activate();
+    assert_eq!(b.x_range(), (0, 0));
+    b.choose_x(0);
+    b.choose_target(giant);
+    assert!(b.source_is_tapped());
+    b.resolve();
+    assert_eq!(b.size(giant), (Some(3), Some(3)));
+}
+
+const LUDEVIC_X2: [ManaType; 6] = [
+    ManaType::Colorless,
+    ManaType::Colorless,
+    ManaType::Blue,
+    ManaType::Blue,
+    ManaType::Black,
+    ManaType::Black,
+];
+
+/// Ludevic: "{X}{U}{U}{B}{B}, Exile X creature cards from your graveyard: Transform Ludevic. X can't
+/// be 0."
+#[test]
+fn ludevic_pays_x_mana_and_exiles_x_creature_cards() {
+    let mut b = board(
+        LUDEVIC,
+        &[
+            "Grizzly Bears",
+            "Hill Giant",
+            "Centaur Courser",
+            "Mind Stone",
+        ],
+        &LUDEVIC_X2,
+    );
+    let cards = b.graveyard.clone();
+    b.activate();
+    assert_eq!(b.x_range(), (1, 2));
+    b.refuses(GameAction::ChooseX { value: 0 });
+    b.choose_x(2);
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.exile_prompt(), (cards[..3].to_vec(), 2));
+    b.exile(&cards[..2]);
+    assert_eq!(
+        b.zones(&cards),
+        [Zone::Exile, Zone::Exile, Zone::Graveyard, Zone::Graveyard]
+    );
+    b.resolve();
+    assert!(b.runner.state().objects[&b.source].transformed);
+}
+
+/// "X can't be 0": without a creature card to exile, no X is payable.
+#[test]
+fn ludevic_is_not_offered_without_a_creature_card() {
+    let mut none = board(LUDEVIC, &["Mind Stone"], &LUDEVIC_X2);
+    assert!(!none.is_offered());
+    let action = none.activation(CastPaymentMode::Auto);
+    none.refuses(action);
+
+    assert!(board(LUDEVIC, &["Mind Stone", "Grizzly Bears"], &LUDEVIC_X2).is_offered());
+}
+
+/// Taigam: "{B}, {T}, Exile X cards from your graveyard: Target creature gets -X/-X until end of
+/// turn." X is announced even though no mana reads it.
+#[test]
+fn taigam_announces_x_for_the_exile_alone() {
+    let (mut b, giant) = board_with(
+        TAIGAM,
+        &["Mind Stone", "Grizzly Bears"],
+        &[ManaType::Black],
+        |s| s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+    );
+    let cards = b.graveyard.clone();
+    b.activate();
+    assert_eq!(b.x_range(), (0, 2));
+    b.choose_x(1);
+    b.choose_target(giant);
+    assert_eq!(b.mana_left(), 0, "{{B}} is paid before the exile prompt");
+    assert_eq!(b.exile_prompt(), (cards.clone(), 1));
+    b.exile(&cards[1..]);
+    assert!(b.source_is_tapped());
+    b.resolve();
+    assert_eq!(b.zones(&cards), [Zone::Graveyard, Zone::Exile]);
+    assert_eq!(b.size(giant), (Some(2), Some(2)));
+}
+
+/// Winter: "Exhaust — {2}{U}{B}, {T}, Exile X artifact cards from your graveyard: Each other
+/// nonartifact creature gets -X/-X until end of turn."
+#[test]
+fn winter_exiles_x_artifact_cards_and_shrinks_the_other_nonartifact_creatures() {
+    let (mut b, [own_giant, opposing_giant, thopter]) = board_with(
+        WINTER,
+        &["Mind Stone", "Sol Ring", "Gilded Lotus", "Grizzly Bears"],
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Black,
+        ],
+        |s| {
+            [
+                s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db()),
+                s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db()),
+                s.add_real_card(P1, "Ornithopter", Zone::Battlefield, db()),
+            ]
+        },
+    );
+    let cards = b.graveyard.clone();
+    b.activate();
+    assert_eq!(b.x_range(), (0, 3), "three artifact cards");
+    b.choose_x(2);
+    assert_eq!(b.mana_left(), 0);
+    assert_eq!(b.exile_prompt(), (cards[..3].to_vec(), 2));
+    b.exile(&[cards[0], cards[2]]);
+    assert!(b.source_is_tapped());
+    b.resolve();
+    assert_eq!(
+        b.zones(&cards),
+        [Zone::Exile, Zone::Graveyard, Zone::Exile, Zone::Graveyard]
+    );
+    assert_eq!(b.size(own_giant), (Some(1), Some(1)));
+    assert_eq!(b.size(opposing_giant), (Some(1), Some(1)));
+    assert_eq!(
+        b.size(b.source),
+        (Some(3), Some(2)),
+        "Winter is not \"other\""
+    );
+    assert_eq!(b.size(thopter), (Some(0), Some(2)), "an artifact creature");
+}
+
+/// CR 107.3c: Nourishing Shoal's "exile a green card with mana value X from your hand" defines X by
+/// the card exiled, so its X is never announced.
+#[test]
+fn nourishing_shoal_pitch_does_not_announce_x() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shoal = scenario.add_real_card(P0, "Nourishing Shoal", Zone::Hand, db());
+    let courser = scenario.add_real_card(P0, "Centaur Courser", Zone::Hand, db());
+    let mut runner = scenario.build();
+    let life = runner.life(P0);
+    let card_id = runner.state().objects[&shoal].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: shoal,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Nourishing Shoal");
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("choose the pitch cost");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Hand,
+                },
+                choices,
+                ..
+            } if *choices == [courser]
+        ),
+        "the pitch goes straight to its exile prompt, found {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![courser],
+        })
+        .expect("exile the green card");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.life(P0), life + 3);
+}

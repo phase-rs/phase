@@ -14850,8 +14850,9 @@ impl CastPaymentMode {
 ///
 /// - `None`: no detour ran (direct path; `activation_cost`, if any, is the full
 ///   cost handled by the standard payment fall-through).
-/// - `XMana`: the `{X}`-mana detour (`extract_x_mana_cost`) ran first; the
-///   residual is the non-self DISCARD tail still outstanding after mana payment.
+/// - `XMana`: X was announced and the mana leg is paid first; the residual is
+///   the non-mana tail still outstanding after mana payment (a non-self discard,
+///   exact-count sacrifices, exiles from the graveyard, an announced tap count).
 /// - `ManaLeg`: the non-X mana-leg detour ran first (CR 601.2g window opened on
 ///   the intact board); the residual is a non-self battlefield-removal tail
 ///   (Sacrifice / battlefield Exile / ReturnToHand) still outstanding after

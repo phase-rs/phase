@@ -185,19 +185,23 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
     }
 }
 
-/// Relaxation counterpart of [`player_filter_has_x_mana_value_constraint`]:
+/// Rewriting counterpart of [`player_filter_has_x_mana_value_constraint`]:
 /// rebuilds the nested populations with their `X` mana-value constraints
-/// stripped, leaving every other axis untouched.
-fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
+/// rewritten as [`rewrite_x_mana_value_constraint`] says, leaving every other
+/// axis untouched.
+fn rewrite_x_mana_value_constraint_player(
+    player: &PlayerFilter,
+    announced_x: Option<u32>,
+) -> PlayerFilter {
     match player {
         PlayerFilter::AllExcept { exclude, relation } => PlayerFilter::AllExcept {
-            exclude: Box::new(relax_x_mana_value_constraint_player(exclude)),
+            exclude: Box::new(rewrite_x_mana_value_constraint_player(exclude, announced_x)),
             relation: *relation,
         },
         PlayerFilter::AnyOf { filters } => PlayerFilter::AnyOf {
             filters: filters
                 .iter()
-                .map(relax_x_mana_value_constraint_player)
+                .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))
                 .collect(),
         },
         PlayerFilter::OpponentDealtDamage {
@@ -210,7 +214,7 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             window: *window,
             source: source
                 .as_deref()
-                .map(|s| Box::new(relax_x_mana_value_constraint(s))),
+                .map(|s| Box::new(rewrite_x_mana_value_constraint(s, announced_x))),
             kind: *kind,
             min_sources: *min_sources,
             relation: *relation,
@@ -221,7 +225,7 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             relation,
             comparator,
         } => PlayerFilter::ControlsCount {
-            filter: relax_x_mana_value_constraint(filter),
+            filter: rewrite_x_mana_value_constraint(filter, announced_x),
             count: count.clone(),
             relation: *relation,
             comparator: *comparator,
@@ -232,36 +236,61 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             possession,
             caused_by,
         } => PlayerFilter::TrackedSetPossessor {
-            filter: relax_x_mana_value_constraint(filter),
+            filter: rewrite_x_mana_value_constraint(filter, announced_x),
             relation: *relation,
             possession: *possession,
             caused_by: *caused_by,
         },
-        // No nested object population to relax.
+        // No nested object population to rewrite.
         other => other.clone(),
     }
 }
 
+/// Drops every `X` mana-value equality from a cost filter.
 pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilter {
+    rewrite_x_mana_value_constraint(filter, None)
+}
+
+/// CR 107.3a + CR 601.2b: once X is announced, every `X` mana-value equality in
+/// a cost filter asks for exactly that mana value.
+pub(crate) fn bind_x_mana_value_constraint(filter: &TargetFilter, x: u32) -> TargetFilter {
+    rewrite_x_mana_value_constraint(filter, Some(x))
+}
+
+/// Rebuilds a cost filter with each `X` mana-value equality dropped (`None`: X
+/// is not announced yet) or fixed at the announced value (`Some`).
+fn rewrite_x_mana_value_constraint(
+    filter: &TargetFilter,
+    announced_x: Option<u32>,
+) -> TargetFilter {
     match filter {
         TargetFilter::Typed(tf) => TargetFilter::Typed(TypedFilter {
             properties: tf
                 .properties
                 .iter()
-                .filter(|p| !is_x_mana_value_constraint(p))
-                .cloned()
+                .filter_map(|p| {
+                    if !is_x_mana_value_constraint(p) {
+                        return Some(p.clone());
+                    }
+                    announced_x.map(|x| FilterProp::Cmc {
+                        comparator: Comparator::EQ,
+                        value: QuantityExpr::Fixed {
+                            value: i32::try_from(x).unwrap_or(i32::MAX),
+                        },
+                    })
+                })
                 .collect(),
             ..tf.clone()
         }),
         TargetFilter::ExiledCardByIndex { .. } => filter.clone(),
         TargetFilter::Or { filters } => TargetFilter::Or {
-            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+            filters: filters.iter().map(|f| rewrite_x_mana_value_constraint(f, announced_x)).collect(),
         },
         TargetFilter::And { filters } => TargetFilter::And {
-            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+            filters: filters.iter().map(|f| rewrite_x_mana_value_constraint(f, announced_x)).collect(),
         },
         TargetFilter::Not { filter } => TargetFilter::Not {
-            filter: Box::new(relax_x_mana_value_constraint(filter)),
+            filter: Box::new(rewrite_x_mana_value_constraint(filter, announced_x)),
         },
         TargetFilter::TrackedSetFiltered {
             id,
@@ -269,13 +298,13 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
             caused_by,
         } => TargetFilter::TrackedSetFiltered {
             id: *id,
-            filter: Box::new(relax_x_mana_value_constraint(filter)),
+            filter: Box::new(rewrite_x_mana_value_constraint(filter, announced_x)),
             caused_by: *caused_by,
         },
-        // Relax the nested populations too, or an `X` constraint
+        // Rewrite the nested populations too, or an `X` constraint
         // inside "a player who controls ..." survives cost pre-announcement.
         TargetFilter::PlayerMatching { player } => TargetFilter::PlayerMatching {
-            player: Box::new(relax_x_mana_value_constraint_player(player)),
+            player: Box::new(rewrite_x_mana_value_constraint_player(player, announced_x)),
         },
         TargetFilter::None
         | TargetFilter::Any
@@ -317,7 +346,7 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner
         // CR 108.3 + CR 508.1d: per-member owner anchor — no X constraint to
-        // relax, identity like the neighboring anchors.
+        // rewrite, identity like the neighboring anchors.
         | TargetFilter::AffectedObjectOwner
         | TargetFilter::SourceChosenPlayer
         | TargetFilter::OriginalController
@@ -332,9 +361,9 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
         | TargetFilter::Owner
-        // CR 201.5a: no pitch-bound X constraint to relax.
+        // CR 201.5a: no pitch-bound X constraint to rewrite.
         | TargetFilter::GrantingObject { .. }
-        // CR 608.2c: source-relative object ref — nothing to relax.
+        // CR 608.2c: source-relative object ref — nothing to rewrite.
         | TargetFilter::OriginalSource
         | TargetFilter::AllPlayers => filter.clone(),
     }
@@ -3163,6 +3192,42 @@ mod tests {
             no_x,
             "a predicate with no X constraint must round-trip unchanged"
         );
+
+        // Binding walks the same tree: every `Cmc == X` becomes `Cmc == 3`, and
+        // no other property moves.
+        let typed = |value| {
+            TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Graveyard,
+                },
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value,
+                },
+            ]))
+        };
+        let x = typed(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        });
+        let three = typed(QuantityExpr::Fixed { value: 3 });
+        let shapes: [fn(TargetFilter) -> TargetFilter; 3] = [
+            |leaf| leaf,
+            |leaf| TargetFilter::Or {
+                filters: vec![TargetFilter::Typed(TypedFilter::default()), leaf],
+            },
+            |leaf| TargetFilter::Not {
+                filter: Box::new(leaf),
+            },
+        ];
+        for shape in shapes {
+            assert_eq!(
+                bind_x_mana_value_constraint(&shape(x.clone()), 3),
+                shape(three.clone())
+            );
+        }
+        assert_eq!(bind_x_mana_value_constraint(&no_x, 3), no_x);
     }
 
     fn new_state() -> GameState {

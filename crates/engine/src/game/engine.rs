@@ -15777,6 +15777,12 @@ pub(super) fn handle_choose_x(
         }
         trial.ability.set_chosen_x_recursive(value);
         trial.cost.concretize_x(value);
+        if trial.activation_ability_index.is_some() {
+            trial.activation_cost = trial
+                .activation_cost
+                .as_ref()
+                .map(|cost| casting_costs::bind_announced_x_activation_legs(cost, value));
+        }
         if trial.activation_ability_index.is_some()
             && trial.activation_cost.as_ref().is_some_and(|cost| {
                 !casting_costs::activation_cost_is_payable_after_x_choice(
@@ -15854,7 +15860,7 @@ pub(super) fn handle_choose_x(
         pending.activation_cost = pending
             .activation_cost
             .as_ref()
-            .map(|cost| casting_costs::bind_activation_tap_count(cost, value));
+            .map(|cost| casting_costs::bind_announced_x_activation_legs(cost, value));
     }
     let object_id = pending.object_id;
     events.push(GameEvent::XValueChosen {

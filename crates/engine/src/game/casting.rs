@@ -14873,13 +14873,26 @@ fn borrowed_suspend_x_floor(state: &GameState, pending: &PendingCast) -> Option<
 /// CR 601.2b + CR 107.3a: the lowest X the caster may announce. Delegates to
 /// [`spell_announced_x_floor`] for spells; CR 602.2b + CR 107.3k: an activated
 /// ability's X is its own, so the object's spell floor never applies to an
-/// activation.
+/// activation. An activation's floor also covers the cards its cost must exile
+/// ([`casting_costs::activation_x_floor`]).
 /// CR 118.9 + CR 702.62a: a spell cast for its own suspend cost (The Face of Boe)
 /// also takes the floor printed with that cost ("Suspend X—{X}{3}{R}. X can't be 0.").
 pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32 {
     let ability_floor = pending.ability.min_x_value;
     if pending.activation_ability_index.is_some() {
-        return ability_floor;
+        return pending
+            .activation_cost
+            .as_ref()
+            .map_or(ability_floor, |cost| {
+                casting_costs::activation_x_floor(
+                    state,
+                    pending.ability.controller,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    cost,
+                    ability_floor,
+                )
+            });
     }
     spell_announced_x_floor(state, pending.object_id, ability_floor)
         .max(borrowed_suspend_x_floor(state, pending).unwrap_or(0))
@@ -35709,10 +35722,16 @@ pub(super) fn announced_x_mana_is_payable(
 
 /// CR 107.3a + CR 107.3d + CR 118.3: an `{X}` whose `floor` is above 0 ("X can't be 0.")
 /// is affordable only if the cost at that floor is, so `cost` is judged with X set
-/// to it. `None` when the cost has no `{X}` mana leg or its X may be 0.
+/// to it, in the mana and in every other leg that reads X. `None` when the cost has no
+/// `{X}` mana leg or its X may be 0.
 fn activation_cost_at_x_floor(cost: &AbilityCost, floor: u32) -> Option<AbilityCost> {
     casting_costs::extract_x_mana_cost(cost)?;
-    (floor > 0).then(|| super::mana_abilities::concretize_announced_mana_x(cost, floor))
+    (floor > 0).then(|| {
+        casting_costs::concretize_chosen_x_cost(
+            &super::mana_abilities::concretize_announced_mana_x(cost, floor),
+            floor,
+        )
+    })
 }
 
 /// CR 118.3 + CR 601.2h: Activation-time affordability pre-gate. Delegates to
@@ -38195,7 +38214,17 @@ fn activation_verdict_inner(
     let mut at_x_floor = ability_def
         .cost
         .as_ref()
-        .and_then(|cost| activation_cost_at_x_floor(cost, ability_def.min_x_value))
+        .and_then(|cost| {
+            let floor = casting_costs::activation_x_floor(
+                state,
+                player,
+                source_id,
+                ability_def.granting_object,
+                cost,
+                ability_def.min_x_value,
+            );
+            activation_cost_at_x_floor(cost, floor)
+        })
         .map(|cost| AbilityDefinition {
             cost: Some(cost),
             ..ability_def.clone()
@@ -40692,7 +40721,7 @@ fn activate_with_cost_carrier_inner(
             // fall-through `pay_ability_cost_for_activation` no-op — the same
             // class of bug the `XMana` residual gate already documents for
             // the mana-{X} case).
-            if pending_x.cost.has_x() || casting_costs::activation_has_announced_tap_count(cost) {
+            if pending_x.cost.has_x() || casting_costs::activation_x_follows_mana(cost) {
                 pending_x.activation_residual = ActivationResidual::XMana;
             } else if pending_x
                 .activation_cost

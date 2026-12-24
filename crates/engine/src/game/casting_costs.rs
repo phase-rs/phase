@@ -12026,7 +12026,8 @@ pub(crate) fn target_first_activation_defers_interactive_costs_to_payment_bounda
             || super::casting::activation_pays_mana_manually(pending)
             || super::casting::has_untap_direction_tap_creatures_cost(cost)))
         || (matches!(pending.activation_residual, ActivationResidual::XMana)
-            && super::casting::find_non_self_sacrifice_cost(cost).is_some())
+            && (super::casting::find_non_self_sacrifice_cost(cost).is_some()
+                || has_bound_graveyard_exile(cost)))
         || (pending.ability.chosen_x.is_some() && cost_has_targeted_symbolic_counter_removal(cost))
 }
 
@@ -12335,6 +12336,17 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     if let Some((count, zone, filter)) = super::casting::find_non_self_exile(cost) {
+        // CR 601.2h: exiling zero cards (X announced as 0) is paid by doing
+        // nothing, so the leg is dropped rather than prompted for.
+        if count == 0 {
+            pending.activation_cost = pending.activation_cost.take().and_then(|cost| {
+                remove_first_activation_cost_matching(cost, |leg| {
+                    matches!(leg, AbilityCost::Exile { count: 0, .. })
+                        && super::casting::find_non_self_exile(leg).is_some()
+                })
+            });
+            return surface_next_interactive_activation_cost_leg(state, player, pending, events);
+        }
         let zone = ExileCostSourceZone::try_from_zone(zone)
             .expect("non-self activation exile costs use hand or graveyard");
         let eligible = super::casting::find_eligible_exile_for_cost_targets(
@@ -13175,24 +13187,53 @@ fn extract_waterbend_activation_cost(
     ))
 }
 
-/// CR 118.3 + CR 601.2h + CR 602.2b: A non-self sacrifice after X mana
-/// can continue with exact-count sacrifices and Tap.
-/// Existing sacrifice and remaining-cost payers own payment of those leaves;
-/// other residuals retain their existing routing.
-fn validate_x_mana_sacrifice_residual(
+/// CR 118.3: a graveyard-exile leg whose number of cards and mana value are both
+/// known, so the exile prompt can offer and collect exactly what it asks for.
+fn is_bound_graveyard_exile(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Exile {
+            count,
+            zone: Some(Zone::Graveyard),
+            filter,
+        } => {
+            *count != EXILE_COST_ANY_NUMBER
+                && !matches!(filter, Some(TargetFilter::SelfRef))
+                && !graveyard_exile_announces_x(cost)
+        }
+        _ => false,
+    }
+}
+
+fn has_bound_graveyard_exile(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Composite { costs } => costs.iter().any(has_bound_graveyard_exile),
+        _ => is_bound_graveyard_exile(cost),
+    }
+}
+
+/// CR 118.3 + CR 601.2h + CR 602.2b: After X mana, an activation can continue
+/// with exact-count non-self sacrifices, or with exact-count exiles from the
+/// graveyard, and Tap. The two are not mixed.
+/// Existing sacrifice, exile and remaining-cost payers own payment of those
+/// leaves; other residuals retain their existing routing.
+fn validate_x_mana_interactive_residual(
     cost: &AbilityCost,
     activation_residual: ActivationResidual,
 ) -> Result<bool, EngineError> {
-    let recognized_count = matches!(activation_residual, ActivationResidual::XMana)
-        && super::casting::find_non_self_sacrifice_cost(cost).is_some();
+    let after_x_mana = matches!(activation_residual, ActivationResidual::XMana);
+    let recognized_sacrifice =
+        after_x_mana && super::casting::find_non_self_sacrifice_cost(cost).is_some();
+    let recognized_exile = after_x_mana && !recognized_sacrifice && has_bound_graveyard_exile(cost);
+    let recognized = recognized_sacrifice || recognized_exile;
     let mut unsupported_sacrifice = false;
     let mut unsupported_sibling = false;
-    if recognized_count {
+    if recognized {
         // CR 118.3 + CR 601.2h + CR 602.2b: Validate the entire unpaid
         // suffix before selection. This continuation supports exact-count
-        // sacrifices and Tap; it does not itself pay either cost.
+        // sacrifices or graveyard exiles, and Tap; it does not itself pay them.
         cost.for_each_cost_node(&mut |node| match node {
             AbilityCost::Composite { .. } | AbilityCost::Tap => {}
+            AbilityCost::Exile { .. } if recognized_exile && is_bound_graveyard_exile(node) => {}
             AbilityCost::Sacrifice(sacrifice)
                 if !matches!(sacrifice.target, TargetFilter::SelfRef) =>
             {
@@ -13234,10 +13275,10 @@ fn validate_x_mana_sacrifice_residual(
             | AbilityCost::Unimplemented { .. } => unsupported_sibling = true,
         });
     }
-    let unhandled_x_residual = matches!(activation_residual, ActivationResidual::XMana)
+    let unhandled_x_residual = after_x_mana
         && (unsupported_sacrifice
             || unsupported_sibling
-            || super::casting::find_non_self_exile(cost).is_some()
+            || (!recognized_exile && super::casting::find_non_self_exile(cost).is_some())
             || super::casting::find_battlefield_exile_cost(cost).is_some());
     if unhandled_x_residual {
         debug_assert!(
@@ -13249,7 +13290,7 @@ fn validate_x_mana_sacrifice_residual(
         ));
     }
 
-    Ok(recognized_count)
+    Ok(recognized)
 }
 
 /// CR 606.3 + CR 606.4: Check the unpaid loyalty cost's activation
@@ -13456,8 +13497,8 @@ pub(super) fn push_activated_ability_to_stack(
     // handlers remove the leg they paid before this boundary, so a parked mana
     // root never replays an earlier selection.
     if let Some(unpaid_cost) = remaining_cost {
-        let recognized_count =
-            validate_x_mana_sacrifice_residual(unpaid_cost, activation_residual)?;
+        let recognized_x_residual =
+            validate_x_mana_interactive_residual(unpaid_cost, activation_residual)?;
 
         let mut pending_interactive = PendingCast::for_activation(
             source_id,
@@ -13468,7 +13509,7 @@ pub(super) fn push_activated_ability_to_stack(
             payment_mode,
         );
         pending_interactive.activation_cost = Some(unpaid_cost.clone());
-        if recognized_count {
+        if recognized_x_residual {
             pending_interactive.activation_residual = ActivationResidual::XMana;
             pending_interactive.crime_candidate = crime_candidate;
         }
@@ -13696,7 +13737,118 @@ pub(super) fn bind_activation_tap_count(cost: &AbilityCost, chosen_x: u32) -> Ab
     }
 }
 
-fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
+/// CR 107.3a + CR 601.2b via CR 602.2b: write the announced X into the legs of an
+/// activation cost whose later readers need a plain number: a tap count, or an
+/// exile from the graveyard whose number of cards or mana value is X. Every other
+/// X leg stays symbolic, since later steps classify it by its X
+/// (a `[−X]` loyalty cost, a counter removal).
+pub(super) fn bind_announced_x_activation_legs(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
+    match cost {
+        AbilityCost::Composite { costs } => AbilityCost::Composite {
+            costs: costs
+                .iter()
+                .map(|cost| bind_announced_x_activation_legs(cost, chosen_x))
+                .collect(),
+        },
+        AbilityCost::Exile { .. } => concretize_chosen_x_cost(cost, chosen_x),
+        _ => bind_activation_tap_count(cost, chosen_x),
+    }
+}
+
+/// CR 107.3a: true for a leg that exiles other cards from the graveyard where X
+/// is how many ("Exile X cards") or their mana value ("an artifact card with
+/// mana value X").
+fn graveyard_exile_announces_x(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Exile {
+            filter: Some(TargetFilter::SelfRef),
+            ..
+        } => false,
+        AbilityCost::Exile {
+            count,
+            zone: Some(Zone::Graveyard),
+            filter,
+        } => {
+            *count == EXILE_COST_X
+                || filter
+                    .as_ref()
+                    .is_some_and(super::cost_payability::target_filter_has_x_mana_value_constraint)
+        }
+        _ => false,
+    }
+}
+
+/// CR 601.2g-h + CR 602.2b: true when the activation has an X leg that is paid
+/// after its mana, whether or not that mana contains `{X}`.
+pub(super) fn activation_x_follows_mana(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Composite { costs } => costs.iter().any(activation_x_follows_mana),
+        _ => activation_has_announced_tap_count(cost) || graveyard_exile_announces_x(cost),
+    }
+}
+
+/// CR 118.3 + CR 601.2h: the least X, at or above `min_x`, whose exile from the
+/// graveyard `player` has a card for ("an artifact card with mana value X"). A
+/// player can't pay without such a card, and a dearer X costs at least as much
+/// mana, so an activation unpayable here is unpayable at every X. `min_x` when no
+/// leg reads X as a mana value, or no card qualifies.
+pub(super) fn activation_x_floor(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    cost: &AbilityCost,
+    min_x: u32,
+) -> u32 {
+    match cost {
+        AbilityCost::Composite { costs } => costs.iter().fold(min_x, |floor, cost| {
+            floor.max(activation_x_floor(
+                state,
+                player,
+                source_id,
+                granting_object,
+                cost,
+                min_x,
+            ))
+        }),
+        AbilityCost::Exile {
+            zone: Some(Zone::Graveyard),
+            filter: Some(filter),
+            ..
+        } if super::cost_payability::target_filter_has_x_mana_value_constraint(filter) => {
+            super::extremum::least(
+                graveyard_exile_mana_values(state, player, source_id, granting_object, filter)
+                    .filter(|&mana_value| mana_value >= min_x),
+            )
+            .unwrap_or(min_x)
+        }
+        _ => min_x,
+    }
+}
+
+/// CR 202.3: the mana values of the graveyard cards that could pay an exile cost
+/// whose `filter` reads X as a mana value.
+fn graveyard_exile_mana_values<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    filter: &TargetFilter,
+) -> impl Iterator<Item = u32> + 'a {
+    super::casting::find_eligible_exile_for_cost_targets(
+        state,
+        player,
+        source_id,
+        granting_object,
+        ExileCostSourceZone::Graveyard,
+        Some(filter),
+    )
+    .into_iter()
+    .filter_map(|object_id| state.objects.get(&object_id))
+    .map(|object| object.effective_mana_value())
+}
+
+pub(super) fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     match cost {
         AbilityCost::Blight { count } => AbilityCost::Blight {
             count: crate::types::ability::BlightCount::Fixed(count.with_announced_x(chosen_x)),
@@ -13712,14 +13864,22 @@ fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
             target: target.clone(),
             selection: *selection,
         },
+        // CR 107.3a + CR 601.2b: X may be the number of cards, their mana value,
+        // or both; the one announced value answers each.
         AbilityCost::Exile {
-            count: EXILE_COST_X,
+            count,
             zone: Some(Zone::Graveyard),
             filter,
-        } => AbilityCost::Exile {
-            count: chosen_x,
+        } if graveyard_exile_announces_x(cost) => AbilityCost::Exile {
+            count: if *count == EXILE_COST_X {
+                chosen_x
+            } else {
+                *count
+            },
             zone: Some(Zone::Graveyard),
-            filter: filter.clone(),
+            filter: filter.as_ref().map(|filter| {
+                super::cost_payability::bind_x_mana_value_constraint(filter, chosen_x)
+            }),
         },
         // CR 107.3a + CR 601.2b: once X is announced, a variable "Pay X {E}"
         // activation cost (Chthonian Nightmare, issue #1092) becomes a fixed
@@ -18165,6 +18325,24 @@ fn additional_cost_x_max(
                 .unwrap_or(u32::MAX),
             )
         }
+        // CR 107.3a + CR 601.2h: X read as the exiled card's mana value (Osgir,
+        // the Reconstructor) is capped by the dearest matching card. Graveyard
+        // only: a spell pitching "a card with mana value X" from hand has its X
+        // defined by the card exiled and never announces it (CR 107.3c).
+        AbilityCost::Exile {
+            zone: Some(Zone::Graveyard),
+            filter: Some(filter),
+            ..
+        } if super::cost_payability::target_filter_has_x_mana_value_constraint(filter) => Some(
+            super::extremum::greatest(graveyard_exile_mana_values(
+                state,
+                player,
+                source_id,
+                granting_object,
+                filter,
+            ))
+            .unwrap_or(0),
+        ),
         #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::RemoveCounter {
             target,
@@ -18384,7 +18562,9 @@ pub(super) fn activation_cost_needs_x_choice(
 /// Nightmare, issue #1092), or a discard whose count or mana-value filter reads
 /// X (CR 107.3a, e.g. "Discard X cards" — Gix, Yawgmoth Praetor), or a reveal
 /// whose count is X (CR 107.3a, e.g. "Reveal X red cards from your hand" —
-/// Martyr cycle). `AbilityCost::PayLife`/`PaySpeed` variable amounts
+/// Martyr cycle), or an exile from the graveyard whose count or mana-value
+/// filter reads X (CR 107.3a, e.g. "Exile X cards from your graveyard" —
+/// Necropolis Fiend). `AbilityCost::PayLife`/`PaySpeed` variable amounts
 /// are handled by a separate, older path (`additional_cost_x_max`'s `PayLife`
 /// arm feeds `pay_additional_cost_with_source` directly; `PaySpeed` rides the
 /// mana-ability `PayAmountChoice` channel) so are intentionally not duplicated
@@ -18408,15 +18588,18 @@ fn cost_needs_activation_x_announcement(cost: &AbilityCost) -> bool {
             filter: Some(_),
             shared_quality: _,
         } => is_bare_x_count(count),
+        AbilityCost::Exile { .. } => graveyard_exile_announces_x(cost),
         AbilityCost::Composite { costs } => costs.iter().any(cost_needs_activation_x_announcement),
         _ => false,
     }
 }
 
-/// CR 107.3a + CR 601.2b: Once X is announced, a discard cost whose card
-/// filter references X must have enough matching cards before target selection
-/// can proceed. This preserves the all-or-nothing cast proposal when the
-/// chosen value is within the numeric maximum but absent from the hand.
+/// CR 107.3a + CR 601.2b: Once X is announced, a discard or graveyard-exile cost
+/// whose card filter references X must have enough matching cards before target
+/// selection can proceed. This preserves the all-or-nothing cast proposal when
+/// the chosen value is within the numeric maximum but absent from the hand or
+/// graveyard. A graveyard-exile leg arrives with X already bound
+/// ([`bind_announced_x_activation_legs`]).
 pub(crate) fn activation_cost_is_payable_after_x_choice(
     state: &GameState,
     player: PlayerId,
@@ -18442,6 +18625,22 @@ pub(crate) fn activation_cost_is_payable_after_x_choice(
             )
             .len()
                 >= count
+        }
+        AbilityCost::Exile {
+            count,
+            zone: Some(Zone::Graveyard),
+            filter,
+        } if *count != EXILE_COST_ANY_NUMBER && !matches!(filter, Some(TargetFilter::SelfRef)) => {
+            super::casting::find_eligible_exile_for_cost_targets(
+                state,
+                player,
+                source_id,
+                ability.context.granting_object,
+                ExileCostSourceZone::Graveyard,
+                filter.as_ref(),
+            )
+            .len()
+                >= *count as usize
         }
         AbilityCost::Composite { costs } => costs.iter().all(|cost| {
             activation_cost_is_payable_after_x_choice(state, player, source_id, cost, ability)
@@ -25507,8 +25706,11 @@ fn counted_max_x_value(
     // CR 702.66a-b: Delve applies after total cost is determined and can pay
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
-    // than an alternative use of battlefield permanents.
-    let delve_capacity = if spell_id.is_some_and(|oid| {
+    // than an alternative use of battlefield permanents. CR 702.66a: it pays for
+    // the spell itself, never for an activated ability of the card (Necropolis
+    // Fiend).
+    let delve_spell = spell_id.filter(|_| activation.is_none());
+    let delve_capacity = if delve_spell.is_some_and(|oid| {
         let fused = state.pending_cast.as_ref().is_some_and(|pending| {
             pending.object_id == oid && pending.casting_variant == CastingVariant::Fuse
         });
@@ -25518,7 +25720,7 @@ fn counted_max_x_value(
             .objects
             .keys()
             .filter(|&&id| {
-                spell_id.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
+                delve_spell.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
                     && !excluded_sources.contains(&id)
             })
             .count() as u32
@@ -26028,7 +26230,7 @@ pub fn enter_payment_step(
         }
 
         if let Some(cost) = pending.activation_cost.as_ref() {
-            validate_x_mana_sacrifice_residual(cost, pending.activation_residual)?;
+            validate_x_mana_interactive_residual(cost, pending.activation_residual)?;
         }
 
         // CR 601.2g + CR 602.2b: a manually paid activation keeps its symbolic
@@ -41436,7 +41638,9 @@ its replicate cost was paid.)\nDraw a card.";
         let supported = AbilityCost::Composite {
             costs: vec![count.clone(), AbilityCost::Tap],
         };
-        assert!(validate_x_mana_sacrifice_residual(&supported, ActivationResidual::XMana).unwrap());
+        assert!(
+            validate_x_mana_interactive_residual(&supported, ActivationResidual::XMana).unwrap()
+        );
         let unsupported = vec![
             (
                 "mana",
@@ -41733,8 +41937,9 @@ its replicate cost was paid.)\nDraw a card.";
         }
     }
 
-    /// CR 601.2h + CR 602.2b: Exile residuals remain outside the supported
-    /// X-mana Count-sacrifice continuation, before any card changes zones.
+    /// CR 601.2h + CR 602.2b: Exile residuals other than a graveyard exile whose
+    /// X is known remain outside the supported X-mana continuation, before any
+    /// card changes zones. Synthetic costs: no printed card has these shapes.
     #[test]
     fn x_residual_exile_forms_keep_the_original_guard() {
         let battlefield_filter: TargetFilter = TypedFilter::creature()
@@ -41750,9 +41955,17 @@ its replicate cost was paid.)\nDraw a card.";
                 },
             ),
             (
-                "graveyard",
+                "any number from graveyard",
                 AbilityCost::Exile {
-                    count: 1,
+                    count: EXILE_COST_ANY_NUMBER,
+                    zone: Some(Zone::Graveyard),
+                    filter: None,
+                },
+            ),
+            (
+                "unbound X from graveyard",
+                AbilityCost::Exile {
+                    count: EXILE_COST_X,
                     zone: Some(Zone::Graveyard),
                     filter: None,
                 },
@@ -41863,6 +42076,83 @@ its replicate cost was paid.)\nDraw a card.";
                 assert_eq!(state.objects[&id].zone, zone, "{label}");
             }
         }
+    }
+
+    /// CR 601.2g-h + CR 602.2b: with X already bound, a graveyard exile after X
+    /// mana surfaces its exact-count prompt. Necropolis Fiend's cost at X = 1.
+    #[test]
+    fn x_residual_bound_graveyard_exile_surfaces_its_prompt() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(7_706),
+            PlayerId(0),
+            "Necropolis Fiend".into(),
+            Zone::Battlefield,
+        );
+        let graveyard = create_object(
+            &mut state,
+            CardId(7_708),
+            PlayerId(0),
+            "Graveyard candidate".into(),
+            Zone::Graveyard,
+        );
+        let mut resolved = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            PlayerId(0),
+        );
+        resolved.set_chosen_x_recursive(1);
+        let resolved = announced_ability(&state, source, resolved);
+        let cost = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Tap,
+                AbilityCost::Exile {
+                    count: 1,
+                    zone: Some(Zone::Graveyard),
+                    filter: None,
+                },
+            ],
+        };
+        let mut events = Vec::new();
+        let waiting = push_activated_ability_to_stack(
+            &mut state,
+            PlayerId(0),
+            source,
+            0,
+            resolved,
+            Some(&cost),
+            ActivationResidual::XMana,
+            ActivationTargetSelection::Settled,
+            None,
+            None,
+            false,
+            None,
+            false,
+            CastPaymentMode::Auto,
+            &mut events,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                &waiting,
+                WaitingFor::PayCost {
+                    kind: PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                    choices,
+                    count: 1,
+                    ..
+                } if *choices == [graveyard]
+            ),
+            "{waiting:?}"
+        );
+        assert!(state.stack.is_empty());
+        assert_eq!(state.objects[&graveyard].zone, Zone::Graveyard);
     }
 
     /// CR 107.3a + CR 118.3 + CR 701.21a: Unchanged None and ManaLeg
