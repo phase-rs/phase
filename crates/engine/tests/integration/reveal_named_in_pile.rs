@@ -7,8 +7,8 @@ use engine::game::coverage::card_face_coverage;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCondition, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef, TypeFilter,
-    TypedFilter,
+    AbilityCondition, Effect, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    TypeFilter, TypedFilter,
 };
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
@@ -98,7 +98,11 @@ fn resolve(
             _ => None,
         })
         .collect();
-    assert_eq!(disclosures, [(P0, shown)]);
+    if shown.is_empty() {
+        assert!(disclosures.is_empty());
+    } else {
+        assert_eq!(disclosures, [(P0, shown)]);
+    }
     let after: Vec<_> = runner.state().library_of(P0).iter().copied().collect();
     let (top, bottom) = after.split_at(untouched.len());
     assert_eq!(top, untouched);
@@ -142,8 +146,13 @@ fn eighth_position_misses_the_announced_player() {
 
 #[test]
 fn short_library_with_and_without_a_match() {
-    for (last, hit) in [(SLABS, true), ("Mountain", false)] {
-        let (mut runner, spell, target) = cast(&["Island", "Forest", last], false);
+    let libraries: [(&[&str], bool); 3] = [
+        (&["Island", "Forest", SLABS], true),
+        (&["Island", "Forest", "Mountain"], false),
+        (&[], false),
+    ];
+    for (library, hit) in libraries {
+        let (mut runner, spell, target) = cast(library, false);
         resolve(&mut runner, spell, target, hit);
     }
 }
@@ -158,7 +167,8 @@ fn two_matches_damage_the_announced_creature_once() {
 
 // Synthetic: no printed card puts a second instruction under this guard.
 // Nearest printed form: Stomping Slabs' single damage instruction. A second
-// instruction carrying the same check must read the same reveal.
+// instruction carrying the same check must read the same reveal. A third with
+// a land check must not: five lands were revealed, none are in the remainder.
 #[test]
 fn every_instruction_under_the_guard_reads_the_reveal() {
     let (mut runner, spell, target) = cast(&SEVENTH, false);
@@ -170,7 +180,9 @@ fn every_instruction_under_the_guard_reads_the_reveal() {
         amount: QuantityExpr::Fixed { value: 7 },
         player: TargetFilter::Controller,
     };
-    gain.sub_ability = None;
+    let mut land_gain = gain.clone();
+    set_land_check(&mut land_gain);
+    gain.sub_ability = Some(Box::new(land_gain));
     damage.sub_ability = Some(Box::new(gain));
     let life = runner.state().players[0].life;
     resolve(&mut runner, spell, target, true);
@@ -186,17 +198,20 @@ fn unrelated_count_stays_live_after_placement() {
     let (mut runner, spell, target) = cast(&SEVENTH, false);
     let reveal = runner.state_mut().stack[0].ability_mut().unwrap();
     let placement = reveal.sub_ability.as_deref_mut().unwrap();
-    let damage = placement.sub_ability.as_deref_mut().unwrap();
+    set_land_check(placement.sub_ability.as_deref_mut().unwrap());
+    resolve(&mut runner, spell, target, false);
+}
+
+fn set_land_check(node: &mut ResolvedAbility) {
     let Some(AbilityCondition::QuantityCheck {
         lhs:
             QuantityExpr::Ref {
                 qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
             },
         ..
-    }) = damage.condition.as_mut()
+    }) = node.condition.as_mut()
     else {
         panic!("expected a live count before resolution");
     };
     **filter = TargetFilter::Typed(TypedFilter::new(TypeFilter::Land));
-    resolve(&mut runner, spell, target, false);
 }
