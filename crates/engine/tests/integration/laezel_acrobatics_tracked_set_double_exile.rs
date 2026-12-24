@@ -343,24 +343,32 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
         })
         .unwrap();
     // Synthetic: no printed card rolls two surviving d20s on Lae'zel's exile
-    // table. Berserker's Frenzy rolls two but ignores the lower one. Keeping
-    // both here tests whether the low row can still read the original exile
-    // after the high row's choice publishes a smaller set.
-    let text = LAEZELS_ACROBATICS.replace("roll a d20", "roll two d20");
-    let mut cast = cast_text(&text, seed, true, 0);
+    // table; Berserker's Frenzy rolls two and ignores the lower one. The high
+    // row pauses for a choice and publishes its own set, so the low row must
+    // still read the original exile.
+    let mut lines = LAEZELS_ACROBATICS.lines();
+    let first = lines.next().unwrap().replace("roll a d20", "roll two d20");
+    let low = lines.next().unwrap();
+    let high = "10\u{2014}20 | Exile a card from your hand. Return those cards to the battlefield under their owner's control at the beginning of the next end step.";
+    let text = format!("{first}\n{low}\n{high}");
+    let mut scenario = GameScenario::new();
+    let hand = [
+        scenario.add_creature_to_hand(P0, "Hand One", 1, 1).id(),
+        scenario.add_creature_to_hand(P0, "Hand Two", 1, 1).id(),
+    ];
+    let mut cast = cast_in(scenario, &text, seed, true, 0);
     let WaitingFor::EffectZoneChoice {
         ref cards,
         count: 1,
+        zone: Zone::Hand,
         ..
     } = cast.runner.state().waiting_for
     else {
         panic!("first survivor must pause in the high row")
     };
-    assert_eq!(cards, &cast.members);
+    assert_eq!(cards, &hand);
     assert!(cast.runner.state().delayed_triggers.is_empty());
-    let untouched = cast.members[0];
-    let selected = cast.members[1];
-    let first_exile = cast.runner.state().objects[&selected].incarnation;
+    let [untouched, selected] = hand;
     let result = cast
         .runner
         .act(GameAction::SelectCards {
@@ -383,21 +391,6 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
     assert_ne!(local, inherited);
     assert_eq!(state.tracked_object_sets[&local], [selected]);
     assert_eq!(state.tracked_object_sets[&inherited], cast.members);
-    let second_exile = state.objects[&selected].incarnation;
-    assert!(second_exile > first_exile);
-    for (set, member, arrival) in [
-        (local, selected, second_exile),
-        (inherited, selected, first_exile),
-        (inherited, untouched, state.objects[&untouched].incarnation),
-    ] {
-        assert_eq!(
-            state.tracked_set_member_causes[&set][&member],
-            engine::types::ability::ThisWayCause::Exiled
-        );
-        let origin = state.tracked_set_member_origins[&set][&member];
-        assert_eq!(origin.departed_from, Zone::Battlefield);
-        assert_eq!(origin.departure_incarnation + 1, arrival);
-    }
 
     cast.runner.advance_to_end_step();
     let state = cast.runner.state();
@@ -423,18 +416,15 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
         runner.resolve_top();
     };
     resolve_return(&mut cast.runner, inherited);
-    let state = cast.runner.state();
-    assert_eq!(state.objects[&untouched].zone, Zone::Battlefield);
-    let chosen = &state.objects[&selected];
-    assert_eq!(
-        (chosen.zone, chosen.incarnation),
-        (Zone::Exile, second_exile)
-    );
-
     resolve_return(&mut cast.runner, local);
-    let chosen = &cast.runner.state().objects[&selected];
-    assert_eq!((chosen.zone, chosen.controller), (Zone::Battlefield, P1));
-    assert!(cast.runner.state().stack.is_empty());
+    let state = cast.runner.state();
+    for member in &cast.members {
+        assert_eq!(state.objects[member].zone, Zone::Battlefield);
+    }
+    assert_eq!(state.objects[&cast.members[1]].controller, P1);
+    assert_eq!(state.objects[&selected].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&untouched].zone, Zone::Hand);
+    assert!(state.stack.is_empty());
 }
 
 #[test]
@@ -532,19 +522,16 @@ fn a_delayed_body_in_a_die_row_publishes_only_when_it_fires() {
 }
 
 #[test]
-fn high_return_cardinality_is_the_only_reported_gap() {
+fn laezel_acrobatics_has_no_reported_gap() {
     use engine::database::CardDatabase;
     use engine::game::coverage::{analyze_coverage, card_face_gaps};
-    use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+    use engine::types::confirmed_misparse::ConfirmedMisparses;
 
     const KEY: &str = "lae'zel's acrobatics";
-    let ledger = ConfirmedMisparses::committed();
-    let row = ledger.get(KEY).unwrap();
-    assert_eq!(row.class, MisparseClass::WrongCount);
-    assert_eq!(row.clauses,["10—20 | Return those cards to the battlefield under their owner's control, then exile them again."]);
+    assert!(ConfirmedMisparses::committed().get(KEY).is_none());
     let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
-    let mut face = fixture.get_face_by_name(KEY).unwrap().clone();
-    assert_eq!(face.metadata.confirmed_misparse, Some(row.class));
+    let face = fixture.get_face_by_name(KEY).unwrap().clone();
+    assert_eq!(face.metadata.confirmed_misparse, None);
     let parsed = engine::parser::oracle::parse_oracle_text(
         LAEZELS_ACROBATICS,
         "Lae'zel's Acrobatics",
@@ -553,88 +540,52 @@ fn high_return_cardinality_is_the_only_reported_gap() {
         &[],
     );
     assert_eq!(face.abilities, parsed.abilities);
-    face.metadata.confirmed_misparse = None;
     assert!(card_face_gaps(&face).is_empty());
-    assert_eq!(ledger.stamp_all([(KEY, &mut face)]).marked, 1);
-    assert_eq!(card_face_gaps(&face), ["Misparse:wrong_count"]);
     let raw = serde_json::to_string(&std::collections::BTreeMap::from([(KEY, face)])).unwrap();
     let db = CardDatabase::from_json_str(&raw).unwrap();
     let report = analyze_coverage(&db);
     assert_eq!(report.cards.len(), 1);
-    assert!(!report.cards[0].supported);
+    assert!(report.cards[0].supported);
 }
 
 #[test]
-fn high_result_reexiles_and_later_returns_only_the_card_its_immediate_choice_allowed() {
+fn high_result_returns_and_reexiles_both_cards() {
     let mut cast = cast(15, true, 0);
     check_initial_exile(&cast, 16);
     let state = cast.runner.state();
-    let WaitingFor::EffectZoneChoice {
-        cards,
-        count: 1,
-        zone: Zone::Exile,
-        destination: Some(Zone::Battlefield),
-        ..
-    } = &state.waiting_for
-    else {
-        panic!("#8862: immediate return currently offers only one of the two cards")
-    };
-    assert_eq!(cards, &cast.members);
-    assert!(state.delayed_triggers.is_empty());
-    let outer = *state
-        .tracked_object_sets
-        .iter()
-        .find(|(_, members)| *members == &cast.members)
-        .unwrap()
-        .0;
-    let chosen = cast.members[1];
-    let untouched = cast.members[0];
-    let initial = state.objects[&chosen].incarnation;
-    let untouched_initial = state.objects[&untouched].incarnation;
-    let resumed = cast
-        .runner
-        .act(GameAction::SelectCards {
-            cards: vec![chosen],
-        })
-        .unwrap();
-    let movements: Vec<_> = resumed
-        .events
-        .iter()
-        .filter_map(|e| match e {
-            GameEvent::ZoneChanged {
-                object_id,
-                from: Some(from),
-                to,
-                ..
-            } if cast.members.contains(object_id) => Some((*object_id, *from, *to)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        movements,
-        [
-            (chosen, Zone::Exile, Zone::Battlefield),
-            (chosen, Zone::Battlefield, Zone::Exile)
-        ]
-    );
-    assert!(cast.runner.state().objects[&chosen].incarnation > initial);
-    let second = installed(&cast.runner);
-    assert_ne!(outer, second);
-    assert_eq!(cast.runner.state().tracked_object_sets[&second], [chosen]);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty());
+    for member in &cast.members {
+        let movements: Vec<_> = cast
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(from),
+                    to,
+                    ..
+                } if object_id == member => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            movements,
+            [
+                (Zone::Battlefield, Zone::Exile),
+                (Zone::Exile, Zone::Battlefield),
+                (Zone::Battlefield, Zone::Exile)
+            ]
+        );
+    }
+    let set = installed(&cast.runner);
+    assert_eq!(cast.runner.state().tracked_object_sets[&set], cast.members);
     fire(&mut cast.runner);
     let state = cast.runner.state();
-    assert_eq!(
-        (
-            state.objects[&chosen].zone,
-            state.objects[&chosen].controller
-        ),
-        (Zone::Battlefield, P1)
-    );
-    assert_eq!(
-        (
-            state.objects[&untouched].zone,
-            state.objects[&untouched].incarnation
-        ),
-        (Zone::Exile, untouched_initial)
-    );
+    for member in &cast.members {
+        let object = &state.objects[member];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert_eq!(object.controller, object.owner);
+    }
+    assert_eq!(state.objects[&cast.members[1]].owner, P1);
 }
