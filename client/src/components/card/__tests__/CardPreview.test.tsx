@@ -1710,6 +1710,27 @@ describe("battlefield preview scrolling", () => {
     expect(page("PageUp")).toBe(true);
   });
 
+  it.each([
+    { from: "a dialog by touch", fromDialog: true, touchInspection: true, hints: 0 },
+    { from: "a dialog by mouse", fromDialog: true, touchInspection: false, hints: 1 },
+    { from: "the board by touch", fromDialog: false, touchInspection: true, hints: 1 },
+  ])("shows $hints of each key hint when opened from $from", ({ hints, ...opened }) => {
+    let measure: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container } = render(<CardPreview cardName={object.name} objectId={object.id} dockSide {...opened} />);
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    Object.defineProperty(info, "scrollHeight", { value: 350 });
+    act(() => measure());
+    expect(screen.queryAllByText("PgUp / PgDn")).toHaveLength(hints);
+    expect(screen.queryAllByText("Alt")).toHaveLength(hints);
+  });
+
   it("pages from the dialog whose card opened the preview unless its focused part scrolls", () => {
     const measures: Array<() => void> = [];
     vi.stubGlobal("ResizeObserver", class {

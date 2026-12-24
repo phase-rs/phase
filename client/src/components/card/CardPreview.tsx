@@ -1416,6 +1416,8 @@ function CardPreviewInner({
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
             fromDialog={fromDialog}
+            // A finger has no keys, and a dialog's preview needs every row it can show.
+            keyHints={!(fromDialog && touchInspection)}
             // A dialog keeps the pointer, so its preview can't be scrolled by touch.
             // Let it use the bottom margin too.
             maxPreviewHeight={`calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
@@ -1710,6 +1712,7 @@ function CardImagePreview({
   classLevel,
   showInfoPanel,
   fromDialog,
+  keyHints = true,
   maxPreviewHeight,
   showFooter,
   compactDesktop,
@@ -1731,6 +1734,7 @@ function CardImagePreview({
   classLevel?: number | null;
   showInfoPanel?: boolean;
   fromDialog?: boolean;
+  keyHints?: boolean;
   maxPreviewHeight: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
@@ -1926,10 +1930,10 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog}>
+        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog} keyHints={keyHints}>
           <CardInfoPanel
             obj={obj}
-            altAvailable={altAvailable}
+            altAvailable={altAvailable && keyHints}
             activateLabels={activateLabels}
             gameReads={gameReads}
           />
@@ -2162,10 +2166,11 @@ function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspecte
 }
 
 /** The pointer often has to stay on the permanent to keep its preview open. */
-function PreviewInfoScroll({ objectId, passPointer, children }: {
+function PreviewInfoScroll({ objectId, passPointer, keyHints, children }: {
   objectId: number;
   /** Leave clicks and the wheel to what lies under the preview. */
   passPointer?: boolean;
+  keyHints: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation("game");
@@ -2251,7 +2256,7 @@ function PreviewInfoScroll({ objectId, passPointer, children }: {
       >
         {children}
       </div>
-      {overflow && showKeys && (
+      {overflow && showKeys && keyHints && (
         <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
           {t("preview.pageKeys")}
         </kbd>
