@@ -29957,8 +29957,8 @@ mod tests {
             .map(|entry| (entry.repetition, entry.seats))
     }
 
-    /// CR 704.5b: only a seat whose own draw finds the shared pile empty is predicted to leave,
-    /// at the repetition every seat's draws and mills together empty it.
+    /// CR 704.5b: the cascade predicts a seat's library crossing on the repetition in which that
+    /// seat attempts to draw from the empty shared pile.
     ///
     /// REVERT-PROBE: record the pile on every seat in `ResourceVector::snapshot` and read each
     /// seat's own entry in `seat_crossing` ⇒ the one-drawer rows name both seats.
