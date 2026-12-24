@@ -190,6 +190,19 @@ fn attackers_sharing_one_shield_add_up_to_its_amount() {
     assert_eq!(shares.iter().map(|share| share.1).sum::<u32>(), 4);
     let sources: Vec<_> = shares.iter().map(|share| share.0).collect();
     assert_eq!(sources, vec![one.min(two), one.max(two)]);
+    // Each attacker's 3 is its prevented share plus what it still dealt.
+    for (source, share) in shares {
+        let dealt: u32 = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id, amount, ..
+                } if source_id == source => Some(*amount),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(share + dealt, 3, "attacker {source:?}");
+    }
 }
 
 /// CR 122.1c: a shield counter prevents combat damage and names the attacker too.
