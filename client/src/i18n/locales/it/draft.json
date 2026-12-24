@@ -200,6 +200,8 @@
     "openPack": "Apri busta",
     "openPackArt": "Apri l’illustrazione della busta",
     "openAllPacks": "Apri tutte le buste",
+    "skipToBuilder": "Vai alla costruzione del mazzo",
+    "flipCard": "Mostra l'altra faccia di {{card}}",
     "pulls": "Le tue carte",
     "nextPack": "Busta successiva",
     "viewPool": "Vedi il tuo pool",

@@ -200,6 +200,8 @@
     "openPack": "Otwórz booster",
     "openPackArt": "Otwórz grafikę boostera",
     "openAllPacks": "Otwórz wszystkie boostery",
+    "skipToBuilder": "Przejdź do budowania talii",
+    "flipCard": "Pokaż drugą stronę karty {{card}}",
     "pulls": "Twoje karty",
     "nextPack": "Następny booster",
     "viewPool": "Zobacz swoją pulę",

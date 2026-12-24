@@ -578,6 +578,8 @@
     "buildDeck": "构筑套牌",
     "nextPack": "下一个补充包",
     "openAllPacks": "开启全部补充包",
+    "skipToBuilder": "直接前往构筑套牌",
+    "flipCard": "显示{{card}}的另一面",
     "openPack": "开启补充包",
     "openPackArt": "打开补充包插画",
     "packProgress": "第 {{current}} / {{total}} 个补充包",

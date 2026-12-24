@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
 
+import type { DraftCardInstance } from "../../adapter/draft-adapter";
 import type { CardPrinting } from "../../adapter/types";
 import { useCardImage, type SourcePrinting } from "../../hooks/useCardImage";
 import { loadScryfallData, resolveAlternateCardFaceSync, resolveOracleIdSync } from "../../services/scryfall";
 import { useEffectiveOffline } from "../../stores/connectivityStore";
+import type { CardHoverInfo } from "../card/CardPreview";
+
+/** The hover-preview identity of a drafted card, pinned to its printing. */
+export const draftCardHoverInfo = (card: DraftCardInstance): CardHoverInfo => ({
+  name: card.name,
+  sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number },
+});
 
 export function useDraftCardFace(
   cardName: string,

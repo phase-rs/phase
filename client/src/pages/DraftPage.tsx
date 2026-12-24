@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
@@ -437,21 +437,31 @@ export function DraftPage() {
   const phoneDeckbuilding = phase === "deckbuilding" && phoneLayout;
   const tabletDeckbuilding = phase === "deckbuilding" && tabletLayout;
   const desktopDeckbuilding = phase === "deckbuilding" && responsiveLayout === "desktop";
+  const sealedOpening = phase === "opening";
+  // These screens are as tall as the shell, and their root scrolls.
+  const scrollsInPage = desktopDeckbuilding || sealedOpening;
   const fillEmbeddedHeight = useInShell()
-    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || desktopDeckbuilding);
+    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || scrollsInPage);
+  const scrollRootRef = useRef<HTMLDivElement>(null);
+  // The root outlives its phase, so a new screen would inherit the old scroll.
+  useLayoutEffect(() => {
+    if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0;
+  }, [phase]);
   const compactSteps = responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding;
   useDraftShellChrome(
-    phoneLayout && phase === "drafting"
-      ? "phone-drafting"
-      : phoneDeckbuilding
-        ? "phone-deckbuilding"
-        : tabletDeckbuilding
-          ? "tablet-deckbuilding"
-          : desktopDeckbuilding
-            ? "desktop-deckbuilding"
-            : responsiveDrafting
-              ? "tablet-drafting"
-              : "default",
+    sealedOpening
+      ? "sealed-opening"
+      : phoneLayout && phase === "drafting"
+        ? "phone-drafting"
+        : phoneDeckbuilding
+          ? "phone-deckbuilding"
+          : tabletDeckbuilding
+            ? "tablet-deckbuilding"
+            : desktopDeckbuilding
+              ? "desktop-deckbuilding"
+              : responsiveDrafting
+                ? "tablet-drafting"
+                : "default",
       undefined,
       "quick",
       !phoneLayout,
@@ -724,7 +734,7 @@ export function DraftPage() {
   }), [handleWorkspacePreferencesChange, workspacePreferences]);
 
   return (
-    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
+    <div ref={scrollRootRef} className={`menu-scene relative flex flex-col ${scrollsInPage && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={() => navigate("/draft")} />
       {phase === "drafting" && introDismissed && (
         <HoverCardPreview
@@ -742,13 +752,13 @@ export function DraftPage() {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding || desktopDeckbuilding
+            || tabletDeckbuilding || scrollsInPage
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
-          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
+          embeddedOverflow={scrollsInPage ? "grow" : "contain"}
         >
-        {/* The desktop builder page scrolls, so this column grows with the builder. */}
-        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? desktopDeckbuilding ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
+        {/* The desktop builder and Sealed opening scroll, so this column grows with them. */}
+        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? scrollsInPage ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
         {resumeLoading ? (
           <div className="flex items-center justify-center py-24">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-500 border-t-white" />

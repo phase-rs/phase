@@ -200,6 +200,8 @@
     "openPack": "Booster öffnen",
     "openPackArt": "Booster-Artwork öffnen",
     "openAllPacks": "Alle Booster öffnen",
+    "skipToBuilder": "Direkt zum Deckbau",
+    "flipCard": "Andere Seite von {{card}} zeigen",
     "pulls": "Deine Karten",
     "nextPack": "Nächster Booster",
     "viewPool": "Pool ansehen",

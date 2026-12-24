@@ -200,6 +200,8 @@
     "openPack": "Abrir sobre",
     "openPackArt": "Abrir ilustración del sobre",
     "openAllPacks": "Abrir todos los sobres",
+    "skipToBuilder": "Saltar al constructor de mazos",
+    "flipCard": "Mostrar la otra cara de {{card}}",
     "pulls": "Tus cartas",
     "nextPack": "Siguiente sobre",
     "viewPool": "Ver tu pool",
