@@ -4498,8 +4498,9 @@ fn answer(
             rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay)
         });
         // CR 400.7 + CR 601.2h: in a run that asks only whether the plays can be made, a recorded
-        // payment of objects the period minted that names one the prompt does not offer is made
-        // with the prompt's one payment, since the frame may mint them in another order.
+        // payment of objects the period minted, or the repetition minted and the replay lost, that
+        // names one the prompt does not offer is made with the prompt's one payment, since the
+        // frame may mint them in another order.
         let forced = match (&item.action, &action, &replay.waiting_for) {
             (
                 GameAction::SelectCards { cards: recorded },
@@ -7734,7 +7735,7 @@ impl DefuseSearch<'_> {
 
     /// The role a stop at `item` names when the stop is a refusal: a play due there that the
     /// reducer refuses, or a cost answer whose recorded play sources the prompt no longer offers;
-    /// `None` for every other stop. An object the period minted is never named.
+    /// `None` for every other stop. An object `minted_before` reports minted is never named.
     fn refused_role(
         &self,
         run: &TakeRun,
@@ -7771,9 +7772,7 @@ impl DefuseSearch<'_> {
         };
         let gone = !cards.is_empty()
             && cards.iter().all(|id| {
-                sources.contains(id)
-                    && !item.minted_before(*id, replay)
-                    && !choices.contains(&item.rebound_id(*id, replay))
+                sources.contains(id) && !item.minted_before(*id, replay) && !choices.contains(id)
             });
         (*player == item.seat && gone).then(|| Role::Cost {
             chosen: cards.clone(),
@@ -11393,6 +11392,8 @@ mod tests {
 
     /// CR 400.7: an id is minted exactly when `rebound_id` rebinds it, the repetition's ids the
     /// replay lost included.
+    /// The Food of Chatterfang, Squirrel General + Warren Soultrader + Academy Manufactor reaches
+    /// `refused_role`'s play source in this shape with no verdict that differs from the narrower floor.
     #[test]
     fn minted_before_agrees_with_rebound_id() {
         let mut replay = GameState::new_two_player(7);
