@@ -117,9 +117,9 @@ use super::oracle_target::{
     parse_fight_target, parse_parent_target_controller_population, parse_return_target_with_syntax,
     parse_target, parse_target_with_ctx, parse_target_with_disjunctive_restriction,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    population_drops_block_history_clause, resolve_demonstrative_target,
-    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
-    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    parse_your_hand_or_graveyard_origin, population_drops_block_history_clause,
+    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
+    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -43240,10 +43240,10 @@ fn parse_free_cast_zone_tail(input: &str) -> Option<Vec<Zone>> {
     type E<'a> = OracleError<'a>;
 
     let (rest, _) = tag::<_, _, E>(" from your ").parse(input).ok()?;
-    let (rest, first) = parse_hand_or_graveyard_word(rest).ok()?;
+    let (rest, first) = parse_free_cast_zone_word(rest).ok()?;
     let (_, second) = opt(preceded(
         alt((tag::<_, _, E>(" and/or "), tag(" or "))),
-        preceded(opt(tag("your ")), parse_hand_or_graveyard_word),
+        preceded(opt(tag("your ")), parse_free_cast_zone_word),
     ))
     .parse(rest)
     .ok()?;
@@ -43264,7 +43264,7 @@ fn parse_free_cast_zone_tail(input: &str) -> Option<Vec<Zone>> {
     Some(zones)
 }
 
-fn parse_hand_or_graveyard_word(input: &str) -> OracleResult<'_, Zone> {
+fn parse_free_cast_zone_word(input: &str) -> OracleResult<'_, Zone> {
     alt((
         value(Zone::Graveyard, tag("graveyard")),
         value(Zone::Hand, tag("hand")),
@@ -64301,9 +64301,15 @@ fn try_parse_put_zone_change_parts(
                         .ok()
                         .map(|(_, prefix): (&str, &str)| prefix.len())
                 });
-            let target_text = match from_among_anaphor {
-                Some(prefix_len) => before.original[..prefix_len].trim(),
-                None => target_text,
+            // CR 400.1: cut a two-zone origin phrase off the type phrase. The zone
+            // suffix grammar would read "from your hand and/or graveyard" as the
+            // first zone alone.
+            let origin_before =
+                nom_primitives::scan_preceded(before.lower, parse_your_hand_or_graveyard_origin);
+            let target_text = match (from_among_anaphor, &origin_before) {
+                (Some(prefix_len), _) => before.original[..prefix_len].trim(),
+                (None, Some((noun, ..))) => before.original[..noun.len()].trim(),
+                (None, None) => target_text,
             };
             let (target_text, choice_count) = strip_put_resolution_choice_quantifier(target_text);
             // CR 202.3: An interior "with total mana value <X|N> or less" phrase
@@ -64388,18 +64394,22 @@ fn try_parse_put_zone_change_parts(
             // The origin phrase is printed before the destination (Swift Warkite)
             // or after it ("onto the battlefield from your hand or graveyard",
             // Nissa of Shadowed Boughs).
-            let multi_origin_zones = [before.lower, after.lower].into_iter().find_map(|span| {
-                nom_primitives::scan_at_word_boundaries(span, parse_your_hand_graveyard_origin)
+            let origin_scope = origin_before.map(|(_, scope, _)| scope).or_else(|| {
+                nom_primitives::scan_at_word_boundaries(
+                    after.lower,
+                    parse_your_hand_or_graveyard_origin,
+                )
             });
-            let target = match multi_origin_zones.as_ref() {
-                Some(zones) => scope_to_your_zones(target, zones),
+            let has_two_zone_origin = origin_scope.is_some();
+            let target = match origin_scope {
+                Some(scope) => scope_to_origin(target, scope),
                 None => target,
             };
             // CR 400.1 + CR 400.7: A put instruction whose own type phrase names
             // more than one origin zone ("from your hand or from the command
             // zone" — Next of Kin) carries that union on the TARGET filter. The
             // single `origin` field cannot express it, and
-            // `parse_your_hand_graveyard_origin` above reads only the
+            // `parse_your_hand_or_graveyard_origin` above reads only the
             // one-possessive hand/graveyard list, so deriving multi-origin
             // authority from the parsed zones is what keeps the producer and
             // the resolver's scan set from disagreeing. Leave
@@ -64519,10 +64529,7 @@ fn try_parse_put_zone_change_parts(
                 // `origin: Some(Exile)` shape — `resolve_all` with
                 // `origin: None` would fall back to a Battlefield scan).
                 Some(Zone::Exile)
-            } else if is_tracked_anaphor
-                || multi_origin_zones.is_some()
-                || target_names_multiple_origins
-            {
+            } else if is_tracked_anaphor || has_two_zone_origin || target_names_multiple_origins {
                 None
             } else {
                 let origin_text = format!("{}{}", before.lower, after.lower);
@@ -64647,59 +64654,16 @@ fn try_parse_put_zone_change_parts(
     None
 }
 
-/// CR 400.1 + CR 109.5: "from your hand or graveyard" (either order, "or" /
-/// "and/or"): one possessive over two of the controller's own zones, yielded in
-/// printed order. Shared by the put and exile verbs so they admit the same
-/// spellings.
-fn parse_your_hand_graveyard_origin(input: &str) -> OracleResult<'_, Vec<Zone>> {
-    let zones = map(
-        (
-            preceded(tag("from your "), parse_hand_or_graveyard_word),
-            preceded(
-                alt((tag(" and/or "), tag(" or "))),
-                parse_hand_or_graveyard_word,
-            ),
-        ),
-        |(first, second)| vec![first, second],
-    );
-    terminated(
-        verify(zones, |zones: &Vec<Zone>| zones[0] != zones[1]),
-        super::oracle_target::peek_zone_boundary,
-    )
-    .parse(input)
-}
-
-/// Remove single-zone constraints from every leg of `filter`.
-fn strip_in_zone_props(filter: &mut TargetFilter) {
-    match filter {
-        TargetFilter::Typed(typed) => typed
-            .properties
-            .retain(|prop| !matches!(prop, FilterProp::InZone { .. })),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            for inner in filters.iter_mut() {
-                strip_in_zone_props(inner);
-            }
-        }
-        _ => {}
+/// CR 400.1 + CR 109.5: put an origin phrase's zones and possessor on every leg
+/// of a type union; an unscoped leg would admit any player's cards.
+fn scope_to_origin(
+    target: TargetFilter,
+    (props, controller): (Vec<FilterProp>, Option<ControllerRef>),
+) -> TargetFilter {
+    let mut target = add_filter_props(target, &props);
+    if let Some(controller) = controller {
+        attach_controller_if_absent(&mut target, controller);
     }
-}
-
-/// CR 400.1 + CR 109.5: scope a filter to the controller's own copies of
-/// `zones`, on every leg of a type union ("artifact or creature card"). An
-/// unscoped leg would admit any player's cards.
-///
-/// The zone suffix grammar reads "from your hand and/or graveyard" as the first
-/// zone alone. Properties are conjoined, so that leftover `InZone` has to go or
-/// the second printed zone could never match.
-fn scope_to_your_zones(mut target: TargetFilter, zones: &[Zone]) -> TargetFilter {
-    strip_in_zone_props(&mut target);
-    let mut target = add_filter_props(
-        target,
-        &[FilterProp::InAnyZone {
-            zones: zones.to_vec(),
-        }],
-    );
-    attach_controller_if_absent(&mut target, ControllerRef::You);
     target
 }
 
@@ -73396,6 +73360,10 @@ mod your_hand_or_graveyard_origin_tests {
     //! CR 400.1 + CR 109.5: "from your hand or graveyard" keeps both zones and
     //! the possessor.
     use super::*;
+    use crate::types::ability_visit::{
+        visit_ability_def, visit_replacement, visit_static, visit_trigger,
+    };
+    use std::ops::ControlFlow;
 
     /// Name, Oracle text, keywords, types, subtypes and the expected put filter.
     type PutCard = (
@@ -73417,24 +73385,6 @@ mod your_hand_or_graveyard_origin_tests {
             controller: Some(ControllerRef::You),
             properties: props,
         })
-    }
-
-    fn collect_zone_moves(value: &serde_json::Value, out: &mut Vec<Effect>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if map.get("type").and_then(|tag| tag.as_str()) == Some("ChangeZone") {
-                    out.push(serde_json::from_value(value.clone()).expect("a ChangeZone effect"));
-                }
-                map.values()
-                    .for_each(|inner| collect_zone_moves(inner, out));
-            }
-            serde_json::Value::Array(items) => {
-                items
-                    .iter()
-                    .for_each(|inner| collect_zone_moves(inner, out));
-            }
-            _ => {}
-        }
     }
 
     /// Every `ChangeZone` effect a card parses to, at any depth.
@@ -73459,10 +73409,24 @@ mod your_hand_or_graveyard_origin_tests {
             &owned(subtypes),
         );
         let mut out = Vec::new();
-        collect_zone_moves(
-            &serde_json::to_value(&parsed).expect("parsed abilities serialize"),
-            &mut out,
-        );
+        let mut collect = |effect: &Effect| {
+            if matches!(effect, Effect::ChangeZone { .. }) {
+                out.push(effect.clone());
+            }
+            ControlFlow::Continue(())
+        };
+        for ability in &parsed.abilities {
+            let _ = visit_ability_def(ability, &mut collect);
+        }
+        for trigger in &parsed.triggers {
+            let _ = visit_trigger(trigger, &mut collect);
+        }
+        for static_def in &parsed.statics {
+            let _ = visit_static(static_def, &mut collect);
+        }
+        for replacement in &parsed.replacements {
+            let _ = visit_replacement(replacement, &mut collect);
+        }
         out
     }
 
@@ -73483,8 +73447,16 @@ mod your_hand_or_graveyard_origin_tests {
             ),
         ] {
             assert_eq!(
-                parse_your_hand_graveyard_origin(input),
-                Ok(("", vec![first, second])),
+                parse_your_hand_or_graveyard_origin(input),
+                Ok((
+                    "",
+                    (
+                        vec![FilterProp::InAnyZone {
+                            zones: vec![first, second],
+                        }],
+                        Some(ControllerRef::You),
+                    )
+                )),
                 "{input}"
             );
         }
@@ -73493,8 +73465,13 @@ mod your_hand_or_graveyard_origin_tests {
             "from your hand or hand",
             "from your hand or library",
             "from their hand or graveyard",
+            "from your opponents' hand or graveyard",
+            "in your hand or graveyard",
         ] {
-            assert!(parse_your_hand_graveyard_origin(input).is_err(), "{input}");
+            assert!(
+                parse_your_hand_or_graveyard_origin(input).is_err(),
+                "{input}"
+            );
         }
     }
 
@@ -73502,7 +73479,18 @@ mod your_hand_or_graveyard_origin_tests {
     /// filter equality proves that no single-zone `InZone` is left behind.
     #[test]
     fn put_cards_keep_your_two_zones() {
-        let cases: [PutCard; 7] = [
+        let aura_or_equipment = || TargetFilter::Or {
+            filters: ["Aura", "Equipment"]
+                .map(|subtype| {
+                    yours(
+                        vec![TypeFilter::Subtype(subtype.to_string())],
+                        vec![],
+                        &[Zone::Hand, Zone::Graveyard],
+                    )
+                })
+                .to_vec(),
+        };
+        let cases: [PutCard; 9] = [
             (
                 "Swift Warkite",
                 "Flying\nWhen this creature enters, you may put a creature card with mana value 3 or less from your hand or graveyard onto the battlefield. That creature gains haste. Return it to your hand at the beginning of the next end step.",
@@ -73558,6 +73546,22 @@ mod your_hand_or_graveyard_origin_tests {
                 &["Sorcery"],
                 &[],
                 yours(vec![TypeFilter::Land], vec![], &[Zone::Hand, Zone::Graveyard]),
+            ),
+            (
+                "Vault 101: Birthday Party",
+                "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 1/1 white Human Soldier creature token and a Food token. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nII, III — You may put an Aura or Equipment card from your hand or graveyard onto the battlefield. If an Equipment is put onto the battlefield this way, you may attach it to a creature you control.",
+                &["Food"],
+                &["Enchantment"],
+                &["Saga"],
+                aura_or_equipment(),
+            ),
+            (
+                "Danitha, Benalia's Hope",
+                "First strike, vigilance, lifelink\nWhen Danitha enters, you may put an Aura or Equipment card from your hand or graveyard onto the battlefield attached to Danitha.",
+                &["First strike", "Lifelink", "Vigilance"],
+                &["Legendary", "Creature"],
+                &["Human", "Knight"],
+                aura_or_equipment(),
             ),
         ];
         for (name, text, keywords, types, subtypes, expected) in cases {
@@ -73628,62 +73632,6 @@ mod your_hand_or_graveyard_origin_tests {
                 }] if *target == expected
             ),
             "{moves:?}"
-        );
-    }
-
-    /// Synthetic filters: no printed card pairs a type union with "and/or", the
-    /// spelling that leaves a single-zone `InZone` on each leg.
-    #[test]
-    fn scoping_replaces_the_leftover_zone_on_every_leg() {
-        let cmc = FilterProp::Cmc {
-            comparator: Comparator::LE,
-            value: QuantityExpr::Fixed { value: 3 },
-        };
-        let zones = [Zone::Hand, Zone::Graveyard];
-        let leg = |kind: TypeFilter, props: Vec<FilterProp>| {
-            TargetFilter::Typed(
-                TypedFilter::new(kind)
-                    .controller(ControllerRef::You)
-                    .properties(props),
-            )
-        };
-        let before = |kind| {
-            leg(
-                kind,
-                vec![FilterProp::InZone { zone: Zone::Hand }, cmc.clone()],
-            )
-        };
-        let after = |kind| yours(vec![kind], vec![cmc.clone()], &zones);
-
-        assert_eq!(
-            scope_to_your_zones(before(TypeFilter::Artifact), &zones),
-            after(TypeFilter::Artifact)
-        );
-        assert_eq!(
-            scope_to_your_zones(
-                TargetFilter::Or {
-                    filters: vec![before(TypeFilter::Artifact), before(TypeFilter::Creature)],
-                },
-                &zones
-            ),
-            TargetFilter::Or {
-                filters: vec![after(TypeFilter::Artifact), after(TypeFilter::Creature)],
-            }
-        );
-        assert_eq!(
-            scope_to_your_zones(
-                TargetFilter::And {
-                    filters: vec![before(TypeFilter::Artifact), before(TypeFilter::Creature)],
-                },
-                &zones
-            ),
-            TargetFilter::And {
-                filters: vec![
-                    leg(TypeFilter::Artifact, vec![cmc.clone()]),
-                    leg(TypeFilter::Creature, vec![cmc.clone()]),
-                    yours(vec![], vec![], &zones),
-                ],
-            }
         );
     }
 }

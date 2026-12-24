@@ -1899,6 +1899,7 @@ fn unification_second_chapter_rejects_non_offered_exile_card() {
 const VAULT_101_NAME: &str = "Vault 101: Birthday Party";
 const VAULT_101: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 1/1 white Human Soldier creature token and a Food token. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nII, III — You may put an Aura or Equipment card from your hand or graveyard onto the battlefield. If an Equipment is put onto the battlefield this way, you may attach it to a creature you control.";
 const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or block.";
 const VULSHOK_MORNINGSTAR: &str = "Equipped creature gets +2/+2.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
 
 struct VaultTable {
@@ -1906,30 +1907,56 @@ struct VaultTable {
     saga: ObjectId,
     in_hand: ObjectId,
     in_graveyard: ObjectId,
+    opposing_in_hand: ObjectId,
+    opposing_in_graveyard: ObjectId,
     creature: ObjectId,
     opposing_creature: ObjectId,
 }
 
+/// One player's Equipment cards, as (hand, graveyard).
+fn vault_equipment(scenario: &mut GameScenario, player: PlayerId) -> (ObjectId, ObjectId) {
+    let in_hand = scenario
+        .add_creature_to_hand(player, "Bonesplitter", 0, 0)
+        .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
+        .as_artifact()
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let in_graveyard = scenario
+        .add_artifact_to_graveyard(player, "Vulshok Morningstar")
+        .from_oracle_text_with_keywords(&["Equip"], VULSHOK_MORNINGSTAR)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    (in_hand, in_graveyard)
+}
+
+/// One player's Aura cards, as (hand, graveyard).
+fn vault_pacifisms(scenario: &mut GameScenario, player: PlayerId) -> (ObjectId, ObjectId) {
+    [Zone::Hand, Zone::Graveyard]
+        .map(|zone| {
+            let mut card = if zone == Zone::Hand {
+                scenario.add_spell_to_hand(player, "Pacifism", false)
+            } else {
+                scenario.add_spell_to_graveyard(player, "Pacifism", false)
+            };
+            card.as_enchantment()
+                .with_subtypes(vec!["Aura"])
+                .from_oracle_text_with_keywords(&["Enchant"], PACIFISM)
+                .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+                .id()
+        })
+        .into()
+}
+
 /// Vault 101's second chapter with its first "you may" open. Each player has one
-/// creature on the battlefield and an Equipment card in both hand and graveyard.
-fn vault_second_chapter() -> VaultTable {
+/// creature on the battlefield, and `stage` gives each a card in hand and one in
+/// the graveyard.
+fn vault_second_chapter(
+    stage: fn(&mut GameScenario, PlayerId) -> (ObjectId, ObjectId),
+) -> VaultTable {
     let (mut scenario, saga) = next_chapter_scenario(VAULT_101_NAME, VAULT_101, 1);
     let creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let opposing_creature = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
-    let [own, _] = [P0, P1].map(|player| {
-        let in_hand = scenario
-            .add_creature_to_hand(player, "Bonesplitter", 0, 0)
-            .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
-            .as_artifact()
-            .with_subtypes(vec!["Equipment"])
-            .id();
-        let in_graveyard = scenario
-            .add_artifact_to_graveyard(player, "Vulshok Morningstar")
-            .from_oracle_text_with_keywords(&["Equip"], VULSHOK_MORNINGSTAR)
-            .with_subtypes(vec!["Equipment"])
-            .id();
-        (in_hand, in_graveyard)
-    });
+    let [own, opposing] = [P0, P1].map(|player| stage(&mut scenario, player));
     let mut runner = scenario.build();
     runner.advance_to_phase(Phase::PreCombatMain);
     // CR 608.2d: the card is chosen on resolution, so nothing is targeted.
@@ -1948,14 +1975,19 @@ fn vault_second_chapter() -> VaultTable {
         saga,
         in_hand: own.0,
         in_graveyard: own.1,
+        opposing_in_hand: opposing.0,
+        opposing_in_graveyard: opposing.1,
         creature,
         opposing_creature,
     }
 }
 
-/// Accept the put, take the graveyard Equipment, and answer "you may attach it".
-fn vault_put_then_answer_attach(attach: bool) -> VaultTable {
-    let mut table = vault_second_chapter();
+/// Accept the put, check that exactly P0's own two cards are offered and that an
+/// opponent's is refused, then take the graveyard one.
+fn vault_put_graveyard_card(
+    stage: fn(&mut GameScenario, PlayerId) -> (ObjectId, ObjectId),
+) -> VaultTable {
+    let mut table = vault_second_chapter(stage);
     let runner = &mut table.runner;
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
@@ -1964,13 +1996,27 @@ fn vault_put_then_answer_attach(attach: bool) -> VaultTable {
         panic!("expected a card choice: {:?}", runner.state().waiting_for);
     };
     assert_eq!(*player, P0);
-    assert_eq!(cards.len(), 2, "only P0's own Equipment: {cards:?}");
+    assert_eq!(cards.len(), 2, "only P0's own cards: {cards:?}");
     assert!(cards.contains(&table.in_hand) && cards.contains(&table.in_graveyard));
+    for opposing in [table.opposing_in_hand, table.opposing_in_graveyard] {
+        assert!(runner
+            .act(GameAction::SelectCards {
+                cards: vec![opposing],
+            })
+            .is_err());
+    }
     runner
         .act(GameAction::SelectCards {
             cards: vec![table.in_graveyard],
         })
         .unwrap();
+    table
+}
+
+/// Put the graveyard Equipment, and answer "you may attach it".
+fn vault_put_then_answer_attach(attach: bool) -> VaultTable {
+    let mut table = vault_put_graveyard_card(vault_equipment);
+    let runner = &mut table.runner;
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -2020,10 +2066,59 @@ fn vault_101_second_chapter_attaches_the_picked_equipment() {
     }
 }
 
+// CR 303.4f + CR 608.2d: the Aura half of the union. Your two Auras are offered
+// and nobody else's, you choose what the picked one enchants, and "if an
+// Equipment is put onto the battlefield this way" offers nothing for an Aura.
+#[test]
+fn vault_101_second_chapter_puts_your_aura_on_a_legal_creature() {
+    let mut table = vault_put_graveyard_card(vault_pacifisms);
+    let runner = &mut table.runner;
+    let WaitingFor::ReturnAsAuraTarget {
+        player,
+        returned_id,
+        legal_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a host choice: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*returned_id, table.in_graveyard);
+    assert_eq!(legal_targets.len(), 2, "only creatures: {legal_targets:?}");
+    for host in [table.creature, table.opposing_creature] {
+        assert!(legal_targets.contains(&TargetRef::Object(host)));
+    }
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(table.opposing_creature)),
+        })
+        .unwrap();
+    // No attach option may open between the host choice and priority.
+    finished(runner);
+
+    let objects = &runner.state().objects;
+    assert_eq!(objects[&table.in_graveyard].zone, Zone::Battlefield);
+    assert_eq!(
+        objects[&table.in_graveyard].attached_to,
+        Some(AttachTarget::Object(table.opposing_creature))
+    );
+    assert_eq!(
+        objects[&table.opposing_creature].attachments,
+        vec![table.in_graveyard]
+    );
+    for (unmoved, zone) in [
+        (table.in_hand, Zone::Hand),
+        (table.opposing_in_hand, Zone::Hand),
+        (table.opposing_in_graveyard, Zone::Graveyard),
+    ] {
+        assert_eq!(objects[&unmoved].zone, zone);
+    }
+}
+
 // CR 608.2d: declining the put moves nothing and opens no attach option.
 #[test]
 fn vault_101_second_chapter_declines() {
-    let mut table = vault_second_chapter();
+    let mut table = vault_second_chapter(vault_equipment);
     let runner = &mut table.runner;
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })

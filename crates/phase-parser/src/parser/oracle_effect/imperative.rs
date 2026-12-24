@@ -89,8 +89,8 @@ use super::super::oracle_target::{
     parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
     parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
-    TargetSyntax,
+    parse_your_hand_or_graveyard_origin, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -14933,13 +14933,14 @@ pub(super) fn parse_exile_ast(
 
     // "exile <filter> from your hand [or graveyard] [with <counter suffix>]"
     // `scan_preceded` yields the text before the origin phrase (the card filter),
-    // the origin zones, and the text after it (`after_origin`). The two-zone list
-    // is tried first, because the bare "from your hand" is a prefix of it.
-    if let Some((filter_text, zones, after_origin)) =
+    // the two-zone scope if any, and the text after it (`after_origin`). The
+    // two-zone list is tried first, because the bare "from your hand" is a prefix
+    // of it.
+    if let Some((filter_text, two_zone_scope, after_origin)) =
         nom_primitives::scan_preceded(rest_lower, |input| {
             alt((
-                super::parse_your_hand_graveyard_origin,
-                value(vec![Zone::Hand], tag("from your hand")),
+                map(parse_your_hand_or_graveyard_origin, Some),
+                value(None, tag("from your hand")),
             ))
             .parse(input)
         })
@@ -14968,8 +14969,9 @@ pub(super) fn parse_exile_ast(
             }
             // CR 400.1 + CR 608.2d + CR 701.13a: `origin` holds one zone, so a
             // two-zone choice carries its zones on the filter instead.
-            let (origin, target) = match zones.as_slice() {
-                [Zone::Hand] => {
+            let (origin, target) = match two_zone_scope {
+                Some(scope) => (None, super::scope_to_origin(target, scope)),
+                None => {
                     attach_controller_if_absent(&mut target, ControllerRef::You);
                     if let TargetFilter::Typed(typed) = &mut target {
                         typed
@@ -14978,7 +14980,6 @@ pub(super) fn parse_exile_ast(
                     }
                     (Some(Zone::Hand), target)
                 }
-                _ => (None, super::scope_to_your_zones(target, &zones)),
             };
             return Some(ZoneCounterImperativeAst::Exile {
                 origin,
