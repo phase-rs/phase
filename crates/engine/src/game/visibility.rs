@@ -19848,7 +19848,7 @@ mod tests {
             2,
             "reach guard: both real departures are stamped"
         );
-        assert_eq!(origins[&hidden].departed_from, Zone::Battlefield);
+        assert_eq!(origins[&hidden].departed_from, Some(Zone::Battlefield));
         crate::game::zones::move_to_zone(&mut state, hidden, Zone::Library, &mut events);
 
         // CR 401.2: no audience may recover a hidden library position from
