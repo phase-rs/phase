@@ -280,6 +280,10 @@ pub struct ConnState {
     /// growing without limit.
     #[serde(default)]
     pub joined_tournaments: Vec<String>,
+    /// Queue entry this connection owns, if any. Socket-bound like
+    /// `host_game`: disconnect removes it.
+    #[serde(default)]
+    pub queue_id: Option<String>,
 }
 
 impl ConnState {
@@ -403,6 +407,10 @@ pub fn lobby_frame_for_viewer(
         | LobbyServerMessage::LobbyUpdate { .. }
         | LobbyServerMessage::LobbyGameRemoved { .. }
         | LobbyServerMessage::PlayerCount { .. }
+        | LobbyServerMessage::QueueJoined { .. }
+        | LobbyServerMessage::QueueUpdate { .. }
+        | LobbyServerMessage::QueueMatched { .. }
+        | LobbyServerMessage::QueuePairCancelled { .. }
         | LobbyServerMessage::PasswordRequired { .. }
         | LobbyServerMessage::JoinTargetInfo { .. }
         | LobbyServerMessage::Pong { .. }
@@ -457,6 +465,10 @@ pub struct Broker {
     /// [`WasmBroker::from_snapshot`]'s reset behavior in `broker-wasm`).
     #[serde(default)]
     tournaments: TournamentManager,
+    /// Queue matchmaking state; snapshots from before the queue parse with no
+    /// entries instead of failing the whole restore.
+    #[serde(default)]
+    queues: crate::queue::QueueManager,
 }
 
 /// What one sweep did, reported in the pieces a caller actually needs rather
@@ -511,6 +523,7 @@ impl Broker {
         Self {
             lobby: LobbyManager::new(),
             tournaments: TournamentManager::new(),
+            queues: crate::queue::QueueManager::default(),
         }
     }
 
@@ -832,6 +845,9 @@ impl Broker {
             | LobbyClientMessage::ClientHello { .. }
             | LobbyClientMessage::SubscribeLobby
             | LobbyClientMessage::UnsubscribeLobby
+            | LobbyClientMessage::JoinQueue { .. }
+            | LobbyClientMessage::LeaveQueue
+            | LobbyClientMessage::ClaimQueueMatch { .. }
             | LobbyClientMessage::Ping { .. }
             | LobbyClientMessage::GetTournament { .. }
             | LobbyClientMessage::UnregisterLobby { .. } => return false,
@@ -970,6 +986,75 @@ impl Broker {
                 conn.subscribed = false;
                 vec![Outbound::RemoveSubscriber]
             }
+
+            LobbyClientMessage::JoinQueue {
+                format,
+                display_name,
+            } => {
+                if conn.queue_id.is_some() {
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error("already queued"))];
+                }
+                match self.queues.join(format, display_name, env) {
+                    Ok(outcome) => {
+                        conn.queue_id = Some(outcome.entry.queue_id.clone());
+                        let mut out = vec![
+                            Outbound::ToSelf(LobbyServerMessage::QueueJoined {
+                                queue_id: outcome.entry.queue_id,
+                                claim_token: outcome.entry.claim_token,
+                                format: outcome.entry.format,
+                            }),
+                            Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                                queues: self.queues.counts(),
+                            }),
+                        ];
+                        if let Some(pair) = outcome.pair {
+                            out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                                pair: pair.view(),
+                            }));
+                        }
+                        out
+                    }
+                    Err(reason) => vec![Outbound::ToSelf(LobbyServerMessage::error(reason))],
+                }
+            }
+
+            LobbyClientMessage::LeaveQueue => {
+                let Some(queue_id) = conn.queue_id.take() else {
+                    return vec![];
+                };
+                let outcome = self.queues.leave(&queue_id);
+                let mut out = Vec::new();
+                if let Some(pair) = outcome.cancelled_pair {
+                    out.push(Outbound::ToSubscribers(
+                        LobbyServerMessage::QueuePairCancelled {
+                            pair_id: pair.pair_id,
+                            reason: crate::protocol::QueueCancelReason::OpponentLeft,
+                        },
+                    ));
+                }
+                if outcome.removed {
+                    out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                        queues: self.queues.counts(),
+                    }));
+                }
+                out
+            }
+
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id,
+                claim_token,
+                game_code,
+            } => match self.queues.claim_host(&pair_id, &claim_token, &game_code) {
+                Ok(pair) => vec![
+                    Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                        pair: pair.view(),
+                    }),
+                    Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                        queues: self.queues.counts(),
+                    }),
+                ],
+                Err(reason) => vec![Outbound::ToSelf(LobbyServerMessage::error(reason))],
+            },
 
             LobbyClientMessage::CreateGameWithSettings {
                 deck: _,
@@ -1183,6 +1268,23 @@ impl Broker {
     pub fn on_disconnect(&mut self, conn: &mut ConnState) -> Vec<Outbound> {
         let mut out = Vec::new();
 
+        if let Some(queue_id) = conn.queue_id.take() {
+            let outcome = self.queues.leave(&queue_id);
+            if let Some(pair) = outcome.cancelled_pair {
+                out.push(Outbound::ToSubscribers(
+                    LobbyServerMessage::QueuePairCancelled {
+                        pair_id: pair.pair_id,
+                        reason: crate::protocol::QueueCancelReason::OpponentLeft,
+                    },
+                ));
+            }
+            if outcome.removed {
+                out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                    queues: self.queues.counts(),
+                }));
+            }
+        }
+
         if !conn.reservations.is_empty() {
             let reservations = std::mem::take(&mut conn.reservations);
             let changed = self.lobby.release_reservations(&reservations);
@@ -1339,6 +1441,21 @@ impl Broker {
         // identical broadcasts would just make every client re-render N times.
         if list_changed {
             out.push(self.tournament_list_update());
+        }
+
+        let expired_pairs = self.queues.expire(env.now_ms());
+        if !expired_pairs.is_empty() {
+            for pair in expired_pairs {
+                out.push(Outbound::ToSubscribers(
+                    LobbyServerMessage::QueuePairCancelled {
+                        pair_id: pair.pair_id,
+                        reason: crate::protocol::QueueCancelReason::Expired,
+                    },
+                ));
+            }
+            out.push(Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                queues: self.queues.counts(),
+            }));
         }
 
         ReapOutcome {
@@ -2421,6 +2538,7 @@ pub fn server_hello(
         // Always advertised by this build. `protocol_version` above stays on
         // the full-game constant for clients that predate the lobby-owned one.
         lobby_protocol_version: Some(crate::protocol::LOBBY_PROTOCOL_VERSION),
+        queue_enabled: false,
     }
 }
 
@@ -2475,8 +2593,12 @@ fn persisted_effect(msg: &LobbyClientMessage) -> PersistedEffect {
         | LobbyClientMessage::ReportMatchResult { .. }
         | LobbyClientMessage::SubmitTournamentDeck { .. }
         | LobbyClientMessage::DropFromTournament { .. }
-        | LobbyClientMessage::EndTournament { .. } => PersistedEffect::MayGrow,
-        LobbyClientMessage::UnregisterLobby { .. } => PersistedEffect::Removes,
+        | LobbyClientMessage::EndTournament { .. }
+        | LobbyClientMessage::JoinQueue { .. }
+        | LobbyClientMessage::ClaimQueueMatch { .. } => PersistedEffect::MayGrow,
+        LobbyClientMessage::UnregisterLobby { .. } | LobbyClientMessage::LeaveQueue => {
+            PersistedEffect::Removes
+        }
         LobbyClientMessage::ClientHello { .. }
         | LobbyClientMessage::SubscribeLobby
         | LobbyClientMessage::UnsubscribeLobby
@@ -9127,5 +9249,64 @@ mod tests {
             assert_eq!(handled.persisted, PersistedChange::Changed);
             assert!(ACCOUNTING_PASSES.with(std::cell::Cell::get) > passes);
         }
+    }
+
+    #[test]
+    fn queue_two_connections_match_and_host_claims() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut alice = ConnState::default();
+        let mut bob = ConnState::default();
+        let out = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        let (queue_id, claim_token) = out
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSelf(LobbyServerMessage::QueueJoined {
+                    queue_id,
+                    claim_token,
+                    ..
+                }) => Some((queue_id.clone(), claim_token.clone())),
+                _ => None,
+            })
+            .expect("alice joined");
+        let out = broker.handle(
+            &mut bob,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Bob".into(),
+            },
+            &env,
+        );
+        let pair = out
+            .iter()
+            .find_map(|o| match o {
+                Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair }) => {
+                    Some(pair.clone())
+                }
+                _ => None,
+            })
+            .expect("matched");
+        assert_eq!(pair.host_queue_id, queue_id);
+        let out = broker.handle(
+            &mut alice,
+            LobbyClientMessage::ClaimQueueMatch {
+                pair_id: pair.pair_id.clone(),
+                claim_token,
+                game_code: "ABC123".into(),
+            },
+            &env,
+        );
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
+                if pair.game_code.as_deref() == Some("ABC123")
+        )));
     }
 }

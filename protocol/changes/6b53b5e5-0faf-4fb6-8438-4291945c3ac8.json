@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "lobby"
+  ],
+  "reason": "queue matchmaking messages (JoinQueue/LeaveQueue/ClaimQueueMatch and Queue* server frames)"
+}
