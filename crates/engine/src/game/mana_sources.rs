@@ -453,20 +453,25 @@ pub fn mana_actions_for_player(
 ) -> Vec<GameAction> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let mana_activation_gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
-    let suspend_hand = super::casting::reserved_suspend_card(state, player)
-        .map(|_| &state.players[player.0 as usize].hand);
+    let mut sources: Vec<ObjectId> = state.battlefield.iter().copied().collect();
+    // CR 605.3a + CR 608.2g + CR 113.6m: an optional "you may pay {cost}" offer
+    // counts mana abilities in every zone they work from (Elvish Spirit Guide's in
+    // hand, `casting::has_manual_mana_ability_for_effect_payment`), so it lists them.
+    let pays_optional_effect = super::engine_payment_choices::optional_effect_pays_mana(state);
+    if pays_optional_effect || super::casting::reserved_suspend_card(state, player).is_some() {
+        sources.extend(state.players[player.0 as usize].hand.iter().copied());
+    }
+    if pays_optional_effect {
+        sources.extend(state.graveyard_of(player).iter().copied());
+        sources.extend(state.exile.iter().copied());
+        sources.extend(state.command_zone.iter().copied());
+    }
     let mut actions = Vec::new();
-    for &object_id in state
-        .battlefield
-        .iter()
-        .chain(suspend_hand.into_iter().flatten())
-    {
+    for object_id in sources {
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if !matches!(object.zone, Zone::Battlefield | Zone::Hand)
-            || object.controller_or_owner() != player
-        {
+        if object.controller_or_owner() != player {
             continue;
         }
 

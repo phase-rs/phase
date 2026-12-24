@@ -3,6 +3,7 @@
 //! artifact they control." Rogue Skycaptain: "You may pay {2} for each wage
 //! counter on it."
 
+use engine::ai_support::legal_actions_full;
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -415,6 +416,15 @@ fn overencumbered_payer_exiles_elvish_spirit_guide() {
     to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
     to_offer(&mut runner, aura, P1, Phase::BeginCombat);
 
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    assert_eq!(
+        by_object.get(&guide),
+        Some(&vec![GameAction::ActivateAbility {
+            source_id: guide,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        }])
+    );
     make_mana(&mut runner, guide, 0);
     assert_offer(&runner, aura, P1, Phase::BeginCombat);
     assert_eq!(runner.state().objects[&guide].zone, Zone::Exile);
@@ -587,8 +597,8 @@ fn rogue_skycaptain_remembered_accept_asks_when_ironworks_is_needed() {
 }
 
 /// CR 608.2g: P0 can't pay {2} for each wage counter with the mana auto-tap
-/// makes, but can by activating mana abilities it could use by hand. P0 is
-/// asked, makes the mana, pays all of it and keeps Rogue Skycaptain.
+/// makes, but can by activating mana abilities by hand. P0 is asked, makes the
+/// mana, pays all of it and keeps Rogue Skycaptain.
 fn pays_by_hand(
     wage_counters: u32,
     plains: usize,

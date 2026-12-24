@@ -10,6 +10,7 @@
 //! triggered ability started resolving, you can't pay {1} and won't create a
 //! token."
 
+use engine::ai_support::legal_actions_full;
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -407,12 +408,15 @@ fn wolf_of_devils_breach_is_paid_with_a_mana_ability_in_the_graveyard() {
         "P0 is offered the option; got {:?}",
         runner.state().waiting_for
     );
+    let mana_ability = GameAction::ActivateAbility {
+        source_id: lantern,
+        ability_index: 1,
+        payment_mode: Default::default(),
+    };
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    assert_eq!(by_object.get(&lantern), Some(&vec![mana_ability.clone()]));
     runner
-        .act(GameAction::ActivateAbility {
-            source_id: lantern,
-            ability_index: 1,
-            payment_mode: Default::default(),
-        })
+        .act(mana_ability)
         .expect("activate Jack-o'-Lantern in the graveyard at the offer");
     runner
         .act(GameAction::ChooseManaColor {
