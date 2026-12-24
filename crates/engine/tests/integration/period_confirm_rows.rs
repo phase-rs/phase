@@ -3994,15 +3994,31 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
     assert_eq!(six.players[3].life, 1);
     assert_eq!(six.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(eliminations(events), [P1, P2]);
-    let logged = resolve_log_entries(events, &offered, six)
-        .iter()
-        .filter(|entry| {
-            entry.segments.iter().any(
-                |segment| matches!(segment, LogSegment::Text(text) if text == " is eliminated"),
-            )
-        })
-        .count();
-    assert_eq!(logged, 2);
+    let loss_text = " loses the game: life total at 0 or less";
+    let logged = resolve_log_entries(events, &offered, six);
+    let loss_seats = |entries: &[engine::types::log::GameLogEntry]| {
+        let mut seats = entries
+            .iter()
+            .filter_map(|entry| match entry.segments.as_slice() {
+                [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
+                    if text == loss_text =>
+                {
+                    Some(*player_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        seats.sort_unstable();
+        seats
+    };
+    assert_eq!(loss_seats(&logged), [P1, P2]);
+    assert_eq!(loss_seats(&result.log_entries), [P1, P2]);
+    assert!(result.log_entries.iter().all(|entry| {
+        !entry
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, LogSegment::Text(text) if text == " is eliminated"))
+    }));
     assert_eq!(markers(events), [(P0, 1), (P0, 6)]);
     let sixth = events
         .iter()
@@ -4042,9 +4058,9 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
             .map(|(index, entry)| (index, entry.segments.last().cloned()))
             .collect::<Vec<_>>()
     };
-    let eliminated_lines = line(" is eliminated");
+    let loss_lines = line(loss_text);
     let marker_lines = line(" repeats the loop — repetition ");
-    assert_eq!(eliminated_lines.len(), 2);
+    assert_eq!(loss_lines.len(), 2);
     assert_eq!(
         marker_lines
             .iter()
@@ -4052,7 +4068,7 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
             .collect::<Vec<_>>(),
         [Some(LogSegment::Number(1)), Some(LogSegment::Number(6))]
     );
-    assert!(eliminated_lines
+    assert!(loss_lines
         .iter()
         .all(|(index, _)| *index < marker_lines[1].0));
 
@@ -13074,6 +13090,37 @@ fn two_frame_names_the_repetition_a_read_changes_across() {
         vec![1, 3, 5]
     );
     assert_eq!(two_frame(triple(&from_one)), None);
+}
+
+/// CR 603.4 + CR 608.2c: Spawn of Mayhem ("At the beginning of your upkeep, this creature deals 1
+/// damage to each player. Then if you have 10 or less life, put a +1/+1 counter on this
+/// creature.") never triggers in the Altar–Zulaport period, so two_frame names no measured
+/// repetition for its effect's "10 or less life" read while P0's life goes 9, 10, 11, 12.
+#[test]
+fn two_frame_skips_the_effect_condition_of_a_trigger_the_period_never_fires() {
+    use engine::analysis::repetition_delta::two_frame;
+    use engine::analysis::resource::functioning_comparator_seats_for_tests;
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let (mut runner, altar, gravecrawler) = altar_board_at("Zulaport Cutthroat", &[9, 20], db);
+    let spawn = place(runner.state_mut(), P0, "Spawn of Mayhem", db);
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..3 {
+        altar_cycle(&mut runner, altar, gravecrawler);
+        frames.push(runner.state().clone());
+    }
+    assert_eq!(
+        frames.iter().map(|s| s.players[0].life).collect::<Vec<_>>(),
+        vec![9, 10, 11, 12],
+        "reach: P0's life crosses 10"
+    );
+    assert!(
+        functioning_comparator_seats_for_tests(&frames[0])
+            .iter()
+            .any(|(source, _)| *source == spawn),
+        "reach: the board reads Spawn of Mayhem's effect condition"
+    );
+    assert_eq!(two_frame([&frames[0], &frames[1], &frames[2]]), None);
+    assert_eq!(two_frame([&frames[1], &frames[2], &frames[3]]), None);
 }
 
 /// P0's priority frames before each of three repetitions of `repetition` on `runner`, after one

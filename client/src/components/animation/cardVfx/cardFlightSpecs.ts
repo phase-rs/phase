@@ -368,12 +368,16 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
   const before = pre?.objects[objectId];
+  // The board shows a permanent that enters face down (manifest, cloak) as its
+  // back, so its flight shows no face on the way there either.
+  const entersFaceDown = routed.route.to === "Battlefield" && endObject?.face_down === true;
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
   // CR 733.1: a cancelled face-down cast keeps its back on the arrival too. The
   // card can be face up again where it returns (a morph cast from hand), and the
   // flight must not turn it over on the way.
-  const endFace = (boardMode && routed.route.to === "Library")
+  const endFace = entersFaceDown
+    || (boardMode && routed.route.to === "Library")
     || (boardMode && endObject?.face_down === true)
     || (cancelling && before?.face_down === true)
     || ((quiet || (boardMode && routed.route.to !== "Stack")) && endObject?.zone !== routed.route.to)
@@ -385,7 +389,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     ? (before?.face_down === true || endObject?.face_down === true)
       ? null
       : visibleAnimationImageSnapshot(before)
-    : (drawEvent && !endFace)
+    : entersFaceDown
+      || (drawEvent && !endFace)
       || ((quiet || boardMode) && before?.zone !== routed.route.from)
       || (boardMode && (before?.face_down === true || endObject?.face_down === true))
       ? null

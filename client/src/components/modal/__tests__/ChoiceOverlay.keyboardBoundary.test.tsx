@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -29,7 +29,6 @@ function KeyboardHarness() {
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real Scry prompt (a ChoiceOverlay consumer), with no live engine.
 describe("ChoiceOverlay global activation boundary", () => {
-  const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
@@ -49,7 +48,6 @@ describe("ChoiceOverlay global activation boundary", () => {
       }
     };
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    legacyDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -68,7 +66,7 @@ describe("ChoiceOverlay global activation boundary", () => {
       .build({
         auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
       });
-    setGameStoreForTest({ gameState, gameMode: "ai", dispatch: legacyDispatch });
+    setGameStoreForTest({ gameState, gameMode: "ai" });
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
       useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
@@ -102,7 +100,6 @@ describe("ChoiceOverlay global activation boundary", () => {
 
     expect(screen.getByRole("button", { name: "Bottom" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   // The overlay never takes focus, so while it is up (or peeked aside) a key

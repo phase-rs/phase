@@ -10,7 +10,7 @@ import { playerHudSurface, playerStruckRect } from "../../components/animation/c
 import { CARD_SLAM_FLIGHT_MS } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { showsDamageNumber } from "../lifePop.ts";
-import { visiblePreEventSnapshot } from "./snapshots.ts";
+import { paintedPreEventSnapshot } from "./snapshots.ts";
 import { FIXED_SLAM } from "../combatStrike.ts";
 import { touchPoint } from "../swingPath.ts";
 
@@ -123,7 +123,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
       {
         kind: "knockback",
         objectId: target.Object,
-        face: visiblePreEventSnapshot(target.Object),
+        face: paintedPreEventSnapshot(target.Object),
         sourceId: source_id,
         owningStepMs: context.owningStepMs,
         ...slam,
@@ -216,7 +216,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           {
             kind: "knockback",
             objectId: target.Object,
-            face: visiblePreEventSnapshot(target.Object),
+            face: paintedPreEventSnapshot(target.Object),
             sourceId: source_id,
             owningStepMs,
             ...slam,

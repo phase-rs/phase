@@ -6063,6 +6063,77 @@ mod finite_allocation {
         s
     }
 
+    // CR 702.25a + CR 510.2 + CR 614.9 + CR 702.2b: both blockers deal one
+    // point at once. Only redirecting the deathtouch point saves the attacker.
+    #[test]
+    fn crusader_chooses_which_blocker_deals_damage_to_a_shielded_nighthawk() {
+        let mut s = combat_board(2);
+        let crusader = card(&mut s, P1, "Zhalfirin Crusader", Zone::Battlefield);
+        let hawk = card(&mut s, P0, "Vampire Nighthawk", Zone::Battlefield);
+        let cat = card(&mut s, P0, "Ajani's Sunstriker", Zone::Battlefield);
+        let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let plains = [(); 2].map(|()| s.add_basic_land(P1, engine::types::mana::ManaColor::White));
+        let mut r = declare_attacks(s, [crusader]);
+        bind(&mut r);
+        r.pass_both_players();
+        r.declare_blockers(&[(hawk, crusader), (cat, crusader)])
+            .unwrap();
+        r.advance_until_stack_empty();
+        for blocker in [hawk, cat] {
+            assert_eq!(r.state().objects[&blocker].power(Reader::Outside), Some(1));
+        }
+        passage(&mut r, P0, hands, hawk);
+        for land in plains {
+            r.activate(land, 0).resolve();
+        }
+        let activation = r.activate(crusader, 0).target_object(hawk).resolve();
+        assert_eq!(
+            activation.final_waiting_for(),
+            &WaitingFor::Priority { player: P1 }
+        );
+        r.pass_both_players();
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::AssignCombatDamage { player: P1, attacker_id, total_damage: 2, .. }
+                    if attacker_id == crusader
+            ),
+            "expected Crusader assignment, got {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(hawk, 2), (cat, 0)],
+            trample_damage: 0,
+            controller_damage: 0,
+        })
+        .unwrap();
+        for (redirect, remaining, zone) in
+            [(hawk, cat, Zone::Battlefield), (cat, hawk, Zone::Graveyard)]
+        {
+            let index = operation(r.state(), |damage| {
+                damage.destination == Some(Object(hawk))
+                    && matches!(damage.rows.as_slice(), [row] if row.source == Some(redirect)
+                        && row.recipient == Object(crusader) && row.incoming == 1)
+            });
+            let mut branch = reload_redirect(&r);
+            let events = order(&mut branch, index);
+            assert!(events.iter().any(|event| matches!(event,
+                GameEvent::DamageDealt { source_id, target: Object(id), amount: 1, .. }
+                if *source_id == remaining && *id == crusader)));
+            assert_eq!(branch.state().objects[&crusader].zone, zone);
+            assert_eq!(damage_marked(&branch, hawk), 0);
+            assert_eq!(branch.life(P0), 21);
+            assert!(branch.state().combat.as_ref().unwrap().regular_damage_done);
+            assert!(branch.state().stack.is_empty());
+            assert!(matches!(
+                branch.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ));
+        }
+    }
+
     fn trample_board(players: u8, blocker: &str) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
         let mut s = combat_board(players);
         let attacker = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);

@@ -4,7 +4,6 @@
 /// <reference lib="es2024.promise" />
 import { visibleHandCardPoint } from "./handCardClick.ts";
 import { GAME_Z } from "../src/constants/ui.ts";
-import { ARROW_HEAD_TIP_PROJECTION } from "../src/components/targeting/arrowVisuals.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -609,7 +608,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en",
+  logPanelLastChoice, licidCount, companion = false, language = "en", allHints = false,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -628,9 +627,15 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
+  /** Leaves every first-run hint wanted, so they can take each other's place. */
+  allHints?: boolean;
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
+  // These tests follow one hint: the first not named as dismissed. A hint with no room is passed over for the next one,
+  // so the later ones are dismissed too.
+  const wantedHint = (["flow", "sandbox", "report"] as const).findIndex((hint) => !dismissedHints.includes(hint));
+  if (!allHints) dismissedHints = [...dismissedHints, ...(["flow", "sandbox", "report"] as const).slice(wantedHint + 1)];
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -1687,7 +1692,7 @@ test("compact default bands: hiding keywords leaves the opponent's only Darkstee
   // First prove the engine published the real keyword; an empty projection
   // would make the reviewed head pass for the wrong reason.
   await expect(land.locator("[data-keyword-badge]")).toHaveCount(1);
-  await expect(land.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Indestructible/);
+  await expect(land.locator("[data-keyword-badge] [role='img']").first()).toHaveAttribute("aria-label", /^Indestructible/);
   const mountedLand = await land.elementHandle();
   if (!mountedLand) throw new Error("No mounted Darksteel Citadel");
   try {
@@ -1779,7 +1784,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   const drawerHost = drawer.locator(`[data-permanent-card="${hostId}"]`);
   const aura = drawerHost.locator('[data-permanent-card="160"]');
   await expect(aura).toBeVisible();
-  await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+  await expect(aura.locator("[data-keyword-badge] [role='img']").first()).toHaveAttribute("aria-label", /^Enchant/);
   await page.waitForTimeout(1200); // Settle layout before measuring either surface.
   const bandHeight = (await rows.boundingBox())!.height;
   expect(bandHeight).toBeGreaterThan(20);
@@ -1826,7 +1831,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   };
   await setCollapse("Always off");
   await expect(summary).toHaveCount(0);
-  await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge]')).toHaveAttribute("title", /^Enchant/);
+  await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge] [role="img"]').first()).toHaveAttribute("aria-label", /^Enchant/);
   await page.waitForTimeout(1200);
   await rows.evaluate((element) => { element.scrollTop = 0; });
   await expect.poll(() => host.evaluate((element) => {
@@ -1853,6 +1858,50 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   await expect(drawer).toBeVisible();
   await expect(drawer.locator(`[data-permanent-card="${hostId}"] [data-permanent-card="160"]`)).toBeVisible();
 }
+
+test.describe("fitted row on a coarse pointer", () => {
+  test.use({ hasTouch: true });
+
+  test("Wild Growth's keyword target undoes the row's full zoom", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 600 });
+    await loadBoard(page, {
+      seats: 2, scene: "tap-animation", display: "full_card", tapRotation: "classic", auraCount: 1,
+      bands: { top: { pct: 30, pxCap: 1000 }, bottom: { pct: 30, pxCap: 1000 } },
+    });
+    const aura = page.getByTestId("player-area-1").locator('[data-permanent-card="160"]');
+    const marker = aura.locator("[data-keyword-badge]");
+    await expect(marker.locator("[role=img]")).toHaveAttribute("aria-label", /^Enchant/);
+    await expect.poll(() => marker.evaluate((element) => {
+      const row = element.closest("[data-opponent-paint-row]");
+      return row ? Number(getComputedStyle(row).zoom) : 1;
+    })).toBeLessThan(0.8);
+    // Insets draw the target clipped to the card face, not with a minimum width.
+    // Compare the drawn area with a 44px square clipped to the same face.
+    const touchSize = 44;
+    const { width, height, expectedWidth, expectedHeight, rowZoom } = await marker.evaluate((element, size) => {
+      const row = element.closest("[data-opponent-paint-row]");
+      const face = element.closest(".permanent-card-face");
+      if (!row || !face) throw new Error("No fitted row or permanent face");
+      const markerRect = element.getBoundingClientRect();
+      const faceRect = face.getBoundingClientRect();
+      const centerX = markerRect.left + markerRect.width / 2;
+      const centerY = markerRect.top + markerRect.height / 2;
+      const halfSize = size / 2;
+      const slop = getComputedStyle(element, "::before");
+      return {
+        width: parseFloat(slop.width) * element.currentCSSZoom,
+        height: parseFloat(slop.height) * element.currentCSSZoom,
+        expectedWidth: Math.min(faceRect.right, centerX + halfSize) - Math.max(faceRect.left, centerX - halfSize),
+        expectedHeight: Math.min(faceRect.bottom, centerY + halfSize) - Math.max(faceRect.top, centerY - halfSize),
+        rowZoom: Number(getComputedStyle(row).zoom),
+      };
+    }, touchSize);
+    // The face must leave enough room to distinguish full compensation from row-scaled slop.
+    expect(expectedWidth).toBeGreaterThan(touchSize * rowZoom + 4);
+    expect(Math.abs(width - expectedWidth)).toBeLessThan(0.5);
+    expect(Math.abs(height - expectedHeight)).toBeLessThan(0.5);
+  });
+});
 
 for (const display of ["art_crop", "full_card"] as const) {
   for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
@@ -1902,14 +1951,14 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).toBeVisible();
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
-          await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+          await expect(aura.locator("[data-keyword-badge] [role='img']")).toHaveAttribute("aria-label", /^Enchant/);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           // permanentKeywordStrip clamps the width-based size, not just its cap.
-          // Undo only the row fit; the screen scale already enlarges the cap.
-          const expectedBadgeSize = Math.max(display === "art_crop" ? 11 : 13, Math.min(
+          // Undo only the row fit; deco-scale already enlarges the cap.
+          const expectedBadgeSize = Math.max(11, Math.min(
             auraBox.width / paintedScale * (display === "art_crop" ? 0.22 : 0.2),
-            (display === "art_crop" ? 22 : 26) * decoScale,
+            (display === "art_crop" ? 22 : 24) * decoScale,
           ));
           expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
             .toBeCloseTo(expectedBadgeSize, 0);
@@ -3467,34 +3516,21 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   }).toBeLessThan(0.75);
 }
 
-/** An attack arrow's visible tip (the path end plus the marker tip's projection along the end tangent) ends on the visible part of its target, or at most ARROW_ENDPOINT_GAP (6px at scale 1) short of it. */
+/** The tip of an attack arrow's head lies on the visible part of its target. */
 async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
   await expect.poll(async () => {
     const g = await targetGeometry(target);
-    const { x, y, left, right } = await arrow.evaluate((element, { id, tipProjection }) => {
-      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
-      const length = element.getTotalLength();
-      const pathEnd = element.getPointAtLength(length);
-      const before = element.getPointAtLength(Math.max(0, length - 1));
-      const dx = pathEnd.x - before.x;
-      const dy = pathEnd.y - before.y;
-      const magnitude = Math.hypot(dx, dy) || 1;
-      const strokeWidth = Number.parseFloat(getComputedStyle(element).strokeWidth);
-      const projection = tipProjection * strokeWidth;
+    const { x, y, left, right } = await arrow.evaluate((element, id) => {
+      const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
       const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
-      return {
-        x: pathEnd.x + (dx / magnitude) * projection,
-        y: pathEnd.y + (dy / magnitude) * projection,
-        left: box.left,
-        right: box.right,
-      };
-    }, { id: targetId, tipProjection: ARROW_HEAD_TIP_PROJECTION });
+      return { x: head.e, y: head.f, left: box.left, right: box.right };
+    }, targetId);
     const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
     const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
     return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
-  }).toBeLessThanOrEqual(6.75);
+  }).toBeLessThanOrEqual(0.75);
 }
 
 async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
@@ -3551,8 +3587,8 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
   const area = page.getByTestId("player-area-1");
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="131"]');
-  const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
-  await expect(arrows).toHaveCount(1); // The committed-attack path; the dark under-stroke has no head.
+  const arrows = page.locator("[data-arrow-key*='->']");
+  await expect(arrows).toHaveCount(1);
   await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
@@ -4540,7 +4576,7 @@ test("opponent command dock above the rows makes the first-run Flow hint yield a
   expect(wouldPaintAt).toBeGreaterThan(dock.y + 8);
   expect(wouldPaintAt).toBeLessThan(dock.y + dock.h - 8);
   expect(wouldPaintAt + shown.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
-  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock, without advancing to a later hint").toHaveCount(0);
+  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock").toHaveCount(0);
   expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(0));
 
   await dragRail(page, -parked);
@@ -5200,4 +5236,39 @@ test.describe("narrow upright phone", () => {
     });
     await expect.poll(freeWidth).toBeGreaterThanOrEqual(8);
   });
+});
+
+// The three hints together on a crowded board: at 1366x768 the first one shows; at 1366x1024 the shorter third one
+// has a better spot, so it takes over, and at 1920x1080 it keeps its place over a card.
+test("all three first-run hints: one takes another's place, never two, and a tapped one stays closed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const most = { drawn: 0 };
+    Object.assign(window, { mostHints: most });
+    new MutationObserver(() => {
+      most.drawn = Math.max(most.drawn, document.querySelectorAll("[data-rail-nudge]").length);
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const restoredState = splitFloorBoard().state;
+  await loadBoard(page, { restoredState, allHints: true });
+  const hint = page.locator("[data-rail-nudge]");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(hint).toHaveAttribute("data-rail-covering", "");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  // A click on the hint itself, away from its buttons.
+  await hint.click({ position: { x: 8, y: 8 } });
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(await page.evaluate(() => (window as unknown as { mostHints: { drawn: number } }).mostHints.drawn)).toBe(1);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(restoredState));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(hint).toHaveCount(1);
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  // Another hint could win this spot by itself, so read the stored dismissal too.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.dismissedReportCardNudge)).toBe(true);
 });

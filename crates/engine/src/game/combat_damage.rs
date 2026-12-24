@@ -5838,6 +5838,7 @@ mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: String::new(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
