@@ -1244,8 +1244,9 @@ fn extract_cost_modifier_exception(lower: &str) -> CostModifierException {
         })
 }
 
-/// CR 112.2 + CR 102.1: in "during its controller's turn" (Defense Grid) "its" is
-/// the spell, so the clause names the spells whose caster is the active player.
+/// CR 112.2 + CR 102.1 + CR 805.4a: in "during its controller's turn" (Defense
+/// Grid) "its" is the spell, so the clause names the spells cast during their
+/// caster's turn, including a turn the caster's team shares.
 fn parse_caster_turn_exception(input: &str) -> OracleResult<'_, TargetFilter> {
     delimited(
         tag("during "),
