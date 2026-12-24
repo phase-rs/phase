@@ -17131,7 +17131,7 @@ mod object_sweep_sharing_tests {
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[2]],
-            |state| clear_summoning_sickness_controlled_by(state),
+            clear_summoning_sickness_controlled_by,
             |state| reference_clear_summoning_sickness(state, P0),
         );
     }
