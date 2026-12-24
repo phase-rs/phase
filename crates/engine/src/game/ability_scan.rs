@@ -9590,6 +9590,12 @@ fn scan_resolved_continuous_static(
             history: static_mode_axes(static_mode, mode).history,
             ..Axes::CONSERVATIVE
         },
+        // CR 502.3: "doesn't untap" is applied as the untap step untaps and names no history;
+        // its subject and condition are scanned below. Every other axis stays fail-closed.
+        crate::types::statics::StaticMode::CantUntap => Axes {
+            history: HistoryReads::NONE,
+            ..Axes::CONSERVATIVE
+        },
         // CR 601.2f: a cost modification reads the spells it applies to and its count; a
         // fixed amount reads nothing.
         crate::types::statics::StaticMode::ModifyCost {
@@ -12813,6 +12819,34 @@ mod tests {
 
         // The arm keeps every non-history axis fail-closed.
         assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
+    }
+
+    /// CR 502.3: "doesn't untap" reads no history of its own; its condition still reports what it
+    /// reads, and every other axis stays fail-closed.
+    #[test]
+    fn an_untap_prohibition_reads_only_the_history_its_condition_reads() {
+        use crate::parser::oracle_static::parse_static_line_multi;
+        // Basalt Monolith; Claustrophobia.
+        for line in [
+            "This artifact doesn't untap during your untap step.",
+            "Enchanted creature doesn't untap during its controller's untap step.",
+        ] {
+            let parsed = parse_static_line_multi(line);
+            assert_eq!(parsed.len(), 1, "{parsed:?}");
+            assert_eq!(parsed[0].mode, StaticMode::CantUntap);
+            assert_eq!(
+                static_definition_history(&parsed[0]),
+                HistoryReads::NONE,
+                "{line}"
+            );
+            assert!(scan_resolved_continuous_static(&parsed[0], ScanMode::LoopFirewall).projected);
+        }
+        // Goblin Rock Sled's condition, which the parser does not recognize, stays fail-closed.
+        let mut unread = StaticDefinition::new(StaticMode::CantUntap);
+        unread.condition = Some(StaticCondition::Unrecognized {
+            text: "it attacked during your last turn".to_string(),
+        });
+        assert_eq!(static_definition_history(&unread), HistoryReads::ALL);
     }
 
     #[test]

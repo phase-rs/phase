@@ -8502,9 +8502,14 @@ fn assert_counted_offer(
     let mut hand = GameRunner::from_state(offered.clone());
     act(&mut hand, GameAction::DeclineShortcut);
     let declined = hand.state().clone();
+    // CR 608.2c: declining is a player action, which ends the last resolution's count and the
+    // library stamps a draw left, where the hand-played board has not acted again.
+    let action_scoped = ["last_effect_count", "zone_change_library_knowledge_stamps"];
+    let mut differs = differing_fields(&declined, undetected.runner.state());
+    differs.retain(|field| !action_scoped.contains(&field.as_str()));
     assert!(
-        differing_fields(&declined, undetected.runner.state()).is_empty(),
-        "{case}: declining leaves the hand-played state"
+        differs.is_empty(),
+        "{case}: declining leaves the hand-played state, not {differs:?}"
     );
 
     hand.state_mut().loop_detection = LoopDetectionMode::Off;
@@ -9037,6 +9042,150 @@ fn a_period_spending_its_counters_or_energy_is_offered_at_its_hand_count() {
         assert_eq!(energy.keys().copied().collect::<Vec<_>>(), vec![P0]);
         assert!(energy[&P0] < 0, "{energy:?}");
     }
+}
+
+/// [`in_step_hand`] at 20 life each with `floating` in P0's pool and no land to refill it.
+fn floating_hand(
+    card: &'static str,
+    floating: &'static [(ManaType, usize)],
+    pick: fn(&GameState, ObjectId) -> usize,
+) -> impl Fn(LoopDetectionMode) -> HandBoard {
+    move |mode| {
+        let mut hand = in_step_hand(card, 0, &[], (20, 20), pick)(mode);
+        let pool = &mut hand.runner.state_mut().players[0].mana_pool;
+        for &(color, n) in floating {
+            for _ in 0..n {
+                pool.add(ManaUnit::new(color, ObjectId(0), false, vec![]));
+            }
+        }
+        hand
+    }
+}
+
+/// CR 118.3 + CR 732.2a: an activation paid from floating mana nothing replaces is offered at the
+/// repetitions the pool pays for. Prophet of Distortion ("{3}{C}: Draw a card.") from
+/// twenty-eight {C}, one activation made before the offer, draws six more; Spectral Sailor's
+/// "{3}{U}: Draw a card." spends {U} alike, and Ingris Stingerquill's "{4}: Create a 2/2 colorless
+/// Wizard Soldier creature token named Cadet. ..." makes a token class in place of a draw.
+/// CR 107.4c: with thirty {U} and five {C} floating, the first activation leaves {C} for one more,
+/// whatever {U} is left.
+#[test]
+fn a_period_spending_floating_mana_is_offered_at_its_hand_count() {
+    type Row = (&'static str, &'static [(ManaType, usize)], u32);
+    let rows: [Row; 4] = [
+        ("Prophet of Distortion", &[(ManaType::Colorless, 28)], 6),
+        (
+            "Prophet of Distortion",
+            &[(ManaType::Blue, 30), (ManaType::Colorless, 5)],
+            1,
+        ),
+        ("Spectral Sailor", &[(ManaType::Blue, 28)], 6),
+        ("Ingris Stingerquill", &[(ManaType::Colorless, 28)], 6),
+    ];
+    for (card, floating, count) in rows {
+        let case = format!("{card}, {floating:?}");
+        for offered in assert_counted_offer(
+            &case,
+            &floating_hand(card, floating, other_ability),
+            (count, count),
+            HandStop::Spent,
+        ) {
+            let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
+                unreachable!("assert_counted_offer returns offers")
+            };
+            assert!(certificate.unbounded.is_empty(), "{case}: {certificate:?}");
+        }
+    }
+}
+
+/// CR 104.3c + CR 121.4 + CR 732.2a: from two hundred {C} the library binds before the pool. One of
+/// P0's twenty-five cards is drawn before the offer, twenty-four are left, and the twenty-fifth
+/// repetition draws from the empty library; the count includes it and the suggestion stops short.
+#[test]
+fn a_floating_mana_draw_period_is_offered_up_to_its_library() {
+    assert_counted_offer(
+        "Prophet of Distortion, 200 {C}",
+        &floating_hand(
+            "Prophet of Distortion",
+            &[(ManaType::Colorless, 200)],
+            other_ability,
+        ),
+        (25, 24),
+        HandStop::GameEnds,
+    );
+}
+
+/// CR 732.2a: Shivan Dragon's "{R}: This creature gets +1/+0 until end of turn." spends floating
+/// {R} toward no axis, so what falls does not stand in for progress.
+#[test]
+fn a_period_spending_floating_mana_toward_no_axis_stays_refused() {
+    assert_refused(
+        "Shivan Dragon, 20 {R}",
+        &floating_hand("Shivan Dragon", &[(ManaType::Red, 20)], other_ability),
+        &[OfferRefusal::NoAxis, OfferRefusal::IllegalReplayedPlay],
+    );
+}
+
+/// CR 502.3 + CR 732.2a: after the Basalt Monolith ("This artifact doesn't untap during your untap
+/// step. {T}: Add {C}{C}{C}. {3}: Untap this artifact."), Kinnan, Bonder Prodigy and Nyxbloom
+/// Ancient mana offer is taken, Prophet of Distortion's draws are offered up to the library: the
+/// Monolith's static reads nothing the draws grow.
+#[test]
+fn prophet_of_distortion_is_offered_after_an_accepted_mana_loop() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Grizzly Bears"; 30]);
+    scenario.with_library_top(P1, &["Grizzly Bears"; 30]);
+    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Kinnan, Bonder Prodigy", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Nyxbloom Ancient", Zone::Battlefield, db);
+    let prophet = scenario.add_real_card(P0, "Prophet of Distortion", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let state = runner.state();
+    let cycle = [mana_ability(state, basalt), other_ability(state, basalt)];
+    for index in cycle.into_iter().cycle().take(8) {
+        if is_offer(runner.state()) {
+            break;
+        }
+        activate(&mut runner, basalt, index);
+        settle(&mut runner, &|_| 0);
+    }
+    let (mana_loop, _, certificate) = offered_parts(&runner);
+    assert!(
+        certificate
+            .unbounded
+            .contains(&ResourceAxis::Mana(ManaType::Colorless)),
+        "reach: the mana loop is offered, {certificate:?}"
+    );
+    take(&mut runner, fixed(&mana_loop));
+    assert!(marks_mana(runner.state()), "reach: the mana is marked");
+    let draw = other_ability(runner.state(), prophet);
+    activate(&mut runner, prophet, draw);
+    settle(&mut runner, &|_| 0);
+    assert!(
+        is_offer(runner.state()),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let offered = runner.state().clone();
+    let library = offered.players[0].library.len();
+    assert_eq!(library, 29, "reach: one card is drawn by hand");
+    let WaitingFor::LoopShortcut { schema, .. } = &offered.waiting_for else {
+        unreachable!("is_offer")
+    };
+    assert_eq!(fixed(&schema.iteration_count) as usize, library);
+    let after = taken(&offered, 10);
+    assert_eq!(after.players[0].library.len(), library - 10);
+    assert_eq!(
+        after.players[0].hand.len(),
+        offered.players[0].hand.len() + 10
+    );
+    assert_eq!(
+        after.players[0].mana_pool.total(),
+        offered.players[0].mana_pool.total() - 40
+    );
 }
 
 /// CR 704.5a + CR 732.2a: Walking Ballista's pings take P1 from 5 one life at a time; the take of

@@ -3615,16 +3615,21 @@ impl ResourceVector {
     /// (false), but an *opponent's* life/library going negative is the drain/mill win
     /// (progress).
     pub(crate) fn net_progress_for(&self, controller: PlayerId) -> bool {
-        self.progress_for(controller) && !self.life_falls_for(controller)
+        self.progress_for(controller) && !self.mana_falls() && !self.life_falls_for(controller)
     }
 
-    /// CR 106.1 + CR 732.2a: no color of mana falls and at least one axis grows without bound.
-    /// Mana is not attributed per player in the summed `mana` array, so any net-negative color
-    /// is a controller-side deficit.
+    /// CR 732.2a: at least one axis moves toward a result the loop's controller repeats it for.
+    /// What the cycle spends to move it is [`Self::mana_falls`]'s and [`Self::life_falls_for`]'s.
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
-        self.mana.iter().all(|&n| n >= 0)
-            && (!self.unbounded_axes_for(controller).is_empty()
-                || self.tokens_created_by_any_controller() > 0)
+        !self.unbounded_axes_for(controller).is_empty()
+            || self.tokens_created_by_any_controller() > 0
+    }
+
+    /// CR 106.1b + CR 118.3: some type of mana falls across the cycle, so its costs are payable
+    /// only while the pool lasts. Mana is not attributed per player in the summed `mana` array,
+    /// so any net-negative type is a controller-side deficit.
+    pub(crate) fn mana_falls(&self) -> bool {
+        self.mana.iter().any(|&n| n < 0)
     }
 
     /// CR 119.3: `controller`'s own life falls across the cycle.
@@ -6089,9 +6094,7 @@ fn buried_growth_covers(
 
 /// CR 701.21a + CR 701.26a: the pair with what `caster` spent across it set aside: a permanent of
 /// its that left the battlefield, sacrificed or otherwise, is taken out of both frames, and one
-/// that became tapped is tapped in `prior`. Also handles mana pool spends: if the caster's mana
-/// pool decreased (net spend), the spend is acknowledged so the cover check proceeds. `None` when
-/// it spent nothing (no permanents left/tapped and no net mana decrease).
+/// that became tapped is tapped in `prior`. `None` when it spent nothing.
 fn without_spend(
     prior: &GameState,
     current: &GameState,
@@ -6116,31 +6119,15 @@ fn without_spend(
             Some(_) => {}
         }
     }
-
-    // CR 118.3 + CR 732.2a: detect net mana pool spend by the caster. Mana is a resource that
-    // can be spent each repetition (e.g., activated ability costs). Unlike permanents, we don't
-    // need to reconstruct the exact mana units — the cover check projects out resources anyway.
-    // We only need to return `Some` so the spend arm is considered.
-    let mana_spent = {
-        let prior_player = &prior.players[caster.0 as usize];
-        let current_player = &current.players[caster.0 as usize];
-        ManaType::ALL.iter().any(|&color| {
-            current_player.mana_pool.count_color(color) < prior_player.mana_pool.count_color(color)
-        })
-    };
-
-    if left.is_empty() && tapped.is_empty() && !mana_spent {
+    if left.is_empty() && tapped.is_empty() {
         return None;
     }
-
     let mut prior = frame_without(prior, &left);
     for id in tapped {
         if let Some(object) = prior.objects.get_mut(&id) {
             object.tapped = true;
         }
     }
-    // For mana spends, no frame modification is needed — `certifying_cover` projects out
-    // resources (including mana) so the frames compare equal modulo the spend.
     Some((prior, frame_without(current, &left)))
 }
 

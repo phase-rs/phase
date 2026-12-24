@@ -8203,8 +8203,8 @@ pub(crate) enum PeriodSign {
             Option<crate::analysis::resource::CertifiedInstructedDeparture>,
         )>,
     ),
-    /// CR 118.3 + CR 119.4: something of its proposer's own falls across it — its life, or a
-    /// resource that drives the period — so it can be performed only while that lasts.
+    /// CR 118.3 + CR 119.4: something of its proposer's own falls across it — its mana, its life,
+    /// or a resource that drives the period — so it can be performed only while that lasts.
     Spend,
 }
 
@@ -8252,8 +8252,8 @@ pub(crate) fn period_sign_check(
     library_cost: Option<super::play_trace::PlayLocus>,
 ) -> Result<PeriodSign, OfferRefusal> {
     // CR 119 / CR 122.1 / CR 704.5g sign-check on the last pair (RAW un-projected frames):
-    // progress for the caster, then its own life and every driving consumable (energy / poison /
-    // player-counters / object-counters / damage marked), then a loss axis for anyone.
+    // progress for the caster, then its mana, its own life and every driving consumable (energy /
+    // poison / player-counters / object-counters / damage marked), then a loss axis for anyone.
     let mut delta = crate::analysis::resource::ResourceVector::delta(
         &crate::analysis::resource::ResourceVector::snapshot(s_n1),
         &crate::analysis::resource::ResourceVector::snapshot(s_n2),
@@ -8283,7 +8283,8 @@ pub(crate) fn period_sign_check(
     {
         return Ok(PeriodSign::Spend);
     }
-    if delta.life_falls_for(caster)
+    if delta.mana_falls()
+        || delta.life_falls_for(caster)
         || !crate::analysis::resource::driving_resources_non_decreasing(s_n1, s_n2, caster)
     {
         return Ok(PeriodSign::Spend);
