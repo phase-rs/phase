@@ -301,6 +301,10 @@ pub struct PerfCounterSnapshot {
     /// validator. This is the one acceptance not proven to preserve the team
     /// requirement maximum.
     pub block_last_resort_offer_accepted: u64,
+    /// CR 732.2a: plays and answers the play trace recorded at an outermost action boundary.
+    pub play_trace_actions_recorded: u64,
+    /// CR 732.2a: replays the confirmer drove to decide a named span.
+    pub period_confirm_replays: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -969,6 +973,8 @@ thread_local! {
         block_completion_search_exhaustions: 0,
         block_team_maximum_unproven: 0,
         block_last_resort_offer_accepted: 0,
+        play_trace_actions_recorded: 0,
+        period_confirm_replays: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -1645,6 +1651,14 @@ pub fn record_attackable_player_sweep() {
 
 pub fn snapshot() -> PerfCounterSnapshot {
     COUNTERS.with(|c| c.get())
+}
+
+pub(crate) fn record_play_trace_action() {
+    with_mut(|s| s.play_trace_actions_recorded += 1);
+}
+
+pub(crate) fn record_period_confirm_replay() {
+    with_mut(|s| s.period_confirm_replays += 1);
 }
 
 #[cfg(feature = "test-support")]

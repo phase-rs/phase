@@ -36011,7 +36011,7 @@ pub enum PriorityPassingMode {
 /// the whole game. `Off` (the default) records no loop and decides nothing; `Interactive`
 /// records play, decides mandatory loops (CR 104.4b, CR 704.5a) and offers shortcuts for loops a
 /// player controls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LoopDetectionMode {
     #[default]
