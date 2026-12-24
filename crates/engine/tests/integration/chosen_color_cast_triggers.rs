@@ -38,6 +38,7 @@ use engine::types::player::PlayerId;
 use engine::types::replay::{
     ReplayHeader, ReplayLog, PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
 };
+use engine::types::resolution::FrameKind;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -2679,6 +2680,78 @@ fn conceding_at_the_second_mirrorlake_color_prompt_leaves_nothing_behind() {
     choose(&mut board.runner, "Green");
     assert_ne!(asked_token(&board.runner), first, "reached: second prompt");
     assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 1);
+}
+
+/// What the open prompt waits on, from the outside in.
+fn frame_kinds(runner: &GameRunner) -> Vec<FrameKind> {
+    runner
+        .state()
+        .resolution_stack
+        .iter()
+        .map(|frame| frame.kind())
+        .collect()
+}
+
+/// Peregrin Took adds a Food to the event that creates Mirrorlake's token. The Food
+/// is created first, so the event owes nothing more at the prompt.
+#[test]
+fn conceding_at_the_mirrorlake_color_prompt_with_an_added_token_leaves_nothing_behind() {
+    let mut board = color_prompt_board(&[
+        (P1, "Littjara Mirrorlake", Zone::Battlefield),
+        (P1, "Peregrin Took", Zone::Battlefield),
+    ]);
+    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
+    assert_eq!(token_count(&board.runner), 2, "reached: the Food is there");
+    assert_eq!(
+        frame_kinds(&board.runner),
+        [FrameKind::CopyToken, FrameKind::CounterAdditions]
+    );
+    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
+}
+
+/// Mystic Reflection turns Printlifter Ooze's token, which enters with counters,
+/// into a copy of the Mare, and Peregrin Took adds a Food to that event. The event
+/// still owes its end below the token's own entry at the prompt.
+#[test]
+fn conceding_at_a_reflected_token_color_prompt_leaves_nothing_behind() {
+    let mut board = color_prompt_board(&[
+        (P1, "Peregrin Took", Zone::Battlefield),
+        (P1, "Printlifter Ooze", Zone::Hand),
+        (P1, "Mystic Reflection", Zone::Hand),
+    ]);
+    let (ooze, reflection) = (board.cards[1], board.cards[2]);
+    let runner = &mut board.runner;
+    let card_id = runner.state().objects[&ooze].card_id;
+    runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ooze,
+            card_id,
+        })
+        .expect("cast the Ooze face down");
+    play_on(runner, board.mare, &mut Vec::new());
+    begin_cast(runner, reflection);
+    play_on(runner, board.mare, &mut Vec::new());
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: ooze,
+            x: Some(0),
+        })
+        .expect("turn the Ooze face up");
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::NamedChoice { .. } => break,
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("resolve the Ooze's trigger");
+    }
+    let token = asked_token(runner);
+    assert!(is_mare_copy(runner, token), "reached: a copy of the Mare");
+    assert_eq!(
+        frame_kinds(runner),
+        [FrameKind::CounterAdditions, FrameKind::CounterAdditions]
+    );
+    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
 }
 
 /// Another player leaves at the prompt: the choice and the token's entry stand.

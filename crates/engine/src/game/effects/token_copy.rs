@@ -2761,8 +2761,9 @@ pub(crate) fn continue_copy_token_entry_after_aura_host(
 }
 
 /// CR 614.12a + CR 800.4a: retire a token copy whose as-enters choice nobody will
-/// answer, when its resolution is abandoned: the rest of its entry, the copy batch
-/// waiting below it, and the token. The token is on the battlefield before its
+/// answer, when its resolution is abandoned: the rest of its entry, what waits below
+/// it to create further tokens (the rest of a token event that a replacement such as
+/// Peregrin Took extended, and the copy batch), and the token. The token is on the battlefield before its
 /// birth is recorded, so it has not entered and does not leave.
 pub(crate) fn abandon_unentered_copy_token(state: &mut GameState) {
     let entrant = state
@@ -2784,11 +2785,33 @@ pub(crate) fn abandon_unentered_copy_token(state: &mut GameState) {
         return;
     };
     let _ = state.take_active_counter_additions();
-    if state.active_copy_token().is_some() {
-        let _ = state.take_active_copy_token();
+    loop {
+        if state.active_copy_token().is_some() {
+            let _ = state.take_active_copy_token();
+        } else if active_frame_continues_token_event(state) {
+            let _ = state.take_active_counter_additions();
+        } else {
+            break;
+        }
     }
     super::token::uncreate_unentered_aura_token(state, token_id, owner);
     crate::game::layers::mark_layers_full(state);
+}
+
+/// CR 614.1a: whether the active frame holds the batches of a token event that come
+/// after the one that paused.
+fn active_frame_continues_token_event(state: &GameState) -> bool {
+    state
+        .active_counter_additions()
+        .and_then(|queue| queue.completion.as_ref())
+        .is_some_and(|completion| {
+            completion.post_actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PendingCounterPostAction::ContinueTokenEventDelivery { .. }
+                )
+            })
+        })
 }
 
 /// CR 614.12a + CR 707.2: resume a non-liminal copy-token entry that paused on
