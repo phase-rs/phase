@@ -17340,7 +17340,10 @@ mod object_sweep_sharing_tests {
     fn saddle(state: &mut GameState, mount: ObjectId, rider: ObjectId) {
         let obj = object_mut(state, mount);
         obj.is_saddled = true;
-        obj.saddled_by.push(rider);
+        obj.saddled_by
+            .push(crate::types::identifiers::ObjectIncarnationRef::of(
+                rider, 0,
+            ));
     }
 
     /// Sharing witness: nothing is saddled.
@@ -17366,7 +17369,9 @@ mod object_sweep_sharing_tests {
     fn saddle_clear_matches_unguarded_sweep() {
         let (mut state, ids) = battlefield_fixture();
         saddle(&mut state, ids[0], ids[2]);
-        object_mut(&mut state, ids[1]).saddled_by.push(ids[3]);
+        object_mut(&mut state, ids[1]).saddled_by.push(
+            crate::types::identifiers::ObjectIncarnationRef::of(ids[3], 0),
+        );
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[1]],
@@ -17598,7 +17603,9 @@ mod object_sweep_sharing_tests {
         state.turn_number = 1;
         saddle(&mut state, ids[0], ids[2]);
         // CR 514.2 + CR 702.26d: rider history also expires without a designation.
-        object_mut(&mut state, ids[2]).saddled_by.push(ids[0]);
+        object_mut(&mut state, ids[2]).saddled_by.push(
+            crate::types::identifiers::ObjectIncarnationRef::of(ids[0], 0),
+        );
         push_live(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         push_base(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         let mut events = Vec::new();

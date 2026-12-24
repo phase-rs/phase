@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_effect;
-use engine::game::game_object::AttachTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -15,7 +15,7 @@ use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -1062,7 +1062,12 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
                 .core_types
                 .contains(&CoreType::Creature));
         } else {
-            assert_eq!(branch.state().objects[&mount].saddled_by, [pilot]);
+            assert_eq!(
+                branch.state().objects[&mount].saddled_by,
+                [ObjectIncarnationRef::from_object(
+                    &branch.state().objects[&pilot]
+                )]
+            );
         }
     }
 }
