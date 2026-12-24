@@ -7767,6 +7767,7 @@ fn started_effects_of_lost_abilities(
         StaticZoneAdmission::LiveSource,
         &mut GatherPass::every(),
     );
+    #[expect(clippy::disallowed_methods, reason = "earliest layer of one ability")]
     let started: BTreeSet<usize> = definitions
         .iter()
         .enumerate()
