@@ -33,8 +33,13 @@ import {
   buildRespondToShortcutWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { GAME_Z_LAYER } from "../../../constants/ui.ts";
 import { DialogHost } from "../DialogHost.tsx";
-import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutModal.tsx";
+import {
+  DeclareShortcutModal,
+  RespondToShortcutModal,
+  RespondToShortcutWatchOverlay,
+} from "../LoopShortcutModal.tsx";
 
 // The pin route leaves through `dispatchInteraction`; the count-only route leaves through
 // `dispatchAction`. Both are observed by every routing row, so a regression in either
@@ -3167,7 +3172,10 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
       // A published reply spec the view must not read: a non-submitter never receives one.
       respondInteraction({ minIteration: 0, maxIteration: 3 }),
     );
-    render(<RespondToShortcutModal />);
+    const modal = render(<RespondToShortcutModal />);
+    expect(modal.container).toBeEmptyDOMElement();
+    modal.unmount();
+    render(<RespondToShortcutWatchOverlay />);
 
     expect(screen.getByText("Loop Shortcut Proposed")).toBeInTheDocument();
     expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
@@ -3196,34 +3204,74 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
       active_player: 0,
     });
     useGameStore.setState({ gameMode: "spectate" });
-    render(<RespondToShortcutModal />);
+    render(<RespondToShortcutWatchOverlay />);
 
     expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P2 to accept it or shorten it.")).toBeInTheDocument();
     expect(screen.queryByText(/^Shortened by/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
+  // A viewport-wide fixed layer that still captures pointer events.
+  const blockingLayers = () =>
+    [...document.querySelectorAll<HTMLElement>(".fixed")].filter(
+      (el) =>
+        (el.classList.contains("inset-0") || el.classList.contains("inset-y-0")) &&
+        !el.classList.contains("pointer-events-none") &&
+        el.style.pointerEvents !== "none",
+    );
+  // GamePage's order: the read-only view beside the dialog host, never inside it.
+  const renderGameOverlays = () =>
+    render(
+      <>
+        <RespondToShortcutWatchOverlay />
+        <DialogHost>
+          <RespondToShortcutModal />
+        </DialogHost>
+      </>,
+    );
+
   it("leaves the board reachable under the dialog host for a seat that cannot answer", () => {
-    // A viewport-wide fixed layer that still captures pointer events.
-    const blockingLayers = () =>
-      [...document.querySelectorAll<HTMLElement>(".fixed")].filter(
-        (el) =>
-          (el.classList.contains("inset-0") || el.classList.contains("inset-y-0")) &&
-          !el.classList.contains("pointer-events-none") &&
-          el.style.pointerEvents !== "none",
-      );
     seed(buildRespondToShortcutWaitingFor({ player: 2, proposal: { proposer: 0 } }), {
       turn_decision_controller: null,
       active_player: 0,
     });
-    render(<DialogHost><RespondToShortcutModal /></DialogHost>);
+    renderGameOverlays();
     expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
     expect(blockingLayers()).toEqual([]);
     cleanup();
 
     respondWindow();
-    render(<DialogHost><RespondToShortcutModal /></DialogHost>);
+    renderGameOverlays();
     expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(screen.getAllByText("Loop Shortcut Proposed")).toHaveLength(1);
     expect(blockingLayers()).not.toEqual([]);
+  });
+
+  it("keeps the read-only view clear of the dialog host's transform after an earlier peek", async () => {
+    // A transformed ancestor makes the fixed view paint in its stacking context, below the board.
+    const transformedAncestor = (el: HTMLElement) => {
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (node.style.transform && node.style.transform !== "none") return node.style.transform;
+      }
+      return null;
+    };
+    respondWindow();
+    renderGameOverlays();
+    const peekTab = screen.getByLabelText("Move dialog out of the way");
+    const host = peekTab.closest<HTMLElement>(`.fixed.inset-0.${GAME_Z_LAYER.dialogHost}`);
+    fireEvent.click(peekTab);
+    await waitFor(() => expect(host?.style.transform).toMatch(/translate/));
+
+    act(() =>
+      seed(buildRespondToShortcutWaitingFor({ player: 2, proposal: { proposer: 0 } }), {
+        turn_decision_controller: null,
+        active_player: 0,
+      }),
+    );
+    expect(host?.style.transform).toMatch(/translate/);
+    const titles = screen.getAllByText("Loop Shortcut Proposed");
+    for (const title of titles) expect(transformedAncestor(title)).toBeNull();
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(blockingLayers()).toEqual([]);
   });
 });

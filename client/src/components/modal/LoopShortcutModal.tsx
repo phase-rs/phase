@@ -936,8 +936,7 @@ export function RespondToShortcutModal() {
   // side's key carries.
   const replyId = useGameStore((s) => shortcutReplyInteractionId(s.viewerInteraction));
 
-  if (waitingFor?.type !== "RespondToShortcut") return null;
-  if (!canAct) return <RespondToShortcutWatch data={waitingFor.data} />;
+  if (waitingFor?.type !== "RespondToShortcut" || !canAct) return null;
 
   // The key, for the same reason `DeclareShortcutModal` carries one: the body below holds a typed
   // place across renders, and the transport may deliver a second responder window without the
@@ -960,6 +959,14 @@ function DispatchStatus({ idle }: { idle: boolean }) {
       {idle ? "" : t("comboShortcut.inFlight")}
     </p>
   );
+}
+
+/** Mount outside `DialogHost`: after a peek, the host's leftover transform paints its children below the board. */
+export function RespondToShortcutWatchOverlay() {
+  const canAct = useCanActForWaitingState();
+  const waitingFor = useGameStore((s) => s.waitingFor);
+  if (waitingFor?.type !== "RespondToShortcut" || canAct) return null;
+  return <RespondToShortcutWatch data={waitingFor.data} />;
 }
 
 /** CR 732.2b: the proposal as every seat that cannot answer it sees it, read-only. */
