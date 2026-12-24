@@ -1073,6 +1073,9 @@ thread_local! {
             slice_commands: 0,
             reappended: 0,
             folded: 0,
+            margins_read: 0,
+            crossings_read: 0,
+            pairs_tested: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -2192,6 +2195,12 @@ pub struct PeriodBatchCounters {
     pub reappended: u64,
     /// Repetitions a take's commit folded.
     pub folded: u64,
+    /// Watch margins a certification's sampler read, each start included.
+    pub margins_read: u64,
+    /// Watches a breakpoint read asked for their crossing.
+    pub crossings_read: u64,
+    /// Offset pairs those crossings were tested over, one count per pair a read iterates.
+    pub pairs_tested: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2206,6 +2215,9 @@ impl PeriodBatchCounters {
             slice_commands: self.slice_commands - earlier.slice_commands,
             reappended: self.reappended - earlier.reappended,
             folded: self.folded - earlier.folded,
+            margins_read: self.margins_read - earlier.margins_read,
+            crossings_read: self.crossings_read - earlier.crossings_read,
+            pairs_tested: self.pairs_tested - earlier.pairs_tested,
         }
     }
 }

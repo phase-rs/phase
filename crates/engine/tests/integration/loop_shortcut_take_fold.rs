@@ -20,8 +20,9 @@ use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, W
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-/// The Spike Feeder board with `bears` Grizzly Bears, at its loop-shortcut offer.
-fn offer(bears: u32) -> GameState {
+/// The Spike Feeder board with `bears` Grizzly Bears and the `beside` cards, at its loop-shortcut
+/// offer.
+fn offer(bears: u32, beside: &[&str]) -> GameState {
     let db = shared_card_db().expect("card db");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -30,6 +31,9 @@ fn offer(bears: u32) -> GameState {
     scenario.add_real_card(P0, "Archangel of Thune", Zone::Battlefield, db);
     for _ in 0..bears {
         scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    }
+    for name in beside {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
@@ -134,7 +138,7 @@ fn take(offer: &GameState, count: u32) -> Taken {
 /// entries, at a take of 1000 as at a take of 20.
 #[test]
 fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
-    let offer = offer(100);
+    let offer = offer(100, &[]);
     let [short, long] = [20, 1000].map(|count| {
         let taken = take(&offer, count);
         assert_eq!(taken.record.delivered, count);
@@ -154,7 +158,7 @@ fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
 #[test]
 fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
     let [fifty, hundred] = [50, 100].map(|bears| {
-        let taken = take(&offer(bears), 50);
+        let taken = take(&offer(bears, &[]), 50);
         assert_eq!(taken.batch.folded, 45, "{bears}: {:?}", taken.batch);
         taken.batch.reappended
     });
@@ -167,7 +171,7 @@ fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
 #[test]
 fn a_take_reaches_what_performing_every_repetition_reaches_folded_or_not() {
     for (bears, count, folded) in [(3, 50, 45), (0, 12, 7), (0, 11, 0), (0, 4, 0)] {
-        let offer = offer(bears);
+        let offer = offer(bears, &[]);
         let before = period_batch_counters();
         let (_, events, records) =
             crate::loop_shortcut::taken_both_ways(&offer, |state| declare_and_accept(state, count));
@@ -183,4 +187,66 @@ fn a_take_reaches_what_performing_every_repetition_reaches_folded_or_not() {
             assert_eq!(batch.reappended, 0, "{bears} bears, count {count}");
         }
     }
+}
+
+/// The offer of [`offer`] and the period-batch work it took.
+fn metered_offer(bears: u32, beside: &[&str]) -> (GameState, PeriodBatchCounters) {
+    let before = period_batch_counters();
+    let offered = offer(bears, beside);
+    let batch = period_batch_counters().since(before);
+    match &offered.waiting_for {
+        WaitingFor::LoopShortcut { schema, .. } => {
+            assert_eq!(schema.iteration_count, IterationCount::Fixed(1000), "reach")
+        }
+        other => panic!("reach: an offer, not {other:?}"),
+    }
+    (offered, batch)
+}
+
+/// CR 732.2a: with 100 Bears each watch's crossing is tested over its two distinct offset pairs,
+/// at the offer and at a take of 20.
+#[test]
+fn a_breakpoint_read_tests_each_distinct_offset_pair_once() {
+    let bears = 100;
+    let (offered, at_offer) = metered_offer(bears, &[]);
+    let at_take = take(&offered, 20).batch;
+    for batch in [at_offer, at_take] {
+        assert!(
+            batch.crossings_read >= u64::from(bears) + 3,
+            "reach: {batch:?}"
+        );
+        assert_eq!(batch.pairs_tested, 2 * batch.crossings_read, "{batch:?}");
+    }
+}
+
+/// CR 732.2a: certifying the period reads at most twice the margins with 100 Bears as with 50, at
+/// the offer and at a take of 20.
+#[test]
+fn a_certification_reads_margins_linearly_in_the_creature_count() {
+    let [fifty, hundred] = [50, 100].map(|bears| {
+        let (offered, at_offer) = metered_offer(bears, &[]);
+        let taken = take(&offered, 20);
+        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
+        [at_offer.margins_read, taken.batch.margins_read]
+    });
+    for (fifty, hundred) in fifty.into_iter().zip(hundred) {
+        assert!(hundred <= 2 * fifty, "{fifty} vs {hundred}");
+    }
+}
+
+/// CR 120.6 + CR 613.11: beside Zilortha, Strength Incarnate ("Lethal damage dealt to creatures
+/// you control is determined by their power rather than their toughness.") every survival margin
+/// is read at every boundary, so the margins read grow faster than the creature count.
+#[test]
+fn a_power_basis_board_reads_every_survival_at_every_boundary() {
+    let [fifty, hundred] = [50u32, 100].map(|bears| {
+        let (_, batch) = metered_offer(bears, &["Zilortha, Strength Incarnate"]);
+        assert_eq!(
+            batch.crossings_read,
+            2 * (u64::from(bears) + 4),
+            "reach: {bears}: {batch:?}"
+        );
+        batch.margins_read
+    });
+    assert!(hundred > 2 * fifty, "{fifty} vs {hundred}");
 }

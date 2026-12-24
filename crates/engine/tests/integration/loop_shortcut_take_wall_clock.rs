@@ -20,6 +20,11 @@ const COUNTS: [u32; 2] = [10, 1000];
 const TAKES: usize = 7;
 
 fn spike_offer(bears: u32) -> GameState {
+    spike_offer_timed(bears).0
+}
+
+/// The offer state and the seconds the action that produced it took.
+fn spike_offer_timed(bears: u32) -> (GameState, f64) {
     let db = shared_card_db().expect("card db");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -47,6 +52,7 @@ fn spike_offer(bears: u32) -> GameState {
         })
         .expect("Spike Feeder's life ability");
     for _ in 0..8 {
+        let mut started = Instant::now();
         runner
             .act(GameAction::ActivateAbility {
                 source_id: feeder,
@@ -56,10 +62,13 @@ fn spike_offer(bears: u32) -> GameState {
             .unwrap();
         for _ in 0..20 {
             match &runner.state().waiting_for {
-                WaitingFor::LoopShortcut { .. } => return runner.state().clone(),
+                WaitingFor::LoopShortcut { .. } => {
+                    return (runner.state().clone(), started.elapsed().as_secs_f64());
+                }
                 WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
                 _ => {}
             }
+            started = Instant::now();
             runner.act(GameAction::PassPriority).unwrap();
         }
     }
@@ -125,4 +134,22 @@ fn report(board: &str, offer: &GameState) {
 fn take_wall_clock() {
     report("spike_thune_100_bears", &spike_offer(100));
     report("sprout_swarm", &sprout_offer());
+}
+
+const OFFER_BEARS: [u32; 2] = [100, 200];
+const OFFERS: usize = 5;
+
+#[test]
+#[ignore = "wall-clock report; run with --ignored --nocapture"]
+fn offer_wall_clock() {
+    for bears in OFFER_BEARS {
+        let mut secs: Vec<f64> = (0..OFFERS).map(|_| spike_offer_timed(bears).1).collect();
+        secs.sort_by(f64::total_cmp);
+        println!(
+            "offer spike_thune_{bears}_bears median={:.4} min={:.4} max={:.4}",
+            secs[OFFERS / 2],
+            secs[0],
+            secs[OFFERS - 1]
+        );
+    }
 }

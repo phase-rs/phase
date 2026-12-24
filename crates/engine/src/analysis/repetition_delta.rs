@@ -9031,7 +9031,7 @@ impl Measured {
         }
         let watches = gather_watches(frames, &self.slice);
         let observed = watches.as_deref().unwrap_or_default();
-        let mut second = Sampler::start(observed, s1);
+        let mut second = Sampler::start(observed, &self.advanced, s1);
         let applied = self.reapplied(s1, |state| second.sample(state))?;
         if !repetition_states_equal(&applied, s2) {
             return None;
@@ -9039,11 +9039,12 @@ impl Measured {
         let first = match leaf_of(&self.plan) {
             GrowthLeaf::Constant | GrowthLeaf::SelfMultiplying => None,
             GrowthLeaf::Linear => {
-                let mut first = Sampler::start(observed, s0);
+                let first_slice = slice_between(s0, s1)?;
+                let mut first = Sampler::start(observed, &first_slice, s0);
                 let mut replayed = s0.clone();
                 crate::game::period_batch::apply_slice_observing(
                     &mut replayed,
-                    &slice_between(s0, s1)?,
+                    &first_slice,
                     |state| first.sample(state),
                 )
                 .ok()?;
@@ -10966,7 +10967,7 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     }
     // Condition 4.
     let watches = gather_watches(frames, &second);
-    let mut sampler = Sampler::start(watches.as_deref().unwrap_or_default(), s1);
+    let mut sampler = Sampler::start(watches.as_deref().unwrap_or_default(), &second, s1);
     let mut applied = s1.clone();
     apply_slice_observing(&mut applied, &second, |state| sampler.sample(state)).ok()?;
     let strides = Strides::measure(s1, s2)?;
@@ -11541,15 +11542,14 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
         }
     }
     let mut named = BTreeSet::new();
-    slice.clone().operands(&mut |operand| match operand {
-        Operand::Object(id, _) => {
-            named.insert(*id);
-        }
-        Operand::Amount(AmountSubject::Balance(Balance::Counters(id, _), _), _) => {
-            named.insert(id);
-        }
-        _ => {}
-    });
+    slice
+        .clone()
+        .operands(&mut |operand| match written(&operand) {
+            Some(Written::Object(id) | Written::Balance(Balance::Counters(id, _))) => {
+                named.insert(id);
+            }
+            Some(Written::Balance(_)) | None => {}
+        });
     let mut ids: Vec<ObjectId> = s2.objects.keys().copied().collect();
     ids.sort();
     for id in ids {
@@ -11570,20 +11570,132 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
     Some(watches)
 }
 
+/// What an operand of a record names whose watches a write of the record can move.
+#[derive(Debug, Clone, PartialEq)]
+enum Written {
+    Object(ObjectId),
+    Balance(Balance),
+}
+
+/// The object or balance `operand` names: an object (a damage recipient included) or a balance an
+/// amount moves.
+fn written(operand: &Operand<'_>) -> Option<Written> {
+    match operand {
+        Operand::Object(id, _) => Some(Written::Object(**id)),
+        Operand::Amount(AmountSubject::Damage(TargetRef::Object(id)), _) => {
+            Some(Written::Object(*id))
+        }
+        Operand::Amount(AmountSubject::Balance(balance, _), _) => {
+            Some(Written::Balance(balance.clone()))
+        }
+        _ => None,
+    }
+}
+
+impl Watch {
+    /// Whether a write naming `written` can move this watch's margin.
+    fn moved_by(&self, written: &Written) -> bool {
+        match (&self.key, written) {
+            (
+                WatchKey::Survival(id) | WatchKey::Pool(Pool::Counters(id, _)),
+                Written::Object(object),
+            ) => id == object,
+            (WatchKey::Pool(pool), Written::Balance(balance)) => match (pool, balance) {
+                (Pool::Counters(id, kind), Balance::Counters(object, counter)) => {
+                    id == object && kind == counter
+                }
+                (Pool::Energy(p), Balance::Energy(q)) => p == q,
+                (Pool::PlayerCounter(p, k), Balance::PlayerCounters(q, j)) => p == q && k == j,
+                _ => false,
+            },
+            (WatchKey::Condition(_), _)
+            | (WatchKey::Survival(_), Written::Balance(_))
+            | (WatchKey::Pool(_), Written::Object(_)) => false,
+        }
+    }
+}
+
+/// CR 613.1 + CR 704.3: for each boundary of `slice`'s application (the state after each entry),
+/// the watches it can move: those whose object or balance its entry's record names, every
+/// survival where a settle point precedes the entry or the entry is an attachment (whose applier
+/// settles in place), and every condition, whose sides read the whole board.
+fn boundary_reads(watches: &[Watch], slice: &RepetitionSlice) -> Vec<Vec<usize>> {
+    let mut by_object: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
+    let mut balances = Vec::new();
+    let mut survivals = Vec::new();
+    let mut conditions = Vec::new();
+    for (at, watch) in watches.iter().enumerate() {
+        match &watch.key {
+            WatchKey::Condition(_) => conditions.push(at),
+            WatchKey::Survival(id) => {
+                survivals.push(at);
+                by_object.entry(*id).or_default().push(at);
+            }
+            WatchKey::Pool(Pool::Counters(id, _)) => {
+                by_object.entry(*id).or_default().push(at);
+                balances.push(at);
+            }
+            WatchKey::Pool(_) => balances.push(at),
+        }
+    }
+    let mut settles = slice.settles.iter().copied().peekable();
+    slice
+        .entries
+        .iter()
+        .map(|entry| {
+            let mut reads: BTreeSet<usize> = conditions.iter().copied().collect();
+            let settled = settles.next_if(|point| *point <= entry.ordinal).is_some();
+            while settles.next_if(|point| *point <= entry.ordinal).is_some() {}
+            if settled || matches!(entry.command, Some(ResolvedRulesCommand::Attachment(_))) {
+                reads.extend(&survivals);
+            }
+            entry
+                .clone()
+                .operands(&mut |operand| match written(&operand) {
+                    Some(Written::Object(id)) => {
+                        reads.extend(by_object.get(&id).into_iter().flatten());
+                    }
+                    Some(balance @ Written::Balance(_)) => {
+                        reads.extend(
+                            balances
+                                .iter()
+                                .filter(|at| watches[**at].moved_by(&balance)),
+                        );
+                    }
+                    None => {}
+                });
+            reads.into_iter().collect()
+        })
+        .collect()
+}
+
 /// The margins of each watch and the life legs, sampled at each boundary of one applied
-/// repetition, its start included.
+/// repetition, its start included. A boundary reads only the watches it can move
+/// ([`boundary_reads`]); each watch keeps the boundaries its margin changed at.
 struct Sampler<'a> {
     watches: &'a [Watch],
-    margins: Vec<Vec<Option<i64>>>,
+    reads: Vec<Vec<usize>>,
+    /// Per watch, `(boundary, margin)` at its start (boundary 0) and wherever it changed.
+    changes: Vec<Vec<(u32, Option<i64>)>>,
+    boundaries: u32,
+    /// CR 613.11: whether the previous boundary had a lethal-damage-by-power static.
+    power_basis: bool,
     lives: Vec<i32>,
     legs: Vec<GameState>,
 }
 
 impl<'a> Sampler<'a> {
-    fn start(watches: &'a [Watch], start: &GameState) -> Self {
+    fn start(watches: &'a [Watch], slice: &RepetitionSlice, start: &GameState) -> Self {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| {
+            c.margins_read += watches.len() as u64;
+        });
         Sampler {
             watches,
-            margins: watches.iter().map(|w| vec![w.margin(start)]).collect(),
+            reads: boundary_reads(watches, slice),
+            changes: watches.iter().map(|w| vec![(0, w.margin(start))]).collect(),
+            boundaries: 0,
+            power_basis: lethal_basis_is_live(start),
             lives: start.players.iter().map(|p| p.life).collect(),
             legs: Vec::new(),
         }
@@ -11592,8 +11704,44 @@ impl<'a> Sampler<'a> {
     /// CR 704.3: a boundary of the application, a superset of the repetition's priority points;
     /// the state is kept wherever a seat's life changed.
     fn sample(&mut self, state: &GameState) {
-        for (watch, margins) in self.watches.iter().zip(&mut self.margins) {
-            margins.push(watch.margin(state));
+        // CR 120.6 + CR 613.11: under a power basis a survival margin reads the whole board.
+        let power_basis = lethal_basis_is_live(state);
+        let every_survival = power_basis || self.power_basis;
+        self.power_basis = power_basis;
+        let dense = reads_densely();
+        let Sampler {
+            watches,
+            reads,
+            changes,
+            boundaries,
+            ..
+        } = self;
+        *boundaries += 1;
+        let boundary = *boundaries;
+        let listed = reads.get(boundary as usize - 1);
+        let lists = |at: usize| {
+            listed.is_none_or(|list| list.binary_search(&at).is_ok())
+                || every_survival && matches!(watches[at].key, WatchKey::Survival(_))
+        };
+        let mut read = |at: usize| {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_period_batch(|c| c.margins_read += 1);
+            let margin = watches[at].margin(state);
+            let changes = &mut changes[at];
+            if changes.last().is_none_or(|(_, last)| *last != margin) {
+                assert!(
+                    !dense || lists(at),
+                    "boundary {boundary} moved {:?}, which its reads omit",
+                    watches[at].key
+                );
+                changes.push((boundary, margin));
+            }
+        };
+        match listed {
+            Some(list) if !dense && !every_survival => list.iter().copied().for_each(&mut read),
+            _ => (0..watches.len())
+                .filter(|at| dense || lists(*at))
+                .for_each(&mut read),
         }
         let lives: Vec<i32> = state.players.iter().map(|p| p.life).collect();
         if lives != self.lives {
@@ -11601,6 +11749,80 @@ impl<'a> Sampler<'a> {
             self.legs.push(state.clone());
         }
     }
+}
+
+/// CR 613.11: whether a lethal-damage-by-power static is present on `state`.
+fn lethal_basis_is_live(state: &GameState) -> bool {
+    crate::game::functioning_abilities::static_kind_present(
+        state,
+        crate::types::statics::StaticModeKind::LethalDamageDeterminedByPower,
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static DENSE_BREAKPOINT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held, certification on this thread samples every watch at every boundary, keeps one
+/// offset pair per boundary, and panics where a margin changes at a boundary whose reads omit it.
+#[cfg(any(test, feature = "test-support"))]
+pub struct DenseBreakpointReading(bool);
+
+#[cfg(any(test, feature = "test-support"))]
+impl DenseBreakpointReading {
+    pub fn enter() -> Self {
+        Self(DENSE_BREAKPOINT_READING.with(|dense| dense.replace(true)))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for DenseBreakpointReading {
+    fn drop(&mut self) {
+        DENSE_BREAKPOINT_READING.with(|dense| dense.set(self.0));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn reads_densely() -> bool {
+    DENSE_BREAKPOINT_READING.with(std::cell::Cell::get)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn reads_densely() -> bool {
+    false
+}
+
+/// CR 732.2a: a watch's offset pairs `[o(−1), o(0)]` over the boundaries of its two applied
+/// repetitions, merged from each one's change list. A pair's crossing verdict depends only on
+/// the pair, so the distinct pairs are kept.
+fn offset_pairs(
+    first: Option<&[(u32, i64)]>,
+    second: &[(u32, i64)],
+    [v0, v1]: [i64; 2],
+    boundaries: u32,
+) -> Vec<[i64; 2]> {
+    let mut points: Vec<u32> = second
+        .iter()
+        .chain(first.into_iter().flatten())
+        .map(|(at, _)| *at)
+        .collect();
+    points.sort_unstable();
+    points.dedup();
+    let value =
+        |list: &[(u32, i64)], at: u32| list[list.partition_point(|(point, _)| *point <= at) - 1].1;
+    let pair = |at: u32| {
+        let b = value(second, at);
+        let a = first.map_or(b - v1 + v0, |first| value(first, at));
+        [a - v0, b - v1]
+    };
+    if reads_densely() {
+        return (0..=boundaries).map(pair).collect();
+    }
+    let mut pairs: Vec<[i64; 2]> = points.into_iter().map(pair).collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
 /// A watch's start margins V(−1), V(0), V(1) over the three frames and each boundary's offset
@@ -11629,6 +11851,13 @@ impl Segment {
         second: Sampler<'_>,
         first: Option<Sampler<'_>>,
     ) -> Self {
+        // A watch unreadable at any boundary is dropped.
+        let readable = |sampler: &Sampler<'_>, at: usize| -> Option<Vec<(u32, i64)>> {
+            sampler.changes[at]
+                .iter()
+                .map(|(point, margin)| margin.map(|margin| (*point, margin)))
+                .collect()
+        };
         let sampled = watches.map(|watches| {
             watches
                 .iter()
@@ -11636,20 +11865,21 @@ impl Segment {
                 .filter_map(|(at, watch)| {
                     let [v0, v1, v2] = frames.map(|frame| watch.margin(frame));
                     let (v0, v1, v2) = (v0?, v1?, v2?);
-                    let second: Vec<i64> =
-                        second.margins[at].iter().copied().collect::<Option<_>>()?;
-                    let first: Vec<i64> = match &first {
-                        Some(first) => first.margins[at].iter().copied().collect::<Option<_>>()?,
-                        None => second.iter().map(|m| m - v1 + v0).collect(),
+                    let second_changes = readable(&second, at)?;
+                    let first_changes = match &first {
+                        Some(first) if first.boundaries != second.boundaries => return None,
+                        Some(first) => Some(readable(first, at)?),
+                        None => None,
                     };
-                    (first.len() == second.len()).then(|| SampledWatch {
+                    Some(SampledWatch {
                         comparator: watch.comparator,
                         margins: [v0, v1, v2],
-                        offsets: first
-                            .iter()
-                            .zip(&second)
-                            .map(|(a, b)| [a - v0, b - v1])
-                            .collect(),
+                        offsets: offset_pairs(
+                            first_changes.as_deref(),
+                            &second_changes,
+                            [v0, v1],
+                            second.boundaries,
+                        ),
                     })
                 })
                 .collect()
@@ -11690,12 +11920,18 @@ impl Segment {
 /// of which `comparator` answers the extrapolated margin differently than at that boundary in the
 /// measured second repetition (r = 0). The start margin V(r) is the quadratic through
 /// `margins` = V(−1), V(0), V(1); boundary j's offset from it grows by `o_j(0) − o_j(−1)`.
+/// `offsets` holds each distinct pair once, since a pair's verdict depends only on the pair.
 fn margin_crossing(
     margins: [i64; 3],
     offsets: &[[i64; 2]],
     comparator: Comparator,
     horizon: u32,
 ) -> Option<u32> {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_period_batch(|c| {
+        c.crossings_read += 1;
+        c.pairs_tested += offsets.len() as u64;
+    });
     let [v0, v1, v2] = margins;
     let step = v2.saturating_sub(v1);
     let bend = step.saturating_sub(v1.saturating_sub(v0));
