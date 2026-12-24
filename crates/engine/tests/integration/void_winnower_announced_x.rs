@@ -1,5 +1,5 @@
-//! Void Winnower against spells with `{X}` in their mana costs — the announced X
-//! decides the spell's mana value, and so its parity.
+//! Void Winnower checks the mana value of an opponent's prospective blocker
+//! or spell, including the announced X for spells with `{X}` in their costs.
 //!
 //! Void Winnower (verbatim Oracle): "Your opponents can't cast spells with even
 //! mana values. (Zero is even.) / Your opponents can't block with creatures with
@@ -20,16 +20,17 @@
 //! - Fireball ({X}{R}): X = 0 gives mana value 1 (odd), so the cast begins, but
 //!   an announced X that makes the mana value even is not a legal announcement.
 //!
-//! Every test drives the public action pipeline (`CastSpell` → `ChooseX` →
-//! targets → resolution) from a live parse of the printed Void Winnower text.
+//! Both casting and combat use public actions and a live parse of the printed text.
 
+use engine::game::combat::{AttackTarget, CombatRequirement};
+use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones;
 use engine::types::ability::{CardPlayMode, CastingPermission, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
@@ -44,18 +45,20 @@ const FIREBALL_ORACLE: &str =
     "This spell costs {1} more to cast for each target beyond the first.\n\
      Fireball deals X damage divided evenly, rounded down, among any number of targets.";
 
-/// Which player controls Void Winnower; the caster is always P0.
-fn scenario_with_winnower(winnower_controller: PlayerId) -> GameScenario {
+fn winnower_board(controller: PlayerId) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(
-        winnower_controller,
-        "Void Winnower",
-        11,
-        9,
-        VOID_WINNOWER_ORACLE,
-    );
-    scenario
+    let source = scenario
+        .add_creature_from_oracle(P0, "Void Winnower", 11, 9, VOID_WINNOWER_ORACLE)
+        .with_subtypes(vec!["Eldrazi"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{9}"))
+        .controlled_by(controller)
+        .id();
+    (scenario, source)
+}
+
+fn scenario_with_winnower(controller: PlayerId) -> GameScenario {
+    winnower_board(controller).0
 }
 
 fn red_pool(amount: usize) -> Vec<ManaUnit> {
@@ -90,7 +93,7 @@ fn fireball(scenario: &mut GameScenario, pool: usize) -> ObjectId {
     spell
 }
 
-fn cast(runner: &mut GameRunner, spell: ObjectId) -> Result<(), engine::game::engine::EngineError> {
+fn cast(runner: &mut GameRunner, spell: ObjectId) -> Result<(), EngineError> {
     runner
         .act(GameAction::CastSpell {
             object_id: spell,
@@ -99,6 +102,189 @@ fn cast(runner: &mut GameRunner, spell: ObjectId) -> Result<(), engine::game::en
             payment_mode: CastPaymentMode::Auto,
         })
         .map(|_| ())
+}
+
+#[test]
+fn void_winnower_restricts_opposing_blockers_by_mana_value_and_controller() {
+    for controller in [P0, P1] {
+        let (mut scenario, source) = winnower_board(controller);
+        let attacker = scenario
+            .add_creature(P0, "Centaur Courser", 3, 3)
+            .with_subtypes(vec!["Centaur", "Warrior"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}"))
+            .id();
+        let memnite = scenario
+            .add_creature(P1, "Memnite", 1, 1)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Construct"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{0}"))
+            .id();
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .controlled_by(P1)
+            .with_subtypes(vec!["Bear"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+            .id();
+        let lions = scenario
+            .add_creature(P1, "Savannah Lions", 2, 1)
+            .with_subtypes(vec!["Cat"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        // CR 508.1a: only Courser attacks, so the restriction cannot rely on Winnower attacking.
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        ));
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        let WaitingFor::DeclareBlockers {
+            player: P1,
+            valid_block_targets,
+            valid_blocker_ids,
+            blocker_constraints,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P1 to declare blockers");
+        };
+
+        // CR 109.5 + CR 202.3: use current control and battlefield mana values, not ownership.
+        let objects = &runner.state().objects;
+        assert_eq!(
+            (objects[&source].owner, objects[&source].controller),
+            (P0, controller)
+        );
+        assert_eq!(objects[&source].effective_mana_value(), 9);
+        for (id, owner, mv) in [(memnite, P1, 0), (bears, P0, 2), (lions, P1, 1)] {
+            let obj = &objects[&id];
+            assert_eq!(
+                (obj.owner, obj.controller, obj.effective_mana_value()),
+                (owner, P1, mv)
+            );
+            assert!(!obj.tapped);
+        }
+
+        // CR 509.1a + CR 509.1b: an opponent may block with Lions or decline.
+        // Winnower's controller may block with the even Bears or Winnower itself.
+        let choices = if controller == P0 {
+            assert_eq!(valid_block_targets[&lions], [attacker]);
+            assert_eq!(valid_blocker_ids.as_slice(), &[lions]);
+            for id in [memnite, bears] {
+                assert!(!valid_block_targets.contains_key(&id));
+                assert_eq!(
+                    blocker_constraints.get(&id),
+                    Some(&CombatRequirement::CantBlock {
+                        sources: vec![source]
+                    })
+                );
+            }
+            // CR 509.1: illegal declarations leave P1 at the same choice, with no block committed.
+            for id in [memnite, bears] {
+                let err = runner.declare_blockers(&[(id, attacker)]).unwrap_err();
+                assert!(
+                    matches!(err, EngineError::InvalidAction(reason) if reason.contains("can't block"))
+                );
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareBlockers { player: P1, .. }
+                ));
+                assert!(runner
+                    .state()
+                    .combat
+                    .as_ref()
+                    .unwrap()
+                    .blocker_assignments
+                    .is_empty());
+            }
+            [Some(lions), None]
+        } else {
+            for id in [bears, source] {
+                assert!(valid_blocker_ids.contains(&id));
+                assert_eq!(valid_block_targets[&id], [attacker]);
+            }
+            [Some(bears), Some(source)]
+        };
+
+        // Replay each legal choice independently from the actual declaration prompt.
+        for blocker in choices {
+            let mut branch = GameRunner::from_state(runner.state().clone());
+            let pair = blocker.map(|id| (id, attacker));
+            branch.declare_blockers(pair.as_slice()).unwrap();
+            // CR 509.1g + CR 509.1h: the chosen block determines whether Courser is blocked.
+            let state = branch.state();
+            let combat = state.combat.as_ref().unwrap();
+            assert_eq!(combat.blockers_declared_by, [P1]);
+            assert_eq!(combat.blocker_assignments.len(), blocker.as_slice().len());
+            if let Some(id) = blocker {
+                assert_eq!(combat.blocker_assignments[&attacker], [id]);
+            }
+            assert_eq!(combat.attackers[0].object_id, attacker);
+            assert_eq!(combat.attackers[0].blocked, blocker.is_some());
+            // CR 509.2: with no triggers, priority returns to the active player.
+            assert!(state.stack.is_empty());
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
+    }
+}
+
+#[test]
+fn void_winnower_stops_only_opponents_even_creature_spells() {
+    for (name, power, toughness, subtype, cost, mv) in [
+        ("Memnite", 1, 1, "Construct", "{0}", 0_u32),
+        ("Grizzly Bears", 2, 2, "Bear", "{1}{G}", 2),
+        ("Savannah Lions", 2, 1, "Cat", "{W}", 1),
+    ] {
+        for controller in [P1, P0] {
+            let mut scenario = scenario_with_winnower(controller);
+            let mut creature = scenario.add_creature_to_hand(P0, name, power, toughness);
+            if name == "Memnite" {
+                creature.as_artifact_creature();
+            }
+            let spell = creature
+                .with_subtypes(vec![subtype])
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id();
+            scenario.with_mana_pool(
+                P0,
+                vec![
+                    ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+                    ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+                ],
+            );
+            let mut runner = scenario.build();
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!(runner.state().objects[&spell].effective_mana_value(), mv);
+            // CR 601.3 + CR 109.5: only an opponent is barred from proposing the even spells.
+            if controller == P1 && mv.is_multiple_of(2) {
+                let err = cast(&mut runner, spell).unwrap_err();
+                assert!(matches!(err, EngineError::ActionNotAllowed(reason)
+                    if reason == "A static ability prevents you from casting this spell"));
+                assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+            } else {
+                // CR 608.3a: the permitted creature spell resolves onto the battlefield.
+                runner
+                    .cast(spell)
+                    .resolve()
+                    .assert_zone(&[spell], Zone::Battlefield);
+            }
+            assert!(runner.state().pending_cast.is_none());
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
+    }
 }
 
 fn assert_choose_x(runner: &GameRunner) {
