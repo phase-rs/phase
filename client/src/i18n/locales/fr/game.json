@@ -1978,9 +1978,11 @@
       "titleExact_one": "Défaussez-vous d'une carte",
       "titleExact_other": "Défaussez-vous de {{count}} cartes",
       "titleWard": "Garde — Défaussez-vous d'une carte",
+      "titleUnless": "À moins que — Défaussez-vous d'une carte",
       "instructionWithReason": "{{reason}} : {{instruction}}",
       "reason": {
         "ward": "Garde",
+        "unless": "À moins que",
         "connive": "Combine",
         "additionalCost": "Coût supplémentaire",
         "manaAbility": "Capacité de mana"

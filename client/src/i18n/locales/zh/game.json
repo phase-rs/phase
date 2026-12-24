@@ -640,6 +640,7 @@
         "additionalCost": "额外费用",
         "connive": "筹谋",
         "manaAbility": "法术力异能",
+        "unless": "除非",
         "ward": "守护"
       },
       "subtitleExact_one": "选择{{count}}张牌弃掉",
@@ -661,6 +662,7 @@
       "titleMin_one": "至少弃{{count}}张牌",
       "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
+      "titleUnless": "除非 —— 弃一张牌",
       "titleWard": "守护 —— 弃一张牌"
     },
     "drawnThisTurn": {

@@ -1978,9 +1978,11 @@
       "titleExact_one": "Descarte uma carta",
       "titleExact_other": "Descarte {{count}} cartas",
       "titleWard": "Vigilância — Descarte uma carta",
+      "titleUnless": "A menos que — Descarte uma carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Vigilância",
+        "unless": "A menos que",
         "connive": "Conluiar",
         "additionalCost": "Custo adicional",
         "manaAbility": "Habilidade de mana"

@@ -692,6 +692,7 @@ fn damage_pending_tree() {
                     9 => node.repeat_for = Some(QuantityExpr::Fixed { value: 2 }),
                     10 => {
                         node.unless_pay = Some(UnlessPayModifier {
+                            kind: Default::default(),
                             payer: TargetFilter::Controller,
                             cost: mana_one(),
                         })
