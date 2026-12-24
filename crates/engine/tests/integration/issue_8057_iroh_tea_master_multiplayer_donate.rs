@@ -395,6 +395,33 @@ fn declare(runner: &GameRunner, attacks: &[(ObjectId, AttackTarget)]) -> Result<
         .map_err(|error| format!("{error:?}"))
 }
 
+/// CR 701.15b: at the declare-attackers prompt, `creature`, which P0 goaded,
+/// may neither stay home nor attack P0 while it can attack P1.
+#[track_caller]
+fn assert_goad_refuses_other_attacks(runner: &GameRunner, creature: ObjectId, label: &str) {
+    for attacks in [vec![], vec![(creature, AttackTarget::Player(P0))]] {
+        let refusal =
+            declare(runner, &attacks).expect_err("a declaration that ignores the goad is refused");
+        assert!(
+            refusal.contains("attack requirement(s) but"),
+            "{label}: {attacks:?}: {refusal}"
+        );
+    }
+}
+
+/// The creatures the sacrifice prompt of the cost being paid offers.
+#[track_caller]
+fn offered_sacrifices(runner: &GameRunner) -> HashSet<ObjectId> {
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } => choices.iter().copied().collect(),
+        other => panic!("expected a sacrifice prompt, found {other:?}"),
+    }
+}
+
 /// The creatures Viscera Seer's cost offers to sacrifice, read on a clone.
 fn seer_sacrifice_choices(runner: &GameRunner, seer: ObjectId) -> HashSet<ObjectId> {
     let mut probe = GameRunner::from_state(runner.state().clone());
@@ -405,14 +432,23 @@ fn seer_sacrifice_choices(runner: &GameRunner, seer: ObjectId) -> HashSet<Object
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Viscera Seer activates");
-    match &probe.state().waiting_for {
-        WaitingFor::PayCost {
-            kind: PayCostKind::Sacrifice,
-            choices,
-            ..
-        } => choices.iter().copied().collect(),
-        other => panic!("expected Viscera Seer's sacrifice prompt, found {other:?}"),
-    }
+    offered_sacrifices(&probe)
+}
+
+/// The creatures Village Rites' additional cost offers to sacrifice, read on a
+/// clone.
+fn rites_sacrifice_choices(runner: &GameRunner, rites: ObjectId) -> HashSet<ObjectId> {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    let card_id = runner.state().objects[&rites].card_id;
+    probe
+        .act(GameAction::CastSpell {
+            object_id: rites,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Village Rites is announced");
+    offered_sacrifices(&probe)
 }
 
 /// VM R1: 3-player Iroh. Both slots are announced (recipient first); choosing
@@ -809,14 +845,7 @@ fn jon_goad_and_sacrifice_ban_outlast_jon() {
             attackers.contains(&bear),
             "round {round}: the bear may attack: {attackers:?}"
         );
-        for attacks in [vec![], vec![(bear, AttackTarget::Player(P0))]] {
-            let refusal = declare(&runner, &attacks)
-                .expect_err("a declaration that ignores the goad is refused");
-            assert!(
-                refusal.contains("attack requirement(s) but"),
-                "round {round}: {attacks:?}: {refusal}"
-            );
-        }
+        assert_goad_refuses_other_attacks(&runner, bear, &format!("round {round}"));
         runner
             .declare_attackers(&[(bear, AttackTarget::Player(P1))])
             .expect("the goaded bear attacks P1");
@@ -827,6 +856,65 @@ fn jon_goad_and_sacrifice_ban_outlast_jon() {
             "round {round}: still goaded on P0's turn"
         );
     }
+}
+
+/// CR 113.10 + CR 613.1f + CR 613.7: Jon's creature "gains" the ability that it
+/// can't be sacrificed, so P2's later Dress Down ("Creatures lose all
+/// abilities.") removes it, and P2 may sacrifice the bear to Village Rites. The
+/// goad is not an ability (CR 701.15b), so the bear stays goaded.
+#[test]
+fn dress_down_lets_p2_sacrifice_the_creature_jon_gave_away() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let spare = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    for color in [ManaColor::Blue, ManaColor::Black] {
+        scenario.add_basic_land(P2, color);
+        scenario.add_basic_land(P2, color);
+    }
+    let dress_down = scenario.add_real_card(P2, "Dress Down", Zone::Hand, db);
+    let rites = scenario.add_real_card(P2, "Village Rites", Zone::Hand, db);
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    next_turn(&mut runner, P2);
+    assert_eq!(
+        rites_sacrifice_choices(&runner, rites),
+        HashSet::from([spare]),
+        "the bear {bear:?} has the ability that it can't be sacrificed"
+    );
+
+    let dress_down_cast = runner.cast(dress_down).resolve();
+    dress_down_cast.assert_zone(&[dress_down], Zone::Battlefield);
+    dress_down_cast.assert_hand_drawn(P2, 1);
+    assert_priority_and_empty_stack(&runner, "Dress Down");
+    assert_eq!(
+        rites_sacrifice_choices(&runner, rites),
+        HashSet::from([spare, bear]),
+        "the bear {bear:?} lost its abilities"
+    );
+
+    // CR 701.15b: the bear must still attack, and not P0 while it can attack P1.
+    assert!(is_goaded(&runner, bear));
+    let mut combat = GameRunner::from_state(runner.state().clone());
+    let attackers = attack_prompt(&mut combat);
+    assert!(
+        attackers.contains(&bear),
+        "the bear may attack: {attackers:?}"
+    );
+    assert_goad_refuses_other_attacks(&combat, bear, "with Dress Down");
+    declare(&combat, &[(bear, AttackTarget::Player(P1))]).expect("the goaded bear attacks P1");
+
+    let rites_cast = runner.cast(rites).sacrifice_with(&[bear]).resolve();
+    rites_cast.assert_hand_drawn(P2, 2);
+    assert!(
+        runner.state().players[0].graveyard.contains(&bear),
+        "the bear is in the graveyard of its owner P0"
+    );
+    assert_priority_and_empty_stack(&runner, "Village Rites");
 }
 
 /// CR 608.2b: P2 gains hexproof (CR 702.11c), so the opponent is an illegal
