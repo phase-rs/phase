@@ -31004,6 +31004,22 @@ pub(super) fn effect_payment_ceiling(
         .max(legacy)
 }
 
+/// CR 608.2g + CR 605.3a: whether `player` can activate, before paying mana for
+/// a resolving effect, a permanent's mana ability that auto-tap can't. Asked only
+/// once [`can_pay_effect_mana_cost_after_auto_tap`] has refused the cost.
+pub(super) fn has_manual_mana_ability_for_effect_payment(
+    state: &GameState,
+    player: PlayerId,
+) -> bool {
+    super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+        state,
+        player,
+        None,
+        Some(&PaymentContext::Effect),
+        ManualManaAbilityScope::AnyManual,
+    )
+}
+
 /// Returns true if the player can pay a resolution-time mana cost after
 /// auto-tapping mana sources. This is distinct from spell-casting and
 /// activated-ability payments: CR 106.6 restrictions that name those categories

@@ -8,7 +8,9 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{GameState, ManaChoice, WaitingFor};
+use engine::types::game_state::{
+    AutoMayChoice, GameState, ManaChoice, MayTriggerAutoChoiceScope, PayCostKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType};
 use engine::types::phase::Phase;
@@ -21,6 +23,7 @@ At the beginning of combat on enchanted opponent's turn, that player may pay {1}
 const ROGUE_SKYCAPTAIN: &str = "Flying\n\
 At the beginning of your upkeep, put a wage counter on this creature. You may pay {2} for each wage counter on it. If you don't, remove all wage counters from this creature and an opponent gains control of it.";
 const LOTUS_PETAL: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
+const KRARK_CLAN_IRONWORKS: &str = "Sacrifice an artifact: Add {C}{C}.";
 const SHATTERSTORM: &str = "Destroy all artifacts. They can't be regenerated.";
 
 /// P0's turn with Overencumbered in hand and a Lotus Petal on P0's side, which
@@ -66,16 +69,17 @@ fn enchant_opponent(scenario: GameScenario, aura: ObjectId) -> GameRunner {
     runner.cast(aura).target_player(P1).resolve();
     runner.advance_until_stack_empty();
     for name in ["Clue", "Food", "Junk"] {
-        assert!(
-            runner
-                .state()
-                .objects
-                .values()
-                .any(|object| object.name == name && object.controller == P1),
-            "P1 controls a {name} token"
-        );
+        token(&runner, name);
     }
     runner
+}
+
+fn token(runner: &GameRunner, name: &str) -> ObjectId {
+    let mut objects = runner.state().objects.values();
+    objects
+        .find(|object| object.name == name && object.controller == P1)
+        .unwrap_or_else(|| panic!("P1 controls no {name} token"))
+        .id
 }
 
 /// Pass priority until `stop`; any other prompt on the way is unexpected.
@@ -106,7 +110,7 @@ fn to_trigger(runner: &mut GameRunner, source: ObjectId, player: PlayerId, phase
 /// Resolve the trigger into its offer and assert who is asked, and when.
 fn to_offer(runner: &mut GameRunner, source: ObjectId, payer: PlayerId, phase: Phase) {
     pass_until(runner, |state| {
-        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        state.stack.is_empty() || !matches!(state.waiting_for, WaitingFor::Priority { .. })
     });
     assert_offer(runner, source, payer, phase);
 }
@@ -122,10 +126,59 @@ fn assert_offer(runner: &GameRunner, source: ObjectId, payer: PlayerId, phase: P
     assert_eq!((state.active_player, state.phase), (payer, phase));
 }
 
+/// Answer the offer; the trigger then finishes in the same step.
 fn answer(runner: &mut GameRunner, accept: bool) {
+    let (payer, phase) = (runner.state().active_player, runner.state().phase);
     runner
         .act(GameAction::DecideOptionalEffect { accept })
         .expect("answer the payment offer");
+    assert_priority(runner, payer, phase);
+}
+
+/// Nothing is on the stack and `player` has priority in their own `phase`.
+fn assert_priority(runner: &GameRunner, player: PlayerId, phase: Phase) {
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player });
+    assert_eq!((state.active_player, state.phase), (player, phase));
+    assert!(state.stack.is_empty());
+}
+
+/// `player` activates `ironworks` at an offer and sacrifices `artifact`.
+fn sacrifice_for_mana(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    ironworks: ObjectId,
+    artifact: ObjectId,
+) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Krark-Clan Ironworks at the offer");
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            player: chooser,
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } => {
+            assert_eq!(*chooser, player);
+            assert!(choices.contains(&artifact));
+        }
+        other => panic!("expected the artifact to sacrifice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![artifact],
+        })
+        .expect("sacrifice the artifact");
+    assert!(!runner.state().battlefield.contains(&artifact));
+}
+
+fn pool(runner: &GameRunner, player: PlayerId) -> usize {
+    runner.state().players[player.0 as usize].mana_pool.total()
 }
 
 fn tapped(runner: &GameRunner, lands: &[ObjectId]) -> usize {
@@ -139,17 +192,22 @@ fn tapped(runner: &GameRunner, lands: &[ObjectId]) -> usize {
 fn legal_attackers(runner: &mut GameRunner) -> Vec<ObjectId> {
     assert_eq!(runner.state().phase, Phase::BeginCombat);
     pass_until(runner, |state| state.phase != Phase::BeginCombat);
-    assert_eq!(runner.state().active_player, P1);
-    match &runner.state().waiting_for {
+    let state = runner.state();
+    assert_eq!(state.active_player, P1);
+    match &state.waiting_for {
         WaitingFor::DeclareAttackers {
             player,
             valid_attacker_ids,
             ..
         } => {
-            assert_eq!(*player, P1);
+            assert_eq!((*player, state.phase), (P1, Phase::DeclareAttackers));
             valid_attacker_ids.clone()
         }
-        _ => Vec::new(),
+        WaitingFor::Priority { player } => {
+            assert_eq!((*player, state.phase), (P1, Phase::EndCombat));
+            Vec::new()
+        }
+        other => panic!("expected attackers or the end of combat, got {other:?}"),
     }
 }
 
@@ -178,15 +236,17 @@ fn overencumbered_payer_pays_for_each_artifact_they_control() {
 }
 
 /// CR 118.3 + CR 608.2d: with two lands P1 can't pay {3}, so P1 isn't asked,
-/// pays nothing, and creatures can't attack.
+/// pays nothing, and creatures can't attack. P0's Krark-Clan Ironworks makes no
+/// mana for P1.
 #[test]
 fn overencumbered_unaffordable_payment_is_not_offered() {
     let Setup {
-        scenario,
+        mut scenario,
         aura,
         lands,
         ..
     } = overencumbered(2);
+    scenario.add_artifact_from_oracle(P0, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS);
     let mut runner = enchant_opponent(scenario, aura);
     to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
 
@@ -272,12 +332,71 @@ fn overencumbered_cost_is_counted_once_when_offered() {
         .expect("choose the mana's color");
     assert_offer(&runner, aura, P1, Phase::BeginCombat);
     assert_eq!(runner.state().objects[&petal].zone, Zone::Graveyard);
-    let pool = |runner: &GameRunner| runner.state().players[P1.0 as usize].mana_pool.total();
-    assert_eq!(pool(&runner), 1);
+    assert_eq!(pool(&runner, P1), 1);
 
     answer(&mut runner, true);
-    assert_eq!((tapped(&runner, &lands), pool(&runner)), (3, 0));
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P1)), (3, 0));
     assert_eq!(legal_attackers(&mut runner), vec![creature]);
+}
+
+/// CR 608.2g + CR 608.2h: one land can't pay {4}, but P1 may sacrifice two of
+/// the four artifacts to Krark-Clan Ironworks first. The mana pays all of the
+/// {4} counted at the offer, so the land stays untapped.
+#[test]
+fn overencumbered_payer_makes_the_mana_with_ironworks() {
+    let Setup {
+        mut scenario,
+        aura,
+        creature,
+        lands,
+    } = overencumbered(1);
+    let ironworks = scenario
+        .add_artifact_from_oracle(P1, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS)
+        .id();
+    let mut runner = enchant_opponent(scenario, aura);
+    to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
+    to_offer(&mut runner, aura, P1, Phase::BeginCombat);
+
+    for name in ["Clue", "Food"] {
+        let artifact = token(&runner, name);
+        sacrifice_for_mana(&mut runner, P1, ironworks, artifact);
+        assert_offer(&runner, aura, P1, Phase::BeginCombat);
+    }
+    assert_eq!(pool(&runner, P1), 4);
+
+    answer(&mut runner, true);
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P1)), (0, 0));
+    assert_eq!(legal_attackers(&mut runner), vec![creature]);
+    runner
+        .declare_attackers(&[(creature, AttackTarget::Player(P0))])
+        .expect("the creature attacks");
+    assert!(runner.state().objects[&creature].tapped);
+}
+
+/// CR 118.3 + CR 118.12: P1 accepts without making the mana. The {4} can't be
+/// paid, so P1 pays nothing and creatures can't attack.
+#[test]
+fn overencumbered_accepted_without_the_mana_stops_attacks() {
+    let Setup {
+        mut scenario,
+        aura,
+        lands,
+        ..
+    } = overencumbered(1);
+    let ironworks = scenario
+        .add_artifact_from_oracle(P1, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS)
+        .id();
+    let mut runner = enchant_opponent(scenario, aura);
+    to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
+    to_offer(&mut runner, aura, P1, Phase::BeginCombat);
+
+    answer(&mut runner, true);
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P1)), (0, 0));
+    let tokens = ["Clue", "Food", "Junk"].map(|name| token(&runner, name));
+    for artifact in tokens.into_iter().chain([ironworks]) {
+        assert!(runner.state().battlefield.contains(&artifact));
+    }
+    assert_eq!(legal_attackers(&mut runner), vec![]);
 }
 
 /// Rogue Skycaptain with one wage counter at the start of P0's turn, and
@@ -334,7 +453,10 @@ fn rogue_skycaptain_unaffordable_payment_changes_control() {
         } => assert_eq!((*player, options.as_slice()), (P0, &["1".to_string()][..])),
         other => panic!("expected the choice of an opponent, got {other:?}"),
     }
-    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(
+        (runner.state().active_player, runner.state().phase),
+        (P0, Phase::Upkeep)
+    );
     assert_eq!(tapped(&runner, &lands), 0);
     assert_eq!(wage_counters(&runner, rogue), 0);
 
@@ -343,5 +465,62 @@ fn rogue_skycaptain_unaffordable_payment_changes_control() {
             choice: "1".to_string(),
         })
         .expect("choose the opponent");
+    assert_priority(&runner, P0, Phase::Upkeep);
     assert_eq!(runner.state().objects[&rogue].controller, P1);
+}
+
+/// Attack with nothing on P0's turn, then advance to `rogue`'s next trigger.
+fn to_next_upkeep(runner: &mut GameRunner, rogue: ObjectId) {
+    pass_until(runner, |state| {
+        matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. })
+    });
+    runner.declare_attackers(&[]).expect("no creature attacks");
+    to_trigger(runner, rogue, P0, Phase::Upkeep);
+}
+
+/// CR 603.5 + CR 608.2g: P0 has the game accept every offer. Five lands pay {2}
+/// and then {4} that way; {6} also needs Krark-Clan Ironworks, so P0 is asked.
+#[test]
+fn rogue_skycaptain_remembered_accept_asks_when_ironworks_is_needed() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Untap);
+    let rogue = scenario
+        .add_creature_from_oracle(P0, "Rogue Skycaptain", 3, 4, ROGUE_SKYCAPTAIN)
+        .id();
+    let ironworks = scenario
+        .add_artifact_from_oracle(P0, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS)
+        .id();
+    let lands = add_plains(&mut scenario, P0, 5);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Plains"; 4]);
+    }
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    to_trigger(&mut runner, rogue, P0, Phase::Upkeep);
+    to_offer(&mut runner, rogue, P0, Phase::Upkeep);
+    runner
+        .act(GameAction::DecideOptionalEffectAndRemember {
+            choice: AutoMayChoice::Accept,
+            scope: MayTriggerAutoChoiceScope::ExactInstance,
+        })
+        .expect("accept this and every later offer");
+    assert_priority(&runner, P0, Phase::Upkeep);
+    assert_eq!(tapped(&runner, &lands), 2);
+
+    // `pass_until` rejects every prompt but priority.
+    to_next_upkeep(&mut runner, rogue);
+    pass_until(&mut runner, |state| state.stack.is_empty());
+    assert_priority(&runner, P0, Phase::Upkeep);
+    assert_eq!(tapped(&runner, &lands), 4);
+
+    to_next_upkeep(&mut runner, rogue);
+    to_offer(&mut runner, rogue, P0, Phase::Upkeep);
+    assert_eq!(tapped(&runner, &lands), 0);
+    sacrifice_for_mana(&mut runner, P0, ironworks, ironworks);
+    assert_offer(&runner, rogue, P0, Phase::Upkeep);
+
+    answer(&mut runner, true);
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P0)), (4, 0));
+    assert_eq!(wage_counters(&runner, rogue), 3);
+    assert_eq!(runner.state().objects[&rogue].controller, P0);
 }

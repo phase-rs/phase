@@ -30,6 +30,8 @@ use crate::support::shared_card_db;
 
 const CONSPIRACY_THEORIST: &str = "Whenever this creature attacks, you may pay {1} and discard a card. If you do, draw a card.\nWhenever you discard one or more nonland cards, you may exile one of them from your graveyard. If you do, you may cast it this turn.";
 
+const KRARK_CLAN_IRONWORKS: &str = "Sacrifice an artifact: Add {C}{C}.";
+
 const WOLF_OF_DEVILS_BREACH: &str = "Whenever this creature attacks, you may pay {1}{R} and discard a card. If you do, this creature deals damage to target creature or planeswalker equal to the discarded card's mana value.";
 
 const KINZU: &str = "Flying\nWhenever another nontoken creature you control dies, you may pay 2 life and exile it. If you do, create a token that's a copy of that creature, except it's 1/1 and has toxic 1. (Players dealt combat damage by it also get a poison counter.)";
@@ -220,6 +222,126 @@ fn conspiracy_theorist_with_a_card_in_hand_is_offered_and_completes() {
         Zone::Hand,
         "the \"If you do\" draw happened"
     );
+}
+
+/// Conspiracy Theorist and Krark-Clan Ironworks without a land, attacking until
+/// the attack trigger asks or is gone. Returns the runner and (Theorist,
+/// Ironworks, library card).
+fn ironworks_attack(land_in_hand: bool) -> (GameRunner, [ObjectId; 3]) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theorist = scenario
+        .add_creature(P0, "Conspiracy Theorist", 2, 2)
+        .from_oracle_text(CONSPIRACY_THEORIST)
+        .id();
+    let ironworks = scenario
+        .add_artifact_from_oracle(P0, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS)
+        .id();
+    if land_in_hand {
+        scenario.add_land_to_hand(P0, "Forest");
+    }
+    let library_card = scenario
+        .add_spell_to_library_top(P0, "Library Card", false)
+        .id();
+    let mut runner = scenario.build();
+    attack_with(&mut runner, theorist, None);
+    (runner, [theorist, ironworks, library_card])
+}
+
+fn assert_theorist_offer(runner: &GameRunner, theorist: ObjectId) {
+    let state = runner.state();
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == theorist
+        ),
+        "P0 is offered the option; got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::DeclareAttackers)
+    );
+}
+
+/// The trigger is gone and P0 has priority in the declare attackers step.
+fn assert_theorist_trigger_finished(runner: &GameRunner) {
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::DeclareAttackers)
+    );
+    assert!(state.stack.is_empty(), "nothing of the trigger is left");
+}
+
+/// CR 608.2g: without a land the {1} needs Krark-Clan Ironworks. The option is
+/// offered, P0 sacrifices the Ironworks to itself, and accepting then pays {1},
+/// discards the card and draws.
+#[test]
+fn conspiracy_theorist_head_is_paid_with_ironworks_mana() {
+    let (mut runner, [theorist, ironworks, library_card]) = ironworks_attack(true);
+    assert_theorist_offer(&runner, theorist);
+    let card = runner.state().players[P0.0 as usize].hand[0];
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Krark-Clan Ironworks at the offer");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![ironworks],
+        })
+        .expect("sacrifice the Ironworks");
+    assert_theorist_offer(&runner, theorist);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 2);
+
+    accept_and_finish(&mut runner);
+    assert_theorist_trigger_finished(&runner);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].mana_pool.total(),
+        1,
+        "{{1}} was paid"
+    );
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&library_card].zone,
+        Zone::Hand,
+        "the \"If you do\" draw happened"
+    );
+}
+
+/// CR 118.3: accepting without making the mana pays none of the option: the
+/// Ironworks stays, the card isn't discarded and no card is drawn.
+#[test]
+fn conspiracy_theorist_accepted_without_the_mana_pays_nothing() {
+    let (mut runner, [theorist, ironworks, library_card]) = ironworks_attack(true);
+    assert_theorist_offer(&runner, theorist);
+    let hand = runner.state().players[P0.0 as usize].hand.clone();
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the offer");
+    assert_theorist_trigger_finished(&runner);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+    assert_eq!(runner.state().players[P0.0 as usize].hand, hand);
+    assert_eq!(runner.state().objects[&library_card].zone, Zone::Library);
+}
+
+/// CR 608.2d: Krark-Clan Ironworks makes the {1} but no card to discard, so with
+/// an empty hand the option isn't offered.
+#[test]
+fn conspiracy_theorist_with_ironworks_and_empty_hand_is_not_offered() {
+    let (runner, [_, ironworks, library_card]) = ironworks_attack(false);
+
+    assert_theorist_trigger_finished(&runner);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&library_card].zone, Zone::Library);
 }
 
 /// Wolf of Devil's Breach with an empty hand and {1}{R} available: the option
