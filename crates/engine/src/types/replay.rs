@@ -61,6 +61,23 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
 /// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
 /// `CardIdentityRules`).
+/// Version 16 installs an equip from a token's own text once (CR 111.3, CR
+/// 113.2c). Recordings from format 5 on (v0.127.0, when layer 6 began comparing
+/// only granted abilities) also granted it again through the token's own
+/// static, as a later, granted instance. Formats 2–4 deduplicated against the
+/// whole list, which may have collapsed it; the reader cannot tell, so it
+/// treats them the same. Version 16 also reads "… are Equipment in addition to
+/// their other types and have … equip {N}" grants that older builds dropped or
+/// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
+/// format 2–15 recording at an activation, or a mana ability selection, on a
+/// token, or on an object under a copy or merge effect (CR 707.2, CR 702.140e),
+/// whose copiable abilities include an equip: at or after its first equip
+/// ability, except at that equip when no ability follows it, and at every
+/// index once its own abilities were removed. It also rejects one at or after
+/// an object's first granted equip while an "are Equipment … and equip" grant is
+/// in play, or when that equip may have been gained with another permanent's
+/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
+/// replay as before.
 /// Version 17 flips every coin of one instruction before a player keeps any
 /// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
 /// flips before choosing which to ignore"), so one action answers for all of them;
@@ -82,6 +99,12 @@ pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.
 pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
+
+/// First format version whose equip abilities are numbered as this engine
+/// numbers them: a token's equip from its own text is one ability instance,
+/// and an "are Equipment … and have … equip {N}" grant installs each equip once
+/// (CR 111.3, CR 113.2c, CR 702.6a).
+pub const EQUIP_NUMBERING_FORMAT_VERSION: u32 = 16;
 
 /// First format version in which a returned permanent is a new object to a level ability,
 /// and a face-down component keeps its own face.

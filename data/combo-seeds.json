@@ -1,0 +1,5878 @@
+{
+  "provenance": {
+    "source": "https://json.commanderspellbook.com/variants.json.gz",
+    "export_timestamp": "2026-12-22T08:11:26.095490+00:00",
+    "export_version": "7.7.2",
+    "mtgjson_version": "5.3.0+20261221",
+    "terms": "https://commanderspellbook.com/terms/"
+  },
+  "seeds": [
+    {
+      "name": "Abdel Adrian, Gorion's Ward",
+      "role": "flicker"
+    },
+    {
+      "name": "Acererak the Archlich",
+      "role": "flicker"
+    },
+    {
+      "name": "Aluren",
+      "role": "flicker"
+    },
+    {
+      "name": "Ancestral Statue",
+      "role": "flicker"
+    },
+    {
+      "name": "Barrin, Master Wizard",
+      "role": "flicker"
+    },
+    {
+      "name": "Chulane, Teller of Tales",
+      "role": "flicker"
+    },
+    {
+      "name": "Cloudstone Curio",
+      "role": "flicker"
+    },
+    {
+      "name": "Deadeye Navigator",
+      "role": "flicker"
+    },
+    {
+      "name": "Displacer Kitten",
+      "role": "flicker"
+    },
+    {
+      "name": "Eldrazi Displacer",
+      "role": "flicker"
+    },
+    {
+      "name": "Emiel the Blessed",
+      "role": "flicker"
+    },
+    {
+      "name": "Greenbelt Rampager",
+      "role": "flicker"
+    },
+    {
+      "name": "Hullbreaker Horror",
+      "role": "flicker"
+    },
+    {
+      "name": "Shrieking Drake",
+      "role": "flicker"
+    },
+    {
+      "name": "Temur Sabertooth",
+      "role": "flicker"
+    },
+    {
+      "name": "Tidespout Tyrant",
+      "role": "flicker"
+    },
+    {
+      "name": "Worldgorger Dragon",
+      "role": "flicker"
+    },
+    {
+      "name": "Altar of Dementia",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Ashnod's Altar",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Blasting Station",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Carrion Feeder",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Fallen Ideal",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Fanatical Devotion",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Goblin Bombardment",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Greater Good",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Grinding Station",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Krark-Clan Ironworks",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Phyrexian Altar",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Sadistic Glee",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Skirk Prospector",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Slobad, Goblin Tinkerer",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Spawning Pit",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Thermopod",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Time Sieve",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Viscera Seer",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Woe Strider",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Yahenni, Undying Partisan",
+      "role": "sac_outlet"
+    },
+    {
+      "name": "Birgi, God of Storytelling // Harnfel, Horn of Bounty",
+      "role": "mana"
+    },
+    {
+      "name": "Cathodion",
+      "role": "mana"
+    },
+    {
+      "name": "Earthcraft",
+      "role": "mana"
+    },
+    {
+      "name": "Food Chain",
+      "role": "mana"
+    },
+    {
+      "name": "Great Whale",
+      "role": "mana"
+    },
+    {
+      "name": "Mana Echoes",
+      "role": "mana"
+    },
+    {
+      "name": "Palinchron",
+      "role": "mana"
+    },
+    {
+      "name": "Pawn of Ulamog",
+      "role": "mana"
+    },
+    {
+      "name": "Peregrine Drake",
+      "role": "mana"
+    },
+    {
+      "name": "Pitiless Plunderer",
+      "role": "mana"
+    },
+    {
+      "name": "Runaway Steam-Kin",
+      "role": "mana"
+    },
+    {
+      "name": "Ruthless Technomancer",
+      "role": "mana"
+    },
+    {
+      "name": "Sifter of Skulls",
+      "role": "mana"
+    },
+    {
+      "name": "Storm-Kiln Artist",
+      "role": "mana"
+    },
+    {
+      "name": "Su-Chi",
+      "role": "mana"
+    },
+    {
+      "name": "Thousand-Year Elixir",
+      "role": "mana"
+    },
+    {
+      "name": "Warren Soultrader",
+      "role": "mana"
+    },
+    {
+      "name": "Aggravated Assault",
+      "role": "untap"
+    },
+    {
+      "name": "Aphetto Alchemist",
+      "role": "untap"
+    },
+    {
+      "name": "Dramatic Reversal",
+      "role": "untap"
+    },
+    {
+      "name": "Faces of the Past",
+      "role": "untap"
+    },
+    {
+      "name": "Freed from the Real",
+      "role": "untap"
+    },
+    {
+      "name": "Hellkite Charger",
+      "role": "untap"
+    },
+    {
+      "name": "Intruder Alarm",
+      "role": "untap"
+    },
+    {
+      "name": "Jandor's Saddlebags",
+      "role": "untap"
+    },
+    {
+      "name": "Kiora's Follower",
+      "role": "untap"
+    },
+    {
+      "name": "Mind Over Matter",
+      "role": "untap"
+    },
+    {
+      "name": "Minamo, School at Water's Edge",
+      "role": "untap"
+    },
+    {
+      "name": "Pemmin's Aura",
+      "role": "untap"
+    },
+    {
+      "name": "Retreat to Coralhelm",
+      "role": "untap"
+    },
+    {
+      "name": "Seeker of Skybreak",
+      "role": "untap"
+    },
+    {
+      "name": "Staff of Domination",
+      "role": "untap"
+    },
+    {
+      "name": "Sword of the Paruns",
+      "role": "untap"
+    },
+    {
+      "name": "Umbral Mantle",
+      "role": "untap"
+    },
+    {
+      "name": "Vizier of Tumbling Sands",
+      "role": "untap"
+    },
+    {
+      "name": "Animate Dead",
+      "role": "recursion"
+    },
+    {
+      "name": "Bloodghast",
+      "role": "recursion"
+    },
+    {
+      "name": "Dance of the Dead",
+      "role": "recursion"
+    },
+    {
+      "name": "Eternal Scourge",
+      "role": "recursion"
+    },
+    {
+      "name": "Gravecrawler",
+      "role": "recursion"
+    },
+    {
+      "name": "Junk Diver",
+      "role": "recursion"
+    },
+    {
+      "name": "Karmic Guide",
+      "role": "recursion"
+    },
+    {
+      "name": "Luminous Broodmoth",
+      "role": "recursion"
+    },
+    {
+      "name": "Mikaeus, the Unhallowed",
+      "role": "recursion"
+    },
+    {
+      "name": "Misthollow Griffin",
+      "role": "recursion"
+    },
+    {
+      "name": "Myr Retriever",
+      "role": "recursion"
+    },
+    {
+      "name": "Narcomoeba",
+      "role": "recursion"
+    },
+    {
+      "name": "Necromancy",
+      "role": "recursion"
+    },
+    {
+      "name": "Prized Amalgam",
+      "role": "recursion"
+    },
+    {
+      "name": "Reassembling Skeleton",
+      "role": "recursion"
+    },
+    {
+      "name": "Reveillark",
+      "role": "recursion"
+    },
+    {
+      "name": "Saffi Eriksdotter",
+      "role": "recursion"
+    },
+    {
+      "name": "Scrap Trawler",
+      "role": "recursion"
+    },
+    {
+      "name": "Squee, Goblin Nabob",
+      "role": "recursion"
+    },
+    {
+      "name": "Squee, the Immortal",
+      "role": "recursion"
+    },
+    {
+      "name": "Sword of the Meek",
+      "role": "recursion"
+    },
+    {
+      "name": "Teshar, Ancestor's Apostle",
+      "role": "recursion"
+    },
+    {
+      "name": "Underworld Breach",
+      "role": "recursion"
+    },
+    {
+      "name": "Workshop Assistant",
+      "role": "recursion"
+    },
+    {
+      "name": "Battered Golem",
+      "role": "copy"
+    },
+    {
+      "name": "Deceiver Exarch",
+      "role": "copy"
+    },
+    {
+      "name": "Dualcaster Mage",
+      "role": "copy"
+    },
+    {
+      "name": "Heliod, Sun-Crowned",
+      "role": "copy"
+    },
+    {
+      "name": "Hyrax Tower Scout",
+      "role": "copy"
+    },
+    {
+      "name": "Isochron Scepter",
+      "role": "copy"
+    },
+    {
+      "name": "Ivy Lane Denizen",
+      "role": "copy"
+    },
+    {
+      "name": "Kiki-Jiki, Mirror Breaker",
+      "role": "copy"
+    },
+    {
+      "name": "Lithoform Engine",
+      "role": "copy"
+    },
+    {
+      "name": "Lullmage Mentor",
+      "role": "copy"
+    },
+    {
+      "name": "Midnight Guard",
+      "role": "copy"
+    },
+    {
+      "name": "Naru Meha, Master Wizard",
+      "role": "copy"
+    },
+    {
+      "name": "Pestermite",
+      "role": "copy"
+    },
+    {
+      "name": "Rings of Brighthearth",
+      "role": "copy"
+    },
+    {
+      "name": "Scurry Oak",
+      "role": "copy"
+    },
+    {
+      "name": "Splinter Twin",
+      "role": "copy"
+    },
+    {
+      "name": "Village Bell-Ringer",
+      "role": "copy"
+    },
+    {
+      "name": "Zealous Conscripts",
+      "role": "copy"
+    },
+    {
+      "name": "Anointed Procession",
+      "role": "modifier"
+    },
+    {
+      "name": "Doubling Season",
+      "role": "modifier"
+    },
+    {
+      "name": "Enchanted Evening",
+      "role": "modifier"
+    },
+    {
+      "name": "First Day of Class",
+      "role": "modifier"
+    },
+    {
+      "name": "Grumgully, the Generous",
+      "role": "modifier"
+    },
+    {
+      "name": "Melira, Sylvok Outcast",
+      "role": "modifier"
+    },
+    {
+      "name": "Metallic Mimic",
+      "role": "modifier"
+    },
+    {
+      "name": "Parallel Lives",
+      "role": "modifier"
+    },
+    {
+      "name": "Primal Vigor",
+      "role": "modifier"
+    },
+    {
+      "name": "Rhythm of the Wild",
+      "role": "modifier"
+    },
+    {
+      "name": "Solemnity",
+      "role": "modifier"
+    },
+    {
+      "name": "Twinning Staff",
+      "role": "modifier"
+    },
+    {
+      "name": "Vizier of Remedies",
+      "role": "modifier"
+    },
+    {
+      "name": "Animar, Soul of Elements",
+      "role": "commander"
+    },
+    {
+      "name": "Ghave, Guru of Spores",
+      "role": "commander"
+    },
+    {
+      "name": "Kalamax, the Stormsire",
+      "role": "commander"
+    },
+    {
+      "name": "Kinnan, Bonder Prodigy",
+      "role": "commander"
+    },
+    {
+      "name": "Krenko, Mob Boss",
+      "role": "commander"
+    },
+    {
+      "name": "Malcolm, Keen-Eyed Navigator",
+      "role": "commander"
+    },
+    {
+      "name": "Marrow-Gnawer",
+      "role": "commander"
+    },
+    {
+      "name": "Orvar, the All-Form",
+      "role": "commander"
+    },
+    {
+      "name": "Prime Speaker Vannifar",
+      "role": "commander"
+    },
+    {
+      "name": "Selvala, Heart of the Wilds",
+      "role": "commander"
+    },
+    {
+      "name": "Slimefoot, the Stowaway",
+      "role": "commander"
+    },
+    {
+      "name": "Stella Lee, Wild Card",
+      "role": "commander"
+    },
+    {
+      "name": "K'rrik, Son of Yawgmoth",
+      "role": "commander"
+    },
+    {
+      "name": "Breya, Etherium Shaper",
+      "role": "commander"
+    },
+    {
+      "name": "Vivi Ornitier",
+      "role": "commander"
+    },
+    {
+      "name": "Chatterfang, Squirrel General",
+      "role": "commander"
+    },
+    {
+      "name": "Urza, Lord High Artificer",
+      "role": "commander"
+    },
+    {
+      "name": "Kefka, Court Mage // Kefka, Ruler of Ruin",
+      "role": "commander"
+    },
+    {
+      "name": "Sisay, Weatherlight Captain",
+      "role": "commander"
+    },
+    {
+      "name": "Magda, Brazen Outlaw",
+      "role": "commander"
+    },
+    {
+      "name": "Wilhelt, the Rotcleaver",
+      "role": "commander"
+    },
+    {
+      "name": "Fire Lord Azula",
+      "role": "commander"
+    },
+    {
+      "name": "Niv-Mizzet, Parun",
+      "role": "commander"
+    },
+    {
+      "name": "Korvold, Fae-Cursed King",
+      "role": "commander"
+    },
+    {
+      "name": "Y'shtola, Night's Blessed",
+      "role": "commander"
+    },
+    {
+      "name": "Sephiroth, Fabled SOLDIER // Sephiroth, One-Winged Angel",
+      "role": "commander"
+    },
+    {
+      "name": "Celes, Rune Knight",
+      "role": "commander"
+    },
+    {
+      "name": "Edgar Markov",
+      "role": "commander"
+    },
+    {
+      "name": "Kenrith, the Returned King",
+      "role": "commander"
+    },
+    {
+      "name": "Inalla, Archmage Ritualist",
+      "role": "commander"
+    }
+  ],
+  "combos": [
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Altar of Dementia",
+        "Karmic Guide"
+      ],
+      "families": [
+        "Death",
+        "Mill",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Animate Dead"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Ashnod's Altar",
+        "Karmic Guide"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Blasting Station",
+        "Karmic Guide"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Carrion Feeder",
+        "Karmic Guide"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Cloudstone Curio",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Dance of the Dead"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Deadeye Navigator"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Eldrazi Displacer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Emiel the Blessed"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Goblin Bombardment",
+        "Karmic Guide"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Karmic Guide",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Karmic Guide",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Karmic Guide",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Karmic Guide",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Karmic Guide",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Abdel Adrian, Gorion's Ward",
+        "Necromancy"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Acererak the Archlich",
+        "Aluren"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Aggravated Assault",
+        "Krenko, Mob Boss",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Combat",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Aggravated Assault",
+        "Krenko, Mob Boss",
+        "Skirk Prospector"
+      ],
+      "families": [
+        "Combat",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Aggravated Assault",
+        "Krenko, Mob Boss",
+        "Thermopod"
+      ],
+      "families": [
+        "Combat",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Aggravated Assault",
+        "Magda, Brazen Outlaw"
+      ],
+      "families": [
+        "Combat"
+      ]
+    },
+    {
+      "cards": [
+        "Aggravated Assault",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Combat",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Aluren",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Cathodion",
+        "Underworld Breach"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Celes, Rune Knight"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Su-Chi"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "First Day of Class"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Gravecrawler",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Great Whale",
+        "Kenrith, the Returned King"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Mill",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Karmic Guide",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Kenrith, the Returned King",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Kenrith, the Returned King",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Luminous Broodmoth"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Luminous Broodmoth",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Melira, Sylvok Outcast"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Mikaeus, the Unhallowed",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Pitiless Plunderer",
+        "Underworld Breach"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Reveillark",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Altar of Dementia",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Death",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Ashnod's Altar",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Cloudstone Curio"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Goblin Bombardment",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Phyrexian Altar",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Shrieking Drake"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Aluren",
+        "Temur Sabertooth",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ancestral Statue",
+        "Animar, Soul of Elements"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ancestral Statue",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ancestral Statue",
+        "Mana Echoes"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Ashnod's Altar",
+        "Myr Retriever",
+        "Scrap Trawler"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Cloudstone Curio"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Hullbreaker Horror"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Krark-Clan Ironworks",
+        "Myr Retriever",
+        "Scrap Trawler"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Myr Retriever",
+        "Phyrexian Altar",
+        "Scrap Trawler"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Myr Retriever",
+        "Scrap Trawler",
+        "Thermopod"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animar, Soul of Elements",
+        "Palinchron"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Animate Dead",
+        "Worldgorger Dragon"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Ashnod's Altar",
+        "Slimefoot, the Stowaway"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Deadeye Navigator",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Doubling Season",
+        "Lullmage Mentor",
+        "Parallel Lives"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Doubling Season",
+        "Lullmage Mentor",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Earthcraft",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Emiel the Blessed",
+        "Ruthless Technomancer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Ghave, Guru of Spores",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Lullmage Mentor",
+        "Parallel Lives",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Anointed Procession",
+        "Pitiless Plunderer",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Aphetto Alchemist",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Breya, Etherium Shaper",
+        "Eldrazi Displacer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Celes, Rune Knight"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Chatterfang, Squirrel General",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Chatterfang, Squirrel General",
+        "Slimefoot, the Stowaway"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Deadeye Navigator",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Doubling Season",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Doubling Season",
+        "Slimefoot, the Stowaway"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Doubling Season",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Eldrazi Displacer",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Emiel the Blessed",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Su-Chi"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "First Day of Class"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Parallel Lives"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Sadistic Glee"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ghave, Guru of Spores",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Gravecrawler",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Great Whale",
+        "Kenrith, the Returned King"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Karmic Guide",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Kenrith, the Returned King",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Kenrith, the Returned King",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Krenko, Mob Boss",
+        "Staff of Domination"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Krenko, Mob Boss",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Krenko, Mob Boss",
+        "Umbral Mantle"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Luminous Broodmoth"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Luminous Broodmoth",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Marrow-Gnawer",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Melira, Sylvok Outcast"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Mikaeus, the Unhallowed",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Parallel Lives",
+        "Slimefoot, the Stowaway"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Reveillark",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ashnod's Altar",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Battered Golem",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Birgi, God of Storytelling // Harnfel, Horn of Bounty",
+        "Mana Echoes",
+        "Phyrexian Altar",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Birgi, God of Storytelling // Harnfel, Horn of Bounty",
+        "Mana Echoes",
+        "Skirk Prospector",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Birgi, God of Storytelling // Harnfel, Horn of Bounty",
+        "Mana Echoes",
+        "Squee, the Immortal",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Celes, Rune Knight"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Su-Chi"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "First Day of Class"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Gravecrawler",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Great Whale",
+        "Kenrith, the Returned King"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Kenrith, the Returned King",
+        "Palinchron"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Kenrith, the Returned King",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Luminous Broodmoth"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Luminous Broodmoth",
+        "Solemnity"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Melira, Sylvok Outcast"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Mikaeus, the Unhallowed",
+        "Solemnity"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Myr Retriever",
+        "Teshar, Ancestor's Apostle"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Solemnity"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Blasting Station",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Breya, Etherium Shaper",
+        "Deadeye Navigator",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Breya, Etherium Shaper",
+        "Eldrazi Displacer",
+        "Krark-Clan Ironworks"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Drain",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Celes, Rune Knight"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "First Day of Class"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Gravecrawler",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Great Whale",
+        "Kenrith, the Returned King"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Karmic Guide",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Kenrith, the Returned King",
+        "Palinchron"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Kenrith, the Returned King",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Luminous Broodmoth"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Luminous Broodmoth",
+        "Solemnity"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Melira, Sylvok Outcast"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Reveillark",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Solemnity"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Carrion Feeder",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Goblin Bombardment"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Thermopod"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Woe Strider"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Celes, Rune Knight",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Chatterfang, Squirrel General",
+        "Earthcraft",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Chatterfang, Squirrel General",
+        "Kenrith, the Returned King",
+        "Warren Soultrader"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Chatterfang, Squirrel General",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Chatterfang, Squirrel General",
+        "Sephiroth, Fabled SOLDIER // Sephiroth, One-Winged Angel",
+        "Warren Soultrader"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Chulane, Teller of Tales",
+        "Earthcraft",
+        "Shrieking Drake"
+      ],
+      "families": [
+        "Death",
+        "Draw",
+        "Landfall"
+      ]
+    },
+    {
+      "cards": [
+        "Chulane, Teller of Tales",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Draw",
+        "Landfall",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Chulane, Teller of Tales",
+        "Selvala, Heart of the Wilds",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Draw",
+        "Landfall",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Cloudstone Curio",
+        "Edgar Markov",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Cloudstone Curio",
+        "Ruthless Technomancer",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Dance of the Dead",
+        "Worldgorger Dragon"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Doubling Season",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Great Whale"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Krark-Clan Ironworks",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Parallel Lives",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Phyrexian Altar",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Primal Vigor",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Selvala, Heart of the Wilds",
+        "Thousand-Year Elixir"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Thermopod",
+        "Urza, Lord High Artificer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deadeye Navigator",
+        "Vivi Ornitier"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Deceiver Exarch",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Deceiver Exarch",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Doubling Season",
+        "Earthcraft",
+        "Ghave, Guru of Spores"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Doubling Season",
+        "Emiel the Blessed",
+        "Ruthless Technomancer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Doubling Season",
+        "Lullmage Mentor",
+        "Parallel Lives",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Doubling Season",
+        "Phyrexian Altar",
+        "Pitiless Plunderer",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Doubling Season",
+        "Pitiless Plunderer",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Dramatic Reversal",
+        "Isochron Scepter"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Dramatic Reversal",
+        "Lithoform Engine"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Dramatic Reversal",
+        "Twinning Staff"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Earthcraft",
+        "Ghave, Guru of Spores",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Earthcraft",
+        "Ghave, Guru of Spores",
+        "Parallel Lives"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Earthcraft",
+        "Ghave, Guru of Spores",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Earthcraft",
+        "Shrieking Drake"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Great Whale"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Mana Echoes"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eldrazi Displacer",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Goblin Bombardment",
+        "Kiki-Jiki, Mirror Breaker",
+        "Su-Chi"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Great Whale"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Krark-Clan Ironworks",
+        "Su-Chi"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Phyrexian Altar",
+        "Su-Chi"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Kiki-Jiki, Mirror Breaker",
+        "Su-Chi",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Mana Echoes"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Parallel Lives",
+        "Ruthless Technomancer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Primal Vigor",
+        "Ruthless Technomancer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Selvala, Heart of the Wilds",
+        "Thousand-Year Elixir"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Emiel the Blessed",
+        "Vivi Ornitier"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Eternal Scourge",
+        "Food Chain"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Faces of the Past",
+        "Marrow-Gnawer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Faces of the Past",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Fallen Ideal",
+        "Solemnity"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Fanatical Devotion",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Goblin Bombardment"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "First Day of Class",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Food Chain",
+        "Misthollow Griffin"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Food Chain",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Freed from the Real",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Freed from the Real",
+        "Kiki-Jiki, Mirror Breaker",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Freed from the Real",
+        "Kinnan, Bonder Prodigy"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Freed from the Real",
+        "Krenko, Mob Boss",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Freed from the Real",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Ivy Lane Denizen",
+        "Mana Echoes"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Mana Echoes"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Metallic Mimic",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Parallel Lives",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Phyrexian Altar",
+        "Sadistic Glee"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Pitiless Plunderer",
+        "Primal Vigor"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ghave, Guru of Spores",
+        "Sadistic Glee",
+        "Thermopod"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Gravecrawler",
+        "Pitiless Plunderer"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Great Whale",
+        "Kenrith, the Returned King"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Grumgully, the Generous"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Ivy Lane Denizen"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Karmic Guide",
+        "Reveillark"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Karmic Guide",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Kenrith, the Returned King",
+        "Palinchron"
+      ],
+      "families": [
+        "Damage",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Kenrith, the Returned King",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Luminous Broodmoth"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Luminous Broodmoth",
+        "Solemnity"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Melira, Sylvok Outcast"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Metallic Mimic"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Mikaeus, the Unhallowed"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Reveillark",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Solemnity"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Goblin Bombardment",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Damage",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Gravecrawler",
+        "Sephiroth, Fabled SOLDIER // Sephiroth, One-Winged Angel",
+        "Warren Soultrader"
+      ],
+      "families": [
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Hullbreaker Horror",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Hullbreaker Horror",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kenrith, the Returned King",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kenrith, the Returned King",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kenrith, the Returned King",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kenrith, the Returned King",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kenrith, the Returned King",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Great Whale",
+        "Kiki-Jiki, Mirror Breaker",
+        "Minamo, School at Water's Edge"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Grinding Station",
+        "Underworld Breach"
+      ],
+      "families": [
+        "Mana",
+        "Mill"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Grumgully, the Generous",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Hullbreaker Horror"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Hullbreaker Horror",
+        "Intruder Alarm"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Hullbreaker Horror",
+        "Palinchron",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Hullbreaker Horror",
+        "Selvala, Heart of the Wilds",
+        "Thousand-Year Elixir"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Hyrax Tower Scout",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Hyrax Tower Scout",
+        "Selvala, Heart of the Wilds",
+        "Temur Sabertooth"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Hyrax Tower Scout",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Kiki-Jiki, Mirror Breaker"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Krenko, Mob Boss"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Marrow-Gnawer"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Shrieking Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Intruder Alarm",
+        "Stella Lee, Wild Card"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Ivy Lane Denizen",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Kiki-Jiki, Mirror Breaker",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Phyrexian Altar",
+        "Reveillark"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Phyrexian Altar",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Reveillark",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Reveillark",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Reveillark",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Reveillark",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Saffi Eriksdotter",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Saffi Eriksdotter",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Saffi Eriksdotter",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Saffi Eriksdotter",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Karmic Guide",
+        "Saffi Eriksdotter",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kefka, Court Mage // Kefka, Ruler of Ruin",
+        "Niv-Mizzet, Parun"
+      ],
+      "families": [
+        "Damage",
+        "Draw"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Palinchron",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Palinchron",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Palinchron",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Palinchron",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Palinchron",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Peregrine Drake",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Peregrine Drake",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Peregrine Drake",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Peregrine Drake",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Peregrine Drake",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Phyrexian Altar",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Phyrexian Altar",
+        "Su-Chi"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds",
+        "Thermopod"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds",
+        "Woe Strider"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kenrith, the Returned King",
+        "Selvala, Heart of the Wilds",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Kiora's Follower"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Minamo, School at Water's Edge",
+        "Palinchron"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Minamo, School at Water's Edge",
+        "Peregrine Drake"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Pemmin's Aura"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Pemmin's Aura",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Pestermite"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Seeker of Skybreak"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Vizier of Tumbling Sands"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Worldgorger Dragon"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Kiki-Jiki, Mirror Breaker",
+        "Zealous Conscripts"
+      ],
+      "families": [
+        "Death",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Kinnan, Bonder Prodigy",
+        "Pemmin's Aura"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Mana Echoes",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Pemmin's Aura",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Phyrexian Altar",
+        "Staff of Domination"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Phyrexian Altar",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Phyrexian Altar",
+        "Umbral Mantle"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Skirk Prospector",
+        "Staff of Domination"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Skirk Prospector",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Skirk Prospector",
+        "Thousand-Year Elixir"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Skirk Prospector",
+        "Umbral Mantle"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Staff of Domination",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Draw",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Sword of the Paruns",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Krenko, Mob Boss",
+        "Thermopod",
+        "Umbral Mantle"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Skirk Prospector"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Mikaeus, the Unhallowed",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Phyrexian Altar",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Phyrexian Altar",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Saffi Eriksdotter",
+        "Solemnity"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Skirk Prospector",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Solemnity",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Solemnity",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Solemnity",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Solemnity",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Luminous Broodmoth",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Mana Echoes",
+        "Slimefoot, the Stowaway"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Melira, Sylvok Outcast",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Metallic Mimic",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Midnight Guard",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Phyrexian Altar"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Phyrexian Altar",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Sephiroth, Fabled SOLDIER // Sephiroth, One-Winged Angel",
+        "Warren Soultrader"
+      ],
+      "families": [
+        "Death",
+        "Drain",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Solemnity",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Mikaeus, the Unhallowed",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Necromancy",
+        "Worldgorger Dragon"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Parallel Lives",
+        "Phyrexian Altar",
+        "Pitiless Plunderer",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Parallel Lives",
+        "Pitiless Plunderer",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Pawn of Ulamog",
+        "Phyrexian Altar",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Pawn of Ulamog",
+        "Pitiless Plunderer",
+        "Skirk Prospector",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Pemmin's Aura",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Pestermite",
+        "Splinter Twin"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Pitiless Plunderer",
+        "Reassembling Skeleton"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Reassembling Skeleton",
+        "Sifter of Skulls"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Reveillark",
+        "Saffi Eriksdotter"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Rhythm of the Wild"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Sadistic Glee",
+        "Scurry Oak"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Solemnity"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Phyrexian Altar",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Pitiless Plunderer",
+        "Primal Vigor",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Pitiless Plunderer",
+        "Reassembling Skeleton",
+        "Sephiroth, Fabled SOLDIER // Sephiroth, One-Winged Angel",
+        "Warren Soultrader"
+      ],
+      "families": [
+        "Death",
+        "Drain"
+      ]
+    },
+    {
+      "cards": [
+        "Pitiless Plunderer",
+        "Reassembling Skeleton",
+        "Thermopod"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Pitiless Plunderer",
+        "Sifter of Skulls",
+        "Skirk Prospector",
+        "Squee, the Immortal"
+      ],
+      "families": [
+        "Death",
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Reveillark",
+        "Saffi Eriksdotter",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Rhythm of the Wild",
+        "Spawning Pit"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Rhythm of the Wild",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Rhythm of the Wild",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Rhythm of the Wild",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Rhythm of the Wild",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Rings of Brighthearth",
+        "Seeker of Skybreak",
+        "Selvala, Heart of the Wilds"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Sadistic Glee",
+        "Scurry Oak",
+        "Thermopod"
+      ],
+      "families": [
+        "Counters",
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Sadistic Glee",
+        "Scurry Oak",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Sadistic Glee",
+        "Scurry Oak",
+        "Woe Strider"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Sadistic Glee",
+        "Scurry Oak",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Selvala, Heart of the Wilds",
+        "Staff of Domination"
+      ],
+      "families": [
+        "Drain",
+        "Draw",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Selvala, Heart of the Wilds",
+        "Sword of the Paruns"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Selvala, Heart of the Wilds",
+        "Temur Sabertooth",
+        "Thousand-Year Elixir"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Selvala, Heart of the Wilds",
+        "Thousand-Year Elixir",
+        "Tidespout Tyrant"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Selvala, Heart of the Wilds",
+        "Umbral Mantle"
+      ],
+      "families": [
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Solemnity",
+        "Thermopod"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Solemnity",
+        "Viscera Seer"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Solemnity",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Solemnity",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Spawning Pit",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Counters",
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Splinter Twin",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Mana",
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Splinter Twin",
+        "Zealous Conscripts"
+      ],
+      "families": [
+        "Tokens"
+      ]
+    },
+    {
+      "cards": [
+        "Temur Sabertooth",
+        "Village Bell-Ringer"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Thermopod",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Death",
+        "Mana"
+      ]
+    },
+    {
+      "cards": [
+        "Viscera Seer",
+        "Vizier of Remedies"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Vizier of Remedies",
+        "Woe Strider"
+      ],
+      "families": [
+        "Death"
+      ]
+    },
+    {
+      "cards": [
+        "Vizier of Remedies",
+        "Yahenni, Undying Partisan"
+      ],
+      "families": [
+        "Death"
+      ]
+    }
+  ]
+}

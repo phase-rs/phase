@@ -480,16 +480,19 @@ export function CardChoiceModal() {
       const heroEventKey = `${waitingFor.data.event_id}:${waitingFor.data.player}:${waitingFor.data.copies_pending}:${waitingFor.data.answers?.length ?? 0}:${waitingFor.data.cards.join(",")}`;
       return <HeroEventModal key={heroEventKey} data={waitingFor.data} />;
     }
-    case "WardDiscardChoice":
+    case "WardDiscardChoice": {
       if (!canActForWaitingState) return null;
+      // A server that doesn't send the origin keeps the Ward title it always had.
+      const isWard = waitingFor.data.pending_effect.payment_kind !== "unless";
       return (
         <DiscardModal
           key={waitingFor.data.cards.join(",")}
           data={{ ...waitingFor.data, count: 1 }}
-          title={t("cardChoice.discard.titleWard")}
-          reason={t("cardChoice.discard.reason.ward")}
+          title={t(isWard ? "cardChoice.discard.titleWard" : "cardChoice.discard.titleUnless")}
+          reason={t(isWard ? "cardChoice.discard.reason.ward" : "cardChoice.discard.reason.unless")}
         />
       );
+    }
     case "WardSacrificeChoice":
       if (!canActForWaitingState) return null;
       return null;

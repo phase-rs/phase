@@ -37,7 +37,7 @@ pub(crate) fn parse_typed_you_control(
             // get/has predicates, `parse_subject_additive_type_static` for
             // are/is predicates) instead of treating the second conjunct as
             // unparsed predicate noise that `parse_continuous_gets_has`'s lenient
-            // `parse_additive_type_clause_modifications` fallback can scan past
+            // `parse_additive_type_clause` fallback can scan past
             // and silently drop.
             if tag::<_, _, OracleError<'_>>("and ")
                 .parse(after_prefix.trim_start())
@@ -95,10 +95,6 @@ pub(crate) fn parse_typed_you_control(
             let typed_filter = if extra_props.is_empty() {
                 // No combat-status prefix — use original dispatch path
                 if let Some(filter) = parse_modified_creature_subject_filter(full_subject) {
-                    filter
-                } else if let Some(filter) =
-                    parse_attachment_creatures_you_control_descriptor(descriptor)
-                {
                     filter
                 } else if let Some(color) = parse_named_color(descriptor) {
                     TargetFilter::Typed(
@@ -1731,6 +1727,103 @@ pub(crate) fn parse_base_pt_dynamic(
                 base_pt_side_to_expr(t_side, &x_ref),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod attachment_subject_tests {
+    use super::*;
+    use crate::types::ability::SourceExclusion;
+
+    fn controlled_with_attachment(base: TypedFilter, kind: AttachmentKind) -> TargetFilter {
+        TargetFilter::Typed(base.controller(ControllerRef::You).properties(vec![
+            FilterProp::HasAttachment {
+                kind,
+                controller: None,
+                exclude_source: SourceExclusion::Include,
+            },
+        ]))
+    }
+
+    /// SHAPE — CR 301.5a + CR 205.3m: being equipped qualifies the Warrior type.
+    #[test]
+    fn kor_blademaster_grants_double_strike_to_equipped_warriors() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Double strike\nEquipped Warriors you control have double strike.",
+            "Kor Blademaster",
+            &["Double strike".into()],
+            &["Creature".into()],
+            &["Kor".into(), "Warrior".into()],
+        );
+        let [grant] = parsed.statics.as_slice() else {
+            panic!("expected one static grant, got {:?}", parsed.statics);
+        };
+        let expected = controlled_with_attachment(
+            TypedFilter::creature().subtype("Warrior".into()),
+            AttachmentKind::Equipment,
+        );
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(grant.affected.as_ref(), Some(&expected));
+        assert_eq!(grant.condition, None);
+        // CR 113.10: "have" adds the ability to each matching creature.
+        assert_eq!(
+            grant.modifications,
+            [ContinuousModification::AddKeyword {
+                keyword: Keyword::DoubleStrike,
+            }]
+        );
+        assert!(parsed.abilities.is_empty());
+        assert_eq!(
+            parse_continuous_subject_filter("Equipped Warriors you control"),
+            Some(expected)
+        );
+    }
+
+    /// SHAPE — CR 301.5a + CR 303.4b: either adjective can qualify creatures generally.
+    #[test]
+    fn controlled_attachment_anthems_keep_their_attachment_kind() {
+        for (line, kind, value) in [
+            (
+                "Equipped creatures you control get +1/+1.",
+                AttachmentKind::Equipment,
+                1,
+            ),
+            (
+                "Enchanted creatures you control get +2/+2.",
+                AttachmentKind::Aura,
+                2,
+            ),
+        ] {
+            let grant = parse_static_line(line).expect(line);
+            assert_eq!(
+                grant.affected,
+                Some(controlled_with_attachment(TypedFilter::creature(), kind))
+            );
+            // CR 613.4c: each anthem adds its printed bonus.
+            assert_eq!(
+                grant.modifications,
+                [
+                    ContinuousModification::AddPower { value },
+                    ContinuousModification::AddToughness { value },
+                ]
+            );
+        }
+
+        // CR 301.5f: Bonesplitter's singular subject points to its own host.
+        let host = parse_static_line("Equipped creature gets +2/+0.").unwrap();
+        assert_eq!(
+            host.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::EquippedBy])
+            ))
+        );
+        assert_eq!(
+            host.modifications,
+            [
+                ContinuousModification::AddPower { value: 2 },
+                ContinuousModification::AddToughness { value: 0 },
+            ]
+        );
     }
 }
 

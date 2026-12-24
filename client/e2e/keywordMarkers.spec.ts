@@ -1621,9 +1621,9 @@ test.describe("coarse pointer", () => {
 
   for (const display of ["art_crop", "full_card"] as const) {
     test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
-      // At 1024×660, only art crop puts the Mountain count in Serra's old below-card hit area. A settled full-card
+      // At 1024×768, only art crop puts the Mountain count in Serra's old below-card hit area. A settled full-card
       // board leaves the fan beside Serra: asking for the overlap there passed only while the board was still moving.
-      await page.setViewportSize({ width: 1024, height: 660 });
+      await page.setViewportSize({ width: 1024, height: 768 });
       await loadBoard(page, 2, { display, mountainFan: true });
       if (display === "art_crop") await expectMountainUnderSerra(page);
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
@@ -1676,8 +1676,8 @@ test.describe("coarse pointer", () => {
   }
 
   test("the Mountain count does not take taps from the face directly above it", async ({ page }) => {
-    // At 1024×768 the Mountain fan isn't directly under Serra.
-    await page.setViewportSize({ width: 1024, height: 660 });
+    // At 1024×660 the Mountain count isn't directly under Serra.
+    await page.setViewportSize({ width: 1024, height: 768 });
     await loadBoard(page, 2, { display: "art_crop", mountainFan: true });
     await expectMountainUnderSerra(page);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);

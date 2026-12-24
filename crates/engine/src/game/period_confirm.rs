@@ -1148,6 +1148,7 @@ fn renamed(
     map: impl Fn(ObjectId) -> ObjectId,
     state: &GameState,
 ) -> GameAction {
+    use crate::game::combat::AttackTarget;
     let target = |t: &TargetRef| match t {
         TargetRef::Object(id) => TargetRef::Object(map(*id)),
         TargetRef::Player(p) => TargetRef::Player(*p),
@@ -1202,6 +1203,31 @@ fn renamed(
             card_id: *card_id,
             targets: targets.iter().copied().map(map).collect(),
             payment_mode: *payment_mode,
+        },
+        // CR 400.7 + CR 508.1a: a replayed attack declares the creatures its own repetition made.
+        GameAction::DeclareAttackers { attacks, bands } => GameAction::DeclareAttackers {
+            attacks: attacks
+                .iter()
+                .map(|(attacker, at)| {
+                    let at = match at {
+                        AttackTarget::Player(seat) => AttackTarget::Player(*seat),
+                        AttackTarget::Planeswalker(id) => AttackTarget::Planeswalker(map(*id)),
+                        AttackTarget::Battle(id) => AttackTarget::Battle(map(*id)),
+                    };
+                    (map(*attacker), at)
+                })
+                .collect(),
+            bands: bands
+                .iter()
+                .map(|band| band.iter().copied().map(&map).collect())
+                .collect(),
+        },
+        // CR 400.7 + CR 509.1a: a replayed block names the creatures its own repetition made.
+        GameAction::DeclareBlockers { assignments } => GameAction::DeclareBlockers {
+            assignments: assignments
+                .iter()
+                .map(|(blocker, attacker)| (map(*blocker), map(*attacker)))
+                .collect(),
         },
         // An action naming no object, or one whose objects the period does not mint.
         other => other.clone(),
@@ -11261,6 +11287,44 @@ mod tests {
         assert_eq!(
             choice_options(&admitted[2], ORDER_EDGES),
             Some(vec![select(vec![a]), select(vec![b])])
+        );
+    }
+
+    /// CR 400.7 + CR 508.1a + CR 509.1a: a replayed attack or block declaration names, through the
+    /// minted-object mapping, each attacker, attacked permanent, band member and blocker; an
+    /// object the period did not mint keeps its id. No card text is exercised.
+    #[test]
+    fn a_replayed_combat_declaration_names_the_replays_objects() {
+        use crate::game::combat::AttackTarget;
+        let state = GameState::new_two_player(7);
+        let map = |id: ObjectId| if id.0 >= 10 { ObjectId(id.0 + 100) } else { id };
+        let attacks = GameAction::DeclareAttackers {
+            attacks: vec![
+                (ObjectId(10), AttackTarget::Player(PlayerId(1))),
+                (ObjectId(11), AttackTarget::Planeswalker(ObjectId(12))),
+                (ObjectId(3), AttackTarget::Battle(ObjectId(13))),
+            ],
+            bands: vec![vec![ObjectId(10), ObjectId(3)]],
+        };
+        assert_eq!(
+            renamed(&attacks, map, &state),
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (ObjectId(110), AttackTarget::Player(PlayerId(1))),
+                    (ObjectId(111), AttackTarget::Planeswalker(ObjectId(112))),
+                    (ObjectId(3), AttackTarget::Battle(ObjectId(113))),
+                ],
+                bands: vec![vec![ObjectId(110), ObjectId(3)]],
+            }
+        );
+        let blocks = GameAction::DeclareBlockers {
+            assignments: vec![(ObjectId(4), ObjectId(10)), (ObjectId(14), ObjectId(5))],
+        };
+        assert_eq!(
+            renamed(&blocks, map, &state),
+            GameAction::DeclareBlockers {
+                assignments: vec![(ObjectId(4), ObjectId(110)), (ObjectId(114), ObjectId(5))],
+            }
         );
     }
 }

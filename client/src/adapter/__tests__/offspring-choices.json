@@ -2530,6 +2530,824 @@
   },
   "Casualty": {
     "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "response.0.6",
+            "response": {
+              "data": {
+                "choiceId": "response.0.6.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "response.0.6"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "response.0.6",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "response.0.6.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "response.0.6.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "response.0.6.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "response.0.6",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 1,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Make Disappear",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyChat": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 1,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "A Little Chat",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyDelegated": {
+    "chooser": 1,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        1
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.72",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.72.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.72"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.72",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.72.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.72.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.72",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 1,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Rob the Archives",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyHidden": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.8",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.8.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.8"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.8",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.8.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.8.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
     "viewers": [
       {},
       {}
@@ -2550,7 +3368,1779 @@
                     "type": "PtComparison",
                     "value": {
                       "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 4
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyJoin": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Join the Maestros",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyLight": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Light 'Em Up",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyOwner": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "wire.0.2",
+            "response": {
+              "data": {
+                "choiceId": "wire.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "wire.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "wire.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "wire.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "wire.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 1,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Rob the Archives",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
                       "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyProfits": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 3,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Cut of the Profits",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 3
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyRecast": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.4",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.4.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.4"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.4",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.4.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.4.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Join the Maestros",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtyShipment": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 3,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Illicit Shipment",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 3
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CasualtySwap": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "family": {
+              "cost": {
+                "power": 2,
+                "type": "Casualty"
+              },
+              "type": "Once"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Audacious Swap",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CompetingOffer": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
                     }
                   }
                 ],
@@ -2868,6 +5458,189 @@
           "type": "Treasure"
         },
         "origin": "Gift",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "GrantedOffer": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 2
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
         "pending_cast": {
           "object_id": 3
         },
@@ -3289,6 +6062,189 @@
           "type": "Optional"
         },
         "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "MultipleOffer": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
         "pending_cast": {
           "object_id": 3
         },
@@ -4264,6 +7220,189 @@
           "type": "Optional"
         },
         "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "VariableOffer": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
         "pending_cast": {
           "object_id": 3
         },
