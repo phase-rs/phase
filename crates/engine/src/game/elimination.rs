@@ -1460,18 +1460,26 @@ pub(crate) fn eliminate_players(
                 }
             };
 
-        // CR 800.4a + CR 701.38a + CR 701.38d: an open vote carries its whole
+        // CR 800.4a + CR 701.38a + CR 800.4g: an open vote carries its whole
         // unresolved tally, ballot ledger and voter queue on its prompt. A
-        // departed voter casts no ballot: queued ones are pruned, a departed
-        // current voter's (or delegated labeler's) ballot is skipped and the
-        // next live voter is asked, or the vote is finalized from the ballots
-        // already cast. Placed before the generic dead-actor repoint, which
+        // departed voter casts no ballot; a departed controller's spell goes on
+        // under its controller now, and choices left without a "you" go to a
+        // substitute; permanents that left can no longer be voted for. Placed
+        // before the zone-choice settlement below, which prunes the candidates of
+        // a ballot this reseats, and before the generic dead-actor repoint, which
         // would otherwise discard that state.
-        let vote_choice = super::engine_resolution_choices::settle_vote_choice_after_departure(
+        let vote_choice = match super::engine_resolution_choices::settle_vote_choice_after_departure(
             state,
             events,
             departure_triggers,
-        );
+        ) {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                tracing::error!(%error, "vote was not reconciled after a departure");
+                debug_assert!(false, "vote was not reconciled after a departure: {error}");
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+        };
 
         // CR 800.4a: The departed holders' libraries no longer take part.
         if let WaitingFor::LibraryTopArrangement { chooser, mut sets } = state.waiting_for.clone() {

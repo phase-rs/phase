@@ -12,20 +12,26 @@
 //! * once no voter remains, the vote is finalized from the ballots already
 //!   cast, and the rest of the spell (CR 608.2c) runs after that, once.
 //!
-//! For friend-or-foe labeling (`VoteActor::Delegated`) the labeled subject and
-//! the labeling controller are separate: a departed subject is skipped, and a
-//! departed controller can label nobody further.
+//! The vote's controller is a separate role. When they leave, the spell goes on
+//! under the player who controls it now (CR 800.4a: control effects a departed
+//! player had end), and a choice left without a "you" goes to a substitute
+//! (CR 800.4g + CR 800.4h). That covers the choices a money vote asks for, during
+//! and after the voting, and the remaining friend-or-foe labels
+//! (`VoteActor::Delegated`). A permanent that left can't be voted for
+//! (CR 608.2d), and choices that aren't votes report no vote (CR 701.38c).
 
 use engine::game::engine::apply;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{VoteActor, WaitingFor};
+use engine::types::game_state::{WaitingFor, ZoneOpponentChooserPurpose};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -36,6 +42,21 @@ const EXPROPRIATE: &str = "Council's dilemma — Starting with you, each player 
 
 /// Regna's Sanction {3}{W} Sorcery (Scryfall Oracle text).
 const REGNAS_SANCTION: &str = "For each player, choose friend or foe. Each friend puts a +1/+1 counter on each creature they control. Each foe chooses one untapped creature they control, then taps the rest.";
+
+/// Commandeer {5}{U}{U} Instant (Scryfall Oracle text).
+const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
+
+/// Council's Judgment {1}{W}{W} Sorcery (Scryfall Oracle text).
+const COUNCILS_JUDGMENT: &str = "Will of the council — Starting with you, each player votes for a nonland permanent you don't control. Exile each permanent with the most votes or tied for most votes.";
+
+/// Seize the Spotlight {2}{R} Sorcery (Scryfall Oracle text).
+const SEIZE_THE_SPOTLIGHT: &str = "Each opponent chooses fame or fortune. For each player who chose fame, gain control of a creature that player controls until end of turn. Untap those creatures and they gain haste until end of turn. For each player who chose fortune, you draw a card and create a Treasure token.";
+
+/// Grudge Keeper {1}{B} Creature — Zombie Wizard 2/1 (Scryfall Oracle text).
+const GRUDGE_KEEPER: &str = "Whenever players finish voting, each opponent who voted for a choice you didn't vote for loses 2 life.";
+
+/// Ballot Broker {2}{W} Creature — Human Advisor 2/3 (Scryfall Oracle text).
+const BALLOT_BROKER: &str = "While voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)";
 
 const TIME: u32 = 0;
 const FRIEND: u32 = 0;
@@ -366,47 +387,6 @@ fn a_current_voter_who_loses_to_a_state_based_action_is_skipped() {
     assert_expropriate_finished(&runner, &log, spell, 3);
 }
 
-/// The vote's controller leaves while another player is voting. Under an
-/// ordinary vote each voter acts for themselves, so the open prompt stands and
-/// the players still in the game finish voting; the controller's earlier ballot
-/// still counts (CR 800.4i), and the resolution finishes under a player still
-/// in the game. Contrast the friend-or-foe labeling controller below, who is
-/// the only player authorized to act.
-#[test]
-fn a_vote_goes_on_without_its_departed_controller() {
-    let (mut runner, spell) = board(4, "Expropriate", EXPROPRIATE);
-    let mut log = Vec::new();
-    log.extend(runner.cast(spell).resolve().events().iter().cloned());
-
-    vote(&mut runner, P0, "time", &mut log);
-    assert_eq!(vote_prompt(&runner).0, P1);
-
-    concede(&mut runner, P0, &mut log);
-    let (subject, actor, queue, tallies, ballots) = vote_prompt(&runner);
-    assert_eq!((subject, actor), (P1, P1), "P1's prompt stands");
-    assert_eq!(queue, vec![P2, P3]);
-    assert_eq!(tallies, vec![1, 0]);
-    assert_eq!(ballots, vec![(P0, TIME)], "P0's cast ballot is kept");
-
-    vote(&mut runner, P1, "time", &mut log);
-    vote(&mut runner, P2, "time", &mut log);
-    vote(&mut runner, P3, "time", &mut log);
-    assert_eq!(
-        vote_resolutions(&log),
-        vec![tally(&[("time", 4), ("money", 0)])]
-    );
-    assert_eq!(
-        runner
-            .state()
-            .last_vote_ballots
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
-        vec![(P0, TIME), (P1, TIME), (P2, TIME), (P3, TIME)]
-    );
-    assert_vote_finished(&runner);
-}
-
 fn counters(runner: &GameRunner, creature: ObjectId) -> u32 {
     runner.state().objects[&creature]
         .counters(Reader::Outside)
@@ -461,10 +441,7 @@ fn friend_or_foe_skips_labeled_subjects_who_leave() {
         !matches!(runner.state().waiting_for, WaitingFor::VoteChoice { .. }),
         "no labeling prompt remains"
     );
-    assert_eq!(
-        vote_resolutions(&log),
-        vec![tally(&[("friend", 1), ("foe", 1)])]
-    );
+    assert!(!reports_voting(&log), "CR 701.38c: labels are not votes");
     assert_eq!(
         runner
             .state()
@@ -479,39 +456,122 @@ fn friend_or_foe_skips_labeled_subjects_who_leave() {
     assert_vote_finished(&runner);
 }
 
-/// Friend-or-foe: the controller who labels every subject leaves. Nobody else
-/// labels in their place (they were the only player authorized to), so the
-/// labeling ends with the labels already made: no prompt is ever put to the
-/// departed controller, and the unlabeled subjects are neither friend nor foe.
+/// P0 casts `spell`, and `thief` gains control of it with Commandeer. The spell
+/// has started resolving under `thief` when this returns.
+fn resolve_under_thief(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    commandeer: ObjectId,
+    thief: PlayerId,
+) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .expect("P0 casts the spell");
+    while runner.state().waiting_for != (WaitingFor::Priority { player: thief }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the players before the thief pass");
+    }
+    runner.cast(commandeer).target_object(spell).commit();
+    for _ in 0..24 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            _ => break,
+        };
+        runner
+            .act(action)
+            .expect("Commandeer, then the spell, resolves");
+    }
+    assert_eq!(
+        runner.state().objects[&spell].controller,
+        thief,
+        "reach guard: the thief controls the resolving spell"
+    );
+}
+
+/// The substitute election the engine is asking for: `(elector, candidates)`.
+fn substitute_election(runner: &GameRunner) -> (PlayerId, Vec<PlayerId>) {
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player,
+            candidates,
+            purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+            ..
+        } => (*player, candidates.clone()),
+        other => panic!("expected a substitute election, got {other:?}"),
+    }
+}
+
+fn elect(runner: &mut GameRunner, player: PlayerId, log: &mut Vec<GameEvent>) {
+    let result = runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: player })
+        .expect("the election is accepted");
+    log.extend(result.events);
+}
+
+/// The open choice of a permanent: `(chooser, candidates)`.
+fn permanent_choice(runner: &GameRunner) -> (PlayerId, Vec<ObjectId>) {
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => (*player, cards.clone()),
+        other => panic!("expected the choice of a permanent, got {other:?}"),
+    }
+}
+
+fn take(runner: &mut GameRunner, permanent: ObjectId, log: &mut Vec<GameEvent>) {
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![permanent],
+        })
+        .expect("the permanent is chosen");
+    log.extend(result.events);
+}
+
+/// Friend-or-foe: the controller who labels every subject leaves. The players
+/// still to be labeled are in the game and the spell resolves fully (CR 608.2m),
+/// so the next player in turn order elects who labels them (CR 800.4g +
+/// CR 800.4h). A substitute who leaves in turn is replaced the same way, and the
+/// labels are carried out.
 #[test]
-fn friend_or_foe_ends_with_the_labels_made_when_the_labeling_controller_leaves() {
+fn friend_or_foe_goes_on_under_a_substitute_when_the_labeling_controller_leaves() {
     let (mut runner, spell, [_, p2_bear, p3_bear]) = regnas_sanction_board();
     let mut log = Vec::new();
     log.extend(runner.cast(spell).resolve().events().iter().cloned());
 
     vote(&mut runner, P0, "friend", &mut log);
-    vote(&mut runner, P1, "foe", &mut log);
-    let (subject, actor, queue, _, _) = vote_prompt(&runner);
-    assert_eq!((subject, actor), (P2, P0));
-    assert_eq!(queue, vec![P3]);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::VoteChoice {
-            actor: VoteActor::Delegated(P0),
-            ..
-        }
-    ));
+    assert_eq!(vote_prompt(&runner).0, P1);
 
     concede(&mut runner, P0, &mut log);
-    assert!(
-        !matches!(runner.state().waiting_for, WaitingFor::VoteChoice { .. }),
-        "CR 800.4a: no labeling prompt is put to the departed controller"
-    );
     assert_eq!(
-        vote_resolutions(&log),
-        vec![tally(&[("friend", 1), ("foe", 1)])],
-        "the labeling ends with the labels already made"
+        substitute_election(&runner),
+        (P1, vec![P1, P2, P3]),
+        "CR 800.4h: the next player in turn order elects a player still in the game"
     );
+    elect(&mut runner, P2, &mut log);
+    let (subject, actor, queue, tallies, ballots) = vote_prompt(&runner);
+    assert_eq!((subject, actor), (P1, P2), "P2 labels P1 next");
+    assert_eq!(queue, vec![P2, P3], "every label still owed is kept");
+    assert_eq!(tallies, vec![1, 0]);
+    assert_eq!(ballots, vec![(P0, FRIEND)]);
+    vote(&mut runner, P1, "foe", &mut log);
+
+    // The substitute, who is also the subject being labeled, leaves too.
+    concede(&mut runner, P2, &mut log);
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P3]));
+    elect(&mut runner, P1, &mut log);
+    let (subject, actor, queue, _, _) = vote_prompt(&runner);
+    assert_eq!((subject, actor), (P3, P1));
+    assert!(queue.is_empty());
+    vote(&mut runner, P3, "friend", &mut log);
+
     assert_eq!(
         runner
             .state()
@@ -519,17 +579,530 @@ fn friend_or_foe_ends_with_the_labels_made_when_the_labeling_controller_leaves()
             .iter()
             .copied()
             .collect::<Vec<_>>(),
-        vec![(P0, FRIEND), (P1, FOE)]
+        vec![(P0, FRIEND), (P1, FOE), (P3, FRIEND)]
     );
-    for bear in [p2_bear, p3_bear] {
-        let object = &runner.state().objects[&bear];
-        assert_eq!(
-            (counters(&runner, bear), object.tapped),
-            (0, false),
-            "unlabeled subjects are neither friend nor foe"
-        );
-    }
+    assert_eq!(counters(&runner, p3_bear), 1, "the friend's creature grows");
+    assert_eq!(counters(&runner, p2_bear), 0);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
     assert_vote_finished(&runner);
+}
+
+/// A departure while the substitute labeler is being elected: a candidate who
+/// left can't be elected and isn't labeled, and with one player left there is
+/// nothing to elect.
+#[test]
+fn a_labeler_election_is_reconciled_with_later_departures() {
+    let (mut runner, spell, [_, _, p3_bear]) = regnas_sanction_board();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    concede(&mut runner, P0, &mut log);
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(
+        substitute_election(&runner),
+        (P2, vec![P2, P3]),
+        "the elector left, so the next player in turn order elects"
+    );
+    assert!(runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P1 })
+        .is_err());
+    elect(&mut runner, P3, &mut log);
+    vote(&mut runner, P2, "foe", &mut log);
+    vote(&mut runner, P3, "friend", &mut log);
+    assert_eq!(
+        runner
+            .state()
+            .last_vote_ballots
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![(P2, FOE), (P3, FRIEND)],
+        "neither departed player is labeled"
+    );
+    assert_eq!(counters(&runner, p3_bear), 1);
+}
+
+/// The labeling controller took the spell with Commandeer. When they leave,
+/// "choose friend or foe" asks the player who controls the spell again
+/// (CR 109.5 + CR 800.4a), so nobody is elected.
+#[test]
+fn friend_or_foe_goes_back_to_the_caster_when_the_thief_leaves() {
+    let (mut scenario, spell) = scenario(4, "Regna's Sanction", REGNAS_SANCTION);
+    let p2_bear = scenario.add_creature(P2, "Bear 2", 2, 2).id();
+    let commandeer = scenario
+        .add_spell_to_hand_from_oracle(P3, "Commandeer", true, COMMANDEER)
+        .id();
+    let mut runner = scenario.build();
+    let mut log = Vec::new();
+    resolve_under_thief(&mut runner, spell, commandeer, P3);
+    let (subject, actor, _, _, _) = vote_prompt(&runner);
+    assert_eq!((subject, actor), (P3, P3));
+
+    concede(&mut runner, P3, &mut log);
+    let (subject, actor, queue, _, _) = vote_prompt(&runner);
+    assert_eq!((subject, actor), (P0, P0), "P0 controls the spell again");
+    assert_eq!(queue, vec![P1, P2]);
+    vote(&mut runner, P0, "foe", &mut log);
+    vote(&mut runner, P1, "foe", &mut log);
+    vote(&mut runner, P2, "friend", &mut log);
+    assert_eq!(counters(&runner, p2_bear), 1);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// Expropriate cast by P0 and taken by P3 with Commandeer, where P1 controls an
+/// Elf and P2 a Bird. P3 votes first, then P0, P1 and P2.
+fn stolen_expropriate_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut scenario, spell) = scenario(4, "Expropriate", EXPROPRIATE);
+    let elf = scenario.add_creature(P1, "Llanowar Elves", 1, 1).id();
+    let bird = scenario.add_creature(P2, "Birds of Paradise", 0, 1).id();
+    let commandeer = scenario
+        .add_spell_to_hand_from_oracle(P3, "Commandeer", true, COMMANDEER)
+        .id();
+    let mut runner = scenario.build();
+    resolve_under_thief(&mut runner, spell, commandeer, P3);
+    (runner, spell, elf, bird)
+}
+
+/// The player who took Expropriate leaves during the voting, and a departure
+/// ends it. The spell is P0's again (CR 800.4a), so P0 makes the money choice,
+/// gains control of the permanent, and takes the extra turns.
+#[test]
+fn a_vote_ended_by_a_departure_asks_the_spells_controller_now() {
+    let (mut runner, spell, elf, _) = stolen_expropriate_board();
+    let mut log = Vec::new();
+    vote(&mut runner, P3, "time", &mut log);
+    vote(&mut runner, P0, "time", &mut log);
+    concede(&mut runner, P3, &mut log);
+    vote(&mut runner, P1, "money", &mut log);
+    concede(&mut runner, P2, &mut log);
+
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("time", 2), ("money", 1)])]
+    );
+    assert_eq!(permanent_choice(&runner), (P0, vec![elf]));
+    take(&mut runner, elf, &mut log);
+    assert_eq!(runner.state().objects[&elf].controller, P0);
+    assert_eq!(
+        runner
+            .state()
+            .extra_turns
+            .iter()
+            .map(|turn| turn.player)
+            .collect::<Vec<_>>(),
+        vec![P0, P0]
+    );
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// The same departed thief, with the vote ended by its last ballot instead.
+#[test]
+fn a_vote_ended_by_its_last_ballot_asks_the_spells_controller_now() {
+    let (mut runner, spell, elf, bird) = stolen_expropriate_board();
+    let mut log = Vec::new();
+    vote(&mut runner, P3, "time", &mut log);
+    concede(&mut runner, P3, &mut log);
+    vote(&mut runner, P0, "time", &mut log);
+    vote(&mut runner, P1, "money", &mut log);
+    vote(&mut runner, P2, "money", &mut log);
+
+    assert_eq!(permanent_choice(&runner), (P0, vec![elf]));
+    take(&mut runner, elf, &mut log);
+    assert_eq!(permanent_choice(&runner), (P0, vec![bird]));
+    take(&mut runner, bird, &mut log);
+    for permanent in [elf, bird] {
+        assert_eq!(runner.state().objects[&permanent].controller, P0);
+    }
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// The thief leaves after the voting, with a money choice open and another
+/// money ballot waiting. Both go to the player who controls the spell again.
+#[test]
+fn ballots_being_carried_out_pass_to_the_spells_controller_now() {
+    let (mut runner, spell, elf, bird) = stolen_expropriate_board();
+    let mut log = Vec::new();
+    vote(&mut runner, P3, "time", &mut log);
+    vote(&mut runner, P0, "time", &mut log);
+    vote(&mut runner, P1, "money", &mut log);
+    vote(&mut runner, P2, "money", &mut log);
+    assert_eq!(permanent_choice(&runner), (P3, vec![elf]));
+
+    concede(&mut runner, P3, &mut log);
+    assert_eq!(permanent_choice(&runner), (P0, vec![elf]));
+    take(&mut runner, elf, &mut log);
+    assert_eq!(runner.state().objects[&elf].controller, P0);
+    assert_eq!(permanent_choice(&runner), (P0, vec![bird]));
+    take(&mut runner, bird, &mut log);
+    assert_eq!(runner.state().objects[&bird].controller, P0);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// Expropriate's caster leaves and nobody controls the spell any more. A
+/// substitute makes each money choice (CR 800.4g + CR 800.4h), nobody gains
+/// control of the chosen permanent (CR 800.4b), and the spell finishes once.
+#[test]
+fn a_substitute_makes_the_money_choice_of_a_departed_caster() {
+    let (mut scenario, spell) = scenario(4, "Expropriate", EXPROPRIATE);
+    let elf = scenario.add_creature(P1, "Llanowar Elves", 1, 1).id();
+    let bird = scenario.add_creature(P2, "Birds of Paradise", 0, 1).id();
+    let mut runner = scenario.build();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    vote(&mut runner, P0, "time", &mut log);
+    concede(&mut runner, P0, &mut log);
+    vote(&mut runner, P1, "money", &mut log);
+    vote(&mut runner, P2, "money", &mut log);
+    vote(&mut runner, P3, "time", &mut log);
+
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    elect(&mut runner, P3, &mut log);
+    assert_eq!(permanent_choice(&runner), (P3, vec![elf]));
+    take(&mut runner, elf, &mut log);
+    assert_eq!(runner.state().objects[&elf].controller, P1, "CR 800.4b");
+
+    // The voter whose permanents are to be chosen from leaves during the
+    // election: nothing is left to choose, so nobody is asked.
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    concede(&mut runner, P2, &mut log);
+    assert_eq!(runner.state().objects[&bird].zone, Zone::Exile);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// The caster leaves with their own money choice open, and then the player
+/// elected to make it does.
+#[test]
+fn an_open_money_choice_passes_to_a_substitute_when_its_chooser_leaves() {
+    let (mut scenario, spell) = scenario(4, "Expropriate", EXPROPRIATE);
+    let elf = scenario.add_creature(P1, "Llanowar Elves", 1, 1).id();
+    let mut runner = scenario.build();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    for (voter, choice) in [(P0, "time"), (P1, "money"), (P2, "time"), (P3, "time")] {
+        vote(&mut runner, voter, choice, &mut log);
+    }
+    assert_eq!(permanent_choice(&runner), (P0, vec![elf]));
+
+    concede(&mut runner, P0, &mut log);
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    elect(&mut runner, P2, &mut log);
+    assert_eq!(permanent_choice(&runner), (P2, vec![elf]));
+    concede(&mut runner, P2, &mut log);
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P3]));
+    elect(&mut runner, P1, &mut log);
+    assert_eq!(permanent_choice(&runner), (P1, vec![elf]));
+    take(&mut runner, elf, &mut log);
+    assert_eq!(runner.state().objects[&elf].controller, P1);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// The candidates of an open object-pool vote: `(offered, withdrawn)`.
+fn vote_candidates(runner: &GameRunner) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let WaitingFor::VoteChoice {
+        candidate_objects,
+        withdrawn_candidates,
+        options,
+        option_labels,
+        tallies,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected an open vote, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    for parallel in [options.len(), option_labels.len(), tallies.len()] {
+        assert_eq!(parallel, candidate_objects.len());
+    }
+    let (withdrawn, offered) = (0u32..)
+        .zip(candidate_objects.iter().copied())
+        .partition::<Vec<_>, _>(|(index, _)| withdrawn_candidates.contains(index));
+    let ids = |rows: Vec<(u32, ObjectId)>| rows.into_iter().map(|(_, id)| id).collect();
+    (ids(offered), ids(withdrawn))
+}
+
+/// Submit a ballot for `candidate`, by its position in the prompt's list.
+fn vote_for(
+    runner: &mut GameRunner,
+    voter: PlayerId,
+    candidate: ObjectId,
+    log: &mut Vec<GameEvent>,
+) {
+    assert_eq!(vote_prompt(runner).0, voter);
+    submit_candidate(runner, candidate, log).expect("the ballot is accepted");
+}
+
+fn submit_candidate(
+    runner: &mut GameRunner,
+    candidate: ObjectId,
+    log: &mut Vec<GameEvent>,
+) -> Result<(), engine::game::engine::EngineError> {
+    let WaitingFor::VoteChoice {
+        candidate_objects, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected an open vote");
+    };
+    let candidate_index = candidate_objects
+        .iter()
+        .position(|id| *id == candidate)
+        .expect("the candidate is listed") as u32;
+    let result = runner.act(GameAction::SubmitVoteCandidate { candidate_index })?;
+    log.extend(result.events);
+    Ok(())
+}
+
+/// Council's Judgment cast by P0, where P1 controls Birds of Paradise and P2
+/// controls Llanowar Elves. The Birds are listed first.
+fn councils_judgment_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    let birds = scenario.add_creature(P1, "Birds of Paradise", 0, 1).id();
+    let elves = scenario.add_creature(P2, "Llanowar Elves", 1, 1).id();
+    (scenario.build(), spell, birds, elves)
+}
+
+/// The current voter leaves with a permanent that could be voted for. It is no
+/// longer offered, a submission for it is refused (CR 608.2d), and the ballot
+/// already cast still names the permanent it was cast for.
+#[test]
+fn a_permanent_that_left_with_the_current_voter_cannot_be_voted_for() {
+    let (mut runner, spell, birds, elves) = councils_judgment_board();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    assert_eq!(vote_candidates(&runner), (vec![birds, elves], vec![]));
+    vote_for(&mut runner, P0, elves, &mut log);
+
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(vote_prompt(&runner).0, P2);
+    assert_eq!(vote_candidates(&runner), (vec![elves], vec![birds]));
+    let offered = engine::ai_support::candidate_actions(runner.state())
+        .into_iter()
+        .map(|candidate| candidate.action)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        offered,
+        vec![GameAction::SubmitVoteCandidate { candidate_index: 1 }]
+    );
+    assert!(submit_candidate(&mut runner, birds, &mut log).is_err());
+
+    vote_for(&mut runner, P2, elves, &mut log);
+    vote_for(&mut runner, P3, elves, &mut log);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Exile);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// A queued voter leaves: the prompt already open drops their permanent too.
+/// Votes already cast for a permanent that left still count toward "the most
+/// votes" (CR 800.4i), and it is not there to be exiled.
+#[test]
+fn an_open_object_vote_drops_what_a_queued_voter_took_with_them() {
+    let (mut runner, spell, birds, elves) = councils_judgment_board();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    concede(&mut runner, P1, &mut log);
+    let (subject, _, queue, _, _) = vote_prompt(&runner);
+    assert_eq!((subject, queue), (P0, vec![P2, P3]));
+    assert_eq!(vote_candidates(&runner), (vec![elves], vec![birds]));
+
+    let (mut runner, spell, birds, elves) = councils_judgment_board();
+    log.clear();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    vote_for(&mut runner, P0, birds, &mut log);
+    vote_for(&mut runner, P1, birds, &mut log);
+    concede(&mut runner, P1, &mut log);
+    vote_for(&mut runner, P2, elves, &mut log);
+    concede(&mut runner, P3, &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("birds of paradise", 2), ("llanowar elves", 1)])]
+    );
+    assert_eq!(
+        runner.state().objects[&elves].zone,
+        Zone::Battlefield,
+        "the Elves don't have the most votes"
+    );
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// Every permanent that could be voted for leaves with its owner. The voters
+/// left have nothing to vote for (CR 608.2d), so the vote is finalized.
+#[test]
+fn an_object_vote_with_nothing_left_to_vote_for_is_finalized() {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    scenario.add_creature(P1, "Birds of Paradise", 0, 1);
+    let mut runner = scenario.build();
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+    concede(&mut runner, P1, &mut log);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+    assert_vote_finished(&runner);
+}
+
+/// The thief of Council's Judgment leaves. "A nonland permanent you don't
+/// control" is read for P0 now: P0's own creature can't be voted for any more,
+/// P1's creature that the thief controlled can, and P1's vote stays where it was
+/// cast.
+#[test]
+fn an_object_votes_candidates_follow_the_spells_controller() {
+    let (mut scenario, spell) = scenario(4, "Council's Judgment", COUNCILS_JUDGMENT);
+    let own = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let elves = scenario.add_creature(P2, "Llanowar Elves", 1, 1).id();
+    let borrowed = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let commandeer = scenario
+        .add_spell_to_hand_from_oracle(P3, "Commandeer", true, COMMANDEER)
+        .id();
+    let mut runner = scenario.build();
+    // P3 controls P1's Hill Giant, as after resolving a control effect.
+    runner
+        .state_mut()
+        .add_transient_continuous_effect(
+            commandeer,
+            P3,
+            Duration::Permanent,
+            TargetFilter::SpecificObject { id: borrowed },
+            vec![ContinuousModification::ChangeController],
+            None,
+        )
+        .expect("the control effect applies");
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    let mut log = Vec::new();
+    resolve_under_thief(&mut runner, spell, commandeer, P3);
+    assert_eq!(vote_candidates(&runner), (vec![own, elves], vec![]));
+    vote_for(&mut runner, P3, elves, &mut log);
+
+    concede(&mut runner, P3, &mut log);
+    assert_eq!(vote_prompt(&runner).0, P0);
+    assert_eq!(vote_candidates(&runner), (vec![elves, borrowed], vec![own]));
+    assert!(submit_candidate(&mut runner, own, &mut log).is_err());
+    vote_for(&mut runner, P0, borrowed, &mut log);
+    vote_for(&mut runner, P1, elves, &mut log);
+    vote_for(&mut runner, P2, borrowed, &mut log);
+    for exiled in [elves, borrowed] {
+        assert_eq!(runner.state().objects[&exiled].zone, Zone::Exile, "tied");
+    }
+    assert_eq!(runner.state().objects[&own].zone, Zone::Battlefield);
+    assert_eq!(stack_resolved_count(&log, spell), 1);
+}
+
+/// Grudge Keeper triggers on the stack or waiting to be put there.
+fn grudge_keeper_triggers(runner: &GameRunner, keeper: ObjectId) -> usize {
+    let state = runner.state();
+    state
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == keeper)
+        .count()
+        + state.deferred_triggers.len()
+}
+
+/// Whether `events` report any voting.
+fn reports_voting(events: &[GameEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::VoteCast { .. } | GameEvent::VoteResolved { .. }
+        )
+    })
+}
+
+/// CR 701.38c: "whenever players finish voting" means an actual vote. Friend-or-
+/// foe labels and "each opponent chooses" picks report no voting and don't
+/// trigger Grudge Keeper, however they end; a vote a departure ends triggers it
+/// once.
+#[test]
+fn only_an_actual_vote_triggers_finish_voting() {
+    /// `script` answers for a voter, or has them concede with `None`.
+    fn run(name: &str, oracle: &str, script: &[(PlayerId, Option<&str>)]) -> (usize, bool) {
+        let (mut scenario, spell) = scenario(3, name, oracle);
+        let keeper = scenario
+            .add_creature_from_oracle(P1, "Grudge Keeper", 2, 1, GRUDGE_KEEPER)
+            .id();
+        let mut runner = scenario.build();
+        let mut log = Vec::new();
+        log.extend(runner.cast(spell).resolve().events().iter().cloned());
+        for (player, choice) in script {
+            match choice {
+                Some(choice) => vote(&mut runner, *player, choice, &mut log),
+                None => concede(&mut runner, *player, &mut log),
+            }
+        }
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::VoteChoice { .. }),
+            "{name}: every ballot is in"
+        );
+        (
+            grudge_keeper_triggers(&runner, keeper),
+            reports_voting(&log),
+        )
+    }
+    let regna = |script: &[_]| run("Regna's Sanction", REGNAS_SANCTION, script);
+    assert_eq!(
+        regna(&[(P0, Some("friend")), (P1, Some("friend")), (P2, None)]),
+        (0, false),
+        "labeling ended by a departure"
+    );
+    assert_eq!(
+        regna(&[
+            (P0, Some("friend")),
+            (P1, Some("friend")),
+            (P2, Some("friend"))
+        ]),
+        (0, false),
+        "labeling ended by its last label"
+    );
+    let spotlight = |script: &[_]| run("Seize the Spotlight", SEIZE_THE_SPOTLIGHT, script);
+    assert_eq!(
+        spotlight(&[(P1, Some("fortune")), (P2, Some("fortune"))]),
+        (0, false)
+    );
+    assert_eq!(spotlight(&[(P1, Some("fortune")), (P2, None)]), (0, false));
+    let expropriate = |script: &[_]| run("Expropriate", EXPROPRIATE, script);
+    assert_eq!(
+        expropriate(&[(P0, Some("time")), (P1, Some("time")), (P2, None)]),
+        (1, true),
+        "a vote ended by a departure"
+    );
+    assert_eq!(
+        expropriate(&[(P0, Some("time")), (P1, Some("time")), (P2, Some("time"))]),
+        (1, true),
+        "a vote ended by its last ballot"
+    );
+}
+
+/// CR 701.38c + CR 701.38d: "While voting, you may vote an additional time"
+/// gives a second vote in a vote, and no second pick in another choice.
+#[test]
+fn an_additional_vote_applies_to_an_actual_vote_only() {
+    let votes = |name: &str, oracle: &str, first: &[(PlayerId, &str)]| {
+        let (mut scenario, spell) = scenario(3, name, oracle);
+        scenario.add_creature_from_oracle(P1, "Ballot Broker", 2, 3, BALLOT_BROKER);
+        let mut runner = scenario.build();
+        let mut log = Vec::new();
+        log.extend(runner.cast(spell).resolve().events().iter().cloned());
+        for (player, choice) in first {
+            vote(&mut runner, *player, choice, &mut log);
+        }
+        match runner.state().waiting_for {
+            WaitingFor::VoteChoice {
+                player: P1,
+                remaining_votes,
+                ..
+            } => remaining_votes,
+            ref other => panic!("expected P1's choice, got {other:?}"),
+        }
+    };
+    assert_eq!(votes("Expropriate", EXPROPRIATE, &[(P0, "time")]), 2);
+    assert_eq!(votes("Seize the Spotlight", SEIZE_THE_SPOTLIGHT, &[]), 1);
 }
 
 /// The vote is over and its per-ballot bodies are being carried out
@@ -563,6 +1136,21 @@ fn a_cast_ballot_of_a_voter_who_left_still_counts_and_asks_nobody() {
 
     concede(&mut runner, P2, &mut log);
     assert_eq!(runner.state().objects[&p2_giant].zone, Zone::Exile);
+    let waiting_ballots: Vec<PlayerId> = runner
+        .state()
+        .resolution_stack
+        .iter()
+        .filter_map(|frame| match frame {
+            ResolutionFrame::VoteBallot(ballots) => Some(ballots.remaining_voters.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        waiting_ballots,
+        vec![P2],
+        "P2's cast ballot is still waiting"
+    );
     match &runner.state().waiting_for {
         WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
             assert_eq!((*player, cards.clone()), (P0, vec![p1_bear]));

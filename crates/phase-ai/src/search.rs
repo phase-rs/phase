@@ -2820,6 +2820,7 @@ pub fn fallback_action(
             actor,
             controller,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             // CR 701.38b: object-pool votes (Council's Judgment, Prime
@@ -2827,10 +2828,14 @@ pub fn fallback_action(
             // by option word — the engine's `handle_resolution_choice` rejects
             // `ChooseOption` whenever `candidate_objects` is non-empty. The
             // deadlock-safety fallback must mirror that shape, so vote for the
-            // first candidate object rather than emitting an action the engine
-            // would reject.
+            // first candidate object that can still be voted for rather than
+            // emitting an action the engine would reject.
             if !candidate_objects.is_empty() {
-                return gate(Some(GameAction::SubmitVoteCandidate { candidate_index: 0 }));
+                return gate(
+                    (0..candidate_objects.len() as u32)
+                        .find(|index| !withdrawn_candidates.contains(index))
+                        .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }),
+                );
             }
             // The friend-or-foe heuristic only fires when the controller is
             // labeling other players (the delegated shape) — matching
@@ -15834,6 +15839,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::ControllerLabels,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         }
     }
 
@@ -16282,6 +16290,29 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 
+    /// CR 608.2d: the object-vote fallback skips a candidate that can no longer
+    /// be voted for, which the engine would reject.
+    #[test]
+    fn object_vote_fallback_skips_a_withdrawn_candidate() {
+        let mut state = make_state();
+        let voter = PlayerId(0);
+        let mut vote = vote_choice_for_subject(&state, voter, voter);
+        if let WaitingFor::VoteChoice {
+            candidate_objects,
+            withdrawn_candidates,
+            ..
+        } = &mut vote
+        {
+            *candidate_objects = [ObjectId(11), ObjectId(12)].into_iter().collect();
+            *withdrawn_candidates = vec![0];
+        }
+        state.waiting_for = vote;
+        assert!(matches!(
+            fallback_action_default(&state),
+            Some(GameAction::SubmitVoteCandidate { candidate_index: 1 })
+        ));
+    }
+
     /// A classic vote (`actor == player`) keeps the pre-existing "first
     /// option" fallback — the friend-or-foe heuristic must not leak into
     /// Council's-dilemma votes.
@@ -16306,6 +16337,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::AllPlayers,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         };
         let action = fallback_action_default(&state).expect("fallback returns an action");
         assert!(

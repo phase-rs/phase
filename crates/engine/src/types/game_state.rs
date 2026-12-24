@@ -9996,13 +9996,20 @@ pub struct PendingPerCategoryZoneChoice {
 /// counts (CR 800.4i: an effect can find actions taken by a player who left),
 /// so a departure never prunes this list or invents a replacement ballot; the
 /// per-ballot body runs with the departed voter as its referent and finds what
-/// is left of theirs (CR 800.4a: nothing they owned). The current ballot's
-/// interactive choice is its own `WaitingFor` family, settled by that family's
-/// departure reconciliation before this frame drains the remaining ballots.
+/// is left of theirs (CR 800.4a: nothing they owned). `controller` is different:
+/// when it is the controller who leaves, this frame and the open ballot are
+/// rebound to the resolving object's controller now (CR 109.5), and with nobody
+/// left in that role the open choice goes to a substitute (CR 800.4g); see
+/// `effects::vote::reseat_ballot_choice_after_departure`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingVoteBallotIteration {
     /// The ability template to instantiate for each remaining voter.
     pub ability_template: Box<AbilityDefinition>,
+    /// CR 701.38d: the voter whose ballot is being carried out while its choice is
+    /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
+    /// for this voter. `None` only in frames saved before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_voter: Option<PlayerId>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -19971,7 +19978,9 @@ pub struct PendingTriggerOrder {
 /// * `Delegated(actor)` — a fixed `actor` casts every vote on behalf of the
 ///   cycling subjects. The Battlebond friend-or-foe spell controller pins
 ///   themselves here so `player` cycles through every player in APNAP order
-///   while authorization stays with the controller.
+///   while authorization stays with the controller. When that controller leaves
+///   the game, it names whoever makes the remaining labels: the spell's
+///   controller now (CR 109.5), or an elected substitute (CR 800.4g).
 ///
 /// Stored on `WaitingFor::VoteChoice` instead of `Option<PlayerId>` so the
 /// "is this delegated?" discriminator is a named sum type with a meaningful
@@ -29680,6 +29689,11 @@ pub struct ResolutionOptionalPaymentOption {
     pub cost: AbilityCost,
 }
 
+/// Prompts saved before `WaitingFor::VoteChoice.voter_scope` existed.
+fn default_vote_choice_scope() -> super::ability::VoterScope {
+    super::ability::VoterScope::AllPlayers
+}
+
 /// Why a controller is selecting a player for a zone choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneOpponentChooserPurpose {
@@ -29690,8 +29704,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// or a team representative may order teammates’ individual choices (CR 805.6).
     PerPlayerChoiceOrder,
     /// CR 800.4g + CR 800.4h: the player who would make a pending per-player
-    /// pick has left the game; the next player in turn order after the
-    /// object's controller elects another player to make that one choice.
+    /// pick, a single zone choice, or the remaining labels of a friend-or-foe
+    /// instruction (`suspended_vote`) has left the game; the object's
+    /// controller, or the next player in turn order after them, elects another
+    /// player to make it.
     SubstituteChooser,
     /// CR 800.4g + CR 800.4h: the arranger an instruction named for an owner's
     /// library-order batch (CR 101.1 + CR 401.4) has left the game while the
@@ -32419,6 +32435,11 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 800.4g + CR 800.4h: the open `VoteChoice` whose labeling
+        /// controller left the game, held while a `SubstituteChooser` election
+        /// picks who makes the remaining labels. `None` for every other choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_vote: Option<Box<WaitingFor>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -32568,6 +32589,22 @@ pub enum WaitingFor {
         /// serialized before this field existed.
         #[serde(default)]
         chain_root_targets: Vec<super::ability::TargetRef>,
+        /// CR 701.38c: who takes part, and so whether this is an actual vote
+        /// ([`super::ability::VoterScope::is_vote`]) or another choice collected
+        /// through the same ballots. Only a vote reports
+        /// `GameEvent::VoteCast` / `GameEvent::VoteResolved`.
+        #[serde(default = "default_vote_choice_scope")]
+        voter_scope: super::ability::VoterScope,
+        /// CR 701.38b + CR 608.2d: for object-pool votes, what may be voted for.
+        /// Re-read when a player leaves the game, since a departure moves
+        /// permanents and changes who controls them. `None` for named votes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        candidate_filter: Option<Box<super::ability::TargetFilter>>,
+        /// CR 608.2d + CR 800.4a: indices into `candidate_objects` that can no
+        /// longer be voted for. The entries stay in place so ballots already
+        /// cast, and submissions already in flight, keep naming the same object.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        withdrawn_candidates: Vec<u32>,
     },
     /// CR 608.2d + CR 700.3: "An opponent separates" — in multiplayer the
     /// controller chooses which opponent will perform the partition. With a
