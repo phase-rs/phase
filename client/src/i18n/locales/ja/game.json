@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "エンジン解析",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "parse": "解析",
     "rulings": "裁定",
     "rulingCount_one": "裁定{{count}}件",
@@ -204,6 +205,8 @@
     "showMore": "{{count}}件をさらに表示",
     "showLess": "折りたたむ",
     "fromSource": "（{{source}}から）",
+    "fromCloak": "（偽装による）",
+    "fromDisguise": "（変装による）",
     "basePT": "（基本値{{power}}/{{toughness}}）",
     "damage": "ダメージ: {{amount}}",
     "activateCost": "起動 — {{cost}}",
@@ -260,6 +263,7 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "endTurn": "ターンを終了",
+    "passAll": "すべてパス",
     "stopPassing": "パスを停止",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
     "passing": "パス中…",
@@ -364,6 +368,34 @@
       "on": "常にオン",
       "off": "常にオフ"
     }
+  },
+  "markers": {
+    "keywords": "キーワード",
+    "statuses": "状態",
+    "keywordsOf": "{{name}}のキーワード",
+    "statusesOf": "{{name}}の状態",
+    "statusesWithAffected": "{{name}}の状態：{{statuses}}",
+    "statusWithAffected": "{{status}}（{{affected}}）",
+    "affectedMembers_few": "{{total}}枚中{{count}}枚",
+    "affectedMembers_many": "{{total}}枚中{{count}}枚",
+    "affectedMembers_one": "{{total}}枚中{{count}}枚",
+    "affectedMembers_other": "{{total}}枚中{{count}}枚",
+    "close": "閉じる",
+    "printed": "印刷された能力",
+    "granted": "付与された能力",
+    "goaded": "使嗾されている",
+    "goadedBy": "{{players}}に使嗾されている",
+    "playerAtSeat": "{{name}}（席 {{seat}}）",
+    "suspected": "容疑をかけられている",
+    "solved": "解明済みの事件",
+    "unsolved": "未解明の事件",
+    "phasedOut": "フェイズ・アウト",
+    "ringBearer": "指輪所持者",
+    "unblockable": "ブロックされない",
+    "paired": "組になっている",
+    "fanMember": "{{name}}（{{position}}枚目）",
+    "classLevels": "クラス・レベル",
+    "classLevel": "クラス・レベル{{level}}"
   },
   "permanent": {
     "expandGroup": "{{name}}グループを展開",
@@ -1334,6 +1366,8 @@
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
       "rematch": "再戦",
+      "saveLog": "ログを保存",
+      "saveReplay": "リプレイを保存",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
       "reviewBanner": "ゲーム終了：盤面を確認中",
@@ -1358,6 +1392,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "{{spellType}}呪文、または{{spellType}}の能力にのみ使用可能。",
       "onlyForTypeSpellsOrAbilitiesAny": "{{spellType}}呪文、または能力にのみ使用可能。",
       "onlyForActivation": "能力の起動にのみ使用可能。",
+      "onlyForActivationOfTypeSources": "{{spellType}}の発生源の能力の起動にのみ使用可能。",
+      "forMana": "{{mana}}：{{restrictions}}",
       "onlyForTaggedActivation": "{{tag}}能力の起動にのみ使用可能。",
       "onlyForXCosts": "Xを含むコストにのみ使用可能。",
       "onlyForSpellWithKeywordKind": "{{keyword}}を持つ呪文にのみ使用可能。",
@@ -1985,9 +2021,11 @@
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
+      "titleUnless": "条件付きの支払い — カード1枚を捨てる",
       "instructionWithReason": "{{reason}}：{{instruction}}",
       "reason": {
         "ward": "護法",
+        "unless": "条件付きの支払い",
         "connive": "謀議",
         "additionalCost": "追加コスト",
         "manaAbility": "マナ能力"
@@ -2309,6 +2347,34 @@
       "question": "新生コスト{{cost}}を支払いますか？",
       "pay": "新生コストを支払う",
       "without": "新生なしで続ける"
+    },
+    "repeat": {
+      "squad": {
+        "question": "分隊コスト{{cost}}を支払いますか？",
+        "again": "分隊コスト{{cost}}をもう一度支払いますか？",
+        "once": "分隊コストを1回支払う",
+        "without": "分隊コストを支払わずに続ける"
+      },
+      "replicate": {
+        "question": "複製コスト{{cost}}を支払いますか？",
+        "again": "複製コスト{{cost}}をもう一度支払いますか？",
+        "once": "複製コストを1回支払う",
+        "without": "複製コストを支払わずに続ける"
+      },
+      "more": "もう1回支払う（合計{{total}}回）",
+      "stop": "{{declared}}回で止める"
+    },
+    "casualty": {
+      "question": "犠牲{{power}}を支払う？",
+      "pay": "犠牲{{power}}を支払う",
+      "description": "パワーが{{power}}以上であるクリーチャー1体を生け贄に捧げる",
+      "without": "犠牲なしで続ける"
+    },
+    "bargain": {
+      "question": "この呪文を協約する？",
+      "pay": "この呪文を協約する",
+      "description": "アーティファクト１つかエンチャント１つかトークン１つを生け贄に捧げる",
+      "without": "協約せずに続ける"
     },
     "buyback": {
       "question": "バイバック・コスト{{cost}}を支払いますか？",
@@ -3020,7 +3086,11 @@
   "coinFlip": {
     "keep": {
       "title": "クラークの親指",
-      "subtitle": "コインを2枚投げて1枚を無視する — 残す結果を選択",
+      "subtitle_one": "コインを1枚残し、残りを無視してください。",
+      "subtitle_few": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "subtitle_many": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "subtitle_other": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "flipLabel": "{{number}}回目",
       "heads": "表",
       "tails": "裏"
     },

@@ -966,7 +966,7 @@ export function PackDisplay({
               ? "grid min-h-0 flex-1 content-start gap-2 overflow-auto pt-2"
               : responsiveLayout === "tablet-landscape"
                 ? "grid min-h-0 flex-1 content-start gap-2 overflow-auto pt-2"
-                : "flex flex-wrap justify-center gap-[23px] overflow-visible"}
+                : "flex flex-wrap justify-center gap-3 overflow-visible"}
       >
         <AnimatePresence initial={false}>
           {slots.map((slot) => {

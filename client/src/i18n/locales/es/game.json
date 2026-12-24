@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Análisis del motor",
     "altKey": "Alt",
+    "pageKeys": "Re Pág / Av Pág",
     "parse": "Analizar",
     "rulings": "Aclaraciones",
     "rulingCount_one": "{{count}} aclaración",
@@ -204,6 +205,8 @@
     "showMore": "Mostrar {{count}} más",
     "showLess": "Mostrar menos",
     "fromSource": "(de {{source}})",
+    "fromCloak": "(por estar enmascarada)",
+    "fromDisguise": "(por disfrazarse)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Daño: {{amount}}",
     "activateCost": "Activar — {{cost}}",
@@ -260,6 +263,7 @@
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "endTurn": "Terminar turno",
+    "passAll": "Pasar todo",
     "stopPassing": "Dejar de pasar",
     "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
     "passing": "Pasando…",
@@ -364,6 +368,34 @@
       "on": "Siempre activado",
       "off": "Siempre desactivado"
     }
+  },
+  "markers": {
+    "keywords": "Palabras clave",
+    "statuses": "Estados",
+    "keywordsOf": "{{name}}: palabras clave",
+    "statusesOf": "{{name}}: estados",
+    "statusesWithAffected": "Estados de {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} de {{total}}",
+    "affectedMembers_many": "{{count}} de {{total}}",
+    "affectedMembers_one": "{{count}} de {{total}}",
+    "affectedMembers_other": "{{count}} de {{total}}",
+    "close": "Cerrar",
+    "printed": "Impresa",
+    "granted": "Otorgada",
+    "goaded": "Incitada",
+    "goadedBy": "Incitada por {{players}}",
+    "playerAtSeat": "{{name}} (Asiento {{seat}})",
+    "suspected": "Sospechosa",
+    "solved": "Caso resuelto",
+    "unsolved": "Caso sin resolver",
+    "phasedOut": "Fuera de fase",
+    "ringBearer": "Portador del Anillo",
+    "unblockable": "No puede ser bloqueada",
+    "paired": "Emparejada",
+    "fanMember": "{{name}} n.º {{position}}",
+    "classLevels": "Nivel de clase",
+    "classLevel": "Nivel de clase {{level}}"
   },
   "permanent": {
     "expandGroup": "Expandir el grupo de {{name}}",
@@ -1298,6 +1330,8 @@
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
       "rematch": "Revancha",
+      "saveLog": "Guardar registro",
+      "saveReplay": "Guardar repetición",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
       "reviewBanner": "Fin de la partida: revisando el tablero",
@@ -1322,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Solo para hechizos de tipo {{spellType}} o habilidades de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Solo para hechizos o habilidades de tipo {{spellType}}.",
       "onlyForActivation": "Solo para activar habilidades.",
+      "onlyForActivationOfTypeSources": "Solo para activar habilidades de fuentes de tipo {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Solo para activar habilidades {{tag}}.",
       "onlyForXCosts": "Solo para costes que contengan X.",
       "onlyForSpellWithKeywordKind": "Solo para hechizos con {{keyword}}.",
@@ -1944,9 +1980,11 @@
       "titleExact_one": "Descarta una carta",
       "titleExact_other": "Descarta {{count}} cartas",
       "titleWard": "Guarda — Descarta una carta",
+      "titleUnless": "A menos que — Descarta una carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Guarda",
+        "unless": "A menos que",
         "connive": "Conspirar",
         "additionalCost": "Coste adicional",
         "manaAbility": "Habilidad de maná"
@@ -2268,6 +2306,34 @@
       "question": "¿Pagar el coste de cría de {{cost}}?",
       "pay": "Pagar cría",
       "without": "Continuar sin cría"
+    },
+    "repeat": {
+      "squad": {
+        "question": "¿Pagar escuadra {{cost}}?",
+        "again": "¿Volver a pagar escuadra {{cost}}?",
+        "once": "Pagar escuadra una vez",
+        "without": "Continuar sin escuadra"
+      },
+      "replicate": {
+        "question": "¿Pagar reproducir {{cost}}?",
+        "again": "¿Volver a pagar reproducir {{cost}}?",
+        "once": "Pagar reproducir una vez",
+        "without": "Continuar sin reproducir"
+      },
+      "more": "Pagar una vez más ({{total}} en total)",
+      "stop": "Parar en {{declared}}"
+    },
+    "casualty": {
+      "question": "¿Pagar victimizar {{power}}?",
+      "pay": "Pagar victimizar {{power}}",
+      "description": "Sacrifica una criatura con fuerza de {{power}} o más",
+      "without": "Continuar sin victimizar"
+    },
+    "bargain": {
+      "question": "¿Negociar este hechizo?",
+      "pay": "Negociar este hechizo",
+      "description": "Sacrifica un artefacto, encantamiento o ficha",
+      "without": "Continuar sin negociar"
     },
     "buyback": {
       "question": "¿Pagar el coste de recuperar de {{cost}}?",
@@ -2997,7 +3063,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Conserva una de las monedas e ignora las demás.",
+      "subtitle_few": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_many": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_other": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "flipLabel": "Lanzamiento {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

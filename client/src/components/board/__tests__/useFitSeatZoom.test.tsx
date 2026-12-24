@@ -1,8 +1,11 @@
-import { act, cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KeywordStrip } from "../KeywordStrip";
+import { PermanentCard } from "../PermanentCard.tsx";
 import { PlayerArea } from "../PlayerArea.tsx";
+import { carryPictures, touchOrigin } from "../seatActivation.ts";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -10,7 +13,8 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
-import type { Phase } from "../../../adapter/types.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
+import type { Keyword, Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -21,7 +25,9 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string }) {
+function Seat({ strayLand, enabled = true, mounted = true, surface = "0", children, landChildren }: {
+  strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string; children?: ReactNode; landChildren?: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
   // A seat with no game yet renders nothing under the hook.
@@ -30,10 +36,12 @@ function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { st
     <div data-play-surface={surface} data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
-          <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
+          <div data-permanent-card="1" data-rect="0,0,50,50">
+            {children ?? <button type="button">Grizzly Bears</button>}
+          </div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
-          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"} />
+          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"}>{landChildren}</div>
         </div>
       </div>
     </div>
@@ -241,6 +249,64 @@ describe("useFitSeatZoom", () => {
     }
   });
 
+  it("keeps the paint of a counted card and its markers without copying lookup attributes", async () => {
+    function CountedCardSeat() {
+      const ref = useRef<HTMLDivElement>(null);
+      useFitSeatZoom(ref, true, "1,2");
+      return (
+        <div data-rect="0,0,200,200">
+          <div ref={ref}>
+            <div data-battlefield-row="creatures" data-rect="0,0,200,100">
+              <PermanentCard objectId={1} countBadge={{ kind: "pile", value: 5 }} />
+            </div>
+            <div data-battlefield-row="lands" data-rect="0,100,200,100">
+              <div data-permanent-card="2" data-rect="180,100,50,50" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const { gameState: previousGameState } = useGameStore.getState();
+    const { battlefieldCardDisplay, showKeywordStrip } = usePreferencesStore.getState();
+    const keywords: Keyword[] = ["Flying", "FirstStrike", "Vigilance", "Trample"];
+    const creature = gameObjectFactory.creature().named("Serra Angel").onBattlefield().ownedBy(1).withId(1).build();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", showKeywordStrip: true });
+    useGameStore.setState({ gameState: {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(creature).priority(0).build(),
+      derived: {
+        ...buildKeywordViews({ 1: keywords.map((keyword) => ({
+          keyword, origin: keyword === "Flying" || keyword === "Vigilance"
+            ? { kind: "printed" } : { kind: "granted", source_name: "Akroma's Memorial" },
+        })) }),
+        battlefield_statuses: { 1: [{ kind: "ring_bearer" }] },
+      },
+    } });
+    const { container, unmount } = render(<CountedCardSeat />);
+    try {
+      await pass(5000);
+      // Simulate the result of the live Ring-bearer fit measurement; this DOM has no text layout.
+      container.querySelector(".permanent-status-ring")!.setAttribute("data-status-fit", "mark");
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+
+      const copy = container.querySelector("[data-seat-hold]")!;
+      const face = copy.querySelector(".permanent-count-slot > .permanent-card-face.permanent-card-counted")!;
+      expect(face.querySelector(".permanent-pt-anchor")).not.toBeNull();
+      const strip = face.querySelector(".counted-keyword-strip > .permanent-keyword-trigger")!;
+      expect(strip.querySelector('[data-keyword-min-cells="3"]')).toHaveAttribute("aria-label", "First Strike");
+      for (const cap of [1, 2, 3]) expect(strip.querySelector(`.permanent-keyword-overflow-${cap}`)).toHaveTextContent(`+${5 - cap}`);
+      expect(face.querySelector('.permanent-status-lane[data-status-display="art_crop"] .permanent-status-ring[data-status-fit="mark"]')).toHaveTextContent("Ring-bearer");
+      expect(face.nextElementSibling).toHaveClass("permanent-count-badge", "permanent-count-pile");
+      expect(face.nextElementSibling).toHaveTextContent("×5");
+      expect(copy.querySelector("[data-permanent-card], [data-permanent-count-anchor], [data-permanent-count], [data-permanent-pt], [data-keyword-badge], [data-keyword-overflow], [data-status-badge], [data-permanent-status]")).toBeNull();
+    } finally {
+      unmount();
+      usePreferencesStore.setState({ battlefieldCardDisplay, showKeywordStrip });
+      useGameStore.setState({ gameState: previousGameState });
+    }
+  });
+
   it("fits again when a card changes rows and the counts stay the same", async () => {
     const { container, getByTestId } = render(<Seat strayLand={false} />);
     await pass(5000);
@@ -252,6 +318,209 @@ describe("useFitSeatZoom", () => {
     container.querySelector('[data-battlefield-row="creatures"]')!.appendChild(land);
     await pass(5000);
     expect(content.style.zoom).not.toBe("");
+  });
+
+  describe("with a folded creature row", () => {
+    /**
+     * A 200px seat with 150px of lands at full size; the folded row gets what they leave. Its front card fills the row up to 60px.
+     * The row is as high as its last render made it (`drawn`), so at 60px the card sticks out of any smaller room until the row
+     * renders again. `pushed`: the row keeps 30px, and what stands above it pushes it down by so much. `intoRow`: the lands reach
+     * into the row by so much, less 40px. `overhang`: the card is so much taller than the room its row leaves it. `above`: so much of the seat
+     * lies empty above the row. `landBelow`: the lands stand right below the front card. `fan`: so much room
+     * for a fan is kept to the right of the card. The row stands 8px inside the seat, and the
+     * card at the very edge of the seat. `aside`: the card is 10px inside, and what is fanned out beside it pushes it out by so much.
+     */
+    function FoldedSeat({ lands = 150, drawn = 60, pushed, intoRow, overhang, aside, above, landBelow, fan }: {
+      lands?: number; drawn?: number; pushed?: number; intoRow?: number; overhang?: number; aside?: number; above?: number; landBelow?: boolean; fan?: number;
+    }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useFitSeatZoom(ref, true, "1,2");
+      return (
+        <div data-play-surface="1" data-seat="">
+          <div ref={ref} data-testid="content" data-lands={lands} data-pushed={pushed} data-into-row={intoRow} data-overhang={overhang} data-aside={aside} data-above={above} data-land-below={landBelow}>
+            <div data-room=""><div data-battlefield-row="creatures" data-pile-layout="beside" data-seat="" style={{ height: drawn }}><div data-permanent-card="1" data-front="" style={{ marginRight: fan }} /></div></div>
+            <div data-battlefield-row="lands" data-seat=""><div data-permanent-card="2" data-land="" /></div>
+          </div>
+        </div>
+      );
+    }
+    const roomAt = ({ dataset }: HTMLElement, zoom: number) => dataset.pushed
+      ? { top: Number(dataset.pushed) * zoom, height: 30 }
+      : { top: 0, height: Math.max(0, 200 - Number(dataset.lands) * zoom) };
+    beforeEach(() => {
+      vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+        const content = document.querySelector<HTMLElement>('[data-testid="content"]')!;
+        const zoom = Number(content.style.zoom || 1);
+        const { top, height } = roomAt(content, zoom);
+        if (this.hasAttribute("data-room")) return new DOMRect(0, top, 200, height);
+        if (this.hasAttribute("data-front")) {
+          const face = Math.min(60, parseFloat(this.parentElement!.style.height)) * zoom + Number(content.dataset.overhang ?? 0);
+          return new DOMRect(10 - Number(content.dataset.aside ?? 10 / zoom) * zoom, top + (height - face) / 2, face * 0.7, face);
+        }
+        const into = Math.max(0, Number(content.dataset.intoRow ?? 0) * zoom - 40);
+        const above = Number(content.dataset.above ?? 0);
+        if (this === content.parentElement) return new DOMRect(0, -above, 200, 200 + above);
+        if (this.hasAttribute("data-pile-layout")) return new DOMRect(8, top, 184, height);
+        if (this.hasAttribute("data-land")) return new DOMRect(into || content.dataset.landBelow ? 0 : 100, content.dataset.pushed ? 0 : height - into, 40 * zoom, Number(content.dataset.lands) * zoom);
+        return new DOMRect(0, 0, 200, 200);
+      });
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+        const content = document.querySelector<HTMLElement>('[data-testid="content"]')!;
+        const zoom = Number(content.style.zoom || 1);
+        return this.hasAttribute("data-room") ? roomAt(content, zoom).height / zoom : 0;
+      });
+    });
+
+    it("keeps full size when the row has room for its card, although the card on screen still sticks out", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} />);
+      await pass(5000);
+      // 50px of room, a 60px card from the last render.
+      expect(getByTestId("content").style.zoom).toBe("");
+    });
+
+    it("takes the largest zoom that leaves the row its 24px, and the same one each time", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={190} />);
+      const zooms: number[] = [];
+      for (let round = 0; round < 4; round++) {
+        await pass(5000);
+        zooms.push(Number(getByTestId("content").style.zoom));
+        getByTestId("content").querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", String(round));
+      }
+      // 200 - 190 * zoom >= 24 up to 0.926.
+      for (const zoom of zooms) expect(zoom).toBeGreaterThan(0.91);
+      for (const zoom of zooms) expect(zoom).toBeLessThan(0.927);
+      expect(new Set(zooms).size).toBe(1);
+    });
+
+    it("shrinks until the front card is back inside the seat when the other rows push its row out", async () => {
+      const { getByTestId } = render(<FoldedSeat pushed={190} />);
+      await pass(5000);
+      // The row lies 190 * zoom down, and its card is 30 * zoom high in the middle of its 30px: inside the seat up to 0.903.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.89);
+      expect(zoom).toBeLessThan(0.9045);
+    });
+
+    it("shrinks until a land no longer lies on the front card at the size it will have", async () => {
+      // Drawn at 20px the card is clear of the land; at full size it will fill the 50px it has.
+      const { getByTestId } = render(<FoldedSeat lands={150} drawn={20} intoRow={50} />);
+      await pass(5000);
+      // Up to 0.903 the card, 60 * zoom in the middle of its room, ends above the land.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.89);
+      expect(zoom).toBeLessThan(0.9065);
+    });
+
+    it("keeps full size when the card sticks out of its own row into empty space", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} overhang={20} above={20} />);
+      await pass(5000);
+      expect(getByTestId("content").style.zoom).toBe("");
+    });
+
+    it.each([
+      ["crosses the edge of the seat", {}],
+      ["lies on a card of the next row", { above: 20, landBelow: true }],
+    ])("shrinks until the card no longer %s when it sticks out of its own row", async (_, board) => {
+      const { getByTestId } = render(<FoldedSeat lands={150} overhang={20} {...board} />);
+      await pass(5000);
+      // 60 * zoom + 20 fits into 200 - 150 * zoom, a quarter pixel over at each end, up to 0.8595.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.85);
+      expect(zoom).toBeLessThan(0.861);
+    });
+
+    it("shrinks until the card is back inside the seat when a fan beside it pushes it out", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} aside={12} />);
+      await pass(5000);
+      // 10 - 12 * zoom >= -0.25 up to 0.854.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.84);
+      expect(zoom).toBeLessThan(0.855);
+    });
+
+    it("shrinks until the room for a fan beside the card is inside the seat", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} fan={170} />);
+      await pass(5000);
+      // The card fills its room, (200 - 150 * zoom) * zoom, and is 0.7 as wide; with the fan's 170 * zoom that is 200.5px at 0.957.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.945);
+      expect(zoom).toBeLessThan(0.958);
+    });
+
+    it("keeps no room for a card in a row that shows its button alone", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={190} />);
+      const content = getByTestId("content");
+      content.querySelector("[data-front]")!.remove();
+      await pass(5000);
+      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(5000);
+      expect(content.style.zoom).toBe("");
+    });
+
+    it("leaves the row at the height it was drawn with", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={190} />);
+      await pass(5000);
+      expect(getByTestId("content").querySelector<HTMLElement>("[data-pile-layout]")!.style.height).toBe("60px");
+    });
+
+    it("asks for the room again once the board has changed", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={520} />);
+      await pass(5000);
+      const content = getByTestId("content");
+      expect(Number(content.style.zoom)).toBeLessThan(0.386);
+      content.dataset.lands = "190";
+      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(5000);
+      expect(Number(content.style.zoom)).toBeGreaterThan(0.91);
+      expect(Number(content.style.zoom)).toBeLessThan(0.927);
+    });
+
+    describe("beside a regroup control on touch", () => {
+      beforeEach(() => {
+        vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+      });
+      afterEach(() => vi.unstubAllGlobals());
+      const fitted = async (lands: number, intoRow?: number) => {
+        const { getByTestId } = render(<FoldedSeat lands={lands} intoRow={intoRow} />);
+        const content = getByTestId("content");
+        content.querySelector("[data-pile-layout]")!.setAttribute("data-regroup", "true");
+        await pass(5000);
+        return content;
+      };
+
+      it("takes the largest zoom that leaves the card its 24px, and its size back once the control goes", async () => {
+        const content = await fitted(190);
+        // 200 - 190 * zoom - 56 >= 24 up to 0.6315.
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.62);
+        expect(Number(content.style.zoom)).toBeLessThan(0.632);
+        content.querySelector("[data-pile-layout]")!.removeAttribute("data-regroup");
+        await pass(5000);
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.91);
+        expect(Number(content.style.zoom)).toBeLessThan(0.927);
+      });
+
+      it("fits the other rows when the control leaves the card no height at any zoom", async () => {
+        // 200 - 460 * 0.35 leaves 39px, less than the control's 56px: the lands alone fit up to 200 / 460.
+        const content = await fitted(460);
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.425);
+        expect(Number(content.style.zoom)).toBeLessThan(0.4365);
+      });
+
+      it("judges the card at the size the control leaves it", async () => {
+        // The card gets 44 of the row's 100px and ends at 72px; at the 60px it would have without the control, it would reach the land at 75px.
+        const content = await fitted(100, 65);
+        expect(content.style.zoom).toBe("");
+      });
+    });
+
+    it("fits the other rows when even the smallest zoom leaves the folded row too little room", async () => {
+      // 200 - 520 * 0.35 leaves 18px; the lands alone fit up to 200 / 520.
+      const { getByTestId } = render(<FoldedSeat lands={520} />);
+      await pass(5000);
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.375);
+      expect(zoom).toBeLessThan(0.3855);
+    });
   });
 
   it("ends the measurement on an activation key, which then reaches the control on screen", async () => {
@@ -317,6 +586,90 @@ describe("useFitSeatZoom", () => {
     expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
+
+  it.each([
+    { target: "the same marker", selector: '[data-battlefield-row="creatures"] button', staysOpen: true },
+    { target: "the same marker with the list opened after the copy", selector: '[data-battlefield-row="creatures"] button', staysOpen: true, openAfterCopy: true },
+    { target: "another card's marker with the same name", selector: '[data-battlefield-row="lands"] button' },
+    { target: "outside the marker", selector: '[data-battlefield-row="lands"]' },
+    { target: "outside the marker with replay refused", selector: '[data-battlefield-row="lands"]', refused: true },
+  ])("dismisses the pinned list at the right time for a still-copy press on $target", async ({ selector, staysOpen, refused, openAfterCopy }) => {
+    const name = "Keywords of Feasting Hobbit";
+    const marker = <KeywordStrip cardName="Feasting Hobbit" badgeSize="16px" keywords={[
+      { keyword: { Devour: { n: 3, quality: { Subtype: "Food" } } }, origin: { kind: "printed" } },
+    ]} />;
+    const { container, getByTestId } = render(
+      <Seat strayLand landChildren={marker}>{marker}</Seat>,
+    );
+    await pass(5000);
+    const content = getByTestId("content");
+    const trigger = content.querySelector("button")!;
+    if (!openAfterCopy) fireEvent.click(trigger);
+    content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    if (openAfterCopy) fireEvent.click(trigger);
+    const list = screen.getByRole("dialog", { name });
+    expect(list).toBeVisible();
+
+    const picture = hold.querySelector(selector)!;
+    const live = refused ? trigger : content.querySelector(selector)!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : picture));
+    const replayed = vi.fn();
+    content.addEventListener("pointerdown", replayed, { capture: true });
+
+    const pointer = { pointerId: 61, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+    fireEvent.pointerDown(picture, pointer);
+    if (staysOpen) expect(list).toBeVisible();
+    else expect(list).not.toBeInTheDocument();
+    fireEvent.pointerUp(picture, pointer);
+    fireEvent.click(picture, { detail: 1, clientX: 5, clientY: 5 });
+    await pass(60);
+
+    expect(replayed).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(list).not.toBeInTheDocument();
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
+  it.each([
+    { initial: "closed", pointerType: "touch" },
+    { initial: "mouse-hovered", pointerType: "touch" },
+    { initial: "keyboard-focused", pointerType: "touch" },
+    { initial: "pinned", pointerType: "touch" },
+    { initial: "closed", pointerType: "pen" },
+  ])(
+    "preserves a $initial marker list when a still-copy $pointerType press is cancelled",
+    async ({ initial, pointerType }) => {
+      const { container } = render(
+        <Seat strayLand>
+          <KeywordStrip cardName="Serra Angel" badgeSize="16px" keywords={[
+            { keyword: "Flying", origin: { kind: "printed" } },
+          ]} />
+        </Seat>,
+      );
+      await pass(5000);
+      const live = screen.getByRole("button", { name: "Keywords of Serra Angel" });
+      if (initial === "mouse-hovered") fireEvent.pointerEnter(live, { pointerType: "mouse" });
+      if (initial === "keyboard-focused") act(() => live.focus());
+      if (initial === "pinned") fireEvent.click(live);
+      const expanded = initial === "closed" ? "false" : "true";
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const picture = container.querySelector("[data-seat-hold] button")!;
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(live);
+      const cancelled = vi.fn();
+      live.addEventListener("pointercancel", cancelled);
+      const pointer = { pointerId: 62, pointerType, isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+      fireEvent.pointerDown(picture, pointer);
+      await pass(60);
+      expect(live).toHaveFocus();
+      fireEvent.pointerCancel(picture, pointer);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+    },
+  );
 
   it.each(["normal", "refused"] as const)(
     "gives an inner element of a replayed picture press one down and one end on a %s lift",
@@ -400,6 +753,578 @@ describe("useFitSeatZoom", () => {
       }
     },
   );
+
+  describe("when the row under the picture is built anew while a press waits", () => {
+    const TYPES = ["pointerdown", "pointerup", "pointercancel", "click"];
+
+    /** The picture of a seat whose Grizzly Bears says which stay on the battlefield it is, as real cards do. */
+    async function pictured(prepare: (card: HTMLElement) => void = () => {}) {
+      const { container, getByTestId } = render(<Seat strayLand />);
+      await pass(5000);
+      const content = getByTestId("content");
+      const card = content.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+      card.dataset.objectIncarnation = "1";
+      prepare(card);
+      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+      const picture = [...hold.querySelectorAll("button")].at(-1)!;
+      const seen: string[] = [];
+      let hit: Element | null = null;
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => hit);
+      for (const type of TYPES) content.addEventListener(type, ({ target }) => seen.push(`${type}:${target === hit}`));
+      const send = (type: string, target: EventTarget = picture, clientX = 5, pointerId = 71) => target.dispatchEvent(new PointerEvent(type, {
+        pointerId, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX, clientY: 5,
+      }));
+      return { content, card, hold, seen, send, putUnderFinger: (element: Element | null) => { hit = element; } };
+    }
+    const rebuild = (card: HTMLElement) => {
+      const again = card.cloneNode(true) as HTMLElement;
+      card.replaceWith(again);
+      return again;
+    };
+    const button = (card: HTMLElement) => card.querySelector("button");
+
+    it("gives the whole click to the same button of the same card", async () => {
+      const { card, hold, seen, send, putUnderFinger } = await pictured();
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      putUnderFinger(button(rebuild(card)));
+      await pass(70);
+      expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+      expect(hold.isConnected).toBe(false);
+    });
+
+    it.each([
+      ["lifts on the picture", "pointerup", "picture", "pointerup:true"],
+      ["is cancelled on the picture", "pointercancel", "picture", "pointercancel:true"],
+      ["lifts outside the seat", "pointerup", "document", "pointercancel:true"],
+      ["is cancelled outside the seat", "pointercancel", "document", "pointercancel:true"],
+    ] as const)("ends the press once on that button when the finger %s", async (_, type, place, end) => {
+      const { card, hold, seen, send, putUnderFinger } = await pictured();
+      send("pointerdown");
+      putUnderFinger(button(rebuild(card)));
+      if (place === "picture") send(type);
+      else send(type, document.documentElement);
+      await pass(1100);
+      expect(seen).toEqual(["pointerdown:true", end]);
+      expect(hold.isConnected).toBe(false);
+    });
+
+    const again = (change: (card: HTMLElement) => void) => (card: HTMLElement) => {
+      const next = rebuild(card);
+      change(next);
+      return button(next);
+    };
+    it.each<[string, (card: HTMLElement) => Element | null, ((card: HTMLElement) => void)?]>([
+      ["another card", again((card) => { card.dataset.permanentCard = "4"; })],
+      ["the card after it left and came back", again((card) => { card.dataset.objectIncarnation = "2"; })],
+      ["the card in another group", again((card) => { card.dataset.groupedIds = "1 5"; card.dataset.groupedOccurrences = "1:1 5:1"; })],
+      ["another button of the card", again((card) => { button(card)!.textContent = "Expand"; })],
+      ["the card itself", rebuild],
+      ["one of two such cards", again((card) => { card.after(card.cloneNode(true)); })],
+      ["a button whose old one had changed its name before it left", (card) => {
+        button(card)!.textContent = "Expand";
+        return button(rebuild(card));
+      }],
+      ["one of two buttons that looked the same in the picture", again((card) => { card.querySelectorAll("button")[1].remove(); }),
+        (card) => { card.append(button(card)!.cloneNode(true)); }],
+      ["a card that does not say which stay it is", (card) => button(rebuild(card)), (card) => { delete card.dataset.objectIncarnation; }],
+      ["a pile that does not say which stays its cards are", (card) => button(rebuild(card)), (card) => { card.dataset.groupedIds = "1 5"; }],
+      ["nothing", (card) => { card.remove(); return null; }],
+    ])("drops the press when %s is under the finger", async (_, change, prepare) => {
+      const { card, hold, seen, send, putUnderFinger } = await pictured(prepare);
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      putUnderFinger(change(card));
+      await pass(1100);
+      expect(seen).toEqual([]);
+      expect(hold.isConnected).toBe(false);
+    });
+
+    // The player's own touch of another card can carry the picture on to the decision it opens (carryPictures).
+    it.each([
+      ["gives the press to a button that stayed", false, ["pointerdown:true", "pointerup:true", "click:true"]],
+      ["drops the press for a button that was built anew", true, []],
+    ] as const)("%s when an own touch has carried the picture to another decision", async (_, isRebuilt, expected) => {
+      const { gameState, waitingFor } = useGameStore.getState();
+      const onDecision = (identity: string, revision: number, ownTouch?: { from_revision: number; target: { object_id: number; incarnation: number } }) => {
+        const state = gameStateFactory.build({ waiting_for: { type: "Priority", data: { player: 0 } } });
+        useGameStore.setState({
+          waitingFor: state.waiting_for,
+          gameState: { ...state, derived: { ...state.derived, waiting_for_identity: identity, state_revision: revision, own_touch: ownTouch } } as typeof state,
+        });
+      };
+      const touched = { object_id: 9, incarnation: 1 };
+      try {
+        onDecision("before", 1);
+        const { card, seen, send, putUnderFinger } = await pictured();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        putUnderFinger(button(isRebuilt ? rebuild(card) : card));
+        const origin = touchOrigin();
+        onDecision("after", 2, { from_revision: 1, target: touched });
+        carryPictures(touched, origin);
+        await pass(1100);
+        expect(seen).toEqual(expected);
+      } finally {
+        useGameStore.setState({ gameState, waitingFor });
+      }
+    });
+
+    it("gives only the press made on the new decision to the rebuilt button when an older one still waits for it", async () => {
+      const { gameState, waitingFor } = useGameStore.getState();
+      const touched = { object_id: 9, incarnation: 1 };
+      const onDecision = (identity: string, revision: number, isOwnTouch = false) => {
+        const state = gameStateFactory.build({ waiting_for: { type: "Priority", data: { player: 0 } } });
+        useGameStore.setState({
+          waitingFor: state.waiting_for,
+          gameState: {
+            ...state, derived: {
+              ...state.derived, waiting_for_identity: identity, state_revision: revision,
+              own_touch: isOwnTouch ? { from_revision: revision - 1, target: touched } : undefined,
+            },
+          } as typeof state,
+        });
+      };
+      try {
+        onDecision("before", 1);
+        const { content, card, hold, seen, send, putUnderFinger } = await pictured();
+        const presses: number[] = [];
+        content.addEventListener("pointerdown", (event) => presses.push(event.clientX));
+        const click = (clientX: number) => {
+          for (const type of ["pointerdown", "pointerup", "click"]) send(type, undefined, clientX);
+        };
+        click(5);
+        putUnderFinger(button(rebuild(card)));
+        // The player's own touch of Vile Bile opens the next decision, and the picture goes on to it.
+        const origin = touchOrigin();
+        onDecision("after", 2, true);
+        carryPictures(touched, origin);
+        click(6);
+        await pass(1100);
+        expect(presses).toEqual([6]);
+        expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+        expect(hold.isConnected).toBe(false);
+      } finally {
+        useGameStore.setState({ gameState, waitingFor });
+      }
+    });
+
+    describe("while the cards still move", () => {
+      /** A press waiting for a land that never stands still, and an empty spot and another seat's button beside the seat. */
+      async function waiting() {
+        const scene = await pictured();
+        scene.putUnderFinger(button(scene.card));
+        const land = scene.content.querySelector('[data-permanent-card="2"]')!;
+        let x = 0;
+        const move = async (ms: number) => {
+          for (let passed = 0; passed < ms; passed += 10) {
+            land.setAttribute("data-rect", `${x++},100,50,50`);
+            await pass(10);
+          }
+        };
+        const outside = render(<Seat strayLand={false} surface="1" />).container.querySelector("button")!;
+        const heard: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) outside.addEventListener(type, () => heard.push(type));
+        return { ...scene, move, outside, heard };
+      }
+      const CLICK = ["pointerdown:true", "pointerup:true", "click:true"];
+
+      it.each(["an empty spot", "another seat's button"])("delivers a finished click once when the same pointer then presses %s", async (place) => {
+        const { seen, heard, send, move, outside } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await move(150);
+        expect(seen).toEqual([]);
+        const second = place === "an empty spot" ? document.body : outside;
+        send("pointerdown", second);
+        expect(seen, "delivered before the new press takes the pointer").toEqual(CLICK);
+        await move(200);
+        for (const type of ["pointerup", "click"]) send(type, second);
+        await move(1000);
+        expect(seen).toEqual(CLICK);
+        expect(heard).toEqual(place === "an empty spot" ? [] : ["pointerdown", "pointerup", "click"]);
+      });
+
+      it.each([
+        ["another pointer, and gives it once the card is back", 73, CLICK],
+        ["the same pointer, which calls it off", 71, []],
+      ])("does not give a finished click to a card that is not back yet when the seat is left for a press of %s", async (_, id, expected) => {
+        const { card, seen, heard, send, move, outside, putUnderFinger, content } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        const row = card.parentElement!;
+        const again = card.cloneNode(true) as HTMLElement;
+        card.remove();
+        putUnderFinger(row);
+        await move(150);
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type, outside, 5, id);
+        expect(seen).toEqual([]);
+        expect(heard).toEqual(["pointerdown", "pointerup", "click"]);
+        row.append(again);
+        putUnderFinger(button(again));
+        await move(100);
+        expect(content.contains(again)).toBe(true);
+        await pass(500);
+        expect(seen).toEqual(expected);
+        expect(heard).toEqual(["pointerdown", "pointerup", "click"]);
+      });
+
+      it("calls off a press without its click when the same pointer presses elsewhere", async () => {
+        const { seen, heard, send, move, outside } = await waiting();
+        send("pointerdown");
+        await move(150);
+        send("pointerdown", outside);
+        await move(1000);
+        expect(seen).toEqual([]);
+        expect(heard).toEqual(["pointerdown"]);
+      });
+
+      it.each(["presses elsewhere", "a key"])("delivers two pointers' finished clicks in the order they were made, before %s", async (what) => {
+        const { content, card, hold, send, move, outside } = await waiting();
+        const land = content.querySelector('[data-permanent-card="2"]')!;
+        const pictures: Record<number, Element> = { 71: hold.querySelector("button")!, 72: hold.querySelector('[data-battlefield-row="lands"] > *')! };
+        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => (x < 50 ? button(card) : land));
+        const order: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          content.addEventListener(type, (event) => order.push(`${type}:${(event as PointerEvent).pointerId}`));
+        }
+        const made = ["pointerdown:71", "pointerdown:72", "pointerup:72", "click:72", "pointerup:71", "click:71"];
+        for (const entry of made) {
+          const [type, id] = entry.split(":");
+          send(type, pictures[Number(id)], id === "71" ? 5 : 60, Number(id));
+        }
+        await move(150);
+        expect(order).toEqual([]);
+        // A third pointer, or a shortcut that belongs to no seat.
+        if (what === "a key") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+        else send("pointerdown", outside, 5, 73);
+        expect(order).toEqual(made);
+        await move(1000);
+        expect(order).toEqual(made);
+      });
+
+      it("keeps a context menu waiting for its lift when a key is pressed", async () => {
+        const { content, send, move } = await waiting();
+        const order: string[] = [];
+        for (const type of ["pointerdown", "contextmenu", "pointerup"]) content.addEventListener(type, () => order.push(type));
+        for (const type of ["pointerdown", "contextmenu"]) send(type);
+        await move(150);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true }));
+        expect(order).toEqual([]);
+        send("pointerup");
+        await move(1000);
+        expect(order).toEqual(["pointerdown", "contextmenu", "pointerup"]);
+      });
+
+      describe("in two seats", () => {
+        /** Two seats whose pictures came up in order, 0 then 1, and whose lands move until told otherwise. */
+        async function twoSeatsWaiting() {
+          const { container } = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /><button type="button">Elsewhere</button></>);
+          await pass(5000);
+          const seats = [...container.querySelectorAll<HTMLElement>("[data-play-surface]")];
+          const lands = seats.map((seat) => seat.querySelector<HTMLElement>('[data-permanent-card="2"]')!);
+          for (const land of lands) land.parentElement!.setAttribute("data-expanded-groups", "1");
+          await pass(910);
+          const buttons = seats.map((seat) => seat.querySelector<HTMLElement>('[data-testid="content"] button')!);
+          const pictures = seats.map((seat) => seat.querySelector<HTMLElement>("[data-seat-hold] button")!);
+          const under: Element[] = [...buttons];
+          vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under[x < 50 ? 0 : 1]);
+          const order: string[] = [];
+          const elsewhere = container.querySelector<HTMLElement>(":scope > button")!;
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            buttons.forEach((live, seat) => live.addEventListener(type, () => order.push(`${type}:${seat}`)));
+          }
+          elsewhere.addEventListener("pointerdown", () => order.push("elsewhere"));
+          container.addEventListener("keydown", () => order.push("key"));
+          const moving = new Set([0, 1]);
+          let x = 0;
+          let now = 0;
+          const until = async (at: number) => {
+            for (; now < at; now += 5) {
+              x += 1;
+              for (const seat of moving) lands[seat].setAttribute("data-rect", `${x},100,50,50`);
+              await pass(5);
+            }
+          };
+          const send = (type: string, target: Element, clientX: number, pointerId: number, pointerType: string) => target.dispatchEvent(new PointerEvent(type, {
+            pointerId, pointerType, isPrimary: true, bubbles: true, cancelable: true, clientX, clientY: 5,
+          }));
+          const on = (seat: number, type: string) => send(type, pictures[seat], seat ? 60 : 5, 74 + seat, seat ? "touch" : "mouse");
+          const click = (seat: number) => { for (const type of ["pointerdown", "pointerup", "click"]) on(seat, type); };
+          /** What ends the wait of both seats at once. */
+          const end = (how: string) => {
+            if (how === "elsewhere") send("pointerdown", elsewhere, 200, 90, "touch");
+            else elsewhere.dispatchEvent(new KeyboardEvent("keydown", { key: how, bubbles: true, cancelable: true }));
+          };
+          return { order, until, on, click, end, moving, buttons, under };
+        }
+        const clickOf = (seat: number) => [`pointerdown:${seat}`, `pointerup:${seat}`, `click:${seat}`];
+
+        it.each([
+          ["Tab", [0, 1]], ["Tab", [1, 0]], [" ", [0, 1]], [" ", [1, 0]], ["elsewhere", [0, 1]], ["elsewhere", [1, 0]],
+        ] as const)("sends both clicks once, in the order they were made, before %j: seats %j", async (how, clicked) => {
+          const { order, until, click, end } = await twoSeatsWaiting();
+          click(clicked[0]);
+          // Within the first 50 ms, or this press would itself send the first click out.
+          await until(40);
+          click(clicked[1]);
+          await until(300);
+          expect(order).toEqual([]);
+          end(how);
+          const expected = [...clickOf(clicked[0]), ...clickOf(clicked[1]), how === "elsewhere" ? "elsewhere" : "key"];
+          expect(order).toEqual(expected);
+          await until(1000);
+          expect(order).toEqual(expected);
+        });
+
+        it("keeps the order of two overlapping clicks when the later picture was touched first", async () => {
+          const { order, until, on, end } = await twoSeatsWaiting();
+          on(1, "pointerdown");
+          await until(75);
+          on(0, "pointerdown");
+          await until(120);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          await until(165);
+          for (const type of ["pointerup", "click"]) on(0, type);
+          await until(300);
+          expect(order).toEqual([]);
+          end("Tab");
+          expect(order).toEqual(["pointerdown:1", "pointerdown:0", "pointerup:1", "click:1", "pointerup:0", "click:0", "key"]);
+          await until(1000);
+          expect(order).toHaveLength(7);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("sends the older click first when the seat of the newer one stands still sooner: seats %j", async ([older, newer]) => {
+          const { order, until, click, moving } = await twoSeatsWaiting();
+          click(older);
+          await until(40);
+          click(newer);
+          moving.delete(newer);
+          await until(200);
+          expect(order).toEqual([...clickOf(older), ...clickOf(newer)]);
+          await until(1000);
+          expect(order).toHaveLength(6);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("puts the other seat's click in its place when neither stands still within 400 ms: seats %j", async ([first, second]) => {
+          const { order, until, click } = await twoSeatsWaiting();
+          // The first seat's 400 ms run out sooner, and it holds a click older and one newer than the second seat's.
+          click(first);
+          await until(20);
+          click(second);
+          await until(40);
+          click(first);
+          await until(390);
+          expect(order).toEqual([]);
+          await until(405);
+          expect(order).toEqual([...clickOf(first), ...clickOf(second), ...clickOf(first)]);
+          await until(1000);
+          expect(order).toHaveLength(9);
+        });
+
+        it("does not hold a click back for an older one whose card is not back, and sends that one once it is", async () => {
+          const { order, until, click, moving, under, buttons } = await twoSeatsWaiting();
+          under[1] = document.body;
+          click(1);
+          await until(40);
+          click(0);
+          moving.delete(0);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          under[1] = buttons[1];
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not split a click that began first but ended after the one that goes out", async () => {
+          const { order, until, on, click, moving } = await twoSeatsWaiting();
+          on(1, "pointerdown");
+          await until(20);
+          click(0);
+          moving.delete(0);
+          await until(45);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not split a click of another seat when the mouse moves on over the picture after its own click", async () => {
+          const { order, until, on, moving } = await twoSeatsWaiting();
+          on(0, "pointerdown");
+          on(1, "pointerdown");
+          for (const type of ["pointerup", "click"]) on(0, type);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          on(0, "pointermove");
+          // Both have waited their 50 ms by now.
+          await until(110);
+          expect(order).toEqual([]);
+          moving.delete(0);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not send a newer click early when the seat of the older one stands still", async () => {
+          const { order, until, click, moving } = await twoSeatsWaiting();
+          click(1);
+          await until(40);
+          click(0);
+          // Both have waited their 50 ms by now.
+          await until(110);
+          expect(order).toEqual([]);
+          moving.delete(1);
+          await until(200);
+          expect(order).toEqual(clickOf(1));
+          moving.delete(0);
+          await until(600);
+          expect(order).toEqual([...clickOf(1), ...clickOf(0)]);
+        });
+
+        it.each([0, 1])("keeps a finished click waiting when the same seat is pressed again and the other has none: seat %j", async (seat) => {
+          const { order, until, on, click, moving } = await twoSeatsWaiting();
+          click(seat);
+          await until(110);
+          on(seat, "pointerdown");
+          expect(order).toEqual([]);
+          for (const type of ["pointerup", "click"]) on(seat, type);
+          moving.delete(seat);
+          await until(600);
+          expect(order).toEqual([...clickOf(seat), ...clickOf(seat)]);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("sends both seats' finished clicks in order when one of them is pressed again: seats %j", async ([older, newer]) => {
+          const { order, until, on, click } = await twoSeatsWaiting();
+          click(older);
+          await until(20);
+          click(newer);
+          await until(110);
+          on(older, "pointerdown");
+          expect(order).toEqual([...clickOf(older), ...clickOf(newer)]);
+        });
+
+        it("comes to an end when every click makes another one", async () => {
+          const { order, until, click, end, buttons, moving } = await twoSeatsWaiting();
+          let isMaking = true;
+          // Capped, so that a loop without an end fails here instead of hanging.
+          let left = 20;
+          buttons[1].addEventListener("click", () => { if (isMaking && left-- > 0) click(1); });
+          click(1);
+          await until(110);
+          end("x");
+          isMaking = false;
+          // Each seat hears the key once, and sends what waited by then.
+          expect(order).toEqual([...clickOf(1), ...clickOf(1), "key"]);
+          moving.clear();
+          await until(600);
+          expect(order).toEqual([...clickOf(1), ...clickOf(1), "key", ...clickOf(1)]);
+        });
+      });
+
+      it("delivers a finished click once when a key ends the wait", async () => {
+        const { seen, send, move, hold } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await move(150);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        expect(seen).toEqual(CLICK);
+        expect(hold.isConnected).toBe(false);
+        await move(1000);
+        expect(seen).toEqual(CLICK);
+      });
+    });
+
+    it("delivers the lift of a press whose context menu came before it", async () => {
+      const { card, content, hold, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      const order: string[] = [];
+      for (const type of ["pointerdown", "contextmenu", "pointerup"]) content.addEventListener(type, () => order.push(type));
+      for (const type of ["pointerdown", "contextmenu", "pointerup"]) send(type);
+      await pass(500);
+      expect(order).toEqual(["pointerdown", "contextmenu", "pointerup"]);
+      expect(hold.isConnected).toBe(false);
+    });
+
+    it("keeps a right press that waits with its menu and its lift when the same mouse presses the picture again", async () => {
+      const { card, content, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      const order: string[] = [];
+      for (const type of ["pointerdown", "contextmenu", "pointerup", "click"]) content.addEventListener(type, () => order.push(type));
+      const made = ["pointerdown", "contextmenu", "pointerup", "pointerdown", "pointerup", "click"];
+      for (const type of made) send(type);
+      await pass(500);
+      expect(order).toEqual(made);
+    });
+
+    it("starts the count over when a card moves between the last frame and the 50 ms", async () => {
+      const { content, card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      await pass(49);
+      content.querySelector('[data-permanent-card="2"]')!.setAttribute("data-rect", "7,100,50,50");
+      await pass(11);
+      expect(seen).toEqual([]);
+      await pass(40);
+      expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+    });
+
+    it("counts only frames as still: one at 50 ms is not enough, the next one is", async () => {
+      const { card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      // Thirty frames a second.
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => { delete frames[id - 1]; });
+      const frame = () => { for (const callback of frames.splice(0)) callback?.(performance.now()); };
+      try {
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await pass(33);
+        frame();
+        await pass(27);
+        expect(seen).toEqual([]);
+        await pass(6);
+        frame();
+        expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+        await pass(500);
+        expect(seen).toHaveLength(3);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("waits while the cards still move, and goes on once they stand still", async () => {
+      const { content, card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      const land = content.querySelector('[data-permanent-card="2"]')!;
+      for (let x = 1; x <= 12; x++) {
+        land.setAttribute("data-rect", `${x},100,50,50`);
+        await pass(16);
+      }
+      expect(seen).toEqual([]);
+      await pass(60);
+      expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+    });
+
+    it("goes on after 400 ms when the cards never stand still", async () => {
+      const { content, card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      const land = content.querySelector('[data-permanent-card="2"]')!;
+      let x = 0;
+      const move = async (ms: number) => {
+        for (let passed = 0; passed < ms; passed += 10) {
+          land.setAttribute("data-rect", `${x++},100,50,50`);
+          await pass(10);
+        }
+      };
+      await move(390);
+      expect(seen).toEqual([]);
+      await move(10);
+      expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+    });
+  });
 
   it("ends the measurement when Tab is pressed from outside the seat, and when a press captured by the live control is released", async () => {
     const { container } = render(<Seat strayLand />);
