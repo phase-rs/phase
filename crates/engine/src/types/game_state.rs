@@ -20105,7 +20105,8 @@ pub enum EmergeSacrificeQuality {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(tag = "type")]
 pub enum AlternativeCastKeyword {
-    /// Custom Warp keyword — exile-at-end-step rider; no CR section.
+    /// CR 702.185a: Pay the warp cost from hand and exile the resulting permanent
+    /// at the beginning of the next end step.
     Warp,
     /// CR 702.74a: ETB + sacrifice trigger fires when the resolving permanent
     /// was cast for its evoke cost.
@@ -20223,7 +20224,7 @@ pub struct CastingVariantChoiceOption {
     pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
-    /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
+    /// distinct instance of the same alternative-cast keyword (Deep Analysis'
     /// printed flashback and Lier's granted one). `Some` exactly when
     /// `keywords::instance_elected_kind(variant)` names the instance's kind;
     /// `None` for every other option.
@@ -30673,13 +30674,17 @@ pub enum WaitingFor {
         player: PlayerId,
         options: Vec<LifeRedistributionOption>,
     },
-    /// CR 705.1 + CR 614.1a: Krark's Thumb — the controller flipped `results.len()`
-    /// coins for one logical flip and must ignore all but `keep_count`. `results[i]`
-    /// is true for heads/won (CR 705.2).
+    /// CR 705.1 + CR 614.1a: Krark's Thumb — `player` flipped more than one coin for
+    /// at least one flip and ignores all but one coin of each. `sets` holds one set of
+    /// coins per flip of the batch, in flip order, with every coin already on the table
+    /// ("You will know the results of all simultaneous flips before choosing which to
+    /// ignore", ruling 2019-01-25). Never empty, nor is any set; a flip that needs no
+    /// choice is a set of one coin.
     CoinFlipKeepChoice {
         player: PlayerId,
-        results: Vec<bool>,
-        keep_count: usize,
+        /// A coin of an uncalled flip is `Won` for heads and `Lost` for tails; `call` says
+        /// whether anyone wins or loses the flips (CR 705.2).
+        sets: Vec<Vec<CoinFlipResult>>,
         /// Absent on a legacy paused run; preserve its original interpretation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<CoinFlipCall>,
@@ -45475,6 +45480,15 @@ impl PostReplacementDrainStack {
         });
     }
 
+    /// CR 800.4a: whether a player leaving the game controls one of the continuations.
+    pub(crate) fn has_drain_of(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.drains.iter().any(|drain| {
+            drain
+                .controller
+                .is_some_and(|controller| leaving.contains(&controller))
+        })
+    }
+
     /// This frame's identity, or `None` if it has never been dispatched.
     ///
     /// "Unstamped" is carried by the type, not by a reserved value: a legacy
@@ -45891,6 +45905,13 @@ impl DrawSequenceStack {
     /// rewind, as in [`Self::abandon_all`].
     pub(crate) fn abandon_sequences_of(&mut self, leaving: &HashSet<PlayerId>) {
         self.frames.retain(|frame| !leaving.contains(&frame.player));
+    }
+
+    /// CR 800.4a: whether a player who stays in the game has an instruction in flight.
+    pub(crate) fn has_sequence_outside(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| !leaving.contains(&frame.player))
     }
 
     /// CR 104.4b: loop-equality projection — compares game *position*, not history.
@@ -49381,6 +49402,24 @@ impl GameState {
         if let Some(frame) = surviving_draws {
             self.resolution_stack.push_multi_draw(frame);
         }
+    }
+
+    /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
+    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// [`Self::abandon_active_replacement_tails_of`] reads.
+    pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
+        use super::resolution::ResolutionFrame;
+        let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
+        let tail = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(1 + beneath_draw)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
+        matches!(
+            tail,
+            Some(ResolutionFrame::PostReplacement(drains)) if drains.has_drain_of(leaving)
+        )
     }
 
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any
