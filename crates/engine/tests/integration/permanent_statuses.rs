@@ -872,7 +872,12 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
         );
         let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
         let thrill = card(&mut scenario, P0, "Thrill of Possibility", Zone::Hand);
-        let discarded = card(&mut scenario, P0, "Island", Zone::Hand);
+        let caetus = card(
+            &mut scenario,
+            P0,
+            "Caetus, Sea Tyrant of Segovia",
+            Zone::Battlefield,
+        );
         let [greathorn, another] =
             [(); 2].map(|()| card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand));
         let mut runner = scenario.build();
@@ -891,9 +896,11 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
                 targets: vec![],
                 payment_mode: engine::types::game_state::CastPaymentMode::Manual,
             },
-            // The discard is paid first. From then on, cancelling plays the undo list back.
-            GameAction::SelectCards {
-                cards: vec![discarded],
+            // CR 702.51a + CR 733.1: the convoke tap starts the whole-cast
+            // undo list while the discard still waits for mana payment.
+            GameAction::TapForConvoke {
+                object_id: caetus,
+                mana_type: Colorless,
             },
             GameAction::ActivateAbility {
                 source_id: altar,
@@ -911,12 +918,12 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
             runner.state().waiting_for,
             WaitingFor::ManaPayment { .. }
         ));
-        assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
+        assert!(runner.state().objects[&caetus].tapped);
         assert_eq!(runner.state().objects[&class].zone, Zone::Graveyard);
 
         let mut restored = GameRunner::from_state(older_save(runner.state(), class));
         restored.act(GameAction::CancelCast).unwrap();
-        assert_eq!(restored.state().objects[&discarded].zone, Zone::Hand);
+        assert!(!restored.state().objects[&caetus].tapped);
         let pile = &restored.state().objects[&class];
         assert_eq!(pile.zone, Zone::Battlefield);
         assert_eq!(pile.merged_components.as_slice(), &[greathorn, class]);

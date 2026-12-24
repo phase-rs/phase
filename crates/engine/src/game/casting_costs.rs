@@ -17365,6 +17365,102 @@ fn queued_spell_cost(cost: &AbilityCost) -> bool {
     }
 }
 
+/// CR 118.3 + CR 702.66a: how many more cards can pay generic mana after
+/// reserving the spell's other graveyard costs? A mana ability may have
+/// changed the available cards since the previous selection.
+pub(crate) fn remaining_delve_capacity(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    excluded: &HashSet<ObjectId>,
+) -> Option<usize> {
+    let pending = state
+        .pending_cast
+        .as_deref()
+        .filter(|p| p.object_id == spell);
+    let fuel: HashSet<_> = state
+        .graveyard_of(player)
+        .iter()
+        .copied()
+        .filter(|&id| state.is_delve_fuel_for(player, spell, id))
+        .collect();
+    let mut held: Vec<_> = fuel
+        .iter()
+        .copied()
+        .filter(|id| excluded.contains(id) || pending.is_some_and(|p| p.delved_cards.contains(id)))
+        .map(|id| (id, super::casting::ReservedUse::Present))
+        .collect();
+    let available = fuel.len() - held.len();
+    let Some(pending) = pending else {
+        return Some(available);
+    };
+    let exiles: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter(|leg| {
+            matches!(
+                leg.cost,
+                AbilityCost::Exile {
+                    zone: Some(Zone::Graveyard),
+                    ..
+                }
+            )
+        })
+        .map(|leg| leg.cost.clone())
+        .collect();
+    let mut legs =
+        super::cost_payability::reservable_card_legs(state, player, spell, &exiles, &fuel);
+    // A filter with no remaining match has no overlap with fuel and so
+    // contributes no reservable leg. It still needs a payment.
+    if legs.len() != exiles.len() {
+        return None;
+    }
+    let count = legs.iter().map(|leg| leg.count).sum::<usize>();
+    let free = available.checked_sub(count)?;
+    legs.sort_by_key(|leg| leg.candidates.len());
+
+    // CR 701.59a: after each disjoint assignment, the highest mana values
+    // meet the evidence threshold with the fewest additional cards.
+    let threshold: u32 = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter_map(|leg| super::mana_abilities::collect_evidence_cost_amount(&leg.cost))
+        .sum();
+    let mut evidence = if threshold == 0 {
+        Vec::new()
+    } else {
+        super::effects::collect_evidence::evidence_candidates(state, player, Some(spell))
+    };
+    evidence.sort_by_key(|id| std::cmp::Reverse(state.objects[id].effective_mana_value()));
+    let best = std::cell::Cell::new(None);
+    assign_reserved_legs(
+        &legs,
+        &|_| false,
+        &mut held,
+        &mut 0,
+        RESERVATION_PROBE_BUDGET,
+        &|reserved| {
+            let mut needed = threshold;
+            let mut remaining = free;
+            for id in &evidence {
+                if needed == 0 {
+                    break;
+                }
+                if reserved.iter().any(|(card, _)| card == id) {
+                    continue;
+                }
+                needed = needed.saturating_sub(state.objects[id].effective_mana_value());
+                remaining = remaining.saturating_sub(usize::from(fuel.contains(id)));
+            }
+            if needed == 0 {
+                best.set(best.get().max(Some(remaining)));
+            }
+            needed == 0 && (threshold == 0 || legs.is_empty())
+        },
+    );
+    best.get()
+}
+
 /// CR 118.3 + CR 601.2h: a card moved to pay this leg cannot pay a
 /// second move from the same zone. Keep every choice with a disjoint
 /// assignment, including when a narrower filter needs the only matching card.
@@ -25820,23 +25916,15 @@ pub(super) fn max_x_value_excluding(
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
     // than an alternative use of battlefield permanents.
-    let delve_capacity = if object_id.is_some_and(|oid| {
-        let fused = state.pending_cast.as_ref().is_some_and(|pending| {
-            pending.object_id == oid && pending.casting_variant == CastingVariant::Fuse
-        });
-        super::casting::spell_has_delve_payment_for(state, player, oid, fused)
-    }) {
-        state
-            .objects
-            .keys()
-            .filter(|&&id| {
-                object_id.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
-                    && !excluded_sources.contains(&id)
-            })
-            .count() as u32
-    } else {
-        0
-    };
+    let delve_capacity = object_id
+        .filter(|&oid| {
+            let fused = state.pending_cast.as_ref().is_some_and(|pending| {
+                pending.object_id == oid && pending.casting_variant == CastingVariant::Fuse
+            });
+            super::casting::spell_has_delve_payment_for(state, player, oid, fused)
+        })
+        .and_then(|spell| remaining_delve_capacity(state, player, spell, excluded_sources))
+        .unwrap_or(0) as u32;
 
     // CR 107.1b: Each `ManaCostShard::X` in the cost contributes `value` generic,
     // so for `{X}{X}` each point of X costs 2 mana. Dividing by `x_count` yields

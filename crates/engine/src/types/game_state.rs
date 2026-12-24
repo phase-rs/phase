@@ -50301,12 +50301,20 @@ impl GameState {
     }
 
     /// CR 702.66a: A graveyard card the caster may still select to pay generic
-    /// mana: fuel for the pending spell and not already selected.
+    /// mana without consuming a card required for another cost (CR 118.3).
     pub fn is_delve_selectable(&self, player: PlayerId, object_id: ObjectId) -> bool {
         match self.pending_cast.as_ref() {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
                     && !pending.delved_cards.contains(&object_id)
+                    && (pending.unpaid_spell_costs.is_empty()
+                        || crate::game::casting_costs::remaining_delve_capacity(
+                            self,
+                            player,
+                            pending.object_id,
+                            &std::collections::HashSet::from([object_id]),
+                        )
+                        .is_some())
             }
             None => self
                 .objects

@@ -306,8 +306,56 @@ pub fn preview_candidate_life_safety(
         return CandidateLifeSafety::NotUnsafe;
     }
 
+    preview_queued_life_payment(&mut preview);
     observe_boundary_carrier(&mut preview);
     preview.life_safety_probe.take_lethal_receipt()
+}
+
+/// CR 601.2g–h + CR 119.4: the answer can leave its payment queued
+/// behind the mana window. Pay only the life the armed answer appended, on
+/// the preview clone and through the same replacement and receipt path.
+fn preview_queued_life_payment(state: &mut GameState) {
+    let Some(ArmedLifeCostRoot::OptionalAdditionalCost(witness)) =
+        &state.life_safety_probe.armed_root
+    else {
+        return;
+    };
+    let Some(pending) = state
+        .waiting_for
+        .pending_cast_ref()
+        .or(state.pending_cast.as_deref())
+    else {
+        return;
+    };
+    if !matches!(
+        state.life_safety_probe.attempt,
+        Some(AttemptState::Active { .. })
+    ) {
+        return;
+    }
+    let before = &witness.pending_cast;
+    if pending.object_id != before.object_id || pending.card_id != before.card_id {
+        return;
+    }
+    let committed = pending
+        .unpaid_spell_costs
+        .iter()
+        .skip(before.unpaid_spell_costs.len())
+        .find_map(|leg| match &leg.cost {
+            AbilityCost::PayLife { amount } => Some(amount),
+            _ => None,
+        });
+    if let Some(amount) = committed {
+        let resolved =
+            super::quantity::resolve_quantity_with_targets(state, amount, &pending.ability).max(0)
+                as u32;
+        super::life_costs::pay_life_as_cast_or_activation_cost(
+            state,
+            witness.player,
+            resolved,
+            &mut Vec::new(),
+        );
+    }
 }
 
 /// Marks work that can carry a raw reducer action beyond its direct payment

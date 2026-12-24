@@ -1497,11 +1497,10 @@ fn library_shuffle_by_the_spells_own_payment_does_not_trap_the_cast() {
 
 // CR 118.3 + CR 702.66a: Treasure Cruise escapes with seven other cards in the
 // graveyard. A card chosen for delve can't also be exiled for escape.
-fn delved_cruise(delved: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+fn delved_cruise(mana: &[ManaType]) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
     let db = crate::support::shared_card_db().unwrap();
-    let mut mana = vec![ManaType::Colorless; 7 - delved];
-    mana.push(ManaType::Blue);
-    let mut s = board(&mana);
+    let mut s = board(mana);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
     s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
     let spell = s.add_real_card(P0, "Treasure Cruise", Zone::Graveyard, db);
     let fuel: Vec<_> = (0..7)
@@ -1509,18 +1508,23 @@ fn delved_cruise(delved: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
         .collect();
     let mut r = s.build();
     announce(&mut r, spell, CastPaymentMode::Manual);
-    for &object_id in &fuel[..delved] {
+    for &object_id in &fuel[..4] {
         r.act(GameAction::TapForConvoke {
             object_id,
             mana_type: ManaType::Colorless,
         })
         .unwrap();
     }
-    (r, spell, fuel)
+    (r, spell, fuel, tender)
 }
 #[test]
 fn escape_offers_only_cards_not_chosen_for_delve() {
-    let (mut r, spell, fuel) = delved_cruise(4);
+    let (mut r, spell, fuel, _) = delved_cruise(&[
+        ManaType::Blue,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
     confirm(&mut r);
     exile(&mut r, spell, fuel[4..].to_vec(), 4);
     assert!(fuel
@@ -1529,7 +1533,14 @@ fn escape_offers_only_cards_not_chosen_for_delve() {
 }
 #[test]
 fn delve_that_starves_escape_reverses_before_the_prompt() {
-    let (mut r, spell, fuel) = delved_cruise(5);
+    let (mut r, spell, fuel, tender) = delved_cruise(&[ManaType::Colorless; 3]);
+    assert!(r
+        .act(GameAction::TapForConvoke {
+            object_id: fuel[4],
+            mana_type: ManaType::Colorless,
+        })
+        .is_err());
+    tender_mana(&mut r, tender, fuel[4], ManaType::Blue);
     let events = confirm(&mut r);
     assert!(!events
         .iter()
@@ -1539,10 +1550,17 @@ fn delve_that_starves_escape_reverses_before_the_prompt() {
         WaitingFor::Priority { player: P0 }
     ));
     assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
-    for id in fuel.iter().chain([&spell]) {
+    // CR 733.1: the legal mana ability stands. Only the spell's payments reverse.
+    for id in fuel.iter().chain([&spell]).filter(|&&id| id != fuel[4]) {
         assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
     }
-    assert_eq!(r.state().players[0].mana_pool.total(), 3);
+    assert!(r.state().objects[&tender].tapped);
+    assert_eq!(r.state().objects[&fuel[4]].zone, Zone::Exile);
+    assert_eq!(r.state().players[0].mana_pool.total(), 4);
+    assert_eq!(
+        r.state().players[0].mana_pool.count_color(ManaType::Blue),
+        1
+    );
 }
 
 // CR 702.51a + CR 733.1: the convoke tap is an earlier payment, so the whole
@@ -1595,4 +1613,34 @@ fn library_shuffle_by_the_spells_own_payment_reverses_a_convoked_cast() {
     assert!(!r.state().objects[&memnite].tapped && !r.state().objects[&tender].tapped);
     assert_eq!(r.state().players[0].library, library);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
+
+#[test]
+fn mana_window_escape_delve_x() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    for _ in 0..6 {
+        s.add_basic_land(P0, ManaColor::Black);
+    }
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Empty the Pits", Zone::Graveyard, db);
+    let fuel: Vec<_> = (0..7)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
+        .collect();
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Auto);
+    let WaitingFor::ChooseXValue { max, .. } = r.state().waiting_for else {
+        panic!("{}", r.waiting_for_kind())
+    };
+    assert_eq!(max, 3);
+    r.act(GameAction::ChooseX { value: 3 }).unwrap();
+    for &object_id in &fuel[..4] {
+        r.act(GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+    }
+    confirm(&mut r);
+    exile(&mut r, spell, fuel[4..].to_vec(), 6);
 }
