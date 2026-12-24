@@ -367,6 +367,9 @@ export function StackDisplay({
       setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "dismissed" });
       return;
     }
+    if (userCollapsed && autoCollapsePromptKey !== null) {
+      setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "dismissed" });
+    }
     setUserCollapsed((collapsed) => !collapsed);
   };
   useLayoutEffect(() => {
@@ -925,21 +928,29 @@ export function StackDisplay({
           }
         : panel.getBoundingClientRect();
       const calloutRects = Array.from(
-        panel.querySelectorAll<HTMLElement>("[data-stack-callout]"),
-        (el) => el.getBoundingClientRect(),
-      );
+        scope.querySelectorAll<HTMLElement>("[data-stack-callout]"),
+      )
+        .filter((el) => !el.hasAttribute("inert") && getComputedStyle(el).visibility !== "hidden")
+        .map((el) => el.getBoundingClientRect());
       if (stackRectsCoverEligibleTarget([restingRect, ...calloutRects], eligibleIdSet, scope, panel)) {
         setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "collapsed" });
       }
     };
     check();
     const observeRoot = scope instanceof Element ? scope : document.body;
+    window.addEventListener("scroll", check, true);
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
     resizeObserver?.observe(panel);
     resizeObserver?.observe(observeRoot);
     const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(check);
-    mutationObserver?.observe(observeRoot, { childList: true, subtree: true });
+    mutationObserver?.observe(observeRoot, {
+      childList: true,
+      attributes: true,
+      attributeFilter: ["style"],
+      subtree: true,
+    });
     return () => {
+      window.removeEventListener("scroll", check, true);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };

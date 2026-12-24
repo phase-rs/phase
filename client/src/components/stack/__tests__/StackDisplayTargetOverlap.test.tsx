@@ -314,4 +314,90 @@ describe("StackDisplay auto-collapse when covering eligible targets (#12448)", (
 
     expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
   });
+
+  it("expands on a single click when manually expanding a previously collapsed stack during an overlapping prompt", () => {
+    mockRects({
+      "stack-panel-anchor": STACK_RECT,
+      [`perm-${OTHER_VEHICLE_ID}`]: OVERLAPPING_CARD_RECT,
+    });
+    seedPriorityOnly();
+    renderWithPermanent();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse stack panel" }));
+    expect(screen.getByTestId("stack-collapsed-tab")).toBeInTheDocument();
+
+    seedTriggerTargeting();
+    expect(screen.getByTestId("stack-collapsed-tab")).toBeInTheDocument();
+
+    // Expanding must dismiss this prompt so the overlap effect does not immediately re-collapse it.
+    fireEvent.click(screen.getByTestId("stack-collapsed-tab"));
+    expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Collapse stack panel" })).toBeInTheDocument();
+  });
+
+  it("auto-collapses when a portaled callout moves onto an eligible permanent and ignores hidden or inert callouts", async () => {
+    let calloutRect = new DOMRect(-9999, 0, 200, 120);
+    const callout = document.createElement("div");
+    callout.setAttribute("data-stack-callout", "");
+    callout.setAttribute("inert", "");
+    callout.style.left = "660px";
+    callout.style.top = "300px";
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("contain-paint")) return BOARD_RECT;
+      if (this.getAttribute("data-testid") === "stack-panel-anchor") return STACK_RECT;
+      if (this.getAttribute("data-permanent-card") === String(OTHER_VEHICLE_ID)) return new DOMRect(680, 320, 120, 168);
+      if (this === callout) return calloutRect;
+      return original.call(this);
+    });
+    seedTriggerTargeting();
+    const { container } = renderWithPermanent();
+    expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
+
+    // Portaled into .contain-paint (sibling of StackDisplay, outside the panel).
+    const board = container.querySelector(".contain-paint")!;
+    calloutRect = new DOMRect(660, 300, 200, 120);
+    await act(async () => {
+      board.appendChild(callout);
+    });
+    expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
+
+    // Hidden callout also does not trigger collapse.
+    callout.removeAttribute("inert");
+    callout.style.visibility = "hidden";
+    await act(async () => {
+      callout.style.top = "301px";
+    });
+    expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
+
+    // Becoming visible and placed over the target triggers auto-collapse via style MutationObserver.
+    await act(async () => {
+      callout.style.visibility = "visible";
+      callout.style.left = "661px";
+    });
+    expect(screen.getByTestId("stack-collapsed-tab")).toBeInTheDocument();
+  });
+
+  it("re-checks overlap when a nested scroll event moves an eligible permanent beneath the stack", () => {
+    let cardRect = CLEAR_CARD_RECT;
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("contain-paint")) return BOARD_RECT;
+      if (this.getAttribute("data-testid") === "stack-panel-anchor") return STACK_RECT;
+      if (this.getAttribute("data-permanent-card") === String(OTHER_VEHICLE_ID)) return cardRect;
+      return original.call(this);
+    });
+    seedTriggerTargeting();
+    const { container } = renderWithPermanent();
+    expect(screen.queryByTestId("stack-collapsed-tab")).not.toBeInTheDocument();
+
+    // Scroll events from nested containers do not bubble; listener must be capture-phase.
+    cardRect = OVERLAPPING_CARD_RECT;
+    const scroller = document.createElement("div");
+    container.querySelector(".contain-paint")!.appendChild(scroller);
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(screen.getByTestId("stack-collapsed-tab")).toBeInTheDocument();
+  });
 });
