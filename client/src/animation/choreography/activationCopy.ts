@@ -73,7 +73,7 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
     objectId: entryId, snapshotSeq: context.snapshotSeq, signal: context.presentationLifetime,
     from,
     aim: () => {
-      const next = stackCardPose(entryId);
+      const next = stackCardPose(entryId, { live: true });
       stillFrames = next && aimed && Math.hypot(next.x - aimed.x, next.y - aimed.y) <= 0.5 ? stillFrames + 1 : 0;
       aimed = next;
       return next;

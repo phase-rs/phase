@@ -282,9 +282,12 @@ function paintedSurface<T extends HTMLElement>(el: T | null): T | null {
   return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
 }
 
-/** The first stack entry element carrying `id` or grouping it. */
-function stackEntryElement(id: ObjectId): HTMLElement | null {
+/** The first stack entry element carrying `id` or grouping it. With `live`, a row
+ *  that is on its way out is passed over: it can still group an id that the row
+ *  taking its place now stands for. */
+function stackEntryElement(id: ObjectId, live = false): HTMLElement | null {
   for (const entry of document.querySelectorAll<HTMLElement>("[data-stack-entry]")) {
+    if (live && entry.hasAttribute("data-stack-departing")) continue;
     if (entry.dataset.stackEntry === String(id) || entry.dataset.groupedIds?.split(" ").includes(String(id))) return entry;
   }
   return null;
@@ -338,7 +341,7 @@ function wholeStackEntry(rect: DOMRect): boolean {
  *  that has settled without a picture has nothing more to wait for. */
 export function stackEntryPicturePending(id: ObjectId): boolean {
   const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
-  const entry = tab && tab.width > 0 ? null : stackEntryElement(id);
+  const entry = tab && tab.width > 0 ? null : stackEntryElement(id, true);
   if (!entry || !wholeStackEntry(entry.getBoundingClientRect())) return false;
   const picture = entry.querySelector("img");
   return picture ? !cardImageDecoded(picture) : entry.querySelector("[data-stack-art-loading]") !== null;
@@ -346,12 +349,12 @@ export function stackEntryPicturePending(id: ObjectId): boolean {
 
 /** A clipped or collapsed stack's control is a better anchor than its offscreen entries:
  *  an entry is an anchor only while the stack shows all of it. */
-export function stackCardPose(id: ObjectId): CardPose | null {
+export function stackCardPose(id: ObjectId, { live = false } = {}): CardPose | null {
   const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
   if (tab && tab.width > 0) return pose(tab, 80, 112);
   const panel = document.querySelector('[data-testid="stack-panel"]')?.getBoundingClientRect();
   const panelPose = panel && panel.width > 0 ? pose(panel, 80, 112) : null;
-  const entry = stackEntryElement(id);
+  const entry = stackEntryElement(id, live);
   if (entry === null) return null;
   const rect = entry.getBoundingClientRect();
   return wholeStackEntry(rect) ? pose(rect) : panelPose;
