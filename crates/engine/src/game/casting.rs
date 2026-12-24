@@ -28097,11 +28097,10 @@ fn can_cast_prepared_now_with_probe(
     }
 
     // CR 601.2b + CR 118.9: the card's own Blitz / Bestow option from the
-    // graveyard is castable exactly when the cast handler's offer for it is,
-    // priced under the permission this option is announced under: one
-    // authority for the menu, the single-option auto-route and the handler.
-    // CR 601.2b + CR 601.2f: that offer leaves a symbolic {X} without the cost
-    // floor (Trinisphere), so the mana is also judged at the lowest X.
+    // graveyard is castable when the cast handler's offer for it stands, priced
+    // under the permission this option is announced under, and its mana is
+    // payable at the lowest X. CR 601.2b + CR 601.2f: the offer alone leaves a
+    // symbolic {X} without the cost floor (Trinisphere).
     if let Some(castable) = graveyard_rider_option_castable(
         state,
         player,
@@ -35081,8 +35080,8 @@ struct BestowOffer {
 /// BESTOWED form, the spell as it will be cast (CR 702.103b): an Aura
 /// enchantment, and under Encroaching Mycosynth an artifact too, so Muldrotha
 /// offers a slot for each type. The single authority for the Bestow offer,
-/// read by the cast handler and by legal-action castability so the two can't
-/// disagree.
+/// read by the cast handler and by legal-action castability, which also applies
+/// a cost floor to {X} at its lowest value.
 fn bestow_offer(
     state: &GameState,
     player: PlayerId,
@@ -35336,12 +35335,12 @@ fn graveyard_permission_option_folds_rider(
         .any(|variant| matches!(variant, CastingVariant::Blitz | CastingVariant::Bestow))
 }
 
-/// CR 601.2f + CR 118.9: castability of the card's own Blitz / Bestow option
-/// from the graveyard is the offer the cast handler reads, under the
-/// permission the option is announced under (`authority`, from the prepared
-/// cast): mana with any Defiler reduction and its combined life, the non-mana
-/// residual and that permission's extra cost, and for Bestow a creature to
-/// enchant. `None` for any other variant or zone.
+/// CR 601.2f + CR 118.9: whether the card's own Blitz / Bestow option from the
+/// graveyard stands, before any cost floor on {X}: the offer the cast handler
+/// reads, under the permission the option is announced under (`authority`, from
+/// the prepared cast): mana with any Defiler reduction and its combined life,
+/// the non-mana residual and that permission's extra cost, and for Bestow a
+/// creature to enchant. `None` for any other variant or zone.
 fn graveyard_rider_option_castable(
     state: &GameState,
     player: PlayerId,
