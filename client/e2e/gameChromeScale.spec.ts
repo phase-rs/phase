@@ -3503,7 +3503,8 @@ async function targetGeometry(target: Locator) {
   });
 }
 
-/** The tip of an arrow's head lies on the visible part of its target. */
+/** The tip of an arrow's head lies on the visible part of its target. A tip under the stack panel counts
+ *  only when the panel holds the whole target card, so that nothing of the card is in view beside it. */
 async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
@@ -3516,7 +3517,8 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
       return {
         x: head.e, y: head.f, left: box.left, right: box.right,
         painted: Number(element.getAttribute("opacity")) > 0,
-        covered: panel !== undefined && head.e > panel.left && head.e < panel.right && head.f > panel.top && head.f < panel.bottom,
+        covered: panel !== undefined && head.e > panel.left && head.e < panel.right && head.f > panel.top && head.f < panel.bottom
+          && !(box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom),
       };
     }, targetId);
     if (!painted || covered) return Infinity;
