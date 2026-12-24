@@ -575,6 +575,7 @@ export function GamePage() {
         });
         break;
       case "reconnected":
+        useMultiplayerStore.getState().doubtAbsences();
         setReconnectState({ status: "idle" });
         break;
       case "reconnectFailed":

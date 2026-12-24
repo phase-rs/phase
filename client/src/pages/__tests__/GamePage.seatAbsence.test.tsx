@@ -56,7 +56,16 @@ function showBoard(seq: number, eliminated: number[]) {
 }
 
 const send = (event: WsAdapterEvent) => act(() => onWsEvent?.(event));
-const leaves = (playerId: number) => send({ type: "opponentDisconnected", graceSeconds: 120, playerId });
+/** The newest state of the running game when a notice arrives. */
+const running = {
+  state: { ...table, eliminated_players: [] },
+  legalResult: EMPTY_LEGAL_ACTIONS,
+  seq: 1,
+};
+const leaves = (playerId: number) =>
+  send({ type: "opponentDisconnected", graceSeconds: 120, playerId, newestSnapshot: running });
+const leavesBeforeTheStart = (playerId: number) =>
+  send({ type: "opponentDisconnected", graceSeconds: 120, playerId });
 const returns = (playerId: number) => send({ type: "opponentReconnected", playerId });
 const awaited = () => [...useMultiplayerStore.getState().disconnectedPlayers].sort();
 const toast = (seat: number) => useMultiplayerStore.getState().toasts.get(playerToastKey(seat))?.message;
@@ -116,6 +125,41 @@ describe("GamePage — absent seats of a server game", () => {
     expect(popup()).toBeNull();
   });
 
+  it("takes the popup down for a seat that returns under another number", () => {
+    leavesBeforeTheStart(3);
+
+    returns(2);
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
+  it("takes the popup down at the first return when another absent seat can be removed before the start", () => {
+    leavesBeforeTheStart(2);
+    leavesBeforeTheStart(3);
+
+    returns(2);
+    expect(popup()).toBeNull();
+  });
+
+  it("takes the popup down at the next return after this viewer's own reconnect", () => {
+    leaves(2);
+    leaves(3);
+    // Seat 2 returned while this viewer was gone.
+    send({ type: "reconnected", inGame: true });
+
+    returns(3);
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
+  it("keeps the popup when a seat nobody awaits returns to a running game", () => {
+    leaves(3);
+
+    returns(2);
+    expect(awaited()).toEqual([3]);
+    expect(popup()).toBeInTheDocument();
+  });
+
   it("keeps a notice whose newest state has the seat in while the board shows it out", () => {
     act(() => showBoard(5, [3]));
 
@@ -123,11 +167,7 @@ describe("GamePage — absent seats of a server game", () => {
       type: "opponentDisconnected",
       graceSeconds: 120,
       playerId: 3,
-      newestSnapshot: {
-        state: { ...table, eliminated_players: [] },
-        legalResult: EMPTY_LEGAL_ACTIONS,
-        seq: 6,
-      },
+      newestSnapshot: { ...running, seq: 6 },
     });
 
     expect(awaited()).toEqual([3]);

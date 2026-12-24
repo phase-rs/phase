@@ -6,7 +6,7 @@ import { useEffect } from "react";
 
 import type { EngineSnapshot } from "../adapter/types.ts";
 import { type GameStore, useGameStore } from "../stores/gameStore.ts";
-import { playerToastKey, useMultiplayerStore } from "../stores/multiplayerStore.ts";
+import { type AbsenceBaseline, playerToastKey, useMultiplayerStore } from "../stores/multiplayerStore.ts";
 
 /**
  * The seat a server notice is about. A server that names none is a two-player
@@ -39,18 +39,21 @@ export function clearSeatAbsence(playerId: number): boolean {
   return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
 
+const isUnsure = (raised: AbsenceBaseline | undefined) => !raised || raised.returnMayBeMissed === true;
+
 /**
  * The server says `playerId` is back. Returns whether any seat is still awaited.
  *
- * Removing a seat before the start moves every later seat down one, so a player
- * announced away as one seat can return as another. A return for a seat nobody
- * is waiting for therefore ends every wait raised before the first state. Once
- * the game runs seats keep their numbers, so its waits stay.
+ * Any return also ends every wait that no later message may end by name: one
+ * raised before the first state, since removing a seat before the start drops
+ * it or moves it down one, and one from before this viewer's own reconnect,
+ * since the seat's return may have been missed.
  */
 export function clearAbsenceOnReturn(playerId: number): boolean {
   const { disconnectedPlayers, absenceBaselines } = useMultiplayerStore.getState();
-  if (disconnectedPlayers.has(playerId)) return clearSeatAbsence(playerId);
-  [...disconnectedPlayers].filter((seat) => !absenceBaselines.has(seat)).forEach(clearSeatAbsence);
+  [...disconnectedPlayers]
+    .filter((seat) => seat === playerId || isUnsure(absenceBaselines.get(seat)))
+    .forEach(clearSeatAbsence);
   return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
 

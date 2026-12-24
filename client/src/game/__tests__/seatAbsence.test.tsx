@@ -83,21 +83,41 @@ describe("two seats away at once", () => {
 });
 
 describe("a seat that comes back", () => {
-  it("ends only its own wait when it was awaited", () => {
-    away(1);
-    away(2);
+  it("ends only its own wait in a running game", () => {
+    away(1, received(5, []));
+    away(2, received(5, []));
     expect(clearAbsenceOnReturn(2)).toBe(true);
     expect(awaited()).toEqual([1]);
     expect(countdowns()).toEqual([playerToastKey(1)]);
     expect(clearAbsenceOnReturn(1)).toBe(false);
   });
 
-  it("ends every wait from before the game when nobody awaited it, as a renumbered seat does", () => {
+  it.each([
+    { returning: 2, why: "a renumbered seat's" },
+    { returning: 3, why: "an awaited seat's" },
+  ])("ends every wait from before the game: $why return", ({ returning }) => {
     away(1);
     away(3);
-    expect(clearAbsenceOnReturn(2)).toBe(false);
+    expect(clearAbsenceOnReturn(returning)).toBe(false);
     expect(awaited()).toEqual([]);
     expect(countdowns()).toEqual([]);
+  });
+
+  it("ends every wait from before this viewer's own reconnect, and no later one", () => {
+    away(1, received(5, []));
+    away(2, received(5, []));
+    useMultiplayerStore.getState().doubtAbsences();
+    away(3, received(6, []));
+    expect(clearAbsenceOnReturn(2)).toBe(true);
+    expect(awaited()).toEqual([3]);
+  });
+
+  it("trusts a wait again once the server repeats it after the reconnect", () => {
+    away(1, received(5, []));
+    useMultiplayerStore.getState().doubtAbsences();
+    away(1, received(6, []));
+    expect(clearAbsenceOnReturn(2)).toBe(true);
+    expect(awaited()).toEqual([1]);
   });
 
   it("leaves the waits of a running game alone when nobody awaited it", () => {

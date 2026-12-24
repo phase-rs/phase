@@ -1806,6 +1806,8 @@ export interface AbsenceBaseline {
   newestSeq: number;
   /** Whether it already listed the seat as eliminated. */
   alreadyOut: boolean;
+  /** This viewer's own connection dropped since, so the seat's return may have been missed. */
+  returnMayBeMissed?: boolean;
 }
 
 interface MultiplayerActions {
@@ -1860,6 +1862,8 @@ interface MultiplayerActions {
   /** `baseline` replaces whatever an earlier notice for the seat recorded. */
   setPlayerDisconnected: (playerId: number, baseline?: AbsenceBaseline) => void;
   setPlayerReconnected: (playerId: number) => void;
+  /** After this viewer's own reconnect: any absent seat may have returned meanwhile. */
+  doubtAbsences: () => void;
   setActionPending: (pending: boolean) => void;
   setLatency: (ms: number | null) => void;
   setStateWithheld: (notice: StateWithheldNotice | null) => void;
@@ -3580,6 +3584,14 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           baselines.delete(pid);
           return { disconnectedPlayers: next, absenceBaselines: baselines };
         }),
+      doubtAbsences: () =>
+        set((state) => ({
+          absenceBaselines: new Map(
+            [...state.absenceBaselines].map(
+              ([seat, raised]) => [seat, { ...raised, returnMayBeMissed: true }] as const,
+            ),
+          ),
+        })),
       setActionPending: (pending) => set({ actionPending: pending }),
       setLatency: (ms) => set({ latencyMs: ms }),
       setStateWithheld: (notice) => set({ stateWithheld: notice }),
