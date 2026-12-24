@@ -5,6 +5,7 @@
  */
 import type { GameEvent, GameObject, GameState, ObjectId } from "../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../services/cardImageLookup.ts";
+import { combatCardCopy } from "../components/animation/CardSlamAnimation.tsx";
 import { usePreferencesStore, type BattlefieldCardDisplay } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
 
@@ -20,6 +21,9 @@ export const TURN_COPY_CLASS = "card-turn-copy";
 export const TURNING_ATTRIBUTE = "data-card-turning";
 /** Parts that stay live during a turn: their own cards, or passing effects. */
 const LIVE_PARTS = "[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]";
+/** Keyword and status markers: styles that name their place in the tile, and
+ *  measured fits in data attributes, decide how they look. */
+const MARKERS = ".permanent-keyword-trigger, .counted-keyword-strip, .permanent-status-lane";
 const PILE_PART_CLASS = "card-turn-pile-part";
 export const TURN_RING_CLASS = "card-turn-ring";
 /** Set on a tile whose ring paints its shadow and outline; `index.css` stops
@@ -162,10 +166,14 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   for (const child of tile.children) {
     if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)
       || child.classList.contains(TURN_RING_CLASS)) continue;
+    if (child instanceof HTMLElement && child.matches(MARKERS)) {
+      copy.append(combatCardCopy(child));
+      continue;
+    }
     let clone = child.cloneNode(true) as Element;
     const originals = [child, ...child.querySelectorAll("*")];
     for (const [index, element] of [clone, ...clone.querySelectorAll("*")].entries()) {
-      if (element.matches("[data-pile-count], [data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
+      if (element.matches("[data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
       for (const { name } of [...element.attributes]) {
         // The foil layers over a picture are styled by their data attributes.
         if (name === "data-card-foil" || name === "data-foil-motion") continue;
@@ -207,7 +215,7 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   return ring;
 }
 
-/** A card that left its pile must not keep the pile's count and outline. */
+/** A card that left its pile must not keep the pile's outline. */
 export function dropPileParts(copy: HTMLElement): void {
   for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
 }

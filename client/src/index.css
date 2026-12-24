@@ -1440,7 +1440,8 @@ button.permanent-count-badge:hover {
 
 /* Scope anchors to each face, including members of fans, attached cards and
    the still copies that don't carry lookup attributes. */
-.permanent-card-face {
+.permanent-card-face,
+.card-turn-copy {
   anchor-scope: --status-pt, --status-keywords;
 }
 

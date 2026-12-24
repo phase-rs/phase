@@ -492,6 +492,23 @@ describe("CardTurnLayer", () => {
     expect(drawImage).toHaveBeenCalledWith(picture, 0, 0, 626, 457);
   });
 
+  it("keeps the old side's markers where and how the tile painted them", async () => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    // As the board styles them: by their place in the tile, and by a measured fit.
+    const rules = document.createElement("style");
+    rules.textContent = `.permanent-card-face > .counted-keyword-strip { top: 21px; }
+      .permanent-status-pill[data-status-fit="icon"] { padding-left: 3px; }`;
+    document.head.append(rules);
+    tile(1).insertAdjacentHTML("beforeend", `<div class="counted-keyword-strip"></div>
+      <div class="permanent-status-lane"><span class="permanent-status-pill" data-status-fit="icon"></span></div>`);
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+
+    const [copy] = copies();
+    expect(getComputedStyle(copy.querySelector(".counted-keyword-strip")!).top).toBe("21px");
+    expect(getComputedStyle(copy.querySelector(".permanent-status-pill")!).paddingLeft).toBe("3px");
+    rules.remove();
+  });
+
   it("drops its copy when it unmounts", async () => {
     const view = await startTurn();
     const element = tile(1);
