@@ -567,6 +567,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_top_of_library_cast_latch,
         active_paid_resolution_offer_tail,
         active_spend_only_on_x_count,
+        active_cast_cost_x,
         ingress_life_window,
         released_entry_rows,
         replacement_quantity_overflow,
@@ -1028,7 +1029,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_rules_execution_node, active_copy_token_resolution_tokens,
         active_casting_permission_index, active_exile_cast_route, active_graveyard_permission_latch,
         active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
-        active_spend_only_on_x_count, ingress_life_window,
+        active_spend_only_on_x_count, active_cast_cost_x, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
         stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
@@ -14489,7 +14490,7 @@ mod tests {
                 row.origins = Some(vec![(
                     card,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Library,
+                        departed_from: Some(Zone::Library),
                         departure_incarnation: 0,
                     },
                 )]);
@@ -14532,7 +14533,7 @@ mod tests {
             origins: Some(vec![(
                 successor,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Library,
+                    departed_from: Some(Zone::Library),
                     departure_incarnation: 3,
                 },
             )]),
@@ -14622,7 +14623,7 @@ mod tests {
             (
                 id,
                 TrackedMemberOrigin {
-                    departed_from,
+                    departed_from: Some(departed_from),
                     departure_incarnation: state.objects[&id].incarnation,
                 },
             )
@@ -14713,7 +14714,7 @@ mod tests {
 
         let (kept, card, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = s1.clone();
@@ -14916,7 +14917,7 @@ mod tests {
         let strides = Strides::measure(&start, &end).expect("every mark moved forward");
 
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = start.clone();

@@ -9867,9 +9867,10 @@ fn filter_inner_for_object(
         // Needle's activation-prohibition leg or Brain Pry's discard would
         // silently miss names that differ only by casing ("éowyn" / "Éowyn")
         // from the player's typed input.
-        // CR 709.4a + CR 709.4d: an object has the chosen name if one of its
-        // names is the chosen name; a fused split spell on the stack has both
-        // halves' names, so its right half's name counts.
+        // CR 709.4a + CR 709.3b + CR 709.4d: use the object's names in
+        // its current zone. A spell being announced can still be stored
+        // in hand, so protection checks use source_has_chosen_name instead.
+        // CR 712.8a: a double-faced card in hand has only its front name.
         TargetFilter::HasChosenName => {
             let source_ctx = source_context_from_filter(
                 state,
@@ -9882,7 +9883,12 @@ fn filter_inner_for_object(
                 granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => source_has_chosen_name(Some(obj), None, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&obj.name, n)
+                        || obj
+                            .split_half_to_combine(obj.zone)
+                            .is_some_and(|half| card_names_match(&half.name, n))
+                }
                 _ => false,
             })
         }
@@ -11137,6 +11143,19 @@ fn spell_object_matches_filter_inner_unchecked(
                     // CR 109.4: Chosen-player scope is undefined for spell-cast
                     // history (no resolution context). Fail closed.
                     ControllerRef::ChosenPlayer { .. } => return false,
+                    // CR 102.1 + CR 805.4a: a spell is cast during its controller's turn when
+                    // the caster is a player whose turn it is; on a shared team turn that is
+                    // each member of the active team (Defense Grid). CR 805.9 narrows only
+                    // text that says "active player", and no printed card names a spell's
+                    // caster that way. Without live state this leaf matches nobody, which
+                    // under `Not` is every caster; no production caller reaches it without
+                    // state.
+                    ControllerRef::ActivePlayer
+                        if !context
+                            .is_some_and(|ctx| super::players::is_turn_player(ctx.state, caster)) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }

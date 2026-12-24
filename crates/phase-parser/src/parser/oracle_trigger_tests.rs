@@ -3026,6 +3026,160 @@ fn kytheon_end_of_combat_parses_condition_and_transformed_return() {
     ));
 }
 
+/// CR 511.2 + CR 603.4: "attacked or blocked this combat" is the trigger's
+/// intervening-if, one leaf per declaration, on every printed body it gates.
+#[test]
+fn attacked_or_blocked_this_combat_is_the_trigger_condition() {
+    for (card, line) in [
+        (
+            "Kjeldoran Home Guard",
+            "At end of combat, if this creature attacked or blocked this combat, put a -0/-1 counter on this creature and create a 0/1 white Deserter creature token.",
+        ),
+        (
+            "Daredevil Dragster",
+            "At end of combat, if this Vehicle attacked or blocked this combat, put a velocity counter on it. Then if it has two or more velocity counters on it, sacrifice it and draw two cards.",
+        ),
+        (
+            "Clockwork Beast",
+            "At end of combat, if this creature attacked or blocked this combat, remove a +1/+0 counter from it.",
+        ),
+    ] {
+        let trigger = parse_trigger_line(line, card);
+        assert_eq!(trigger.mode, TriggerMode::Phase, "{card}");
+        assert_eq!(trigger.phase, Some(Phase::EndCombat), "{card}");
+        assert_eq!(
+            trigger.condition,
+            Some(TriggerCondition::Or {
+                conditions: vec![
+                    TriggerCondition::SourceAttackedThisCombat,
+                    TriggerCondition::SourceBlockedThisCombat,
+                ],
+            }),
+            "{card}"
+        );
+        assert!(trigger.execute.is_some(), "{card}");
+    }
+}
+
+#[test]
+fn kjeldoran_home_guard_body_is_a_counter_then_a_deserter() {
+    let trigger = parse_trigger_line(
+        "At end of combat, if this creature attacked or blocked this combat, put a -0/-1 counter on this creature and create a 0/1 white Deserter creature token.",
+        "Kjeldoran Home Guard",
+    );
+    let counter = trigger.execute.as_deref().expect("counter instruction");
+    assert_eq!(counter.condition, None);
+    assert_eq!(
+        *counter.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::PowerToughness {
+                power: 0,
+                toughness: -1,
+            },
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+    let token = counter.sub_ability.as_deref().expect("token instruction");
+    assert_eq!(token.condition, None);
+    assert!(token.sub_ability.is_none());
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        colors,
+        count,
+        owner,
+        ..
+    } = &*token.effect
+    else {
+        panic!("expected a token, got {:?}", token.effect);
+    };
+    assert_eq!(name, "Deserter");
+    assert_eq!((power, toughness), (&PtValue::Fixed(0), &PtValue::Fixed(1)));
+    assert_eq!(types, &["Creature", "Deserter"]);
+    assert_eq!(colors, &[ManaColor::White]);
+    assert_eq!(count, &QuantityExpr::Fixed { value: 1 });
+    assert_eq!(owner, &TargetFilter::Controller);
+}
+
+#[test]
+fn clockwork_beast_body_removes_one_counter_from_itself() {
+    let trigger = parse_trigger_line(
+        "At end of combat, if this creature attacked or blocked this combat, remove a +1/+0 counter from it.",
+        "Clockwork Beast",
+    );
+    let removal = trigger.execute.as_deref().expect("removal instruction");
+    assert_eq!(removal.condition, None);
+    assert_eq!(
+        *removal.effect,
+        Effect::RemoveCounter {
+            counter_type: Some(CounterType::PowerToughness {
+                power: 1,
+                toughness: 0,
+            }),
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+            scope: crate::types::ability::CounterRemovalScope::Single,
+        }
+    );
+    assert!(removal.sub_ability.is_none());
+}
+
+/// CR 608.2c: "Then if" is checked after the counter is put on, so it gates the
+/// sacrifice and the draw and stays out of the trigger condition.
+#[test]
+fn daredevil_dragster_threshold_gates_only_the_sacrifice_and_draw() {
+    let trigger = parse_trigger_line(
+        "At end of combat, if this Vehicle attacked or blocked this combat, put a velocity counter on it. Then if it has two or more velocity counters on it, sacrifice it and draw two cards.",
+        "Daredevil Dragster",
+    );
+    let velocity = CounterType::Generic("velocity".to_string());
+    let counter = trigger.execute.as_deref().expect("counter instruction");
+    assert_eq!(counter.condition, None);
+    assert_eq!(
+        *counter.effect,
+        Effect::PutCounter {
+            counter_type: velocity.clone(),
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+    let sacrifice = counter
+        .sub_ability
+        .as_deref()
+        .expect("sacrifice instruction");
+    assert_eq!(
+        sacrifice.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(velocity),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 2 },
+        })
+    );
+    assert!(matches!(
+        &*sacrifice.effect,
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    let draw = sacrifice.sub_ability.as_deref().expect("draw instruction");
+    assert_eq!(
+        *draw.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Controller,
+        }
+    );
+}
+
 // Synthetic grammar test: no printed card puts this combat count in a
 // sentence-local "Then if" clause. The nearest printed card is Kytheon, Hero
 // of Akros, whose "if" directly follows the trigger condition, so CR 603.4
@@ -46257,7 +46411,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
         !def.optional,
         "the 'may' is the opponent's payment choice, never trigger optionality"
     );
-    let UnlessPayModifier { cost, payer } = def.unless_pay.as_ref().expect("unless_pay set");
+    let UnlessPayModifier { cost, payer, .. } = def.unless_pay.as_ref().expect("unless_pay set");
     assert_eq!(*payer, TargetFilter::TriggeringPlayer);
     assert_eq!(
         cost,

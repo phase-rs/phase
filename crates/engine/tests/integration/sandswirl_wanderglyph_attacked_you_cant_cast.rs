@@ -22,9 +22,11 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
@@ -234,11 +236,6 @@ fn full_card_parses_both_clauses_no_unimplemented() {
 /// CR 102.3 + CR 603.2 + CR 805.4a: The caster must be an opponent on their own turn.
 #[test]
 fn sandswirl_window_follows_the_caster() {
-    use engine::types::events::GameEvent;
-    use engine::types::format::FormatConfig;
-    use engine::types::game_state::StackEntryKind;
-    use engine::types::mana::ManaColor;
-
     for (format, seats, owner, phase, expected) in [
         (FormatConfig::standard(), 3, P2, Phase::End, false),
         (

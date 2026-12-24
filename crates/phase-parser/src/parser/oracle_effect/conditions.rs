@@ -2175,6 +2175,24 @@ fn revealed_description<'a>(
 }
 
 fn revealed_description_condition(description: &str) -> Option<AbilityCondition> {
+    let filter = revealed_description_filter(description)?;
+    Some(referent_condition(
+        filter,
+        ReferentTense::Present,
+        ObjectScope::Target,
+        None,
+    ))
+}
+
+/// CR 608.2c + CR 701.20a: test membership in the disclosed hand while
+/// preserving the following instruction's own target.
+pub(super) fn chosen_name_reveal_condition(description: &str) -> Option<AbilityCondition> {
+    let filter = revealed_description_filter(description)?;
+    crate::types::ability::is_card_with_chosen_name(&filter)
+        .then(|| super::revealed_set_contains(filter))
+}
+
+fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
     let (filter, unconsumed) = parse_type_phrase_folding(description);
     if !unconsumed.trim().is_empty() {
         return None;
@@ -2248,12 +2266,7 @@ fn revealed_description_condition(description: &str) -> Option<AbilityCondition>
         | TargetFilter::Owner
         | TargetFilter::AllPlayers => return None,
     }
-    Some(referent_condition(
-        filter,
-        ReferentTense::Present,
-        ObjectScope::Target,
-        None,
-    ))
+    Some(filter)
 }
 
 /// CR 701.20a + CR 608.2c: `"If all cards revealed this way are <types> cards,

@@ -518,6 +518,12 @@ html body [data-flex-zone="actionRail"]:has([data-commander-rail-tab] .commander
   --measure-tight: 48ch;
 }
 
+/* The drawer is a body portal. Keep its card under the pointer when the
+   docked preview appears, even on the side that normally holds the preview. */
+body:has([data-battlefield-drawer="right"]) [data-card-preview] {
+  --right-drawer-width: var(--battlefield-drawer-width);
+}
+
 /* Live board cues in the game page's body portal: the portal spans the window,
    but the board is the column left of a docked game log. GamePage publishes the
    column's edges as insets from the window's (`usePublishBoardInsets`); both
@@ -572,6 +578,7 @@ html body [data-flex-zone="actionRail"]:has([data-commander-rail-tab] .commander
   --action-btn-bottom: 0.75rem;
   --action-btn-right: 3.5rem;
   --game-edge-right: 0.75rem;
+  --battlefield-drawer-width: min(22rem, 85vw);
   --game-mobile-hand-lift: 0rem;
   --game-player-row-height: min(calc(0.18 * (100dvh - var(--game-top-overlay-offset, 0px))), calc(150px * var(--screen-scale)));
   /* Desktop corner column. The page measures the action rail's width and sets

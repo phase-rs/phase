@@ -2036,14 +2036,14 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 (
                     ObjectId(11),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: 7,
                     },
                 ),
                 (
                     ObjectId(12),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Graveyard,
+                        departed_from: Some(Zone::Graveyard),
                         departure_incarnation: 9,
                     },
                 ),
@@ -2055,14 +2055,14 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 (
                     ObjectId(21),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Hand,
+                        departed_from: Some(Zone::Hand),
                         departure_incarnation: 3,
                     },
                 ),
                 (
                     ObjectId(22),
                     TrackedMemberOrigin {
-                        departed_from: Zone::Exile,
+                        departed_from: Some(Zone::Exile),
                         departure_incarnation: 5,
                     },
                 ),

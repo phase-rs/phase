@@ -8651,6 +8651,7 @@ mod tests {
             crate::types::game_state::PendingSimultaneousUnless {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), paid, owner)),
                 unless_pay: crate::types::ability::UnlessPayModifier {
+                    kind: Default::default(),
                     cost: crate::types::ability::AbilityCost::Tap,
                     payer: TargetFilter::ScopedPlayer,
                 },
@@ -10551,6 +10552,7 @@ mod tests {
                         crate::types::game_state::PendingSimultaneousUnless {
                             ability: effect(),
                             unless_pay: crate::types::ability::UnlessPayModifier {
+                                kind: Default::default(),
                                 cost: pay_life(),
                                 payer: TargetFilter::ScopedPlayer,
                             },
@@ -19843,7 +19845,7 @@ mod tests {
             2,
             "reach guard: both real departures are stamped"
         );
-        assert_eq!(origins[&hidden].departed_from, Zone::Battlefield);
+        assert_eq!(origins[&hidden].departed_from, Some(Zone::Battlefield));
         crate::game::zones::move_to_zone(&mut state, hidden, Zone::Library, &mut events);
 
         // CR 401.2: no audience may recover a hidden library position from
