@@ -6,6 +6,7 @@ export function fakeWarmUpGl() {
   return {
     SIGNALED: 1,
     getExtension: () => null,
+    isContextLost: () => false,
     getProgramParameter: () => true,
     fenceSync: () => ({}),
     flush() {},

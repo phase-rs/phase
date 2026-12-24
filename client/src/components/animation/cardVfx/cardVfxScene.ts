@@ -97,8 +97,20 @@ export const SCENE_EFFECT_KINDS: readonly SceneEffectKind[] = [
 
 const CAMERA_FOV_DEG = 28;
 
-/** A fence that has not signalled by then never will: the warm-up stops using them. */
-export const FENCE_MAX_MS = 2000;
+/** The warm-up stops waiting for the GPU's answer after this long and this many
+ *  looks: some drivers never give one. A slow link takes long, too, so both are
+ *  generous. */
+export const ANSWER_MAX_MS = 5000;
+export const ANSWER_MIN_LOOKS = 60;
+
+function createAnswerLimit(): () => boolean {
+  const until = performance.now() + ANSWER_MAX_MS;
+  let looks = 0;
+  return () => {
+    looks += 1;
+    return looks >= ANSWER_MIN_LOOKS && performance.now() >= until;
+  };
+}
 
 /** Fits a perspective camera so the z = 0 plane maps 1:1 to CSS px, with
  *  world y = −(CSS y): a DOM rect places a mesh directly. */
@@ -258,6 +270,8 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     try {
       await this.prepare(turns);
     } catch (error) {
+      // The context can be gone before its event says so, which ends this run.
+      if (this.renderer.getContext().isContextLost()) return;
       console.error("card VFX warm-up failed", error);
       this.dispose();
       this.callbacks.onFailed();
@@ -309,11 +323,15 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
         await turns.quiet();
       }
       const linking = new Set((this.renderer.info.programs ?? []).map(({ program }) => program as WebGLProgram));
+      let tooLong = createAnswerLimit();
       while (linking.size > 0) {
         await turns.quiet();
         for (const program of linking) {
-          if (gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) linking.delete(program);
+          if (!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) continue;
+          linking.delete(program);
+          tooLong = createAnswerLimit();
         }
+        if (tooLong()) break;
       }
     } else {
       compile(drawables[0].object);
@@ -335,11 +353,11 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   private async gpuCaughtUp(gl: WebGL2RenderingContext, turns: QuietTurns): Promise<void> {
     const fence = this.fencesSignal ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
     gl.flush();
-    const givenUpAt = performance.now() + FENCE_MAX_MS;
+    const tooLong = createAnswerLimit();
     for (;;) {
       await turns.quiet();
       if (!fence || gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) break;
-      if (performance.now() >= givenUpAt) {
+      if (tooLong()) {
         this.fencesSignal = false;
         break;
       }
@@ -362,6 +380,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   // the renderer is usable again here: re-warm it rather than make another.
   private readonly handleContextRestored = () => {
     this.contextLost = false;
+    this.fencesSignal = true;
     this.callbacks.onContextRestored();
     void this.start(createQuietTurns(this.callbacks.effectMissed));
   };

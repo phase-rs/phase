@@ -200,7 +200,6 @@ describe("a fight through the real card effect layer", () => {
       await act(async () => {
         await vi.dynamicImportSettled();
       });
-      enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
       fireEvent.load(document.querySelector('img[src="back.png"]')!);
       await advance(2000);
       expect(useAnimationStore.getState().cardVfxReady).toBe(true);

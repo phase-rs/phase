@@ -2,7 +2,7 @@ import type { Mesh, Object3D, Points, Scene } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeWarmUpGl } from "../../../../test/helpers/cardVfxWarmUp.ts";
-import { FENCE_MAX_MS, initCardVfxScene } from "../cardVfxScene.ts";
+import { ANSWER_MAX_MS, ANSWER_MIN_LOOKS, initCardVfxScene } from "../cardVfxScene.ts";
 
 type Step = { kind: "create" | "compile" | "fence" | "draw" | "dispose" | "release"; drawn?: Object3D[]; object?: Object3D };
 
@@ -10,11 +10,13 @@ type Step = { kind: "create" | "compile" | "fence" | "draw" | "dispose" | "relea
 // what it compiles, draws and waits for in each turn.
 const world = vi.hoisted(() => ({
   steps: [] as Step[],
+  programs: [] as object[],
   turns: [] as Array<() => void>,
   parallel: false,
   signalled: true,
-  linked: true,
+  linked: true as boolean | object,
   broken: false,
+  lost: false,
 }));
 
 vi.mock("../quietTurns.ts", () => ({
@@ -38,11 +40,12 @@ vi.mock("three", async (importOriginal) => {
       return {
         ...fakeWarmUpGl(),
         getExtension: () => (world.parallel ? { COMPLETION_STATUS_KHR: 0x91b1 } : null),
-        getProgramParameter: (_program: object, name: number) => {
+        getProgramParameter: (program: object, name: number) => {
           // Any other question about a program waits for its link.
           expect(name).toBe(0x91b1);
-          return world.linked;
+          return world.linked === true || world.linked === program;
         },
+        isContextLost: () => world.lost,
         fenceSync: () => {
           world.steps.push({ kind: "fence" });
           return {};
@@ -55,7 +58,9 @@ vi.mock("three", async (importOriginal) => {
     setPixelRatio() {}
     initTexture() {}
     compile(object: Object3D) {
-      this.info.programs.push({ program: {} });
+      const program = {};
+      this.info.programs.push({ program });
+      world.programs.push(program);
       world.steps.push({ kind: "compile", object });
     }
     render(scene: Scene) {
@@ -101,8 +106,9 @@ const callbacks = {
 };
 
 beforeEach(() => {
-  Object.assign(world, { parallel: false, signalled: true, linked: true, broken: false });
+  Object.assign(world, { parallel: false, signalled: true, linked: true, broken: false, lost: false });
   world.steps.length = 0;
+  world.programs.length = 0;
   world.turns.length = 0;
   vi.clearAllMocks();
   canvas = document.createElement("canvas");
@@ -150,15 +156,44 @@ describe("the card VFX warm-up", () => {
     expect(count("compile")).toBe(2);
   });
 
-  it("stops using fences once one never signals, and still gets ready", async () => {
-    await takeTurnsUntil(() => count("fence") === 1);
+  it("stops using fences once one never signals over many looks, and still gets ready", async () => {
+    await takeTurnsUntil(() => count("compile") === 1);
     world.signalled = false;
-    const later = performance.now() + FENCE_MAX_MS + 1;
-    vi.spyOn(performance, "now").mockReturnValue(later);
-    vi.mocked(performance.now).mockReturnValueOnce(later - FENCE_MAX_MS - 1);
+    const now = performance.now();
+    // The time alone does not decide: a long hold passes without a look.
+    vi.spyOn(performance, "now").mockReturnValue(now + ANSWER_MAX_MS + 1000);
+    for (let looks = 0; looks < ANSWER_MIN_LOOKS - 5; looks += 1) await takeTurn();
+    expect(count("draw")).toBe(0);
 
     await takeTurnsUntil(() => callbacks.onReady.mock.calls.length > 0);
-    expect(count("fence")).toBeLessThanOrEqual(3);
+    expect(count("fence")).toBe(2);
+  });
+
+  it("tries fences again after a restored context", async () => {
+    await takeTurnsUntil(() => count("compile") === 1);
+    world.signalled = false;
+    const now = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(now + ANSWER_MAX_MS + 1000);
+    await takeTurnsUntil(() => count("draw") === 2);
+    const fences = count("fence");
+    world.signalled = true;
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await takeTurnsUntil(() => callbacks.onReady.mock.calls.length > 0);
+    expect(count("fence")).toBeGreaterThan(fences + 20);
+  });
+
+  it("leaves an error on a context that is already gone to the context's own event", async () => {
+    world.broken = world.lost = true;
+    for (let turns = 0; turns < 20; turns += 1) await takeTurn();
+    expect(count("dispose")).toBe(0);
+    expect(callbacks.onFailed).not.toHaveBeenCalled();
+
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    world.broken = world.lost = false;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await takeTurnsUntil(() => callbacks.onReady.mock.calls.length > 0);
+    expect(callbacks.onReady).toHaveBeenCalledTimes(1);
   });
 
   it("a draw that throws ends the scene and reports failure once", async () => {
@@ -175,8 +210,16 @@ describe("the card VFX warm-up", () => {
   it("with parallel linking, starts every program and draws none before all are linked", async () => {
     world.parallel = true;
     world.linked = false;
-    for (let turns = 0; turns < 300; turns += 1) await takeTurn();
+    let before = 0;
+    for (let turns = 0; turns < 300; turns += 1) {
+      await takeTurn();
+      expect(count("compile") - before).toBeLessThanOrEqual(1);
+      before = count("compile");
+    }
     expect(count("compile")).toBeGreaterThan(20);
+    // One that is linked is not all.
+    world.linked = world.programs[0];
+    for (let turns = 0; turns < 5; turns += 1) await takeTurn();
     expect(count("draw")).toBe(0);
 
     world.linked = true;

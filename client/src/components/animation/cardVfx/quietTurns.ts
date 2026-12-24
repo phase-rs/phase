@@ -14,9 +14,10 @@ export const HOVER_QUIET_MS = 100;
 /** The rest after a movement once an effect already ran without the layer;
  *  passing pointers then no longer count. */
 export const MISSED_QUIET_MS = 100;
-/** After this long movements no longer count either, so a board that never
- *  rests still gets its effects. Running presentations, drags, dice, presses,
- *  keys and scrolling always do. */
+/** After movements have held the warm-up up for this long in all, they no longer
+ *  count, so a board that never rests still gets its effects. Running
+ *  presentations, drags, dice, presses, keys and scrolling always do, and their
+ *  time is not part of it. */
 export const PATIENCE_MS = 10_000;
 
 export interface QuietTurns {
@@ -41,8 +42,11 @@ const PRESS_EVENTS = ["pointerdown", "pointerup", "pointercancel", "keydown", "w
 
 /** `effectMissed` tells whether an effect already ran without the layer. */
 export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
-  const patientUntil = performance.now() + PATIENCE_MS;
+  let patienceMs = PATIENCE_MS;
+  let checkedAt = performance.now();
   let movedAt = performance.now();
+  let stillFrames = 0;
+  let heldAt = -Infinity;
   let hoveredAt = -Infinity;
   let pressedAt = -Infinity;
   let ended = false;
@@ -61,8 +65,12 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
   window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   // JavaScript springs move a card by writing its style every frame, which no
   // animation API reports.
+  const moved = () => {
+    movedAt = performance.now();
+    stillFrames = 0;
+  };
   const mutations = new MutationObserver((records) => {
-    if (records.some(moves)) movedAt = performance.now();
+    if (records.some(moves)) moved();
   });
   mutations.observe(document.body, {
     childList: true,
@@ -74,20 +82,30 @@ export function createQuietTurns(effectMissed: () => boolean): QuietTurns {
 
   function isQuiet(): boolean {
     const now = performance.now();
+    // A hidden tab checks nothing: its time is no wait either.
+    const waitedMs = Math.min(now - checkedAt, 250);
+    checkedAt = now;
     const { isDragging, diceRoll } = useUiStore.getState();
     if (useAnimationStore.getState().isPlaying || isDragging || diceRoll) {
-      movedAt = now;
+      heldAt = now;
+      moved();
       return false;
     }
-    if (now - pressedAt < QUIET_MS) return false;
-    if (now >= patientUntil) return true;
-    if (cardsInMotion()) movedAt = now;
-    if (effectMissed()) return now - movedAt >= MISSED_QUIET_MS;
-    return now - movedAt >= QUIET_MS && now - hoveredAt >= HOVER_QUIET_MS;
+    if (now - pressedAt < QUIET_MS || now - heldAt < MISSED_QUIET_MS) return false;
+    if (patienceMs <= 0) return true;
+    if (cardsInMotion()) moved();
+    else stillFrames += 1;
+    // Two frames as well: on a slow machine one frame outlasts the shorter rest.
+    const rested = stillFrames >= 2 && (effectMissed()
+      ? now - movedAt >= MISSED_QUIET_MS
+      : now - movedAt >= QUIET_MS && now - hoveredAt >= HOVER_QUIET_MS);
+    if (!rested) patienceMs -= waitedMs;
+    return rested;
   }
 
   const quiet = () => new Promise<void>((resolve) => {
     if (ended) return;
+    checkedAt = performance.now();
     const check = () => {
       if (isQuiet()) task = setTimeout(resolve, 0);
       else raf = requestAnimationFrame(check);

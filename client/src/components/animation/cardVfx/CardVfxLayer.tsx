@@ -418,6 +418,7 @@ class CardVfxController {
       effectMissed: () => this.effectMissed,
       onReady: (scene) => {
         this.scene = scene;
+        this.effectMissed = false;
         scene.setPixelRatio(pixelRatioFor(this.tier));
         this.setState("ready");
       },

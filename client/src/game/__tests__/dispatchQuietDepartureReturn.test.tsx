@@ -15,7 +15,6 @@ import type {
   StackEntry,
 } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
-import { normalizeEvents } from "../../animation/eventNormalizer.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import { QUIET_REMOVAL_BOX_MS } from "../../animation/quietRemoval.ts";
 import { DEFAULT_DURATION, EVENT_DURATIONS } from "../../animation/types.ts";
@@ -311,19 +310,11 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     expect(canvas).not.toBeNull();
     canvas!.getBoundingClientRect = () => new DOMRect(0, 0, window.innerWidth, window.innerHeight);
 
-    // Load the back image so the real layer initializes to "ready", and present
-    // one non-visual effect.
+    // Load the back image so the real layer warms up and is ready.
     const back = document.querySelector<HTMLImageElement>('img[src="back.png"]');
     expect(back).not.toBeNull();
     await act(async () => {
       fireEvent.load(back!);
-    });
-    const warmUpSteps = normalizeEvents([
-      { type: "CounterAdded", data: { object_id: ELVES, counter_type: "+1/+1", count: 1 } },
-    ]);
-    expect(warmUpSteps).toHaveLength(1);
-    await act(async () => {
-      useAnimationStore.getState().enqueueSteps(warmUpSteps, 0);
     });
     for (let ticks = 0; ticks < 6 && !useAnimationStore.getState().cardVfxReady; ticks++) {
       await act(async () => {

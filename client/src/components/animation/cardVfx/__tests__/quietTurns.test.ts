@@ -49,7 +49,11 @@ describe("quiet turns", () => {
   it.each([
     ["a press", () => window.dispatchEvent(new PointerEvent("pointerdown")), QUIET_MS],
     ["a key", () => window.dispatchEvent(new KeyboardEvent("keydown")), QUIET_MS],
-    ["a scroll", () => window.dispatchEvent(new Event("scroll")), QUIET_MS],
+    // An inner container's scroll does not bubble to the window.
+    ["a scroll", () => document.body.dispatchEvent(new Event("scroll")), QUIET_MS],
+    ["a wheel", () => document.body.dispatchEvent(new Event("wheel")), QUIET_MS],
+    ["a lift", () => document.body.dispatchEvent(new Event("pointerup")), QUIET_MS],
+    ["a press the browser takes away", () => document.body.dispatchEvent(new Event("pointercancel")), QUIET_MS],
     ["a drag's movement", () => window.dispatchEvent(new PointerEvent("pointermove", { buttons: 1 })), QUIET_MS],
     ["a pointer passing over", () => window.dispatchEvent(new PointerEvent("pointermove")), HOVER_QUIET_MS],
   ])("wait after %s", async (_what, disturb, quietMs) => {
@@ -71,7 +75,10 @@ describe("quiet turns", () => {
     await pass(PATIENCE_MS + QUIET_MS);
     expect(settled).not.toHaveBeenCalled();
     stop();
-    await pass(FRAMES_MS);
+    // The hold took none of the patience: cards that glide to their places afterwards still count.
+    await busy("spring", 1000);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(QUIET_MS + FRAMES_MS);
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
@@ -115,9 +122,26 @@ describe("quiet turns", () => {
     expect(moved).toHaveBeenCalledTimes(1);
   });
 
+  it("wait for two still frames where one frame outlasts the shorter rest", async () => {
+    missed = true;
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 125));
+    const card = document.body.appendChild(document.createElement("div"));
+    const settled = asked();
+    // The spring writes just after the check of each frame.
+    await pass(1);
+    for (let frame = 1; frame <= 8; frame += 1) {
+      card.style.transform = `translateY(${frame}px)`;
+      await pass(125);
+    }
+    expect(settled).not.toHaveBeenCalled();
+    await pass(250);
+    expect(settled).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it("come on a board that never rests once the patience has run out, except after a press", async () => {
     const settled = asked();
-    await busy("spring", PATIENCE_MS - QUIET_MS - 2 * FRAMES_MS);
+    await busy("spring", PATIENCE_MS - 2 * FRAMES_MS);
     expect(settled).not.toHaveBeenCalled();
     await busy("spring", 3 * FRAMES_MS);
     expect(settled).toHaveBeenCalledTimes(1);
@@ -158,13 +182,23 @@ describe("quiet turns", () => {
   });
 
   it("never come after dispose, and the board is no longer watched", async () => {
-    const settled = asked();
+    const added = vi.spyOn(window, "addEventListener");
     const removed = vi.spyOn(window, "removeEventListener");
+    const unwatched = vi.spyOn(MutationObserver.prototype, "disconnect");
+    turns.dispose();
+    removed.mockClear();
+    unwatched.mockClear();
+    turns = createQuietTurns(() => missed);
+    const settled = asked();
     turns.dispose();
     await pass(PATIENCE_MS);
     void turns.quiet().then(settled);
     await pass(PATIENCE_MS);
     expect(settled).not.toHaveBeenCalled();
-    expect(removed.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(["pointerdown", "scroll", "pointermove"]));
+    const listeners = (calls: unknown[][]) => calls.map(([type, listener, options]) => [type, listener, (options as { capture: boolean }).capture]);
+    expect(added.mock.calls.length).toBeGreaterThan(6);
+    expect(listeners(removed.mock.calls)).toEqual(listeners(added.mock.calls));
+    expect(unwatched).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
   });
 });
