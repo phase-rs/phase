@@ -8,11 +8,13 @@
 //!
 //! Cards (printed, added through `add_real_card` on the curated card
 //! database): Bane, Lord of Darkness; Combustible Gearhulk; Palantír of
-//! Orthanc; Terrapact Intimidator; Risk Factor. Tell Me What You See, the sixth member, lives in `tell_me_what_you_see_etb.rs`; its
+//! Orthanc; Terrapact Intimidator; Risk Factor. Tell Me What You See, the
+//! sixth member, lives in `tell_me_what_you_see_etb.rs`; its
 //! causative draw now checks the controller's draw allowance (CR 121.2b + CR
 //! 121.3a), but its separate dilemma observer still has a confirmed misparse.
 //! Printed costs are made payable by adding basic lands; the other hand and
-//! library cards are textless builder fillers.
+//! library cards are textless builder fillers. Bane's toughness-limit rows
+//! instead parse its Oracle text live and use a zero-cost Lightning Bolt.
 //!
 //! Three further printed decline witnesses live in this file: Braids's
 //! Frightful Return (a Read-ahead Saga whose chapter III asks ONE target
@@ -2385,8 +2387,9 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// branch still binds "untap this creature" to the draw's parent target),
 /// and Palantír of Orthanc is marked `wrong_object` (its "total mana value of
 /// those cards" also counts the card itself, see the Palantír rows). Each
-/// committed row must agree with the regenerated integration fixture's face, and coverage must report the matching misparse gap, so a row
-/// deleted or a fixture left stale is caught. The unmarked members of the class
+/// committed row must agree with the regenerated integration fixture's face,
+/// and coverage must report the matching misparse gap, so a row deleted or a
+/// fixture left stale is caught. The unmarked members of the class
 /// are the paired positive control that the same readers report no misparse gap
 /// for a face that is claimed. Braids's Frightful Return sits with them
 /// because it has no registry row, so its fixture face must carry no marker.
