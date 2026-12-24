@@ -3901,7 +3901,19 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
-    def.constraint = lowered_trigger_constraint(modifiers, &def);
+    let selected = lowered_trigger_constraint(modifiers, &def);
+    if modifiers
+        .constraint
+        .as_ref()
+        .is_some_and(constraint_counts_per_definition)
+        && def.constraint != selected
+    {
+        // CR 603.2 + CR 603.4: the printed limit takes the slot, so keep the window
+        // as a condition on the event, not one rechecked on resolution.
+        let window = def.constraint.take().and_then(turn_window_condition);
+        attach_event_window(&mut def, window);
+    }
+    def.constraint = selected;
     if lower_first_time_own_turn(modifiers, &mut def).is_err() {
         return crate::parser::oracle_ir::history_provenance::Lowered {
             value: unknown_trigger_definition(&ir.source_text).1,
