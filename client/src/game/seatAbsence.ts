@@ -60,7 +60,7 @@ export function clearAbsenceOnReturn(playerId: number): boolean {
 /** The awaited seats that no longer have a part in the game `game` shows. */
 function endedSeats(
   { waitingFor, gameState, lastCommittedSeq }: GameStore,
-  { disconnectedPlayers, absenceBaselines }: ReturnType<typeof useMultiplayerStore.getState>,
+  { disconnectedPlayers, absenceBaselines, activePlayerId }: ReturnType<typeof useMultiplayerStore.getState>,
 ): number[] {
   const awaited = [...disconnectedPlayers];
   if (waitingFor?.type === "GameOver") return awaited;
@@ -68,21 +68,26 @@ function endedSeats(
   // game of a match is still to sideboard, so only a larger table has seats
   // that are out while play goes on.
   if (!gameState || gameState.players.length <= 2) return [];
+  const isOut = (seat: number) => gameState.eliminated_players?.includes(seat) ?? false;
+  // The server plays on without a knocked-out seat only while a human is still
+  // in; with AI seats alone left, its timer runs on and ends the game. The one
+  // human this page can be sure of is its own viewer.
+  if (activePlayerId === null || isOut(activePlayerId)) return [];
   return awaited.filter((seat) => {
     const raised = absenceBaselines.get(seat);
     // A seat already out when announced is one the server still waits for.
     if (raised?.alreadyOut) return false;
-    return lastCommittedSeq > (raised?.newestSeq ?? Number.NEGATIVE_INFINITY)
-      && (gameState.eliminated_players?.includes(seat) ?? false);
+    return lastCommittedSeq > (raised?.newestSeq ?? Number.NEGATIVE_INFINITY) && isOut(seat);
   });
 }
 
 /**
  * Stops waiting for a seat that no longer has a part in the game: one knocked
- * out of a game that goes on, or any seat once the game is over. For a
+ * out while this viewer plays on, or any seat once the game is over. For a
  * knocked-out seat the server sends a return only on its next sweep (about 10
  * seconds), and holds it back while another player still in the game is away;
- * for the end of the game it sends nothing. So both are read from the state.
+ * for the end of the game it sends nothing. So both are read from the state. A
+ * viewer who is out, or has no seat, waits for the server's return.
  *
  * A notice also belongs to the one game it was raised in: leaving that game
  * drops it, so it cannot hold the next game's popup open.

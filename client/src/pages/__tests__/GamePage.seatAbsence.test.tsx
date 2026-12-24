@@ -160,6 +160,24 @@ describe("GamePage — absent seats of a server game", () => {
     expect(popup()).toBeInTheDocument();
   });
 
+  it("keeps the popup when the last human still in is knocked out while away", () => {
+    act(() => showBoard(2, [0]));
+    leaves(3);
+
+    // Only AI seats play on: the server's timer runs, and ends the game.
+    act(() => showBoard(3, [0, 3]));
+    expect(toast(3)).toContain("Cat");
+    expect(popup()).toBeInTheDocument();
+  });
+
+  it("takes the popup down when the absent seat is knocked out and this viewer plays on", () => {
+    leaves(3);
+
+    act(() => showBoard(2, [3]));
+    expect(toast(3)).toBeUndefined();
+    expect(popup()).toBeNull();
+  });
+
   it("keeps a notice whose newest state has the seat in while the board shows it out", () => {
     act(() => showBoard(5, [3]));
 

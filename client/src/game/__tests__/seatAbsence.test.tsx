@@ -55,6 +55,7 @@ afterEach(() => {
     disconnectedPlayers: new Set(),
     absenceBaselines: new Map(),
     toasts: new Map(),
+    activePlayerId: 0,
   });
   useGameStore.setState({ gameState: null, waitingFor: null, lastCommittedSeq: 0 });
 });
@@ -179,6 +180,34 @@ describe("useClearEndedAbsences", () => {
     act(() => table(4, [3], 0, 7));
     expect(countdowns()).toEqual([]);
     expect(onNone).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last human's countdown when only AI seats play on", () => {
+    const onNone = vi.fn();
+    // This viewer, seat 0, is out already; seat 3 is away and then out too.
+    table(4, [0], undefined, 5);
+    away(3, received(5, [0]));
+    renderHook(() => useClearEndedAbsences("game", onNone));
+    act(() => table(4, [0, 3], undefined, 6));
+    expect(awaited()).toEqual([3]);
+    expect(countdowns()).toEqual([playerToastKey(3)]);
+    expect(onNone).not.toHaveBeenCalled();
+
+    act(() => table(4, [0, 3], 1, 7));
+    expect(countdowns()).toEqual([]);
+    expect(onNone).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a knocked-out seat to the server's return for a viewer without a seat", () => {
+    useMultiplayerStore.setState({ activePlayerId: null });
+    away(3, received(5, []));
+    renderHook(() => useClearEndedAbsences("game", vi.fn()));
+    act(() => table(4, [3], undefined, 6));
+    expect(awaited()).toEqual([3]);
+    act(() => {
+      expect(clearAbsenceOnReturn(3)).toBe(false);
+    });
+    expect(countdowns()).toEqual([]);
   });
 
   it("compares with the latest notice for a seat", () => {
