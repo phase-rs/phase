@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Impossible de démarrer la partie de Horde : aucune série de {{count}} sièges IA contigus pour la Horde — la Horde ne peut pas occuper un siège humain. Basculez {{count}} sièges en IA ou recréez la partie avec des sièges supplémentaires réservés à l'IA.",
   "p2pHordeNoAiRun_many": "Impossible de démarrer la partie de Horde : aucune série de {{count}} sièges IA contigus pour la Horde — la Horde ne peut pas occuper un siège humain. Basculez {{count}} sièges en IA ou recréez la partie avec des sièges supplémentaires réservés à l'IA.",
   "p2pHordeNoAiRun_other": "Impossible de démarrer la partie de Horde : aucune série de {{count}} sièges IA contigus pour la Horde — la Horde ne peut pas occuper un siège humain. Basculez {{count}} sièges en IA ou recréez la partie avec des sièges supplémentaires réservés à l'IA.",
+  "p2pPlayerLeftDuringStart": "Un joueur est parti pendant le lancement de la partie",
   "terminalRecovery": {
     "finalViewsUnpublished": "La concession a atteint un état final Full, mais les vues finales natives n’ont pas pu être publiées.",
     "concedeUnreconciled": "Impossible de rapprocher le résultat de la concession ; le siège reste verrouillé.",

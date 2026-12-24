@@ -9,7 +9,9 @@ use crate::types::ability_visit::{
 };
 use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
-use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
+use crate::types::events::{
+    ConjuredCardAudience, GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView,
+};
 use crate::types::game_state::{
     CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
     LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
@@ -1778,6 +1780,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -2220,13 +2223,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // resolution can resume after the branch selection. Like every other
     // resolved continuation, that carrier can contain private object IDs and
     // last-known information; clients need only the branch presentation.
-    if let WaitingFor::ChooseOneOfBranch { continuation, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::ChooseOneOfBranch {
+        continuation,
+        context,
+        ..
+    } = &mut filtered.waiting_for
+    {
         *continuation = None;
+        // CR 708.5: the source may be face down by now.
+        context.copied_face = None;
     }
     // The provenance journal contains exact source identities, restrictions,
     // and cost-recipient relationships. It is server authority and must not
     // expose one player's mana history to another viewer.
     filtered.reset_resolved_rules_journal();
+    // CR 400.2: the created-object ledger is rules state. It would mark which card
+    // a conjure put into a hidden zone, even after that card is seen elsewhere.
+    filtered.last_created_token_ids.clear();
     // Delayed-trigger allocation and firing receipts are server authority.
     // Server transport serializes this filtered state directly, so clear every
     // root carrier here as well as in the dedicated WASM client projection.
@@ -2365,6 +2378,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
         pending.redact_terminal_spell_report();
+        pending.redact_copied_faces();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
@@ -2792,6 +2806,55 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 redact_ability_payment(&mut context.pending.ability, &hidden_zone_change_ids);
             }
         }
+    }
+    // CR 708.5: the same abilities, when their source is a face-down permanent, keep no
+    // spellbook list, which would name the card.
+    for ability in filtered
+        .delayed_triggers
+        .iter_mut()
+        .map(|trigger| &mut *trigger.ability)
+        .chain(
+            filtered
+                .stack
+                .iter_mut()
+                .chain(filtered.resolving_stack_entry.iter_mut())
+                .chain(
+                    filtered
+                        .departed_activated_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .chain(
+                    filtered
+                        .departed_triggered_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .filter_map(|entry| entry.ability_mut()),
+        )
+        .chain(
+            filtered
+                .pending_trigger
+                .iter_mut()
+                .map(|pending| &mut *pending.ability),
+        )
+        .chain(
+            filtered
+                .deferred_triggers
+                .projection_mut()
+                .iter_mut()
+                .chain(
+                    filtered
+                        .pending_trigger_order
+                        .iter_mut()
+                        .flat_map(|order| order.groups.iter_mut())
+                        .flat_map(|group| group.triggers.iter_mut()),
+                )
+                .map(|context| &mut *context.pending.ability),
+        )
+        .filter(|ability| face_down_observed_ids.contains(&ability.source_id))
+    {
+        crate::game::effects::spellbook::clear_ability_books(ability);
     }
     filtered.zone_changes_this_turn = filtered
         .zone_changes_this_turn
@@ -4416,6 +4479,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_interrupted
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .loop_keys_held
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     // A reaction-aware Pass turn record is private to its seat and to the
     // player who installed it (a controller, while it controls the seat).
     filtered.pass_turn_shortcuts.retain(|seat, record| {
@@ -4648,6 +4714,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_retained_event = |event: &mut GameEvent| {
         project_retained_pile_event(event, viewer);
+        redact_retained_conjure_event(event, &can_view_private_for_player);
         redact_spell_cast_event(event, state, viewer);
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
     };
@@ -4681,6 +4748,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         &hidden_identity_ids,
         &face_down_observed_ids,
     );
+    // CR 603.3b: a prompt that waits until the triggers are ordered goes to every viewer too.
+    if let Some(parked) = filtered
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact_waiting_for_payment(
+            parked,
+            &hidden_zone_change_ids,
+            &hidden_identity_ids,
+            &face_down_observed_ids,
+        );
+    }
     redact_mana_recipient_prompt_authority(&mut filtered);
     redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
 
@@ -5293,11 +5373,65 @@ fn event_visible_to_viewer(
                 _ => true,
             }
         }
+        // CR 400.2: a card that came from outside the game into a hidden zone. Not
+        // even its owner may look at a library card (CR 401.2).
+        GameEvent::ZoneChanged {
+            from: origin,
+            to: to @ (Zone::Hand | Zone::Library),
+            record,
+            ..
+        } if origin.is_none() => {
+            *to == Zone::Hand && can_view_private_for_player(record.arrival.owner)
+        }
+        GameEvent::ObjectConjured { audience, .. } => {
+            conjured_card_visible_to(*audience, can_view_private_for_player)
+        }
         // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
         // everyone (CR 601.2a); the event carries only ids and a zone, no card
         // identity.
         GameEvent::SpellCastCancelled { .. } => true,
         _ => true,
+    }
+}
+
+/// CR 400.2 + CR 401.2: whether a viewer may learn which object a conjure
+/// created.
+fn conjured_card_visible_to(
+    audience: ConjuredCardAudience,
+    can_view_private_for_player: impl Fn(PlayerId) -> bool,
+) -> bool {
+    match audience {
+        ConjuredCardAudience::Everyone => true,
+        ConjuredCardAudience::HiddenZone {
+            owner,
+            zone: Zone::Hand,
+            ..
+        } => can_view_private_for_player(owner),
+        ConjuredCardAudience::HiddenZone { .. } | ConjuredCardAudience::Unrecorded => false,
+    }
+}
+
+/// CR 400.2: a retained event keeps its slot, so a conjure the viewer may not
+/// see loses its name and object there instead of being dropped.
+fn redact_retained_conjure_event(
+    event: &mut GameEvent,
+    can_view_private_for_player: &impl Fn(PlayerId) -> bool,
+) {
+    match event {
+        GameEvent::ObjectConjured {
+            object_id,
+            name,
+            audience,
+        } if !conjured_card_visible_to(*audience, can_view_private_for_player) => {
+            *object_id = ObjectId(0);
+            HIDDEN_CARD_NAME.clone_into(name);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_retained_conjure_event(cause, can_view_private_for_player);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -5587,6 +5721,18 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     obj.token_art = None;
     obj.source_related_token_ids.clear();
     obj.spellbook.clear();
+    obj.copied_solve_condition = None;
+    // The condition is printed text, and an unsolved state would reveal that a face-down
+    // card is a Case. The solved designation is public (CR 719.3b), so a permanent turned
+    // face down keeps it here; `hide_card` clears it with the card.
+    obj.case_state = obj
+        .case_state
+        .take()
+        .filter(|case| case.is_solved)
+        .map(|case| crate::game::game_object::CaseState {
+            solve_condition: None,
+            ..case
+        });
     obj.parse_warnings.clear();
     obj.back_face = None;
     // Redacted with `back_face`. Only a double-faced copy token carries it. Such a token can be in a
@@ -6051,6 +6197,10 @@ fn redact_source_context_hidden_members(
 ) {
     redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
     redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
+    if context.face_down || hidden_ids.contains(&context.identity.reference.object_id) {
+        context.case_state = None;
+        crate::game::effects::spellbook::clear_source_books(context);
+    }
 }
 
 /// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
@@ -6061,6 +6211,9 @@ fn source_context_names_hidden_member(
 ) -> bool {
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
+        || ((context.face_down || hidden_ids.contains(&context.identity.reference.object_id))
+            && (context.case_state.is_some()
+                || crate::game::effects::spellbook::source_has_book(context)))
 }
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
@@ -6093,6 +6246,12 @@ fn redact_ability_payment(
     ability.announced_usage_key = None;
     ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
+    // CR 708.5: the source may be face down by now. Only the engine's token lookup reads this card.
+    ability.context.copied_face = None;
+    // CR 400.2: a spellbook list names the card it is printed on.
+    if hidden_ids.contains(&ability.source_id) {
+        crate::game::effects::spellbook::clear_ability_books(ability);
+    }
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
     }
@@ -6117,15 +6276,17 @@ fn payment_names_hidden_source(
 }
 
 /// Read-only twin of `redact_ability_payment`, over the same sub/else chain: does any
-/// `trigger_source` name a hidden mana source or a hidden linked-exile member?
+/// `trigger_source` name a hidden mana source or a hidden linked-exile member, or does a
+/// spellbook list name its hidden source?
 fn ability_payment_names_hidden_source(
     ability: &crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
 ) -> bool {
-    ability
-        .trigger_source
-        .as_ref()
-        .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
+    (hidden_ids.contains(&ability.source_id) && crate::game::effects::spellbook::has_book(ability))
+        || ability
+            .trigger_source
+            .as_ref()
+            .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
         || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
             payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
         })
@@ -6146,6 +6307,9 @@ fn redact_pending_cast_payment(
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // Dropped early in the projection too, but a prompt rebuilt from the full state since
+    // then has it again. It holds a copy of the announced ability.
+    pending.activation_trigger_collection = None;
     if hidden_identity_ids.contains(&pending.object_id) {
         pending.card_id = CardId(0);
         pending.alternative_cost_keyword = None;
@@ -6296,6 +6460,10 @@ fn redact_waiting_for_payment(
         redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     match waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::ResolutionCandidates { pending_effect },
+            ..
+        } => redact_ability_payment(pending_effect, hidden_ids),
         WaitingFor::UnlessPayment { pending_effect, .. }
         | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
         | WaitingFor::WardDiscardChoice { pending_effect, .. }
@@ -6490,7 +6658,9 @@ fn redact_paused_ability_payment(
         }
     }
     for index in 0..state.replacement_continuations.len() {
-        if ability_payment_names_hidden_source(&state.replacement_continuations[index], hidden_ids)
+        let rider = &state.replacement_continuations[index];
+        if rider.context.copied_face.is_some()
+            || ability_payment_names_hidden_source(rider, hidden_ids)
         {
             if let Some(rider) = state.replacement_continuations.get_mut(index) {
                 redact_ability_payment(rider, hidden_ids);
@@ -6651,8 +6821,17 @@ fn redact_hidden_identity_side_tables(
         {
             effect.granting_object = None;
         }
+        let hidden_recipient =
+            crate::game::layers::filter_names_single_object(&effect.affected, effect.source_id)
+                .is_some_and(|id| hidden_identity_ids.contains(&id));
         for modification in effect.modifications.iter_mut() {
             match modification {
+                crate::types::ability::ContinuousModification::CopyValues { values, .. }
+                    if hidden_recipient =>
+                {
+                    values.solve_condition = None;
+                    crate::game::effects::spellbook::clear_copied_books(values);
+                }
                 crate::types::ability::ContinuousModification::GrantAbility { definition } => {
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Ability(definition),
@@ -7065,6 +7244,7 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.face_down = true;
         obj.name = HIDDEN_CARD_NAME.to_string();
         redact_printed_identity(obj);
+        obj.case_state = None;
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
         obj.set_copiable_base_power(None);
@@ -7097,6 +7277,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.static_definitions.clear();
         obj.printed_ref = None;
         obj.foretold = false;
+        // A perpetual change follows the card into the hidden zone and would
+        // tell it apart there.
+        obj.perpetual_mods.clear();
         redact_secret_agenda_choices(obj);
     }
 }
@@ -9654,6 +9837,69 @@ mod tests {
         pending
     }
 
+    /// CR 708.5: the card that an ability keeps for its tokens is for the engine alone, also in a
+    /// choice prompt, in a prompt that waits behind trigger ordering, and in a prevention shield's
+    /// follow-up.
+    #[test]
+    fn no_view_names_a_kept_card_in_a_choice_prompt_or_a_rider() {
+        use crate::types::ability::{Effect, ResolvedAbility, SpellContext};
+        let face = crate::types::card::PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Hex Parasite".to_string(),
+        };
+        let mut state = GameState::new_two_player(42);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        rider.set_copied_face_recursive(Some(face.clone()));
+        state.replacement_continuations.push_back(rider.clone());
+        state.pending_trigger_order = Some(crate::types::game_state::PendingTriggerOrder {
+            groups: Vec::new(),
+            resume_after_ordering: Some(Box::new(WaitingFor::DistributeAmong {
+                player: PlayerId(0),
+                total: 1,
+                targets: Vec::new(),
+                unit: crate::types::game_state::DistributionUnit::Damage,
+                scope: DistributionScope::ResolutionCandidates {
+                    pending_effect: Box::new(rider),
+                },
+            })),
+        });
+        state.waiting_for = WaitingFor::ChooseOneOfBranch {
+            player: PlayerId(0),
+            controller: PlayerId(0),
+            source_id: ObjectId(1),
+            branches: Vec::new(),
+            branch_descriptions: Vec::new(),
+            parent_occurrences: Default::default(),
+            context: SpellContext {
+                copied_face: Some(Box::new(face)),
+                ..Default::default()
+            },
+            continuation: None,
+            replacement_applied: Default::default(),
+            remaining_players: Vec::new(),
+            trigger_context: None,
+        };
+        let faces = |state: &GameState| {
+            let json = serde_json::to_string(state).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&state), 3);
+        for view in [
+            filter_state_for_viewer(&state, PlayerId(0)),
+            filter_state_for_viewer(&state, PlayerId(1)),
+            filter_state_for_unseated_viewer(&state),
+        ] {
+            assert_eq!(view.replacement_continuations.len(), 1);
+            let order = view.pending_trigger_order.as_ref().unwrap();
+            assert!(order.resume_after_ordering.is_some());
+            assert!(matches!(
+                view.waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+            assert_eq!(faces(&view), 0);
+        }
+    }
+
     /// CR 601.2h + CR 113.7a + CR 118.12a + CR 400.2: every prompt-held and root-held
     /// paused ability (and paused mana ability) that a viewer receives blanks ONLY the
     /// payment entry of a mana source now hidden from that viewer, keeping ids, slots,
@@ -10790,6 +11036,33 @@ mod tests {
         let spectator = filter_state_for_unseated_viewer(&state);
         assert!(spectator.priority_passing_modes.is_empty());
         assert!(spectator.priority_passing_returns.is_empty());
+    }
+
+    #[test]
+    fn a_loop_recording_key_is_visible_only_to_its_owner() {
+        use crate::types::phase::PhaseStopScope;
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.loop_keys_held = [
+            (PlayerId(0), PhaseStopScope::OwnTurn),
+            (PlayerId(1), PhaseStopScope::AllTurns),
+        ]
+        .into();
+
+        let p0 = filter_state_for_viewer(&state, PlayerId(0));
+        assert_eq!(
+            p0.loop_keys_held,
+            std::collections::BTreeMap::from([(PlayerId(0), PhaseStopScope::OwnTurn)])
+        );
+        assert_eq!(
+            filter_state_for_viewer(&state, PlayerId(1)).loop_keys_held,
+            std::collections::BTreeMap::from([(PlayerId(1), PhaseStopScope::AllTurns)])
+        );
+        assert!(filter_state_for_viewer(&state, PlayerId(2))
+            .loop_keys_held
+            .is_empty());
+        assert!(filter_state_for_unseated_viewer(&state)
+            .loop_keys_held
+            .is_empty());
     }
 
     /// The Auto-pass expiry count rides on the seat, whose count every viewer sees: each
