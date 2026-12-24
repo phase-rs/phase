@@ -1,6 +1,7 @@
 //! Dream Harvest: "Until end of turn, you may cast cards exiled this way without
 //! paying their mana costs." binds the cards its own player-scoped exile
-//! produced (CR 400.7j + CR 608.2c), granted to the caster for the turn.
+//! produced (CR 400.7j + CR 608.2c), granted to the spell's
+//! controller for the turn.
 
 use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -148,7 +149,7 @@ fn dream_harvest_grant_belongs_to_its_caster_and_ends_with_the_turn() {
     b.runner.cast(b.dream_harvest).resolve();
     assert!(can_cast(&b.runner, b.p1_instant));
 
-    // CR 109.5: "you" is Dream Harvest's caster, not the exiled card's owner.
+    // CR 109.5: "You" refers to Dream Harvest's controller as it resolves.
     b.runner.act(GameAction::PassPriority).unwrap();
     assert_eq!(
         b.runner.state().waiting_for,
