@@ -74,10 +74,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// whose own abilities include an equip (a printed equip, and a copy of it, is
 /// not affected, except a copy made from last-known information or a merged
 /// permanent over it, which fail safe): at or after its first
-/// equip ability while anything grants it an ability, past the end of its list
-/// otherwise, and at every index once its own abilities were removed. While
-/// such a grant is in play it also rejects one at or after an object's first
-/// granted equip (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities replay
+/// equip ability, except at an equip that is its last ability, and at every
+/// index once its own abilities were removed. It also rejects one at or after
+/// an object's first granted equip while an "are Equipment … and equip" grant is
+/// in play, or when that equip may have been gained with another permanent's
+/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities replay
 /// as before.
 pub const REPLAY_FORMAT_VERSION: u32 = 16;
 

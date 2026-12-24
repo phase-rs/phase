@@ -49,6 +49,14 @@
 //!   each opponent. Create a Blood token. (It's an artifact with "{1}, {T},
 //!   Discard a card, Sacrifice this token: Draw a card.")"
 //! - **Sol Ring** {1}: "{T}: Add {C}{C}."
+//! - **Ensoul Artifact** {1}{U}, Aura: "Enchant artifact" / "Enchanted artifact
+//!   is a creature with base power and toughness 5/5 in addition to its other
+//!   types."
+//! - **Marvin, Murderous Mimic** {2}, Legendary Artifact Creature — Toy 2/2:
+//!   "Marvin has all activated abilities of creatures you control that don't
+//!   have the same name as this creature."
+//! - **Prodigal Sorcerer** {2}{U}: "{T}: This creature deals 1 damage to any
+//!   target."
 //!
 //! Before the fix the "and equip {N}" conjunct after a quoted grant was
 //! dropped: `strip_quoted_segments` blanked the quote and left "and equip {2}"
@@ -1980,4 +1988,50 @@ fn old_replay_refuses_every_index_once_sturdy_shields_abilities_are_removed() {
         GameAction::ActivateManaSource { selection },
     ));
     assert!(state.objects[&shield].tapped, "the Shield was tapped");
+}
+
+/// R-G1 (CR 613.1f + CR 702.6a): Marvin, Murderous Mimic has the activated
+/// abilities of the creatures P0 controls: Prodigal Sorcerer's, then Covert
+/// Sunglasses' equip once Ensoul Artifact makes the token a creature. Older
+/// formats gave the Sunglasses no equip, so Marvin gained none, and an old
+/// recording is refused from the gained equip on; the index before it plays.
+#[test]
+fn old_replay_refuses_an_equip_gained_from_covert_sunglasses() {
+    let Some((mut runner, _bear, _opponent_bear, sunglasses, (marvin, sorcerer, ensoul))) =
+        covert_board(|scenario, db| {
+            let marvin =
+                scenario.add_real_card(P0, "Marvin, Murderous Mimic", Zone::Battlefield, db);
+            let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+            let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db);
+            (marvin, sorcerer, ensoul)
+        })
+    else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Blue, ManaType::Colorless]);
+    runner.cast(ensoul).target_object(sunglasses).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+
+    // Reach guards: Marvin gained the ping first and the token's equip second,
+    // and has no ability of its own.
+    let gained = activated_ability_definitions(runner.state(), marvin);
+    assert_eq!(gained.len(), 2, "{gained:?}");
+    assert_eq!(
+        gained[0].1.granting_object.map(|from| from.object_id),
+        Some(sorcerer)
+    );
+    assert_eq!(equip_indices(&runner, marvin), vec![1]);
+
+    let state = assert_replays(replay_one(&runner, OLD, activation(marvin, 0)));
+    assert_activation_pending(&state, marvin);
+
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
+    );
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(marvin, 1)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(marvin, 1)));
+    assert_activation_pending(&state, marvin);
 }

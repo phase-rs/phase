@@ -18,6 +18,15 @@
 //!   have "Equipped creature gets +2/+0" and equip {2}."
 //! - **Bonesplitter**: "Equipped creature gets +2/+0." / "Equip {1}"
 //! - **Sol Ring**: "{T}: Add {C}{C}." **Ornithopter**: "Flying".
+//! - **Ensoul Artifact**: "Enchant artifact" / "Enchanted artifact is a creature
+//!   with base power and toughness 5/5 in addition to its other types."
+//! - **Parcelbeast**: "Mutate {G}{U}" / "{1}, {T}: Look at the top card of your
+//!   library. If it's a land card, you may put it onto the battlefield. If you
+//!   don't put the card onto the battlefield, put it into your hand."
+//! - **Quicksilver Elemental**: "{U}: This creature gains all activated
+//!   abilities of target creature until end of turn. …" / "You may spend blue
+//!   mana as though it were mana of any color to pay the activation costs of
+//!   this creature's abilities."
 //!
 //! A replay stores an activation as `(source, ability index)`. v0.148.0 gave a
 //! token's own equip (Sturdy Shield's {2}) a second, granted instance through
@@ -25,8 +34,9 @@
 //! `[{2}, {2}, {0}]`; this engine lists `[{2}, {0}]` (CR 111.3 + CR 113.2c).
 //! v0.148.0 also gave Covert Sunglasses no equip of its own, and read Armed with
 //! Proof's grant without its equip, so a Clue under Puresteel Paladin was
-//! `[{2} sacrifice-draw, {0}]` and is now `[{2} sacrifice-draw, {2}, {0}]`. The
-//! loader refuses an older recording at an activation whose index could name a
+//! `[{2} sacrifice-draw, {0}]` and is now `[{2} sacrifice-draw, {2}, {0}]`. With
+//! Parcelbeast merged under animated Sunglasses, the list was `[look]` and is
+//! now `[{2}{W/U}, look]` (CR 702.140e). The loader refuses an older recording at an activation whose index could name a
 //! different ability, naming replay format version 16, and replays the rest.
 //!
 //! How the fixtures were produced (full record, including the generator source
@@ -41,6 +51,11 @@
 //! The tested activation is the last `ActivateAbility` in each recording. Where
 //! a Sol Ring tap comes before it, the loader checks that tap separately.
 //!
+//! The merged-token recordings (games D, E and F) have their own record,
+//! `tests/fixtures/token_equip_merged_v0_148_v12.provenance`: same writer and
+//! method, with v0.148.0's own Parcelbeast record added to that tag's card
+//! database, which did not hold the card.
+//!
 //! The fixtures are plain JSON, so they are not gzipped. Never regenerate them
 //! with a newer engine: their value is that the released writer wrote them.
 
@@ -53,7 +68,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::GameRunner;
-use engine::types::ability::{AbilityCost, TargetRef};
+use engine::types::ability::{AbilityCost, AbilityTag, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -92,6 +107,18 @@ const CLUE_PURESTEEL_EQUIP: &[u8] =
 /// Game C: a Clue's index 0 ({2}, sacrifice: draw), after Sol Ring was tapped.
 const CLUE_DRAW: &[u8] = include_bytes!("../fixtures/token_equip_v0_148_v12_clue_draw.json");
 
+/// Game D: Parcelbeast merged under animated Covert Sunglasses; index 0, which in
+/// v0.148.0 was Parcelbeast's ability (the token had no equip of its own then).
+const BEAST_UNDER_SUNGLASSES: &[u8] =
+    include_bytes!("../fixtures/token_equip_merged_v0_148_v12_beast_under_sunglasses.json");
+/// Game E: Parcelbeast merged over animated Covert Sunglasses; its index 0.
+const BEAST_OVER_SUNGLASSES: &[u8] =
+    include_bytes!("../fixtures/token_equip_merged_v0_148_v12_beast_over_sunglasses.json");
+/// Game F: Quicksilver Elemental gained the activated abilities of game D's
+/// merged permanent; the Elemental's index 1, Parcelbeast's ability in v0.148.0.
+const ELEMENTAL_GAINS_BEAST: &[u8] =
+    include_bytes!("../fixtures/token_equip_merged_v0_148_v12_elemental_gains_beast.json");
+
 /// Saved by the released v0.148.0 writer (`PersistedGameState::capture`) at game
 /// A's ready point, right after Sol Ring was tapped. Full record in
 /// `tests/fixtures/legacy_saves/v0_148_0.provenance`.
@@ -126,6 +153,12 @@ struct Released {
 }
 
 fn load_released(fixture: &[u8]) -> Released {
+    load_released_after(fixture, SOL_RING)
+}
+
+/// As `load_released`, for a recording whose earlier activations (index 0) are
+/// all of P0's permanent named `earlier_source`.
+fn load_released_after(fixture: &[u8], earlier_source: &str) -> Released {
     let log: ReplayLog = serde_json::from_slice(fixture).expect("decode the released recording");
     assert_eq!(
         log.format_version,
@@ -154,12 +187,12 @@ fn load_released(fixture: &[u8]) -> Released {
     );
     let mut player = ReplayPlayer::load(log, Some(&db), &ComboTable::default())
         .expect("the production loader accepts the released recording");
-    for &(seq, tapped, index) in earlier {
+    for &(seq, source, index) in earlier {
         let before = player.seek(seq).expect("the prefix replays");
         assert_eq!(
-            (Some(tapped), index),
-            (p0_named(before, "Sol Ring"), 0),
-            "the only earlier activation is the Sol Ring tap (seq {seq})"
+            (Some(source), index),
+            (p0_named(before, earlier_source), 0),
+            "the only earlier activations are {earlier_source}'s index 0 (seq {seq})"
         );
     }
     Released {
@@ -461,6 +494,71 @@ fn released_v0_148_clue_draw_replays() {
     );
     assert_eq!(p0_count(end, CLUE), 1, "one Clue was sacrificed");
     assert_eq!(p0_pool(end), 0, "{{2}} was paid");
+}
+
+/// Each of `source`'s activated abilities at the activation: `true` for an equip
+/// (CR 702.6a), `false` for any other.
+fn equips_at_activation(released: &mut Released) -> Vec<bool> {
+    let act_seq = released.act_seq;
+    let source = released.source;
+    let state = released
+        .player
+        .seek(act_seq)
+        .unwrap_or_else(|error| panic!("the prefix before seq {act_seq} replays: {error:?}"));
+    activated_ability_definitions(state, source)
+        .into_iter()
+        .map(|(_, ability)| ability.ability_tag == Some(AbilityTag::Equip))
+        .collect()
+}
+
+/// R-F10, the review's sequence (CR 702.140e): with Parcelbeast merged under
+/// Covert Sunglasses, v0.148.0's index 0 was Parcelbeast's ability; at this
+/// engine it names the token's own equip, although nothing grants the permanent
+/// an ability. The activation is refused.
+#[test]
+fn released_v0_148_ability_under_covert_sunglasses_is_refused() {
+    let mut released = load_released(BEAST_UNDER_SUNGLASSES);
+    assert_eq!(released.ability_index, 0);
+    assert_eq!(equips_at_activation(&mut released), vec![true, false]);
+    let state = released.player.seek(released.act_seq).expect("replays");
+    let merged = &state.objects[&released.source];
+    assert_eq!(merged.name, SUNGLASSES);
+    assert_eq!(merged.merged_components.len(), 2);
+    assert_refused_at_activation(&mut released);
+}
+
+/// R-F11, must still play (CR 702.140e): with Parcelbeast on top, its ability is
+/// index 0 in both formats and the token's equip comes after it. The recording
+/// plays to its end and taps the merged permanent.
+#[test]
+fn released_v0_148_ability_over_covert_sunglasses_replays() {
+    let mut released = load_released(BEAST_OVER_SUNGLASSES);
+    assert_eq!(released.ability_index, 0);
+    assert_eq!(equips_at_activation(&mut released), vec![false, true]);
+    let source = released.source;
+    let total = released.player.len();
+    let end = released
+        .player
+        .seek(total)
+        .unwrap_or_else(|error| panic!("the whole recording replays: {error:?}"));
+    assert_eq!(end.objects[&source].name, "Parcelbeast");
+    assert!(end.objects[&source].tapped, "Parcelbeast's {{T}} was paid");
+    assert!(end.stack.is_empty());
+}
+
+/// R-F12 (CR 611.2c + CR 613.1f): Quicksilver Elemental gained the merged
+/// permanent's activated abilities, now including the token's equip, so its old
+/// index 1 (Parcelbeast's ability) names the equip. The Elemental's own index 0
+/// before it plays; index 1 is refused.
+#[test]
+fn released_v0_148_ability_gained_with_covert_sunglasses_equip_is_refused() {
+    let mut released = load_released_after(ELEMENTAL_GAINS_BEAST, "Quicksilver Elemental");
+    assert_eq!(released.ability_index, 1);
+    assert_eq!(
+        equips_at_activation(&mut released),
+        vec![false, true, false]
+    );
+    assert_refused_at_activation(&mut released);
 }
 
 /// The generic mana of each of `source`'s activated abilities, in index order.

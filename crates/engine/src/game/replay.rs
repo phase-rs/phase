@@ -1229,6 +1229,27 @@ fn equip_grant_shape_in_play(state: &GameState) -> bool {
             .any(|effect| grants_equipment_and_equip(&effect.modifications))
 }
 
+/// Whether `definition`, a granted equip slot, may be another permanent's equip
+/// that its bearer gained with that permanent's activated abilities, so it may
+/// be an equip older formats did not list there (Covert Sunglasses').
+///
+/// CR 613.1f: a static "has all activated abilities of …" stamps each gained
+/// ability with the permanent it came from; a resolved "gains all activated
+/// abilities of target …" (Quicksilver Elemental) freezes them into a transient
+/// effect (CR 611.2c) without that stamp, so any transient equip grant in play
+/// counts. A static that grants equip itself (Puresteel Paladin) is neither.
+fn may_be_gained_equip(state: &GameState, definition: &AbilityDefinition) -> bool {
+    definition.granting_object.is_some()
+        || state.transient_continuous_effects.iter().any(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantAbility { definition } if is_equip_slot(definition)
+                )
+            })
+        })
+}
+
 fn equip_numbering_refusal(index: usize, name: &str) -> String {
     format!(
         "recording predates replay format version {EQUIP_NUMBERING_FORMAT_VERSION}: it uses \
@@ -1240,20 +1261,27 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 
 /// CR 113.2c + CR 702.6a: a recording older than
 /// `EQUIP_NUMBERING_FORMAT_VERSION` names an activated ability by its index in
-/// the source's list, and that list changed in format 16 in two places.
+/// the source's list, and that list changed in format 16 in three places.
 ///
 /// - A token (or a copy of one, CR 707.2) whose own text gives it equip had that
 ///   equip once as its own ability and again as a granted instance from its own
 ///   static, after its characteristic abilities (CR 613.1f). Covert Sunglasses
-///   also gained its equip. With anything granting the object an ability, the
-///   old duplicate may sort among the granted slots, so every index at or after
-///   its first equip is refused; with nothing granted, only an index past the
-///   current list (the old duplicate's slot) is; once its own abilities were
-///   removed (CR 613.1f) its old suffix order is undecidable, so every index is.
+///   also gained its equip, which moves every ability after it: a merged
+///   permanent lists its components' abilities from the top down (CR 702.140e),
+///   so a component under the token comes after the token's equip. The old
+///   duplicate and any granted slot come after it too, so every index at or
+///   after the first equip is refused, with one exception: an equip that is the
+///   whole rest of the list. A recording that names its index had an ability
+///   there, and without the equip it would have had none, so it is the same
+///   equip. Once its own abilities were removed (CR 613.1f) the old suffix order
+///   is undecidable, so every index is refused.
 /// - "… are Equipment … and have … equip {N}" grants now install an equip older
 ///   builds dropped or read twice. While such a grant is in play, an index at or
 ///   after an object's first granted equip (CR 613.7a orders the granted slots)
 ///   may name a different ability, and is refused.
+/// - An object that gained another permanent's activated abilities gained that
+///   permanent's new equip too (`may_be_gained_equip`), so an index at or after
+///   its first granted equip is refused.
 ///
 /// Indices before those boundaries name the same ability in both formats. The
 /// check reads the pre-action state, which is the list the index was recorded
@@ -1277,21 +1305,21 @@ fn reject_pre_equip_numbering_activation(
         return Ok(());
     };
     let slots = activated_ability_definitions(state, source_id);
-    let equip_slots: Vec<usize> = slots
+    let equip_slots: Vec<(usize, &AbilityDefinition)> = slots
         .iter()
         .filter(|(_, definition)| is_equip_slot(definition))
-        .map(|(slot, _)| *slot)
+        .map(|(slot, definition)| (*slot, definition))
         .collect();
-    let first_granted_equip = equip_slots
+    let granted_equips: Vec<(usize, &AbilityDefinition)> = equip_slots
         .iter()
         .copied()
-        .find(|slot| object.activated_ability_provenance(*slot) == AbilityProvenance::Granted);
+        .filter(|(slot, _)| {
+            object.activated_ability_provenance(*slot) == AbilityProvenance::Granted
+        })
+        .collect();
 
     let own_equip_numbering_differs = holds_own_equip(state, object) && {
-        let has_granted_slot = slots.iter().any(|(slot, _)| {
-            object.activated_ability_provenance(*slot) == AbilityProvenance::Granted
-        });
-        let has_characteristic_equip = equip_slots.iter().any(|slot| {
+        let has_characteristic_equip = equip_slots.iter().any(|(slot, _)| {
             matches!(
                 object.activated_ability_provenance(*slot),
                 AbilityProvenance::Characteristic(_)
@@ -1300,18 +1328,24 @@ fn reject_pre_equip_numbering_activation(
         if !has_characteristic_equip {
             // CR 613.1f: its own abilities were removed; refuse every index.
             true
-        } else if has_granted_slot {
-            equip_slots.first().is_some_and(|first| index >= *first)
         } else {
-            // Nothing grants it an ability: the list is the old one without
-            // the old duplicate, which was its last slot.
-            index >= slots.len()
+            equip_slots.first().is_some_and(|(first, _)| {
+                // An old list without this equip had nothing at its slot, so a
+                // recorded index there names the equip itself.
+                let equip_ends_list = slots.last().is_some_and(|(last, _)| last == first);
+                index > *first || (index == *first && !equip_ends_list)
+            })
         }
     };
-    let grant_numbering_differs =
-        first_granted_equip.is_some_and(|first| index >= first) && equip_grant_shape_in_play(state);
+    let grant_numbering_differs = granted_equips
+        .first()
+        .is_some_and(|(first, _)| index >= *first)
+        && equip_grant_shape_in_play(state);
+    let gained_numbering_differs = granted_equips
+        .iter()
+        .any(|(slot, definition)| index >= *slot && may_be_gained_equip(state, definition));
 
-    if own_equip_numbering_differs || grant_numbering_differs {
+    if own_equip_numbering_differs || grant_numbering_differs || gained_numbering_differs {
         return Err(ReplayError::Desync {
             index: recorded.seq,
             message: equip_numbering_refusal(index, &object.name),
