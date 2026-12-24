@@ -1424,22 +1424,27 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
     await page.waitForTimeout(5000);
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
-      const seen = new Set<string>();
-      (window as unknown as { seen: Set<string> }).seen = seen;
+      const watch = { seen: new Set<string>(), now: "", since: 0 };
+      (window as unknown as { watch: typeof watch }).watch = watch;
       const look = () => {
-        seen.add(Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
+        const now = Array.from(document.querySelectorAll('[data-testid^="player-area-"]'), (area) => {
           const zoom = Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1);
           const widths = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => Math.round(card.offsetWidth * zoom));
           return `${area.getAttribute("data-testid")} zoom ${zoom.toFixed(3)} cards ${widths.join(",")}`;
-        }).join("; "));
+        }).join("; ");
+        if (now !== watch.now) Object.assign(watch, { now, since: performance.now() });
+        watch.seen.add(now);
         requestAnimationFrame(look);
       };
       look();
     });
+    // The seats are fitted one at a time and on a busy machine can still be stepping: start from a board that holds still.
+    await page.waitForFunction(() => performance.now() - (window as unknown as { watch: { since: number } }).watch.since > 2000, undefined, { timeout: 30_000 });
+    await page.evaluate(() => (window as unknown as { watch: { seen: Set<string> } }).watch.seen.clear());
     await page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: "Island" }).first().click({ force: true });
     await expect(page.getByTestId("player-area-0").locator("[data-tap-angle]")).toHaveCount(1);
     await page.waitForTimeout(4000);
-    expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])).toHaveLength(1);
+    expect(await page.evaluate(() => [...(window as unknown as { watch: { seen: Set<string> } }).watch.seen])).toHaveLength(1);
   });
 }
 

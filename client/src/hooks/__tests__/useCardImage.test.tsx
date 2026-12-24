@@ -435,6 +435,10 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    // The hook's lookup loads the visual pack backend on first use. After resetModules that is a cold import,
+    // which on a busy machine outlasts waitFor's second.
+    const { loadVisualPackBackend } = await import("../../services/platform.ts");
+    await loadVisualPackBackend();
     const { result } = renderHook(() =>
       useCardImage("Food", {
         isToken: true,
