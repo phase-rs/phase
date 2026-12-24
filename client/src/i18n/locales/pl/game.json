@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analiza silnika",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Analiza",
     "rulings": "Interpretacje",
     "rulingCount_one": "{{count}} interpretacja",
@@ -204,6 +205,8 @@
     "showMore": "Pokaż {{count}} więcej",
     "showLess": "Pokaż mniej",
     "fromSource": "(od {{source}})",
+    "fromCloak": "(z ukrycia)",
+    "fromDisguise": "(z przebrania)",
     "basePT": "(bazowo {{power}}/{{toughness}})",
     "damage": "Obrażenia: {{amount}}",
     "activateCost": "Aktywuj — {{cost}}",
@@ -365,6 +368,34 @@
       "on": "Zawsze wł.",
       "off": "Zawsze wył."
     }
+  },
+  "markers": {
+    "keywords": "Słowa kluczowe",
+    "statuses": "Stany",
+    "keywordsOf": "{{name}}: słowa kluczowe",
+    "statusesOf": "{{name}}: stany",
+    "statusesWithAffected": "Stany karty {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} karty z {{total}}",
+    "affectedMembers_many": "{{count}} kart z {{total}}",
+    "affectedMembers_one": "{{count}} karta z {{total}}",
+    "affectedMembers_other": "{{count}} karty z {{total}}",
+    "close": "Zamknij",
+    "printed": "Wydrukowane",
+    "granted": "Przyznane",
+    "goaded": "Podjudzony",
+    "goadedBy": "Podjudzony przez {{players}}",
+    "playerAtSeat": "{{name}} (Miejsce {{seat}})",
+    "suspected": "Podejrzany",
+    "solved": "Sprawa rozwiązana",
+    "unsolved": "Sprawa nierozwiązana",
+    "phasedOut": "Poza fazą",
+    "ringBearer": "Powiernik Pierścienia",
+    "unblockable": "Nie może być blokowany",
+    "paired": "Sparowany",
+    "fanMember": "{{name}} nr {{position}}",
+    "classLevels": "Poziom klasy",
+    "classLevel": "Poziom klasy {{level}}"
   },
   "permanent": {
     "expandGroup": "Rozwiń grupę {{name}}",
@@ -1325,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Tylko na czary {{spellType}} lub zdolności {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Tylko na czary lub zdolności {{spellType}}.",
       "onlyForActivation": "Tylko do aktywowania zdolności.",
+      "onlyForActivationOfTypeSources": "Tylko do aktywowania zdolności źródeł typu {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Tylko do aktywowania zdolności {{tag}}.",
       "onlyForXCosts": "Tylko na koszty zawierające X.",
       "onlyForSpellWithKeywordKind": "Tylko na czary z {{keyword}}.",
@@ -1947,9 +1980,11 @@
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
+      "titleUnless": "Chyba że — Odrzuć kartę",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Chyba że",
         "connive": "Connive",
         "additionalCost": "Koszt dodatkowy",
         "manaAbility": "Zdolność manowa"
@@ -2287,6 +2322,18 @@
       },
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
+    },
+    "casualty": {
+      "question": "Zapłacić za casualty {{power}}?",
+      "pay": "Zapłać za casualty {{power}}",
+      "description": "Poświęć stwora o sile {{power}} lub większej",
+      "without": "Kontynuuj bez casualty"
+    },
+    "bargain": {
+      "question": "Negocjować to zaklęcie?",
+      "pay": "Negocjuj to zaklęcie",
+      "description": "Poświęć artefakt, urok lub żeton",
+      "without": "Kontynuuj bez negocjacji"
     },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",

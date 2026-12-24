@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -14,6 +14,7 @@ import {
   buildGameState, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
   buildTargetSelectionProgress, buildTargetSelectionSlot, buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
@@ -273,8 +274,6 @@ describe("BattlefieldZoneOverflow", () => {
   });
 
   describe("global activation boundary", () => {
-    const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
-
     function mountPriorityKeyboard(autoPass = false) {
       renderOverflow();
       const gameState = useGameStore.getState().gameState;
@@ -284,7 +283,7 @@ describe("BattlefieldZoneOverflow", () => {
         auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
       };
       act(() => {
-        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai", dispatch: legacyDispatch });
+        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai" });
         useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
         useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
       });
@@ -303,7 +302,6 @@ describe("BattlefieldZoneOverflow", () => {
 
     beforeEach(() => {
       dispatchActionMock.mockReset().mockResolvedValue(undefined);
-      legacyDispatch.mockReset().mockResolvedValue([]);
       usePreferencesStore.setState({ collapseLands: "auto" });
     });
 
@@ -319,7 +317,6 @@ describe("BattlefieldZoneOverflow", () => {
       outside.focus();
       fireEvent.keyDown(outside, { key: " " });
       expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
-      expect(legacyDispatch).not.toHaveBeenCalled();
       dispatchActionMock.mockClear();
 
       const close = openAndFocusClose();
@@ -328,7 +325,6 @@ describe("BattlefieldZoneOverflow", () => {
 
       expect(event.defaultPrevented).toBe(false);
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(legacyDispatch).not.toHaveBeenCalled();
       expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
     });
 
@@ -341,7 +337,6 @@ describe("BattlefieldZoneOverflow", () => {
 
       expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(legacyDispatch).not.toHaveBeenCalled();
     });
 
     it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", (target) => {
@@ -364,7 +359,6 @@ describe("BattlefieldZoneOverflow", () => {
         [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
         [{ type: "CancelAutoPass" }],
       ]);
-      expect(legacyDispatch).not.toHaveBeenCalled();
     });
   });
 
@@ -595,7 +589,9 @@ describe("BattlefieldZoneOverflow", () => {
         expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
         expect(face.getAttribute("data-grouped-ids")?.split(" ")).toEqual(["12", "14", "15", "16", "17"]);
         const shell = face.closest("[data-group-shell]")!;
-        expect(shell).toHaveTextContent("×5");
+        expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+        expect(face.nextElementSibling).toHaveAttribute("data-permanent-count");
+        expect(face.nextElementSibling).toHaveTextContent(/^×17$/);
         if (kind !== "incoming") {
           expect(shell.querySelector("[data-pile-ring]")).toHaveClass(
             kind === "blocker" || kind === "committedBlocker" ? "ring-sky-400" : "ring-orange-400",
@@ -621,6 +617,65 @@ describe("BattlefieldZoneOverflow", () => {
       expect(drawer).toHaveTextContent("26/39");
       fireEvent.keyDown(window, { key: "Escape" });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps a keyboard-opened marker list in the drawer and restores focus on dismissal", async () => {
+      const user = userEvent.setup();
+      const groups = makeGroups(13);
+      const serra = { ...makeCreature(1, 4, 4), name: "Serra Angel" };
+      groups[0] = { ...groups[0], name: serra.name };
+      const objects = buildObjectMap(serra, ...groups.slice(1).map(group => makeCreature(group.ids[0])));
+      renderOverflow({ groups, objects, zone: "creatures", opponentCards: true });
+      act(() => useGameStore.setState(state => ({
+        gameState: { ...state.gameState!, derived: buildKeywordViews({
+          1: [{ keyword: "Flying", origin: { kind: "printed" } }, { keyword: "Vigilance", origin: { kind: "printed" } }],
+        }) },
+      })));
+      await user.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      const drawer = screen.getByRole("dialog", { name: "Creatures (13)" });
+      expect(drawer).toHaveAttribute("aria-modal", "true");
+      const markerName = "Keywords of Serra Angel";
+      const marker = within(drawer).getByRole("button", { name: markerName });
+      act(() => marker.focus());
+      const tooltip = screen.getByRole("tooltip", { name: markerName });
+      await user.keyboard("{Enter}");
+      const list = within(drawer).getByRole("dialog", { name: markerName });
+      expect(list).toBe(tooltip);
+      expect(list).toHaveFocus();
+
+      const flying = within(within(list).getByRole("list")).getByText("Flying", { exact: true });
+      fireEvent.pointerDown(flying);
+      expect(list).toBeVisible();
+      expect(drawer).toBeVisible();
+
+      // Simulate a containing block off the viewport origin, with borders.
+      const { left, top } = list.style;
+      vi.spyOn(drawer, "getBoundingClientRect").mockReturnValue(new DOMRect(80, 20, 352, 800));
+      vi.spyOn(drawer, "clientLeft", "get").mockReturnValue(1);
+      vi.spyOn(drawer, "clientTop", "get").mockReturnValue(2);
+      fireEvent(window, new Event("resize"));
+      expect(within(drawer).getByRole("dialog", { name: markerName })).toBe(list);
+      expect(list).toHaveFocus();
+      expect(parseFloat(list.style.left)).toBe(parseFloat(left) - 81);
+      expect(parseFloat(list.style.top)).toBe(parseFloat(top) - 22);
+
+      await user.keyboard("{Escape}");
+      expect(list).not.toBeInTheDocument();
+      expect(drawer).toBeVisible();
+      expect(marker).toHaveFocus();
+
+      await user.keyboard("{Enter}");
+      const reopened = within(drawer).getByRole("dialog", { name: markerName });
+      const close = within(reopened).getByRole("button", { name: "Close" });
+      await user.tab();
+      expect(close).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(reopened).not.toBeInTheDocument();
+      expect(drawer).toBeVisible();
+      expect(marker).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+      expect(drawer).not.toBeInTheDocument();
     });
 
     it.each(["mouse", "touch"])("keeps concrete targeting available through the pile by %s", (pointerType) => {

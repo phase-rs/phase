@@ -54,10 +54,10 @@ vi.mock("../../card/CardImage.tsx", () => ({
   ),
 }));
 
-const targetDispatch = vi.fn();
+const dispatch = vi.fn();
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => targetDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
@@ -195,13 +195,10 @@ function ActionCloseFocusHarness() {
 }
 
 describe("ZoneViewer", () => {
-  const dispatch = vi.fn(async () => []);
-
   beforeEach(() => {
     const object = makeObject();
     const action = makeCastAction(object.id);
     const gameState = makeState(object);
-    targetDispatch.mockClear();
     dispatch.mockClear();
     useGameStore.setState({
       gameState,
@@ -209,7 +206,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(object.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
     useUiStore.setState({
@@ -297,7 +293,7 @@ describe("ZoneViewer", () => {
       // Another surface's refusal holds previews back; the pointer rests on the viewer's card.
       act(() => {
         useUiStore.getState().suppressCardReturnPreview("other-surface-refusal");
-        useUiStore.getState().requestInspect(7, 0, "hover", "cursor");
+        useUiStore.getState().requestInspect(7, undefined, "hover", "cursor");
       });
       expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: 7 });
 
@@ -417,26 +413,68 @@ describe("ZoneViewer", () => {
       usePreferencesStore.setState({ graveyardSort: "none" });
     });
 
+    /** Puts `card` on top of player 0's graveyard, which the engine stores last. */
+    function addToGraveyard(card: GameObject) {
+      const { gameState } = useGameStore.getState();
+      useGameStore.setState({
+        gameState: {
+          ...gameState!,
+          objects: { ...gameState!.objects, ...buildObjectMap(card) },
+          players: gameState!.players.map((player) =>
+            player.id === 0 ? { ...player, graveyard: [...player.graveyard, card.id] } : player,
+          ),
+        },
+      });
+    }
+
+    it("lists the most recently added card first", () => {
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(useGameStore.getState().gameState!.players[0].graveyard).toEqual(ids);
+
+      act(() => addToGraveyard(basicLand(15, "Island")));
+      expect(shownNames()).toEqual(["Island", "Flame Jab", "Forest", "Grizzly Bears"]);
+    });
+
+    it("keeps the newest first among cards a sort ties", () => {
+      seed("graveyard");
+      addToGraveyard(basicLand(15, "Island"));
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/Sort/, "type");
+
+      expect(shownNames()).toEqual(["Grizzly Bears", "Island", "Forest", "Flame Jab"]);
+    });
+
+    it("casts the card shown first when it is clicked", () => {
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      fireEvent.click(screen.getAllByTestId("card-image")[0]);
+
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(makeCastAction(sorcery.id));
+    });
+
     it("sorts the shown cards without reordering the graveyard, and remembers the sort", () => {
       seed("graveyard");
       const { unmount } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
-      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
 
       openOrganizer();
-      choose(/Sort/, "name");
+      choose(/Sort/, "type");
 
-      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
       expect(useGameStore.getState().gameState!.players[0].graveyard).toEqual(ids);
 
       unmount();
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
-      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
     });
 
     it.each([
       ["creatures", ["Grizzly Bears"]],
       ["lands", ["Forest"]],
-      ["nonland", ["Grizzly Bears", "Flame Jab"]],
+      ["nonland", ["Flame Jab", "Grizzly Bears"]],
       // Of these, the engine offers an action for Flame Jab alone.
       ["playable", ["Flame Jab"]],
     ])("shows only the cards the %s filter keeps, and says how many", (filter, expected) => {
@@ -468,7 +506,7 @@ describe("ZoneViewer", () => {
       expect(screen.getByText("No cards match this filter")).toBeInTheDocument();
 
       choose(/^Show/, "none");
-      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
     });
 
     // Assault // Battery: Assault {R} Sorcery "Assault deals 2 damage to any target." //
@@ -492,11 +530,11 @@ describe("ZoneViewer", () => {
       const divination = gameObjectFactory.named("Divination").sorcery().withId(22).inGraveyard()
         .withCost(["Blue"], 2).colored("Blue").build();
       const base = makeState(assault);
-      // Assault resolved first, then Divination.
+      // Divination resolved first, then Assault.
       const gameState = {
         ...base,
         objects: buildObjectMap(assault, divination),
-        players: [{ ...base.players[0], graveyard: [assault.id, divination.id] }, base.players[1]],
+        players: [{ ...base.players[0], graveyard: [divination.id, assault.id] }, base.players[1]],
         // The engine's CR 202.3d value: {R} + {3}{G} = 5 in the graveyard, {2}{U} = 3.
         derived: { mana_values: { [assault.id]: 5, [divination.id]: 3 } },
       };
@@ -520,7 +558,7 @@ describe("ZoneViewer", () => {
 
       unmount();
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
-      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
     });
 
     it("drops the scroll arrow once the cards left all fit", async () => {
@@ -617,12 +655,12 @@ describe("ZoneViewer", () => {
       expect(shownNames()).toEqual(["Forest"]);
 
       arrive(trigger());
-      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
       choose(/^Show/, "lands");
       expect(shownNames()).toEqual(["Forest"]);
 
       arrive(trigger());
-      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
     });
 
     it("keeps the filter while browsing through priority and the opponent's prompts", () => {
@@ -889,7 +927,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -937,7 +974,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(revealed.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -969,7 +1005,6 @@ describe("ZoneViewer", () => {
       legalActions: [plot],
       legalActionsByObject: { [String(top.id)]: [plot] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1000,7 +1035,7 @@ describe("ZoneViewer", () => {
       useGameStore.setState({
         gameState, waitingFor: gameState.waiting_for,
         legalActions: [action], legalActionsByObject: { [top.id]: [action] },
-        spellCosts: {}, dispatch, gameMode: "ai",
+        spellCosts: {}, gameMode: "ai",
       });
       usePreferencesStore.setState({ confirmActivations });
       render(<ZoneViewer zone="library" playerId={0} onClose={vi.fn()} />);
@@ -1080,18 +1115,16 @@ describe("ZoneViewer", () => {
     if (wait === "Priority") {
       fireEvent.click(screen.getByTitle(title));
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(mana);
-      expect(targetDispatch).not.toHaveBeenCalled();
       expect(onClose).toHaveBeenCalledTimes(1);
       return;
     }
     expect(screen.queryByTitle(title)).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Jack-o'-Lantern"));
-    expect(dispatch).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     if (wait === "Delve") {
-      expect(targetDispatch).toHaveBeenCalledExactlyOnceWith(delve);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(delve);
     } else {
-      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
     }
   });
 
@@ -1131,7 +1164,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(top.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1190,7 +1222,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1241,7 +1272,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(object.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1274,7 +1304,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1307,7 +1336,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1343,7 +1371,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1394,7 +1421,7 @@ describe("ZoneViewer", () => {
 
       fireEvent.click(screen.getByTestId("card-image"));
 
-      expect(targetDispatch).toHaveBeenCalledWith(delveTap);
+      expect(dispatch).toHaveBeenCalledWith(delveTap);
     });
 
     it("rings the graveyard card while its delve chooser is open (Flame Jab)", () => {
@@ -1418,7 +1445,7 @@ describe("ZoneViewer", () => {
       expect(screen.getByTestId("card-image")).toBeInTheDocument();
       fireEvent.click(screen.getByTestId("card-image"));
 
-      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
     });
   });
 });

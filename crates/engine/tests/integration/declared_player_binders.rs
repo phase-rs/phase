@@ -317,6 +317,7 @@ fn unless_chain(payer: TargetFilter) -> AbilityDefinition {
         target: TargetFilter::Controller,
     });
     gated.unless = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
