@@ -59004,6 +59004,8 @@ mod malcolm_cost_selection {
         spell: ObjectId,
         selections: u32,
         targets: u32,
+        x_max: Option<u32>,
+        x_values: u32,
     }
 
     fn discard_bankrupt(others: &[(&str, usize)], taxes: &[&str]) -> Discard {
@@ -59013,9 +59015,18 @@ mod malcolm_cost_selection {
     // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but P1's taxes
     // still apply. Candidates follow battlefield order, with Malcolm last.
     fn discard_spell(spell: &str, others: &[(&str, usize)], taxes: &[&str]) -> Discard {
+        discard_spell_at(20, spell, others, taxes)
+    }
+
+    fn discard_spell_at(
+        life: i32,
+        spell: &str,
+        others: &[(&str, usize)],
+        taxes: &[&str],
+    ) -> Discard {
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new();
-        s.at_phase(Phase::PreCombatMain);
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
         for tax in taxes {
             s.add_real_card(P1, tax, Zone::Battlefield, db);
         }
@@ -59054,6 +59065,8 @@ mod malcolm_cost_selection {
             spell,
             selections: work.trial_cost_selections,
             targets: work.trial_target_assignments,
+            x_max: work.trial_x_max,
+            x_values: work.trial_x_values,
         }
     }
 
@@ -59206,6 +59219,128 @@ mod malcolm_cost_selection {
                 );
             }
         }
+    }
+
+    // CR 601.2h: Thalia's {1} can't be paid, so no X is tried.
+    #[test]
+    fn an_unpaid_tax_is_refused_before_life_x_is_announced() {
+        for life in [20, 1_000] {
+            let cast = discard_spell_at(life, "Toxic Deluge", &[], &[THALIA]);
+            assert!(!cast.is_offered(), "{life} life");
+            assert_eq!((cast.x_max, cast.x_values), (None, 0), "{life} life");
+        }
+    }
+
+    #[test]
+    fn toxic_deluge_with_an_island_resolves_for_a_chosen_x() {
+        let opposing = [THALIA, BEARS, "Hill Giant"];
+        let mut cast = discard_spell_at(1_000, "Toxic Deluge", &[("Island", 1)], &opposing);
+        assert!(cast.is_offered());
+        let r = &mut cast.r;
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        // CR 107.3a + CR 119.4: the offer check doesn't limit the caster's X.
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::ChooseXValue {
+                player: P0, min: 0, max: 1_000, pending_cast, ..
+            } if pending_cast.object_id == cast.spell
+                && pending_cast.cost == ManaCost::generic(1)),
+            "expected the life payment, got {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::ChooseX { value: 2 }).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(r.life(P0), 998);
+        assert!(r.state().objects[&cast.others[0]].tapped);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].id, cast.spell);
+        assert!(matches!(&r.state().stack[0].kind, StackEntryKind::Spell {
+                actual_mana_spent: 1, ability: Some(ability), ..
+            } if ability.chosen_x == Some(2)));
+        r.resolve_top();
+        // CR 704.5f: -2/-2 kills every creature but the 3/3.
+        let state = r.state();
+        let left: Vec<_> = state
+            .battlefield
+            .iter()
+            .map(|id| state.objects[id].name.as_str())
+            .collect();
+        assert_eq!(left, ["Hill Giant", "Island"]);
+        assert_eq!(state.objects[&cast.spell].zone, Zone::Graveyard);
+        assert!(state.pending_cast.is_none());
+    }
+
+    // CR 601.2c: Fire Covenant can have up to X targets. Every X and every
+    // choice of targets for it counts.
+    #[test]
+    fn fire_covenant_stops_trying_x_and_targets_at_the_budget() {
+        for (life, offered) in [(2, false), (1_000, true)] {
+            let cast = discard_spell_at(life, "Fire Covenant", &[], &[THALIA]);
+            assert_eq!(cast.is_offered(), offered, "{life} life");
+            assert_eq!(cast.x_max, Some(life as u32));
+            assert!(cast.x_values > 1 && cast.targets > 0);
+            let tried = cast.x_values + cast.targets;
+            assert!(tried <= 64, "{tried} tries at {life} life");
+        }
+    }
+
+    // CR 701.68a: each creature can take the counters, and none pays the {1}.
+    #[test]
+    fn soul_immolation_stops_trying_creatures_at_the_budget() {
+        for (bears, tried, offered) in [(20, 22, false), (100, 64, true)] {
+            let cast = discard_spell("Soul Immolation", &[(BEARS, bears)], &[THALIA]);
+            assert_eq!(
+                (cast.x_values, cast.x_values + cast.selections),
+                (1, tried),
+                "{bears} Grizzly Bears"
+            );
+            assert_eq!(cast.is_offered(), offered, "{bears} Grizzly Bears");
+        }
+    }
+
+    // Without mana the optional blight isn't offered, so each target is one try.
+    #[test]
+    fn cinder_strike_stops_trying_targets_at_the_budget() {
+        for (bears, tried, offered) in [(1, 4, false), (40, 64, true)] {
+            let opposing = [&[THALIA][..], &vec![BEARS; bears][..]].concat();
+            let cast = discard_spell("Cinder Strike", &[(BEARS, bears)], &opposing);
+            assert_eq!(
+                (cast.targets, cast.selections, cast.is_offered()),
+                (tried, 0, offered),
+                "{bears} Grizzly Bears each"
+            );
+        }
+    }
+
+    // Breaching Dragonstorm's cast tries all 78 pairs. Each has a Terror, so
+    // each costs 3 life more than the caster has (CR 119.4).
+    #[test]
+    fn dragonstorm_refuses_ruthless_disposal_past_the_budget() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain).with_life(P0, 2);
+        let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+        s.with_mana_pool(P0, vec![red; 5]);
+        s.add_real_card(P0, BEARS, Zone::Battlefield, db);
+        for _ in 0..12 {
+            s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+        }
+        s.add_real_card(P0, BEARS, Zone::Hand, db);
+        let storm = s.add_real_card(P0, "Breaching Dragonstorm", Zone::Hand, db);
+        let disposal = s.add_real_card(P0, "Ruthless Disposal", Zone::Library, db);
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        r.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        r.advance_until_stack_empty();
+        let work = resolution_cast_projection_measurements();
+        assert_eq!(work.trial_target_assignments, 78);
+        assert_eq!(r.state().objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&disposal].zone, Zone::Hand);
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
     }
 
     // The first card of a row; the others are on the battlefield.

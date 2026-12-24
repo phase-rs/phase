@@ -3025,9 +3025,8 @@ fn activation_tap_mana_exclusions(
 /// the state, and the search runs for every contended spell whenever the legal
 /// actions are generated, so it is kept small. Past it the cast stays offered,
 /// as it was before the cards were held; the real payment decides. The
-/// resolution-cast trial uses the same limit for the permanents a fixed cost
-/// selects ([`fixed_cost_selection_may_pay`]).
-const CARD_HOLD_PROBE_BUDGET: usize = 64;
+/// resolution-cast trial uses the same limit for all the choices it tries.
+pub(super) const CARD_HOLD_PROBE_BUDGET: usize = 64;
 
 /// The reservation search at the production budget, [`RESERVATION_PROBE_BUDGET`].
 /// See [`reserved_alternative_verdict_with_budget`] for what it searches.
