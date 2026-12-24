@@ -5404,6 +5404,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&removed(1 << 31), &state);
@@ -5426,6 +5427,7 @@ mod counter_count_log_tests {
             count: u32::MAX,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&added, &state);
@@ -5538,6 +5540,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 3,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&three, &state);
@@ -5548,6 +5551,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 1,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         assert_eq!(
