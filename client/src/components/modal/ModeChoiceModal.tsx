@@ -13,8 +13,7 @@ export function ModeChoiceModal() {
   const { t } = useTranslation(["game", "common"]);
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
-  const cancelDispatch = useGameDispatch();
+  const dispatch = useGameDispatch();
   const [selected, setSelected] = useState<number[]>([]);
 
   const isModeChoice = waitingFor?.type === "ModeChoice" || waitingFor?.type === "AbilityModeChoice";
@@ -96,9 +95,9 @@ export function ModeChoiceModal() {
   }, [modal, selected, dispatch, isBudget, pawprints]);
 
   const handleCancel = useCallback(() => {
-    void cancelDispatch({ type: "CancelCast" });
+    void dispatch({ type: "CancelCast" });
     setSelected([]);
-  }, [cancelDispatch]);
+  }, [dispatch]);
 
   const isOpen = isModeChoice && isMyChoice && modal != null;
   let dialog: ReactElement | null = null;

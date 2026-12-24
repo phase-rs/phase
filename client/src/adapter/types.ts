@@ -2175,7 +2175,7 @@ export interface GameObject {
   has_mana_ability?: boolean;
   mana_ability_index?: number;
   is_suspected?: boolean;
-  case_state?: { is_solved: boolean; solve_condition: unknown } | null;
+  case_state?: { is_solved: boolean; solve_condition?: unknown } | null;
   chosen_attributes?: ChosenAttribute[];
   class_level?: number;
   devotion?: number;
@@ -2755,10 +2755,9 @@ export type KickerFamily =
 export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
-      cost: ManaCost;
       family:
-        | { type: "Once"; keyword: "Buyback" | "Offspring" }
-        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } }
+        | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry
@@ -3022,7 +3021,10 @@ export type TargetSelectionConstraint =
       property: "Power" | "Toughness" | "ManaValue" | { ManaSymbolCount: ManaColor };
       comparator: "GT" | "LT" | "GE" | "LE" | "EQ" | "NE";
       value: { type: string; [key: string]: unknown };
-    };
+    }
+  // CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c: chosen object targets must
+  // admit an injective assignment to distinct card types from `categories`.
+  | { type: "DistinctCardTypes"; categories: CoreType[] };
 
 // ── Combat Tax (CR 508.1d + 508.1h + 509.1c + 509.1d) ────────────────────
 
@@ -4228,6 +4230,8 @@ export type GameAction =
   | { type: "UnAction"; data: { action: UnAction } }
   // CR 603.3b: mirror engine GameAction::SetTriggerOrderTemplate (PR-7 phase-2 boundary sync).
   | { type: "SetTriggerOrderTemplate"; data: { op: TriggerOrderTemplateOp } }
+  // CR 732.2a: mirror engine GameAction::SetLoopRecordingKey (Tournament loop detection).
+  | { type: "SetLoopRecordingKey"; data: { key: LoopRecordingKey } }
   | { type: "AssignCombatDamage"; data: { mode: CombatDamageAssignmentMode; assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
   // CR 510.1d + CR 702.22k: blocker's combat-damage division among the attackers it blocks.
   | { type: "AssignBlockerDamage"; data: { assignments: [ObjectId, number][] } }
@@ -4446,9 +4450,9 @@ export type GameEvent =
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
-  | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number } }
+  | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "ObjectIntensified"; data: { object_id: ObjectId; amount: number } }
-  | { type: "CounterRemoved"; data: { object_id: ObjectId; counter_type: string; count: number } }
+  | { type: "CounterRemoved"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "TokenCreated"; data: { object_id: ObjectId; name: string; source_id: ObjectId } }
   | { type: "CreatureDestroyed"; data: { object_id: ObjectId; source_id: ObjectId | null } }
   | { type: "PermanentSacrificed"; data: { object_id: ObjectId; player_id: PlayerId } }
@@ -5207,7 +5211,7 @@ export interface DerivedViews {
   cant_be_blocked?: ObjectId[];
 
   /**
-   * CR 509.1g: sorted public blocker-to-attacker pairs. BlockAssignmentLines
+   * CR 509.1g: sorted public blocker-to-attacker pairs. ArrowLayer
    * renders these directly rather than deciding which combat relations are
    * visible from raw combat state. Omitted when no creature is blocking.
    */
@@ -5751,6 +5755,10 @@ export interface GameState {
   /** CR 732.2a: opt-in gate for the live combo-detector (default Off). Set from the
    *  match's immutable `MatchConfig` at game creation; not mutable mid-game. */
   loop_detection?: LoopDetectionMode;
+  /** CR 732.2a: the seats holding their loop-recording key under Tournament, each with
+   *  the turns its window covers; the engine shows each viewer only its own entry.
+   *  Omitted when empty. */
+  loop_keys_held?: Record<number, PhaseStopScope>;
   /** CR 101.4 + CR 101.4b: engine-projected APNAP scoped-unless poll state.
    *  Public sacrifice selections keep their chosen object ids; discard card
    *  identities are redacted by the engine for non-owning viewers. */
@@ -6155,12 +6163,17 @@ export type AutoPassRequest =
 
 /**
  * CR 732.2a: user-controllable opt-in gate for the live combo (infinite-loop)
- * detector. `Off` (default) restores pre-detector behavior; `Interactive` enables it.
+ * detector. `Off` (default) restores pre-detector behavior; `Interactive` enables it;
+ * `Tournament` records play only while a seat holds its loop-recording key.
  * Mirrors `engine::types::game_state::LoopDetectionMode`.
  */
 export type LoopDetectionMode =
   | { type: "Off" }
-  | { type: "Interactive" };
+  | { type: "Interactive" }
+  | { type: "Tournament" };
+
+/** Mirrors `engine::types::game_state::LoopRecordingKey`. */
+export type LoopRecordingKey = { Held: { scope: PhaseStopScope } } | "Released";
 
 // ── Source attribution (CR 613 layers) ───────────────────────────────────
 
@@ -6980,11 +6993,6 @@ export type AiProposalSubmission =
 export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
 
 export interface EngineAdapter {
-  /**
-   * True when this seat's own accepted replies also reach the remote-update
-   * listener (a native engine sidecar), which then presents them.
-   */
-  readonly presentsOwnReplies?: boolean;
   initialize(): Promise<void>;
   initializeGame(
     deckData?: unknown,
@@ -7064,6 +7072,8 @@ export interface EngineAdapter {
    * Used only to recover an AI seat whose normal proposal repeatedly failed.
    */
   getAiTacticalActionProposal?(difficulty: string, playerId: number): Promise<AiActionProposal | null> | AiActionProposal | null;
+  /** Returns a proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
+  getAiLoopKeyProposal?(seats: readonly number[]): Promise<AiActionProposal | null>;
   /** Applies a proposal only if its authority token and exact action remain current. */
   submitAiActionProposal?(proposal: AiActionProposal): Promise<AiProposalSubmission> | AiProposalSubmission;
   /**

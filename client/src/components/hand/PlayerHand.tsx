@@ -66,7 +66,10 @@ import {
   insideHandDropZone,
   playerHandFanSizingStyle,
   slimHandCardRotation,
+  SLIM_HAND_SPRING,
+  slimHandCardExit,
   slimHandCardTransition,
+  useLiftAfterFrame,
   slimHandCardY,
   SLIM_HAND_RAISE_PX,
   slimHandArcRatio,
@@ -165,7 +168,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
-  // Use dispatchAction (animation pipeline) instead of store dispatch
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const requestInspect = useUiStore((s) => s.requestInspect);
@@ -249,6 +251,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `CompanionToHand` the engine flips `used` AND creates the real hand
   // GameObject, so a still-shown ghost would duplicate the real card.
   const canActivateCompanion = useCanActivateCompanion();
+  const isSpectating = useGameStore((s) => s.gameMode === "spectate");
 
   /** The card's available next step, shared by tap and release. */
   const planPlay = useCallback(
@@ -850,7 +853,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {slimBar && (
         <span
           ref={peekSizeRef}
-          data-hand-peek-probe={totalFanCards > 0 ? "" : undefined}
+          // A player out of the game draws no more cards: only their hand gives its room to the table.
+          // A spectator only watches this seat, so its player leaving moves nothing for them.
+          data-hand-peek-probe={totalFanCards > 0 || !player.is_eliminated || isSpectating ? "" : undefined}
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />
@@ -1103,6 +1108,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           }}
         >
           <motion.div
+            // It bounces all the time, seen or not, and moves nothing on the board.
+            data-ambient-motion=""
             animate={motionEnabled ? { y: [0, 9, 0] } : undefined}
             transition={motionEnabled ? { duration: 0.85, repeat: Infinity, ease: "easeInOut" } : undefined}
           >
@@ -1366,7 +1373,8 @@ const HandCard = memo(function HandCard({
     setHoldPatch(handHoldPatchGeometry(element, point, gesture.scope.current) ?? null);
     onMouseEnter(objectId, () => element.isConnected && hover.pointing.current && !hover.holding.current);
   }, slimBar ? { release: (target) => { setHoldPatch(null); onMouseLeave(objectId, target); }, back: () => onMouseEnter(objectId) } : undefined);
-  const lifted = slimBar && hover.resting;
+  const resting = slimBar && hover.resting;
+  const lifted = useLiftAfterFrame(resting);
   // One Y for the resting pose, the selection's rise and the hover lift: the
   // resting animation and the gesture's spring home both read it, so a refused
   // or returned card lands exactly where it lifted.
@@ -1387,10 +1395,8 @@ const HandCard = memo(function HandCard({
   const nudgeRef = useRef<HTMLDivElement>(null);
   const refanDelay = drawing || (slimBar && hover.visited.current) ? 0 : index * 0.03;
   const restTilt = useHeldTilt(slimHandCardRotation(rotation, slimBar && (lifted || isSelected)), isDragging);
-  const tiltDuration = slimBar && hover.visited.current
-    ? slimHandCardTransition(restTilt === 0, true, false).duration
-    : CARD_CARRY_REFAN_DURATION_S;
-  const carry = useCardCarry(restTilt, refanDelay, flightHidden ? 0 : tiltDuration);
+  const tiltMotion = slimBar && hover.visited.current ? SLIM_HAND_SPRING : CARD_CARRY_REFAN_DURATION_S;
+  const carry = useCardCarry(restTilt, refanDelay, flightHidden ? 0 : tiltMotion);
   const displaceX = carry.enabled ? displaceSpring : displaceTarget;
   useEffect(() => {
     if (!isDragging || !carry.enabled) {
@@ -1454,7 +1460,7 @@ const HandCard = memo(function HandCard({
   const instantHover = !isMobile && !slimBar;
   const click = useClickPointerType(gesture.surface.onPointerDownCapture, veil.interrupt);
   const layer = useFanCardLayer(gesture, {
-    position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
+    position: fanIndex, slimBar, expanded, active: isSelected || resting, instantHover,
   });
   const zIndex = layer.zIndex;
   // Preserve the captured card node, but retire hover work belonging
@@ -1511,7 +1517,7 @@ const HandCard = memo(function HandCard({
   return (
     <HandFanCardLayer
       slimBar={slimBar}
-      active={lifted || isSelected || isDragging}
+      active={resting || isSelected || isDragging}
       zIndex={zIndex}
       surfaceHandlers={slimBar ? {
         ...hover.handlers,
@@ -1542,7 +1548,7 @@ const HandCard = memo(function HandCard({
         scale: lifted ? 1.08 : 1,
         rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright),
       }}
-      exit={{ opacity: 0, scale: 0.8 }}
+      exit={slimHandCardExit(carry.enabled, carry.speed)}
       whileHover={instantHover ? { y: hoverY + arcOffset, scale: 1.08 } : undefined}
       whileDrag={{ scale: 1 }}
       {...layer.hoverHandlers}
@@ -1822,7 +1828,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
     setHoldPatch(handHoldPatchGeometry(element, point, gesture.scope.current) ?? null);
     onMouseEnter(objectId, () => element.isConnected && hover.pointing.current && !hover.holding.current);
   }, slimBar ? { release: (target) => { setHoldPatch(null); onMouseLeave(objectId, target); }, back: () => onMouseEnter(objectId) } : undefined);
-  const lifted = slimBar && hover.resting;
+  const resting = slimBar && hover.resting;
+  const lifted = useLiftAfterFrame(resting);
   // One Y for the resting pose, the selection's rise and the hover lift: the
   // resting animation and the gesture's spring home both read it, so a refused
   // or returned wing card lands exactly where it lifted.
@@ -1832,7 +1839,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     arcOffset,
     lifted ? "lifted" : isSelected && slimBar ? "selected" : "resting",
   );
-  const active = lifted || isSelected || dragging;
+  const active = resting || isSelected || dragging;
   const upright = slimBar && active;
 
   // No reorder branch: a wing card can only be flung up to cast, and a short or
@@ -1841,7 +1848,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const nudgeRef = useRef<HTMLDivElement>(null);
   const restTilt = useHeldTilt(slimHandCardRotation(rotation, slimBar && (lifted || isSelected)), dragging);
   const carry = useCardCarry(
-    restTilt, 0, slimBar && hover.visited.current ? slimHandCardTransition(restTilt === 0, true, false).duration : undefined,
+    restTilt, 0, slimBar && hover.visited.current ? SLIM_HAND_SPRING : undefined,
   );
   const cardTransition = slimBar
     ? slimHandCardTransition(upright, hover.visited.current, reduceMotion, carry.speed)
@@ -1908,7 +1915,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   }, [slimBar, gesture.scope]);
   const click = useClickPointerType(gesture.surface.onPointerDownCapture);
   const layer = useFanCardLayer(gesture, {
-    position: zIndex, slimBar, expanded, active: isSelected || lifted, instantHover: !slimBar,
+    position: zIndex, slimBar, expanded, active: isSelected || resting, instantHover: !slimBar,
   });
 
   return (
@@ -1949,7 +1956,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         scale: lifted ? 1.08 : 1,
         rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright),
       }}
-      exit={{ opacity: 0, scale: 0.8 }}
+      exit={slimHandCardExit(carry.enabled, carry.speed)}
       whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
       {...layer.hoverHandlers}

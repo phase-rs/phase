@@ -2288,6 +2288,12 @@
       "more": "Paga ancora una volta ({{total}} in totale)",
       "stop": "Fermati a {{declared}}"
     },
+    "bargain": {
+      "question": "Contrattare questa magia?",
+      "pay": "Contratta questa magia",
+      "description": "Sacrifica un artefatto, un incantesimo o una pedina",
+      "without": "Continua senza contrattare"
+    },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",
       "pay": "Paga il riscatto",

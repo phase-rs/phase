@@ -38,6 +38,36 @@ export interface AiRandomPoolOptions {
 }
 
 /**
+ * Whether a resolved bracket passes a manual bracket selection.
+ * An empty selection accepts every deck; otherwise untagged decks
+ * (`bracket === null`) and unselected brackets are excluded.
+ */
+export function bracketMatchesFilter(
+  bracket: CommanderBracket | null,
+  bracketFilter: readonly CommanderBracket[],
+): boolean {
+  return bracketFilter.length === 0 || (bracket !== null && bracketFilter.includes(bracket));
+}
+
+/**
+ * Whether a bracket-tagged candidate passes the table's bracket constraint.
+ *
+ * This is the single authority for bracketing precedence:
+ * - Non-Commander formats (or no format): no constraint.
+ * - cEDH mode: declared bracket 5 only (wins over the manual selection).
+ * - Manual selection non-empty: `bracketMatchesFilter` (untagged excluded).
+ * - Otherwise: unconstrained.
+ */
+export function candidateMatchesBracketConstraint(
+  candidate: BracketTaggedCandidate,
+  options: AiRandomPoolOptions,
+): boolean {
+  if (!isCommanderFamilyFormat(options.selectedFormat ?? undefined)) return true;
+  if (options.cedhMode) return candidate.declaredBracket === CEDH_BRACKET;
+  return bracketMatchesFilter(candidate.bracket, options.bracketFilter);
+}
+
+/**
  * Restrict the AI Random pool to the table's bracket constraint.
  *
  * Single source of truth shared by the setup page (`AiOpponentConfig` pool
@@ -62,14 +92,7 @@ export function restrictAiPoolByBracket<T extends BracketTaggedCandidate>(
   candidates: readonly T[],
   options: AiRandomPoolOptions,
 ): T[] {
-  if (!isCommanderFamilyFormat(options.selectedFormat ?? undefined)) return [...candidates];
-  if (options.cedhMode) {
-    return candidates.filter((candidate) => candidate.declaredBracket === CEDH_BRACKET);
-  }
-  if (options.bracketFilter.length === 0) return [...candidates];
-  return candidates.filter(
-    (candidate) => candidate.bracket !== null && options.bracketFilter.includes(candidate.bracket),
-  );
+  return candidates.filter((candidate) => candidateMatchesBracketConstraint(candidate, options));
 }
 
 /**

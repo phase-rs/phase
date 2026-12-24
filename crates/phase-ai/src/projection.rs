@@ -708,6 +708,7 @@ fn resolve_choice(
                 | GameAction::SetMayTriggerAutoChoice { .. }
                 | GameAction::UnAction { .. }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::AssignCombatDamage { .. }
                 | GameAction::AssignBlockerDamage { .. }
                 | GameAction::DistributeAmong { .. }
@@ -2211,10 +2212,13 @@ mod tests {
             vec![
                 accept.clone(),
                 GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Shorten { at_iteration: 0 },
+                },
+                GameAction::RespondToShortcut {
                     response: ShortcutResponse::Shorten { at_iteration: 1 },
                 },
             ],
-            "reach-guard: the Shorten is issued"
+            "reach-guard: the Shortens are issued"
         );
 
         let (seat, action, _, _) =

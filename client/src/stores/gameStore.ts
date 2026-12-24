@@ -32,17 +32,13 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
-import { announcedSince, arrivedNow } from "../animation/announcedEvents";
-import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
+import { MAX_UNDO_HISTORY, PLAYER_ID } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
-import { audioManager } from "../audio/AudioManager";
-import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
-import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
 import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
-import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "./loadedReturnMode";
@@ -478,7 +474,6 @@ interface GameStoreActions {
    * snapshot to `restoreState` and no undo history to rebuild.
    */
   resumeNativeSolo: (gameId: string, adapter: EngineAdapter) => Promise<void>;
-  dispatch: (action: GameAction) => Promise<GameEvent[]>;
   /**
    * Replace the server-published rollback targets. Only `dispatch.ts` calls
    * this, and only from inside its generation gate â€” a superseded remote update
@@ -727,21 +722,6 @@ export function bindLocalGame(
     || !adapter.mutateLocal || isAuthorityRemote(current.gameMode)) return undefined;
   localBinding = createLocalGameBinding(claim, position, current, trusted);
   return localBinding;
-}
-
-/** The events whose sound an answer keeps: what it cast, made or played. */
-const ANSWER_CUES: ReadonlySet<GameEvent["type"]> = new Set(["SpellCast", "TokenCreated", "LandPlayed"]);
-
-/**
- * The sounds of an answer given through `dispatch`, which runs no animation: one
- * of each kind. A caller checks that no other presenter on this seat gets the
- * same events.
- */
-function playAnsweredCues(events: GameEvent[]): void {
-  if (typeof document !== "undefined" && document.hidden) return;
-  for (const type of new Set(events.map((event) => event.type))) {
-    if (ANSWER_CUES.has(type)) audioManager.playSfx(type);
-  }
 }
 
 function createLocalGameBinding(
@@ -2104,7 +2084,7 @@ export const useGameStore = create<GameStore>()(
         for (const receipt of batch.receipts) binding.publicationWaiters.get(receipt)?.(true);
         // Each delivered receipt's rolls, scry and Un-card gestures show once the
         // board they produced is committed, whichever route submitted it: a
-        // modal's `dispatch` reaches the engine without `runAction`, which shows
+        // contest tick reaches the engine without `runAction`, which shows
         // its own receipts as it animates them (`presentBatchOnce` keeps one).
         for (const receipt of batch.receipts) {
           const sidecar = localMutationSidecars(receipt);
@@ -2312,189 +2292,6 @@ export const useGameStore = create<GameStore>()(
       await seedResumedServerGame(get, gameId, adapter);
     },
 
-    dispatch: async (action) => {
-      const submittedAction = applySpellPaymentPreference(action);
-      const { adapter, gameState, gameId, gameMode, gameSessionGeneration, pendingUndoId } = get();
-      if (!adapter || !gameState) {
-        throw new Error("Game not initialized");
-      }
-      // An action chosen on the board an undo is taking back must not reach
-      // the engine, which may already hold the restored game (see
-      // `undoLastAction` in `dispatch.ts`).
-      if (pendingUndoId !== null) {
-        console.info(`[undo] dispatch refused during an undo: ${submittedAction.type}`);
-        return [];
-      }
-      // Likewise for a choice made on the board a recovery is replacing.
-      if (isEngineRecovering(get())) {
-        console.info(`[recovery] dispatch refused during engine recovery: ${submittedAction.type}`);
-        return [];
-      }
-      // The engine claim this request is SENT under (the capture and the
-      // submit below follow without an await). A takeover that keeps the
-      // adapter and the generation (a checkpoint restore) moves the claim, and
-      // ends this dispatch: it commits, saves and reports nothing.
-      const sentClaim = currentEngineClaim();
-      const sessionCurrent = () => {
-        const current = get();
-        return current.adapter === adapter
-          && current.gameSessionGeneration === gameSessionGeneration
-          && currentEngineClaim() === sentClaim;
-      };
-
-      const binding = getLocalGameBinding();
-      if (!binding && adapter.mutateLocal && !isAuthorityRemote(gameMode)) return [];
-      if (binding) {
-        const before = binding.position ?? undefined;
-        const actor = getPlayerId();
-        const captureBefore = UNDOABLE_ACTIONS.has(submittedAction.type);
-        const witness: LocalMutationWitness = {};
-        let receipt;
-        try {
-          receipt = await submitLocalMutation(binding, { kind: "action", action: submittedAction, actor }, captureBefore, undefined, witness);
-        } catch (error) {
-          if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLostError(error))) {
-            await handleOwnedLocalEngineFailure(error, binding, "standing-preference", false, witness.sentClaim);
-            return [];
-          }
-          if (!isLocalGameBindingCurrent(binding)) return [];
-          await handleOwnedLocalEngineFailure(error, binding, "standing-preference");
-          if (!isLocalGameBindingCurrent(binding)) return [];
-          throw error;
-        }
-        if (receipt.kind === "notApplied" && receipt.disposition === "lost" && witness.sentClaim !== undefined) {
-          await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "standing-preference", false, witness.sentClaim);
-          return [];
-        }
-        if (!await waitForLocalPublication(binding)) return [];
-        const rejection = localMutationRejection(receipt);
-        if (rejection) {
-          const stale = reportStructuredActionRejection(rejection) === "stale";
-          if (stale || (receipt.kind === "completed" && receipt.before.position !== receipt.after?.position)) {
-            await requestLocalForwardRecovery(binding, before, (error) => {
-              void handleOwnedLocalEngineFailure(error, binding, "standing-preference-resync", true);
-            });
-          }
-          if (stale || !isLocalGameBindingCurrent(binding)) return [];
-          throw rejection;
-        }
-        if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return [];
-        // The sound follows the answer's own board, published by this read or a
-        // retry. A refused board, or a later one that covers it, makes none.
-        const { events } = receipt.outcome.result;
-        watchLocalMutationPublication(binding, receipt, () => isLocalGameBindingCurrent(binding), (exact) => {
-          if (exact) playAnsweredCues(events);
-        });
-        if (receipt.pair?.kind === "read") {
-          const turn = await captureLocalMutation(binding, receipt);
-          if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
-        } else retryLocalMutationRead(binding, receipt);
-        return events;
-      }
-
-      // Save current state for undo. Three conditions must hold:
-      // 1. Action type is in UNDOABLE_ACTIONS (no hidden-info leaks).
-      // 2. Single-player mode â€” multiplayer sessions can't undo because
-      //    rewinding this client's view would desync from the authoritative
-      //    game state on the wire.
-      // 3. Stack is empty. Checkpoints exist only at stack-empty boundaries
-      //    so undo always lands the player before the most recent
-      //    activation/trigger sequence, never mid-resolution.
-      const shouldSaveHistory =
-        UNDOABLE_ACTIONS.has(submittedAction.type) &&
-        !isAuthorityRemote(gameMode) &&
-        gameState.stack.length === 0;
-
-      // Fire the trusted-envelope capture WITHOUT awaiting it: both engine
-      // transports execute requests strictly in call order (worker message
-      // FIFO; fallback promise chain), so an export issued here runs before
-      // the submit below and observes the pre-action state â€” while the action
-      // itself pays no added latency. Awaited at commit time. A failed capture
-      // degrades to no checkpoint for this action rather than failing it.
-      const checkpointPromise = shouldSaveHistory
-        ? capturePlayableCheckpoint(adapter).catch(() => undefined)
-        : null;
-
-      // `getPlayerId()` returns the local human's authenticated seat ID.
-      // The engine rejects the action if this doesn't match the authorized
-      // submitter â€” never trust the UI to route actions to the right seat.
-      // A lost engine goes to recovery, which restores the trusted save and
-      // never replays this choice: the caller gets no events, and recovery
-      // itself reports a restore that fails. The snapshot reads await the
-      // adapter directly: an extra wrapper would add microtask ticks and move
-      // this commit behind an undo's.
-      // A lost-state report is handed to recovery only while this dispatch's
-      // claim is current; one that comes back after a restore or an import took
-      // the engine over belongs to the old owner and starts nothing.
-      let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
-      try {
-        result = await adapter.submitAction(submittedAction, getPlayerId());
-      } catch (err) {
-        if (!sessionCurrent()) return [];
-        if (reportStructuredActionRejection(err) === "stale") {
-          let snapshot: EngineSnapshot;
-          try {
-            snapshot = await adapter.getSnapshot();
-          } catch (snapshotErr) {
-            // A lost-state error for a session that moved on is dropped.
-            if (!sessionCurrent()) {
-              if (isStateLostError(snapshotErr)) return [];
-              throw snapshotErr;
-            }
-            if (await recoverIfStateLost(snapshotErr, "dispatch", sentClaim)) return [];
-            throw snapshotErr;
-          }
-          if (!sessionCurrent() || isEngineRecovering(get())) return [];
-          get().commitEngineSnapshot(snapshot, { events: [], logEntries: [] });
-          if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
-          return [];
-        }
-        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
-        throw err;
-      }
-      const arrival = arrivedNow(result.events, result.stale);
-      // ONE atomic pair â€” a separate getState()/getLegalActions() pair could
-      // straddle an engine advance and commit a mismatched state/actions pair.
-      let snapshot: EngineSnapshot;
-      try {
-        snapshot = await adapter.getSnapshot();
-      } catch (err) {
-        if (!sessionCurrent()) {
-          if (isStateLostError(err)) return [];
-          throw err;
-        }
-        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
-        throw err;
-      }
-
-      const checkpoint = checkpointPromise ? await checkpointPromise : null;
-      // The board, its events and its checkpoint describe the same session.
-      // An old snapshot's delivery sequence can be newer than the new game's.
-      // Recovery changes the generation only in its own commit, so a dispatch
-      // that finishes while it runs would publish a board and history the
-      // recovery then resets, or leaves behind if it is refused.
-      if (!sessionCurrent() || isEngineRecovering(get())) return [];
-      const accepted = get().commitEngineSnapshot(snapshot, {
-        events: result.events,
-        announcedEvents: announcedSince(arrival),
-        logEntries: result.log_entries ?? [],
-        undoCheckpoint: checkpoint ?? undefined,
-        extraState: { restoredStackAutomation: null },
-      });
-      // A reply that settles this dispatch reaches no remote-update listener
-      // (a P2P host's own roll, a WebSocket reply to a pending action), and a
-      // modal answers through here without `runAction`. Show the batch's rolls
-      // and scry once its board is committed; `result.events` is also what
-      // `runAction` presents, so the board's own dispatch still shows it once.
-      if (accepted && !result.stale) {
-        presentBatchOnce(result.events, result.events);
-        if (!adapter.presentsOwnReplies) playAnsweredCues(result.events);
-      }
-
-      if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
-
-      return result.events;
-    },
 
     setRewindTargets: (targets) => {
       set({ rewindTargets: targets });

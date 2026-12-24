@@ -6440,7 +6440,7 @@ fn coin_flip_applier(
             // `UntilLoss` run is not a "flip N coins instead" count, so both fall to the
             // unchanged `_ => count`.
             Effect::FlipCoins {
-                flips: flips @ CoinFlipRun::Exactly { count: qty },
+                flips: flips @ CoinFlipRun::Exactly { count: qty, .. },
                 ..
             } if !flips.is_single_flip() => resolve_event_replacement_quantity(qty, count)
                 .map(|resolved| resolved.max(0) as u32)
@@ -8091,6 +8091,19 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
         })
 }
 
+/// CR 615.7: a live finite shield can require a choice even without a redirect.
+fn finite_prevention_capacity(def: &ReplacementDefinition) -> Option<u32> {
+    let ShieldKind::Prevention { amount } = def.shield_kind else {
+        return None;
+    };
+    finite_next(amount).filter(|&n| {
+        n > 0
+            && !def.is_consumed
+            && matches!(def.mode, ReplacementMode::Mandatory)
+            && def.damage_modification.is_none()
+    })
+}
+
 /// CR 615.7 + CR 615.12: only positive, preventable damage can spend a
 /// share. Optional branches, templates and per-dealer follow-ups retain
 /// their ordinary per-event application.
@@ -8103,15 +8116,8 @@ fn batch_prevention_capacity(
         return None;
     }
     let def = stored_replacement_definition(state, rid)?;
-    let ShieldKind::Prevention { amount } = def.shield_kind else {
-        return None;
-    };
-    let n = finite_next(amount)?;
-    (n > 0
-        && !def.is_consumed
-        && matches!(def.mode, ReplacementMode::Mandatory)
-        && def.damage_modification.is_none()
-        && !prevention_leaves_damage_unchanged(state, event, def, None)
+    let n = finite_prevention_capacity(def)?;
+    (!prevention_leaves_damage_unchanged(state, event, def, None)
         && !shield_has_per_event_execute_followup(state, rid)
         && !shield_rider_reflects_per_event(state, rid))
     .then_some(n)
@@ -8341,25 +8347,178 @@ struct DamageMember<'a> {
 struct DamageOffer<'a> {
     player: PlayerId,
     operation: DamageOperation,
+    // CR 614.9 + CR 616.1: local redirects can compete for a shield at
+    // their destination without becoming batch redirect operations.
+    local_redirect_destination: Option<TargetRef>,
     members: Vec<DamageMember<'a>>,
     prevention_capacity: Option<u32>,
 }
 
+impl DamageOperation {
+    fn redirect_capacity(&self) -> Option<u32> {
+        Self::redirect_budget(self.definition.as_deref()?)
+    }
+
+    fn redirect_budget(def: &ReplacementDefinition) -> Option<u32> {
+        match def.shield_kind {
+            ShieldKind::Redirection { amount, .. } => finite_next(amount),
+            _ => None,
+        }
+    }
+}
+
+type DamageDealer = (ObjectId, Option<u64>);
+
+fn damage_dealer(leg: &DeferredDamageChoice) -> DamageDealer {
+    let ctx = leg.context.as_ref().expect("validated damage offer");
+    (leg.source, ctx.snapshot.source_incarnation)
+}
+
+struct RedirectHop {
+    budget: u32,
+    arrivals: HashMap<u32, (DamageDealer, PlayerId, u32)>,
+}
+
+/// CR 614.9 + CR 616.2: account for every hop before checking prevention.
+/// Count each occurrence's largest arrival across alternative routes. Portions
+/// that two earlier redirects split off one hit are not added together.
+fn contested_redirects<'a, 'b: 'a>(
+    state: &GameState,
+    offers: impl Iterator<Item = &'a DamageOffer<'b>>,
+) -> HashMap<ReplacementId, RedirectHop> {
+    let mut hops = HashMap::new();
+    for offer in offers {
+        offer.any_redirect_child(state, |member, child, _, incoming| {
+            let path = &child.occurrence.as_ref().expect("redirect child").via;
+            let rid = *path.last().expect("redirect hop");
+            let def = stored_replacement_definition(state, rid);
+            if let Some(budget) = def.and_then(DamageOperation::redirect_budget) {
+                let hop = hops.entry(rid).or_insert_with(|| RedirectHop {
+                    budget,
+                    arrivals: HashMap::new(),
+                });
+                let arrival = (damage_dealer(member.leg), offer.player, 0);
+                let hit = hop.arrivals.entry(member.occurrence.id).or_insert(arrival);
+                hit.2 = hit.2.max(incoming);
+            }
+            false
+        });
+    }
+    hops.retain(|_, hop| {
+        let first = hop.arrivals.values().next().expect("projected arrival");
+        let demand: u64 = hop.arrivals.values().map(|hit| u64::from(hit.2)).sum();
+        hop.arrivals.values().any(|hit| hit.0 != first.0) && demand > u64::from(hop.budget)
+    });
+    hops
+}
+
 impl DamageOffer<'_> {
+    /// CR 615.7 + CR 616.1: if this shield alone covers its recipient,
+    /// each hit can be prevented in full. A competing operation can change
+    /// the amount or destination before the next point is spent.
+    fn contested_prevention(&self, state: &GameState, offers: &[DamageOffer<'_>]) -> Option<u32> {
+        let capacity = self.shared_prevention(offers)?;
+        let Some(mut remaining) = self.remaining_capacity(offers, capacity) else {
+            return Some(capacity);
+        };
+        let recipient = &self.members[0].leg.target;
+        // CR 614.9 + CR 616.2: only forced paths have a fixed contribution.
+        // A fork on the way to the shield already makes the order material.
+        let mut redirects = HashMap::new();
+        offers
+            .iter()
+            .any(|other| {
+                other.any_redirect_child(state, |member, child, competing, _| {
+                    if &child.target != recipient {
+                        return false;
+                    }
+                    let event = damage_proposal(child);
+                    let tier = damage_tier(state, &event);
+                    if !tier.contains(&self.operation.rid)
+                        || batch_prevention_capacity(state, &event, self.operation.rid).is_none()
+                    {
+                        return false;
+                    }
+                    if competing || tier.len() > 1 || other.has_competitor(offers, member) {
+                        return true;
+                    }
+                    // CR 614.5 + CR 614.9: count only new hops. Several hits
+                    // can pass through the same finite redirect, even mid-chain.
+                    let path = &child.occurrence.as_ref().expect("redirect child").via
+                        [member.occurrence.via.len()..];
+                    let mut incoming = child.amount;
+                    for &rid in path {
+                        if let Some(n) = stored_replacement_definition(state, rid)
+                            .and_then(DamageOperation::redirect_budget)
+                        {
+                            incoming = incoming.min(*redirects.entry(rid).or_insert(n));
+                        }
+                    }
+                    for rid in path {
+                        if let Some(left) = redirects.get_mut(rid) {
+                            *left -= incoming;
+                        }
+                    }
+                    let Some(left) = remaining.checked_sub(incoming) else {
+                        return true;
+                    };
+                    remaining = left;
+                    false
+                })
+            })
+            .then_some(capacity)
+    }
+
+    /// CR 614.9 + CR 615.7 + CR 616.1: a single offer can be mandatory
+    /// locally while several dealers compete for the same remaining points.
+    /// Within one live read a replacement id identifies one budget. Redirect
+    /// offers group a dealer's recipients, so count every member of each offer.
+    fn shared_capacity(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
+        self.shared_prevention(offers).or_else(|| {
+            self.capacity().filter(|_| {
+                offers.iter().any(|other| {
+                    other.operation.rid == self.operation.rid
+                        && other.operation.host == self.operation.host
+                        && other.operation.occurrence != self.operation.occurrence
+                })
+            })
+        })
+    }
+
+    fn contested_capacity(&self, offers: &[DamageOffer<'_>]) -> bool {
+        self.shared_capacity(offers)
+            .is_some_and(|capacity| self.remaining_capacity(offers, capacity).is_none())
+    }
+
+    fn has_competitor(&self, offers: &[DamageOffer<'_>], member: DamageMember<'_>) -> bool {
+        member.leg.auto_choice_tail.is_some()
+            || offers.iter().any(|other| {
+                other.operation.rid != self.operation.rid
+                    && other.members.iter().any(|hit| hit.index == member.index)
+            })
+    }
+
+    /// CR 616.1f: only live members spend capacity. A competing effect
+    /// on any of them can change the amount before the next application.
+    fn remaining_capacity(&self, offers: &[DamageOffer<'_>], capacity: u32) -> Option<u32> {
+        offers
+            .iter()
+            .filter(|other| other.operation.rid == self.operation.rid)
+            .flat_map(|other| &other.members)
+            .try_fold(capacity, |remaining, member| {
+                if self.has_competitor(offers, *member) {
+                    return None;
+                }
+                remaining.checked_sub(member.leg.amount)
+            })
+    }
+
     /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
-    /// Only a distinct live dealer on this same shield and recipient
-    /// makes the next application a one-point choice.
-    fn contested_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
+    /// A prospective redirect child can share a shield with another
+    /// dealer even though the child isn't in the live tier yet.
+    fn shared_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
         let capacity = self.prevention_capacity?;
         let leg = self.members[0].leg;
-        let dealer = |leg: &DeferredDamageChoice| {
-            (
-                leg.source,
-                leg.context
-                    .as_ref()
-                    .and_then(|ctx| ctx.snapshot.source_incarnation),
-            )
-        };
         offers
             .iter()
             .any(|other| {
@@ -8369,53 +8528,124 @@ impl DamageOffer<'_> {
                     && self.operation.host == other.operation.host
                     && self.operation.definition == other.operation.definition
                     && leg.target == other.members[0].leg.target
-                    && dealer(leg) != dealer(other.members[0].leg)
+                    && damage_dealer(leg) != damage_dealer(other.members[0].leg)
             })
             .then_some(capacity)
+    }
+
+    /// CR 614.5 + CR 616.2: explore each live redirect tier without spending
+    /// a shield. Each projected child inherits the source and applied history.
+    /// A finite hop can carry at most its remaining capacity.
+    fn any_redirect_child(
+        &self,
+        state: &GameState,
+        mut matches: impl FnMut(DamageMember<'_>, &DeferredDamageChoice, bool, u32) -> bool,
+    ) -> bool {
+        let local;
+        let root = if self.operation.destination.is_some() {
+            &self.operation
+        } else if let Some(destination) = &self.local_redirect_destination {
+            local = DamageOperation {
+                destination: Some(destination.clone()),
+                ..self.operation.clone()
+            };
+            &local
+        } else {
+            return false;
+        };
+        let project = |member: DamageMember<'_>, operation: &DamageOperation| {
+            let amount = member.leg.amount;
+            let share = operation.redirect_capacity().unwrap_or(amount).min(amount);
+            redirect_child(state, member, operation, share, member.occurrence.id).ok()
+        };
+        self.members.iter().any(|&member| {
+            let mut pending = std::collections::VecDeque::from_iter(
+                project(member, root).map(|child| (child, false, member.leg.amount)),
+            );
+            let mut seen = HashSet::new();
+            while let Some((child, competing, incoming)) = pending.pop_front() {
+                if matches(member, &child, competing, incoming) {
+                    return true;
+                }
+                let event = damage_proposal(&child);
+                if child.depth >= replacement_depth_limit(&event)
+                    || !seen.insert((child.target.clone(), child.amount))
+                {
+                    continue;
+                }
+                let next = DamageMember {
+                    leg: &child,
+                    occurrence: child
+                        .occurrence
+                        .as_ref()
+                        .expect("redirect child has an occurrence"),
+                    index: member.index,
+                };
+                let tier = damage_tier(state, &event);
+                let competing = competing || tier.len() > 1;
+                for rid in tier {
+                    if let Some(operation) =
+                        redirect_operation(state, &event, next.occurrence.id, rid)
+                    {
+                        pending.extend(
+                            project(next, &operation).map(|leg| (leg, competing, child.amount)),
+                        );
+                    }
+                }
+            }
+            false
+        })
     }
 
     /// CR 614.9 + CR 615.7 + CR 616.2: the redirect can introduce a new
     /// dealer to a shield at its destination. This affects ordering only.
     /// Only a committed child can make prevention a one-point operation.
     fn feeds_prevention(&self, state: &GameState, others: &[DamageOffer<'_>]) -> bool {
-        let (Some(destination), Some(capacity)) = (&self.operation.destination, self.capacity())
-        else {
-            return false;
-        };
-        if !others.iter().any(|other| {
-            other.player == self.player
-                && other.prevention_capacity.is_some()
-                && other.members[0].leg.target == *destination
-        }) {
+        self.feeds_shield(state, others, |offer| {
+            offer.shared_prevention(others).is_some()
+        })
+    }
+
+    fn feeds_shield(
+        &self,
+        state: &GameState,
+        others: &[DamageOffer<'_>],
+        matches: impl Fn(&DamageOffer<'_>) -> bool,
+    ) -> bool {
+        if !others
+            .iter()
+            .any(|other| other.prevention_capacity.is_some())
+        {
             return false;
         }
-        self.members.iter().any(|&member| {
-            // CR 614.5 + CR 615.12: try the largest feasible share with
-            // inherited history and the normal gate. The child is inspected
-            // alone, so reuse the parent's id without reserving a real slot.
-            let share = member.leg.amount.min(capacity);
-            let Ok(child) =
-                redirect_child(state, member, &self.operation, share, member.occurrence.id)
-            else {
-                return false;
-            };
-            child.chooser == self.player
-                && damage_offers(state, std::slice::from_ref(&child)).is_ok_and(|offers| {
-                    offers
-                        .iter()
-                        .any(|offer| offer.contested_prevention(others).is_some())
-                })
+        self.any_redirect_child(state, |_, child, _, _| {
+            damage_offers(state, std::slice::from_ref(child))
+                .is_ok_and(|offers| offers.iter().any(&matches))
         })
     }
 
     fn capacity(&self) -> Option<u32> {
-        match self.operation.definition.as_ref()?.shield_kind {
-            ShieldKind::Redirection {
-                amount: PreventionAmount::Next(n),
-                ..
-            } => Some(n),
-            _ => None,
-        }
+        self.operation.redirect_capacity()
+    }
+
+    // CR 614.5 + CR 614.9: offers group by dealer. Ignore a spent finite
+    // redirect, which can't move any portion again. Any other history still
+    // matters, such as a prior double or a redirect with more to move.
+    fn equivalent_hits(&self, state: &GameState) -> bool {
+        let spent_redirect = |rid| {
+            stored_replacement_definition(state, rid).is_some_and(|def| {
+                def.is_consumed && DamageOperation::redirect_budget(def).is_some()
+            })
+        };
+        let history = |m: DamageMember<'_>| {
+            let mut applied = m.leg.applied.clone();
+            applied.retain(|key| !spent_redirect(key.as_replacement_id()));
+            applied
+        };
+        let first = self.members[0];
+        self.members[1..]
+            .iter()
+            .all(|&m| m.leg.target == first.leg.target && history(m) == history(first))
     }
 
     fn decision(&self, state: &GameState) -> Result<DamageDecision, EffectError> {
@@ -8439,11 +8669,16 @@ impl DamageOffer<'_> {
             .members
             .iter()
             .try_fold(capacity, |left, member| left.checked_sub(member.leg.amount));
-        if self.members.len() == 1 || remaining.is_some() {
+        if self.equivalent_hits(state) || remaining.is_some() {
+            let mut left = capacity;
             let shares = self
                 .members
                 .iter()
-                .map(|m| (m.occurrence.id, m.leg.amount.min(capacity)))
+                .map(|m| {
+                    let share = m.leg.amount.min(left);
+                    left -= share;
+                    (m.occurrence.id, share)
+                })
                 .collect();
             Ok(DamageDecision::Assigned {
                 chosen: self.operation.clone(),
@@ -8520,6 +8755,7 @@ fn damage_offers<'a>(
             || (tier.len() > 1 && replacement_ordering_is_material(state, &tier, &event));
         let id = member.occurrence.id;
         for rid in tier {
+            let mut local_redirect_destination = None;
             let operation = if intercepts_redirect(state, &event, rid) {
                 let incarnation = leg
                     .context
@@ -8594,6 +8830,7 @@ fn damage_offers<'a>(
                 || replacement_is_optional(state, rid)
                 || replacement_spends_shared_capacity(state, &event, rid)
             {
+                local_redirect_destination = redirect_destination(state, &event, rid);
                 damage_operation(state, id, rid, None)
             } else {
                 continue;
@@ -8601,6 +8838,7 @@ fn damage_offers<'a>(
             offers.push(DamageOffer {
                 player,
                 operation,
+                local_redirect_destination,
                 members: vec![member],
                 prevention_capacity: batch_prevention_capacity(state, &event, rid),
             });
@@ -8657,7 +8895,11 @@ pub(crate) fn damage_decision(
     // CR 616.1f + CR 616.2: settle forced whole redirects before
     // measuring their destinations. A double on even one member competes
     // with the entire redirect, including after a sibling was doubled.
+    let redirects = contested_redirects(state, offers.iter());
     let forced = |offer: &DamageOffer<'_>| {
+        if redirects.contains_key(&offer.operation.rid) || offer.contested_capacity(&offers) {
+            return false;
+        }
         offer.members.iter().all(|member| {
             let tier: Vec<_> = offers
                 .iter()
@@ -8699,25 +8941,46 @@ pub(crate) fn damage_decision(
                     && !damage_proposal(peer).already_applied(&amount.operation.rid)
             })
     };
-    // CR 614.9 + CR 615.10: a forced finite redirect can add to the hit
-    // before an earlier seat answers an optional prevention. Keep allocations,
-    // saved orders and competing shield choices in the ordinary consult.
+    // CR 614.9 + CR 615.7 + CR 616.1f + CR 616.2: a different player's
+    // redirect can change which damage reaches a shield. Settle mandatory
+    // assignments now. Otherwise keep the entire competing tier together
+    // and re-evaluate the destination after the affected player chooses.
+    let shielded: HashSet<_> = offers
+        .iter()
+        .filter(|offer| offer.prevention_capacity.is_some())
+        .map(|offer| (offer.player, &offer.members[0].leg.target))
+        .collect();
+    let mut pending_recipients = HashSet::new();
     for offer in &offers {
+        if offer.operation.destination.is_none() && offer.local_redirect_destination.is_none() {
+            continue;
+        }
+        let mut feeds_other_player = false;
+        for &(player, recipient) in &shielded {
+            if player != offer.player
+                && offer.any_redirect_child(state, |_, child, _, _| &child.target == recipient)
+            {
+                pending_recipients.insert(recipient);
+                feeds_other_player = true;
+            }
+        }
+        // CR 614.9 + CR 615.10: a forced finite redirect can also add to
+        // a hit before an earlier seat answers an optional prevention.
         if offer.capacity().is_some()
-            && offers.iter().any(|other| {
-                other
-                    .operation
-                    .definition
-                    .as_deref()
-                    .is_some_and(optional_damage_prevention)
-                    && can_feed(offer, other)
-            })
             && offer
                 .members
                 .iter()
                 .all(|member| member.leg.auto_choice_tail.is_none())
             && forced(offer)
-            && !offer.feeds_prevention(state, &offers)
+            && (feeds_other_player
+                || (offers.iter().any(|other| {
+                    other
+                        .operation
+                        .definition
+                        .as_deref()
+                        .is_some_and(optional_damage_prevention)
+                        && can_feed(offer, other)
+                }) && !offer.feeds_prevention(state, &offers)))
         {
             if let assigned @ DamageDecision::Assigned { .. } = offer.decision(state)? {
                 return Ok(Some(assigned));
@@ -8729,6 +8992,16 @@ pub(crate) fn damage_decision(
     let mut waiting = HashSet::new();
     let mut has_static_amount = false;
     for offer in &offers {
+        // CR 101.4 + CR 101.4d + CR 615.7 + CR 616.1f: a forced
+        // effect on one hit can still compete for points across sources.
+        // Keep existing choices in APNAP order and recheck after each redirect.
+        if offer.prevention_capacity.is_some()
+            && pending_recipients.contains(&offer.members[0].leg.target)
+            && forced(offer)
+        {
+            waiting.insert((offer.operation.occurrence, offer.operation.rid));
+            continue;
+        }
         if !offer
             .operation
             .definition
@@ -8788,22 +9061,37 @@ pub(crate) fn damage_decision(
         return Ok(None);
     }
     offers.retain(|offer| !waiting.contains(&(offer.operation.occurrence, offer.operation.rid)));
+    #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
     let player = super::players::apnap_order(state)
         .into_iter()
-        .find(|player| offers.iter().any(|offer| offer.player == *player))
+        .filter(|player| offers.iter().any(|offer| offer.player == *player))
+        // CR 616.2: a lone contested redirect waits for the other seat's incoming hit.
+        .min_by_key(|player| {
+            let mut seat = offers.iter().filter(|o| o.player == *player);
+            let first = seat.next().expect("occupied seat");
+            let contested = redirects.contains_key(&first.operation.rid);
+            contested && first.equivalent_hits(state) && seat.next().is_none()
+        })
         .ok_or_else(invalid_damage_operation)?;
     // CR 616.1: a consult can outlive its shared shield or concern a
     // different dealer. Keep independent local tiers in ordinary order.
+    let shared_hop = redirects
+        .values()
+        .any(|hop| hop.arrivals.values().any(|hit| hit.1 == player));
     let joint = offers.iter().any(|offer| {
         offer.player == player
-            && (offer.members.len() > 1
-                || offer.contested_prevention(&offers).is_some()
+            && (shared_hop
+                || (offer.members.len() > 1
+                    && (offer.capacity().is_none() || !offer.equivalent_hits(state)))
+                || offer.contested_prevention(state, &offers).is_some()
                 || offer
                     .operation
                     .definition
                     .as_deref()
                     .is_some_and(is_shared_redirect)
-                || offer.feeds_prevention(state, &offers))
+                || offer.feeds_shield(state, &offers, |shield| {
+                    shield.contested_prevention(state, &offers).is_some()
+                }))
     });
     let mut at_seat = offers.into_iter().filter(|offer| offer.player == player);
     let first = at_seat.next().ok_or_else(invalid_damage_operation)?;
@@ -8981,7 +9269,7 @@ impl DamageOffer<'_> {
     fn rows(&self, state: &GameState, offers: &[Self]) -> Vec<DamageRow> {
         // CR 615.7: contested prevention spends just one point per choice.
         let capacity = self
-            .contested_prevention(offers)
+            .contested_prevention(state, offers)
             .map(|_| 1)
             .or_else(|| self.capacity());
         let prevention = self.prevention_shares(state);
@@ -9092,7 +9380,7 @@ fn commit_prevention_point(
         .iter()
         .find(|offer| offer.operation == *chosen)
         .ok_or_else(invalid_damage_operation)?;
-    let Some(capacity) = offer.contested_prevention(&offers) else {
+    let Some(capacity) = offer.contested_prevention(state, &offers) else {
         return Ok(Vec::new());
     };
     let member = offer.members[0];
@@ -9660,14 +9948,39 @@ pub(crate) fn damage_may_split(state: &GameState) -> bool {
     has_damage_definition(state, is_finite_redirect)
 }
 
+/// CR 615.7 + CR 614.9: collect before the first dealer spends the shield.
+/// Keep independent hits on their local path unless a redirect can bring
+/// them together. Live tiers still decide which hits can spend each shield.
+pub(crate) fn damage_batch_needs_consult(
+    state: &GameState,
+    mut hits: impl Iterator<Item = (ObjectId, Option<u64>, TargetRef)>,
+) -> bool {
+    if damage_may_require_allocation(state) {
+        return true;
+    }
+    if !has_damage_definition(state, |def| finite_prevention_capacity(def).is_some()) {
+        return false;
+    }
+    let may_redirect = has_damage_definition(state, can_redirect_damage);
+    let mut first_dealer = HashMap::new();
+    hits.any(|(source, incarnation, target)| {
+        let dealer = (source, incarnation);
+        let recipient = (!may_redirect).then_some(target);
+        *first_dealer.entry(recipient).or_insert(dealer) != dealer
+    })
+}
+
+fn can_redirect_damage(def: &ReplacementDefinition) -> bool {
+    is_finite_redirect(def) || (!def.is_consumed && whole_redirect(def).is_some())
+}
+
 pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
     // CR 614.9 + CR 615.10: distinct local shields can converge on
     // one recipient whose prevention or modification needs the total.
     has_damage_definition(state, |def| {
         is_shared_redirect(def) || (!def.is_consumed && one_shot_whole_redirect(def))
-    }) || (has_damage_definition(state, |def| {
-        is_finite_redirect(def) || (!def.is_consumed && whole_redirect(def).is_some())
-    }) && has_damage_definition(state, requires_joint_damage_total))
+    }) || (has_damage_definition(state, can_redirect_damage)
+        && has_damage_definition(state, requires_joint_damage_total))
 }
 
 /// CR 106.7 + CR 614.1a: could any replacement in the game apply to a mana
@@ -20748,7 +21061,7 @@ fn candidate_materiality(
             // count to scale, so it is not a count write.
             (
                 Effect::FlipCoins {
-                    flips: flips @ CoinFlipRun::Exactly { count },
+                    flips: flips @ CoinFlipRun::Exactly { count, .. },
                     ..
                 },
                 ProposedEvent::CoinFlip { .. },
@@ -22391,7 +22704,11 @@ fn auto_choice_identities(
             // CR 616.1 + CR 615.5: identity is the inline definition by value — the
             // handle cleared and the rider carried — so allocation history never
             // enters a remembered choice.
-            let (definition, rider) = state.split_replacement_rider(definition);
+            let (definition, mut rider) = state.split_replacement_rider(definition);
+            // CR 708.5: the players see this record, so it does not name a copied card.
+            if let Some(rider) = &mut rider {
+                rider.set_copied_face_recursive(None);
+            }
             Some(ReplacementAutoChoiceIdentity::Definition {
                 source: ObjectIncarnationRef::from_object(object),
                 index: rid.index,
@@ -23398,17 +23715,27 @@ pub(crate) fn replace_combat_damage_batch(
     run_combat_damage_pass(state, events, pass, resume, None).0
 }
 
+/// The offers a probe of one dealer can depend on. Only the seat whose
+/// choice is waiting can share its shield, but any seat can share a hop.
+#[derive(Clone, Copy)]
+struct ParkedOffers<'s, 'a> {
+    waiting: &'s [DamageOffer<'a>],
+    other_seats: &'s [DamageOffer<'a>],
+}
+
 /// CR 616.1 + CR 616.2: a provisional threshold or a forced static
 /// amount waiting for a redirect has no independent ordering question.
 /// The joint decision still ranks any material group in APNAP order.
 fn combat_amount_hold(state: &GameState, choice: &PendingCombatLegChoice) -> bool {
+    let local_redirect = matches!(choice.pending.candidates.as_slice(), [rid]
+        if stored_replacement_definition(state, *rid).is_some_and(|d| is_finite_redirect(d) && !is_shared_redirect(d)));
     !choice.pending.is_optional
         && choice.auto_choice_tail.is_none()
         && choice
             .pending
             .candidates
             .iter()
-            .all(|&rid| joint_damage_amount(state, &choice.pending.proposed, rid))
+            .all(|&rid| local_redirect || joint_damage_amount(state, &choice.pending.proposed, rid))
         && (choice.pending.candidates.len() <= 1
             || !replacement_ordering_is_material(
                 state,
@@ -23422,7 +23749,7 @@ fn run_combat_damage_pass(
     events: &mut Vec<GameEvent>,
     pass: &mut CombatDamageReplacementPass,
     resume: Option<CombatDamageReplacementResume>,
-    parked: Option<&[DamageOffer<'_>]>,
+    parked: Option<ParkedOffers<'_, '_>>,
 ) -> (CombatDamageReplacementOutcome, bool) {
     let mut linked = false;
     pass.collect_redirects(state);
@@ -23760,15 +24087,26 @@ fn run_combat_damage_pass(
                 .expect("every collected combat order has its original source and occurrence");
             // CR 101.4c + CR 616.2: inspect both directions before even
             // a forced operation or replay can erase the dependency.
-            if let Some(parked) = parked.filter(|_| !linked) {
+            if let Some(ParkedOffers {
+                waiting: parked,
+                other_seats,
+            }) = parked.filter(|_| !linked)
+            {
                 let live =
                     damage_offers(state, &orders.legs).expect("live combat replacement tiers");
-                linked = live
+                // CR 614.9 + CR 615.7: an isolated dealer can spend the
+                // parked dealer's capacity without ever pausing in the probe.
+                // CR 616.2: any seat's parked hit can share a hop with this one.
+                let hops = contested_redirects(state, live.iter().chain(parked).chain(other_seats));
+                linked = live.iter().any(|offer| {
+                    offer.shared_capacity(parked).is_some() || offer.feeds_prevention(state, parked)
+                }) || parked
                     .iter()
-                    .any(|offer| offer.feeds_prevention(state, parked))
-                    || parked
-                        .iter()
-                        .any(|offer| offer.feeds_prevention(state, &live));
+                    .any(|offer| offer.feeds_prevention(state, &live))
+                    || hops.values().any(|hop| {
+                        let live_hit = |id: &u32| orders.slots.contains_key(id);
+                        hop.arrivals.keys().any(live_hit) && !hop.arrivals.keys().all(live_hit)
+                    });
             }
             let decision = orders
                 .next(state, consult)
@@ -24127,16 +24465,20 @@ fn combat_group_starts(
     let parked = orders
         .as_ref()
         .and_then(|orders| damage_offers(state, &orders.legs).ok())
-        .map(|mut offers| {
-            offers.retain(|offer| order.get(waiting_rank) == Some(&offer.player));
+        .map(|offers| {
             offers
+                .into_iter()
+                .partition::<Vec<_>, _>(|offer| order.get(waiting_rank) == Some(&offer.player))
         });
     let (outcome, linked) = run_combat_damage_pass(
         &mut probe,
         &mut Vec::new(),
         &mut pass,
         None,
-        parked.as_deref(),
+        parked.as_ref().map(|(waiting, other_seats)| ParkedOffers {
+            waiting,
+            other_seats,
+        }),
     );
     if linked {
         return true;
@@ -24727,8 +25069,11 @@ impl CombatOrders {
     ) -> Result<Option<DamageDecision>, EffectError> {
         if consult.decision.is_none() {
             let offers = damage_offers(state, &self.legs)?;
+            let redirects = contested_redirects(state, offers.iter());
             for offer in &offers {
                 if offer.operation.destination.is_some()
+                    && !redirects.contains_key(&offer.operation.rid)
+                    && !offer.contested_capacity(&offers)
                     && offer
                         .members
                         .iter()
@@ -24808,9 +25153,22 @@ impl CombatDamageReplacementPass {
     /// CR 510.2 + CR 614.9: admit the paired, sorted assignments before the
     /// first application. A legacy park starts with only its outstanding work.
     fn collect_redirects(&mut self, state: &GameState) {
+        let recipient = |entry: &PendingCombatDamageEntry| match entry.target {
+            super::combat::DamageTarget::Object(id) => TargetRef::Object(id),
+            super::combat::DamageTarget::Player(id) => TargetRef::Player(id),
+        };
         if self.redirect.is_some()
             || self.entries.is_empty()
-            || !damage_may_require_allocation(state)
+            || !damage_batch_needs_consult(
+                state,
+                self.entries.iter().map(|entry| {
+                    (
+                        entry.context.source_id,
+                        entry.context.source_incarnation,
+                        recipient(entry),
+                    )
+                }),
+            )
         {
             return;
         }
@@ -24828,10 +25186,7 @@ impl CombatDamageReplacementPass {
                     event.as_ref()
                 }
             };
-            let original = match entry.target {
-                super::combat::DamageTarget::Object(id) => TargetRef::Object(id),
-                super::combat::DamageTarget::Player(id) => TargetRef::Player(id),
-            };
+            let original = recipient(entry);
             let mut hit = deal_damage::admit_damage(state, &mut consult, &original)
                 .expect("combat assignments fit the occurrence space");
             if let Some(ProposedEvent::Damage { target, .. }) = proposal {
@@ -32469,6 +32824,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             };
             let proposed = ProposedEvent::CreateToken {
                 redirected_to: None,
@@ -34651,6 +35007,7 @@ mod tests {
             source_id: ObjectId(999),
             controller: owner_controller,
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -40103,6 +40460,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
             .token_owner_scope(ControllerRef::You)
@@ -40138,6 +40496,7 @@ mod tests {
             source_id: chatterfang,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -40217,6 +40576,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -40312,6 +40672,7 @@ mod tests {
             source_id,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -40546,6 +40907,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let proposed = ProposedEvent::CreateToken {
@@ -41155,6 +41517,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -41415,6 +41778,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let proposed = ProposedEvent::CreateToken {
@@ -41963,6 +42327,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -42088,6 +42453,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -42276,6 +42642,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }),
             copy: None,
             enter_tapped: EtbTapState::Unspecified,
@@ -45250,6 +45617,12 @@ mod auto_choice_identity_tests {
                 "reach guard: the two riders are equal"
             );
             assert_eq!(runner.state().replacement_continuations.len(), arena + 2);
+            for rider in runner.state_mut().replacement_continuations.iter_mut() {
+                rider.set_copied_face_recursive(Some(crate::types::card::PrintedCardRef {
+                    oracle_id: "id".to_string(),
+                    face_name: "Hex Parasite".to_string(),
+                }));
+            }
 
             bolt_bear(&mut runner, bolts[0], bear);
             let WaitingFor::ReplacementChoice {
@@ -45281,6 +45654,7 @@ mod auto_choice_identity_tests {
                 "the identities differ only in index"
             );
             assert!(d0.runtime_execute.is_none() && d1.runtime_execute.is_none());
+            assert!(!serde_json::to_string(&key).unwrap().contains("copied_face"));
             let proposed = runner
                 .state()
                 .pending_replacement

@@ -2,14 +2,18 @@ import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
+  cancelFrame,
+  frame,
   motion,
   useAnimationControls,
   useIsPresent,
+  useMotionValue,
   useReducedMotion,
 } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
-import { carryFaceRect } from "../../animation/cardCarry.ts";
+import { carryFaceRect, springAtSpeed } from "../../animation/cardCarry.ts";
+import { SLIM_HAND_SPRING } from "../hand/handFanPresentation.ts";
 
 import type { AttackTarget, ChosenAttribute, GameObject, Keyword, ManaCost, PlayerId, Zone } from "../../adapter/types.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
@@ -109,6 +113,8 @@ interface CardPreviewProps {
    *  otherwise the card of this name, so that it never follows a named card into hiding. */
   openedAs?: string | null;
   backFaceName?: string | null;
+  /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
+  showsOtherFace?: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -159,19 +165,19 @@ function nextHandZoomToken(): number {
   return handZoomTokenCounter;
 }
 
-/** Where an open zoom rests: fully opaque, unrotated, at its own place. */
-function previewRestingPose(left: number | string | undefined, duration: number) {
+/** Where an open zoom rests: fully opaque, unrotated, at its own place. The mouse's zoom gets its place
+ *  directly: Motion writes an animated `left` a frame later, over a newer one. */
+function previewRestingPose(left: number | string | undefined, duration: number, mouseSpeed?: number) {
   return {
-    left,
+    ...(mouseSpeed == null && { left }),
     opacity: 1,
     rotate: 0,
     scale: 1,
     x: 0,
     y: 0,
-    transition: {
-      duration,
-      ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
-    },
+    transition: mouseSpeed == null
+      ? { duration, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] }
+      : { ...springAtSpeed(SLIM_HAND_SPRING, mouseSpeed), opacity: { duration: 0 } },
   };
 }
 
@@ -218,6 +224,7 @@ export function CardPreview({
   objectGeneration,
   openedAs,
   backFaceName,
+  showsOtherFace = false,
   backCatalogName,
   faceIndex,
   position,
@@ -385,6 +392,7 @@ export function CardPreview({
           openedAs={openedAs}
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
+          showsOtherFace={showsOtherFace}
           faceIndex={faceIndex}
           position={position}
           scryfallId={scryfallId}
@@ -477,6 +485,7 @@ function CardPreviewInner({
   objectGeneration,
   openedAs,
   backFaceName: backFaceNameProp,
+  showsOtherFace,
   backCatalogName,
   faceIndex,
   position,
@@ -496,6 +505,7 @@ function CardPreviewInner({
   objectGeneration?: number;
   openedAs?: string | null;
   backFaceName: string | null;
+  showsOtherFace: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -680,9 +690,8 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  const showOtherFace = canSwitchFaces && (
-    (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
-  );
+  const facesSwitched = (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace);
+  const showOtherFace = canSwitchFaces && facesSwitched !== showsOtherFace;
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
@@ -1047,6 +1056,10 @@ function CardPreviewInner({
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
   const previousHandSourceRef = useRef<number | null>(null);
+  const previousHandCenterRef = useRef(0);
+  const mouseLedRef = useRef(false);
+  const previewX = useMotionValue(0);
+  const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
   const transformOrigin = touchHoldCard
     ? handOrigin
       ? "50% 100%"
@@ -1090,11 +1103,19 @@ function CardPreviewInner({
     shouldReduceMotion ? 0.12 : handPreview ? handEnterDuration : 0.2
   ) * animationSpeedMultiplier;
 
+  // The mouse's zoom moves with the hand card it stands in for, on the same spring.
+  const mouseZoomSpeed = handPreview && !touchHoldCard && mobileHandGesture == null && movePreview
+    ? animationSpeedMultiplier
+    : undefined;
+
   useLayoutEffect(() => {
     // A leaving zoom belongs to its exit animation: an imperative one would interrupt it.
     // The short-window detail doesn't subscribe to these controls. Start the
     // arrival when Alt replaces it with a newly mounted Motion element.
-    if (!isPresent || showsDetailOverlay) return;
+    if (!isPresent || showsDetailOverlay) {
+      glideFromRef.current = null;
+      return;
+    }
     if (activeMobileHandDragObjectId != null) {
       const duration = (
         shouldReduceMotion ? 0.06 : 0.12
@@ -1118,7 +1139,60 @@ function CardPreviewInner({
       && (handPreview || touchHoldCard)
       && handOrigin.objectId !== previousHandSourceRef.current;
 
-    if (handSourceChanged && handOrigin != null && previousHandSourceRef.current != null && movePreview) {
+    const switchesCard = handSourceChanged && previousHandSourceRef.current != null;
+    const handPreviewCenter = handPreviewLeft + previewWidth / 2;
+    if (mouseZoomSpeed != null) {
+      // A middle that shifts under a zoom on its way (a resize, or art that turns out sideways
+      // at the edge of the screen) counts as a new place too.
+      const underWay = previousHandSourceRef.current != null
+        && previousHandCenterRef.current !== handPreviewCenter
+        && (glideFromRef.current !== null || previewX.isAnimating());
+      if (switchesCard || underWay) {
+        // From card to card the open zoom glides on from where it is painted. Its
+        // place changes at once and the transform takes up the difference, so
+        // only the transform moves. From its middle: a sideways face is wider.
+        glideFromRef.current = {
+          x: previewX.get() + previousHandCenterRef.current - handPreviewCenter,
+          velocity: glideFromRef.current?.velocity ?? previewX.getVelocity(),
+        };
+      }
+      // A finger's hold moves `left` over time, and setting it would not end that.
+      if (!mouseLedRef.current) previewControls.stop();
+      mouseLedRef.current = true;
+      previousHandSourceRef.current = handOrigin?.objectId ?? null;
+      previousHandCenterRef.current = handPreviewCenter;
+      // Motion puts a zoom at rest back on its place in the next frame's update, a
+      // finger's hold on its old `left` too: hold the start again behind it, before
+      // that frame is drawn.
+      const from = glideFromRef.current;
+      const hold = () => {
+        previewControls.set({ left: handPreviewLeft });
+        if (from) previewX.jump(from.x);
+      };
+      hold();
+      // After the frame that draws the new face: Motion counts the time that
+      // takes towards a movement started with it, and would begin with a jump.
+      const glide = () => {
+        glideFromRef.current = null;
+        const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
+        void previewControls.start({
+          ...pose,
+          transition: {
+            ...pose.transition,
+            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), ...(from && { velocity: from.velocity }) },
+          },
+        });
+      };
+      frame.update(hold);
+      frame.postRender(glide);
+      return () => {
+        cancelFrame(hold);
+        cancelFrame(glide);
+      };
+    }
+
+    mouseLedRef.current = false;
+    if (switchesCard && handOrigin != null && movePreview) {
       // A scrubbed card becomes the preview itself: reset the one persistent
       // layer to the new source card's exact fan geometry, then grow it into
       // the resting inspection size (centred for a held card). Starting another
@@ -1137,6 +1211,8 @@ function CardPreviewInner({
     previousHandSourceRef.current = handOrigin != null && (handPreview || touchHoldCard)
       ? handOrigin.objectId
       : null;
+    glideFromRef.current = null;
+    previousHandCenterRef.current = (touchHoldCard ? touchHoldRestLeft : handPreviewLeft) + previewWidth / 2;
     void previewControls.start(
       previewRestingPose(
         touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
@@ -1154,8 +1230,11 @@ function CardPreviewInner({
     handPreviewX,
     handPreviewY,
     isPresent,
+    mouseZoomSpeed,
     movePreview,
     previewControls,
+    previewWidth,
+    previewX,
     shouldReduceMotion,
     touchHoldCard,
     touchHoldRestLeft,
@@ -1240,6 +1319,7 @@ function CardPreviewInner({
   returnPoseRef.current = previewRestingPose(
     touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
     enterDuration,
+    mouseZoomSpeed,
   );
   useEffect(() => {
     if (!isPresent) {
@@ -1295,7 +1375,7 @@ function CardPreviewInner({
     <motion.div
       ref={previewRef}
       className="fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)]"
-      style={{ ...style, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
+      style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
         animatePreview
           ? touchHoldCard
@@ -1347,7 +1427,7 @@ function CardPreviewInner({
           // The hand zoom and the hold are both bottom-anchored.
           const restLeft = touchHoldCard ? touchHoldRestLeft : handPreviewLeft;
           return {
-            left: destination && !touchHoldCard ? handPreviewLeft : undefined,
+            left: destination && !touchHoldCard && mouseZoomSpeed == null ? handPreviewLeft : undefined,
             opacity: animatePreview && !destination ? 0 : 1,
             rotate: destination?.rotation ?? 0,
             scale: destination
@@ -1412,8 +1492,8 @@ function CardPreviewInner({
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
-              : !suppressArtLookup && backFaceName != null && !showOtherFace
-                ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
+              : !suppressArtLookup && backFaceName != null && !facesSwitched
+                ? (isTransformed !== showOtherFace ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
             altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}

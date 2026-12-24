@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod copied_card_data_replay;
 mod empty_declaration_settlement;
 mod fizzle_resolution_outcome;
 pub mod support;
@@ -153,8 +154,10 @@ mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
+mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
+mod engine_b_event_subjects;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
 mod enlightened_tutor_regression;
@@ -221,6 +224,7 @@ mod face_a_dilemma;
 mod face_down_cast_offer;
 mod face_down_cause_marker;
 mod face_down_spell_cost_filter;
+mod face_down_trigger_origins;
 mod face_up_exile_and_two_other_target_witnesses;
 mod fact_or_fiction_pile_separation;
 mod fall_from_favor_monarch_untap;
@@ -455,6 +459,7 @@ mod inspiring_call_indestructible_grant;
 mod inspirit_optional_target_counter_choice;
 mod instead_override_inner_guard;
 mod instead_override_multi_clause_body;
+mod instead_override_parent_referent_10060;
 mod integration_adventure;
 mod integration_bending;
 mod integration_landfall;
@@ -464,6 +469,7 @@ mod intervening_kicker_etb;
 mod invigorate_alternative_cost;
 mod invoke_calamity_free_cast;
 mod ir_spell_node_readers;
+mod iridian_maelstrom;
 mod isildur_object_controller_exile;
 mod issue_1005_suffer_the_past;
 mod issue_10072_end_the_turn_rebound;
@@ -523,6 +529,7 @@ mod issue_11862_land_manual_mana_ability_payment;
 mod issue_11931_resolution_choice_continuation_triggers;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
+mod issue_12145_cancelled_cast_offer;
 mod issue_12204_threshold_additional_anthem;
 mod issue_1297_venture_initiative_triggers;
 mod issue_1299_ugin_labyrinth_imprint_mana;

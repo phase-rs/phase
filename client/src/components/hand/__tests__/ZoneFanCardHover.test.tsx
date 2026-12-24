@@ -32,7 +32,7 @@ afterEach(() => {
   useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
   useUiStore.setState({
     inspectedObjectId: null,
-    inspectedFaceIndex: 0,
+    inspectedFaceName: null,
     previewSticky: false,
     altHeld: false,
     touchHoldObjectId: null,
