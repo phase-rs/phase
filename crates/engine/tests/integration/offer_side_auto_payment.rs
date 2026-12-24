@@ -885,7 +885,7 @@ fn setup_face_of_boe(add_plain_red_source: bool) -> Option<(GameRunner, ObjectId
                             .properties(vec![
                                 FilterProp::WithKeyword {
                                     value: Keyword::Suspend {
-                                        count: 0,
+                                        count: engine::types::keywords::SuspendCount::Fixed(0),
                                         cost: ManaCost::zero(),
                                     },
                                 },
@@ -920,7 +920,7 @@ fn setup_face_of_boe(add_plain_red_source: bool) -> Option<(GameRunner, ObjectId
     }
     let mut runner = scenario.build();
     let suspend = Keyword::Suspend {
-        count: 1,
+        count: engine::types::keywords::SuspendCount::Fixed(1),
         cost: ManaCost::Cost {
             shards: vec![ManaCostShard::Red],
             generic: 0,

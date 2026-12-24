@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine Parse",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} ruling",
@@ -2026,9 +2027,11 @@
       "titleExact_one": "Discard a card",
       "titleExact_other": "Discard {{count}} cards",
       "titleWard": "Ward — Discard a card",
+      "titleUnless": "Unless — Discard a card",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Unless",
         "connive": "Connive",
         "additionalCost": "Additional cost",
         "manaAbility": "Mana ability"
@@ -2358,6 +2361,12 @@
       },
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
+    },
+    "casualty": {
+      "question": "Pay casualty {{power}}?",
+      "pay": "Pay casualty {{power}}",
+      "description": "Sacrifice a creature with power {{power}} or greater",
+      "without": "Continue without casualty"
     },
     "bargain": {
       "question": "Bargain this spell?",

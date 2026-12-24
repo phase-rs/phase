@@ -8651,6 +8651,7 @@ mod tests {
             crate::types::game_state::PendingSimultaneousUnless {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), paid, owner)),
                 unless_pay: crate::types::ability::UnlessPayModifier {
+                    kind: Default::default(),
                     cost: crate::types::ability::AbilityCost::Tap,
                     payer: TargetFilter::ScopedPlayer,
                 },
@@ -10551,6 +10552,7 @@ mod tests {
                         crate::types::game_state::PendingSimultaneousUnless {
                             ability: effect(),
                             unless_pay: crate::types::ability::UnlessPayModifier {
+                                kind: Default::default(),
                                 cost: pay_life(),
                                 payer: TargetFilter::ScopedPlayer,
                             },

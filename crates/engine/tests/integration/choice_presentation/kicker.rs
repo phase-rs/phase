@@ -433,7 +433,7 @@ fn repeat_abort() {
     cancel_and_recast(CHALICE, "CCCCCCCC", 2);
 }
 
-fn manual(r: &mut GameRunner, id: ObjectId) {
+pub(super) fn manual(r: &mut GameRunner, id: ObjectId) {
     r.act(GameAction::CastSpell {
         object_id: id,
         card_id: r.state().objects[&id].card_id,
@@ -770,6 +770,15 @@ pub(super) fn zone(r: &GameRunner, id: ObjectId) -> Zone {
     r.state().objects[&id].zone
 }
 pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut r, id, shock, bears) = response_board(name, budget, None);
+    cast(&mut r, id);
+    (r, id, shock, bears)
+}
+pub(super) fn response_board(
+    name: &str,
+    budget: &str,
+    session: Option<InteractionSessionId>,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let (mut s, id) = board(name, budget);
     let shock = card(&mut s, P1, "Shock", Zone::Hand);
     let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
@@ -782,6 +791,9 @@ pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, Objec
     }
     pool(&mut s, P1, "RCCC");
     let mut r = build(s);
+    if let Some(session) = session {
+        bind_interaction_authority(r.state_mut(), session).unwrap();
+    }
     r.act(GameAction::PassPriority).unwrap();
     cast(&mut r, shock);
     select(&mut r, vec![TargetRef::Player(P0)]);
@@ -791,7 +803,6 @@ pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, Objec
     ) {
         r.act(GameAction::PassPriority).unwrap();
     }
-    cast(&mut r, id);
     (r, id, shock, bears)
 }
 pub(super) fn target_if_needed(r: &mut GameRunner, id: ObjectId) {
@@ -809,7 +820,12 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
             assert!(matches!(offer(&r,id).0,AdditionalCost::Choice(v) if v.len()==2));
         } else {
             assert!(offer(&r, id).1.ability.targets.is_empty());
-            queued(&r, id, origin, 0);
+            if origin == Origin::Casualty {
+                super::casualty::admitted(&r, id, 1);
+                assert!(choice(&r, P0).get("interaction_id").is_none());
+            } else {
+                queued(&r, id, origin, 0);
+            }
         }
         answer(&mut r, i);
         if matches!(
@@ -1032,6 +1048,46 @@ fn offering_optional() {
     queued_and_printed("Patron of the Akki", "CCCCRR", Origin::Other, 6, -1, None);
 }
 
+enum BurstTargets {
+    Selected,
+    AtOffer(Vec<TargetRef>),
+}
+
+fn burst_kicker_offer(r: &mut GameRunner, id: ObjectId) -> BurstTargets {
+    let route = match r.state().waiting_for {
+        WaitingFor::TargetSelection { .. } => {
+            select(r, vec![TargetRef::Player(P1)]);
+            BurstTargets::Selected
+        }
+        WaitingFor::OptionalCostChoice { .. } => {
+            BurstTargets::AtOffer(offer(r, id).1.ability.targets.clone())
+        }
+        _ => panic!("expected target or kicker, got {}", r.waiting_for_kind()),
+    };
+    typed(r, id, "{4}", single());
+    route
+}
+
+fn finished_burst(
+    r: &GameRunner,
+    id: ObjectId,
+    kick: usize,
+    route: BurstTargets,
+) -> &ResolvedAbility {
+    let a = finished(
+        r,
+        id,
+        if kick == 0 { &[First] } else { &[] },
+        if kick == 0 { 5 } else { 1 },
+    )
+    .unwrap();
+    match route {
+        BurstTargets::Selected => assert_eq!(a.targets, [TargetRef::Player(P1)]),
+        BurstTargets::AtOffer(announced) => assert_eq!(a.targets, announced),
+    }
+    a
+}
+
 #[test]
 fn casualty_kicker() {
     for (casualty, kick) in [(1, 0), (1, 1), (0, 1), (0, 0)] {
@@ -1058,40 +1114,23 @@ fn casualty_kicker() {
             }
         };
         answer(&mut r, casualty);
+        if casualty == 0 {
+            pay_cards(&mut r, &[bears]);
+        }
+        let route = burst_kicker_offer(&mut r, id);
         if casualty == 1 {
-            select(&mut r, vec![TargetRef::Player(P1)]);
-        } else {
-            payment(&mut r, &[bears]);
+            assert!(matches!(route, BurstTargets::Selected));
         }
         let p = offer(&r, id).1;
         check(
             p.ability.context.additional_cost_payment_count,
             &p.ability.context.additional_cost_payments,
         );
+
         assert_eq!(p.ability.context.additional_cost_paid, casualty == 0);
-        let announced = p.ability.targets.clone();
-        typed(&r, id, "{4}", single());
         answer(&mut r, kick);
-        payment(&mut r, &[bears]);
-        let deferred = matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. });
-        if deferred {
-            select(&mut r, vec![TargetRef::Player(P1)]);
-        }
-        let a = finished(
-            &r,
-            id,
-            if kick == 0 { &[First] } else { &[] },
-            if kick == 0 { 5 } else { 1 },
-        )
-        .unwrap();
+        let a = finished_burst(&r, id, kick, route);
         assert_eq!(a.context.additional_cost_paid, casualty == 0 || kick == 0);
-        if casualty == 1 || deferred {
-            assert_eq!(a.targets, [TargetRef::Player(P1)]);
-        } else {
-            // No target was requested. The cast can only retain the targets
-            // already present at the kicker offer.
-            assert_eq!(a.targets, announced);
-        }
         assert_eq!(
             a.context.additional_cost_payments.len(),
             usize::from(casualty == 0)
@@ -1101,6 +1140,7 @@ fn casualty_kicker() {
             .contains(&engine::types::keywords::Keyword::Casualty(2)));
         assert_eq!(zone(&r, bears) == Zone::Graveyard, casualty == 0);
         if casualty == 0 {
+            assert_eq!(a.context.additional_cost_payments[0].objects_paid, 1);
             // Inspect the original before the separate copy trigger resolves.
             check(
                 a.context.additional_cost_payment_count,
@@ -1778,7 +1818,9 @@ fn permission_identity() {
 pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board(
         "Gonti, Lord of Luxury",
-        if name == "Beseech the Mirror" {
+        if name == "Join the Maestros" {
+            "CCBBCCCCB"
+        } else if name == "Beseech the Mirror" {
             "CCBBCBBB"
         } else if name == "Agate Instigator" {
             "CCBBCCRR"
@@ -1792,7 +1834,9 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
     }
-    if name == "Beseech the Mirror" {
+    if name == "Join the Maestros" {
+        card(&mut s, P0, BEARS, Zone::Battlefield);
+    } else if name == "Beseech the Mirror" {
         card(&mut s, P0, "Memnite", Zone::Battlefield);
     }
     let mut r = start(s, gonti);
@@ -1818,6 +1862,7 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
         && name != buyback::DRAW
         && name != "Agate Instigator"
         && name != "Beseech the Mirror"
+        && name != "Join the Maestros"
     {
         select(&mut r, vec![TargetRef::Player(P1)]);
     }
@@ -1897,6 +1942,9 @@ pub(super) fn kicker_with_controller(
         for _ in 0..3 {
             card(&mut s, p, "Forest", Zone::Library);
         }
+    }
+    if spell == "Rob the Archives" {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
     }
     let torch_target = (spell == "Torch the Tower").then(|| {
         card(&mut s, P0, "Memnite", Zone::Battlefield);
@@ -2393,9 +2441,12 @@ fn live_kicker_frames() -> Value {
         let bears = card(&mut scene, P0, BEARS, Zone::Battlefield);
         let mut casualty = start(scene, spell);
         answer(&mut casualty, 0);
-        payment(&mut casualty, &[bears]);
-        typed(&casualty, spell, "{4}", single());
-        capture(&casualty, P0)
+        pay_cards(&mut casualty, &[bears]);
+        let route = burst_kicker_offer(&mut casualty, spell);
+        let frame = capture(&casualty, P0);
+        answer(&mut casualty, 1);
+        finished_burst(&casualty, spell, 1, route);
+        frame
     }
     json!({
         "Burst":capture(&burst,P0),

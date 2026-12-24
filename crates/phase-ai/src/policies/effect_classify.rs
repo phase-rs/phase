@@ -5654,6 +5654,7 @@ mod live_quantity_targeting_tests {
         );
         assert_ineligible_on_root_and_fixed_child!("unless_pay", |node: &mut ResolvedAbility| {
             node.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: TargetFilter::Any,
             });

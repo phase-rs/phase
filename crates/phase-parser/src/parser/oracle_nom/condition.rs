@@ -11029,8 +11029,9 @@ fn parse_you_didnt_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
 /// still matches) — so no new `StaticCondition` variant.
 ///
 /// Affirmative twin of [`parse_source_didnt_this_turn`] (turn-scoped history
-/// ledger, hence the event-history group). Turn-scoped only; "this combat" is
-/// intentionally not accepted (no combat-scoped tracking).
+/// ledger, hence the event-history group). Turn-scoped only: the current-combat
+/// form is a trigger condition, parsed by
+/// `oracle_trigger.rs::parse_declared_this_combat_condition`.
 fn parse_source_attacked_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_explicit_self_source_subject(input)?;
     let (rest, filter) = terminated(

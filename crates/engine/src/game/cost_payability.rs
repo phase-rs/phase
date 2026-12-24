@@ -2052,12 +2052,7 @@ impl AbilityCostLegPayability for AbilityCost {
                 {
                     return false;
                 }
-                !super::effects::blight::eligible_blight_creatures(
-                    state,
-                    player,
-                    count.with_announced_x(0),
-                )
-                .is_empty()
+                super::effects::blight::can_pay_blight(state, player, count.with_announced_x(0))
             }
             // CR 601.2b: Reveal N matching cards requires them to exist in hand.
             // Filter-less reveal (self-reveal) is always payable — you can always
