@@ -7,6 +7,7 @@ import { StackEntry } from "../StackEntry.tsx";
 import { getStackCardSize } from "../../board/boardSizing.ts";
 import { stackChipFontPx, stackCopyTagTopPx, stackFanStepPx } from "../stackLayout.ts";
 import { COPY_PEEL_MS, useCopyPeel } from "../useCopyPeel.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -60,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
 });
 
@@ -67,10 +69,18 @@ describe("a copied spell lifts off the original", () => {
   it("flies from the original to its own place", async () => {
     useGameStore.setState({ announcedEvents: [copied(20)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
+    const original = container.querySelector<HTMLElement>('[data-stack-entry="12"]')!;
+    const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    original.getBoundingClientRect = () => new DOMRect(100, 50, 120, 168);
+    copy.getBoundingClientRect = () => new DOMRect(340, 200, 120, 168);
 
     expect(flies(container, 20)).toBe("true");
     expect(flies(container, 12)).toBe("false");
     await waitFor(() => expect(motions()).toEqual(["lifts off"]));
+    const [frames] = animate.mock.calls[0];
+    expect(animate.mock.contexts[0]).toBe(copy);
+    expect(frames[0].translate).toBe("-240px -150px");
+    expect(frames[frames.length - 1].translate).toBe("0px 0px");
     expect(animate.mock.calls[0][1].duration).toBe(264);
     expect(COPY_PEEL_MS).toBe(264);
   });
@@ -114,6 +124,102 @@ describe("a copied spell lifts off the original", () => {
 
     await waitFor(() => expect(copy).not.toHaveAttribute("data-copy-peel"));
     expect(animate).not.toHaveBeenCalled();
+  });
+
+  const cancellations: [string, () => void][] = [
+    ["a skipped block", () => useAnimationStore.getState().cancelPresentation()],
+    ["a skip of everything", () => useAnimationStore.getState().clearQueue({ keepFlightVeils: true })],
+    ["an undo", () => useGameStore.setState({ pendingUndoId: 1 })],
+    ["a rewind", () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }))],
+    ["a new game session", () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }))],
+  ];
+
+  it.each(cancellations)("shows itself at once and never flies on %s while it waits", async (_, cancel) => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
+    const copy = container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+
+    act(cancel);
+
+    expect(copy).not.toHaveAttribute("data-copy-peel");
+    await someFrames();
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  const inFlight: [string, (view: ReturnType<typeof render>) => void][] = [
+    ...cancellations.map(([name, cancel]): [string, () => void] => [name, () => act(cancel)]),
+    ["animation speed 0", (view) => view.rerender(<div><Entry key={20} id={20} speed={0} /></div>)],
+  ];
+
+  it.each(inFlight)("ends its flight at once on %s", async (_, cancel) => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const view = render(<div style={{ overflow: "hidden" }}><Entry key={12} id={12} /><Entry key={20} id={20} /></div>);
+    const panel = view.container.firstElementChild as HTMLElement;
+    const copy = view.container.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    await waitFor(() => expect(copy).toHaveAttribute("data-copy-peel", "flying"));
+    expect(panel.style.overflow).toBe("visible");
+
+    cancel(view);
+
+    expect((animate.mock.results[0].value as Animation).cancel).toHaveBeenCalled();
+    expect(copy).not.toHaveAttribute("data-copy-peel");
+    expect(panel.style.overflow).toBe("hidden");
+  });
+
+  it.each(inFlight)("ends the ordinary arrival at once on %s", (_, cancel) => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const view = render(<div><Entry key={20} id={20} /></div>);
+    expect(motions()).toEqual(["arrives"]);
+
+    cancel(view);
+
+    expect((animate.mock.results[0].value as Animation).cancel).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["it has flown", <Entry key={12} id={12} />],
+    ["it has arrived", null],
+  ])("stops listening for a cancel once %s", async (_, original) => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    render(<>{original}<Entry id={20} /></>);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+    const motion = animate.mock.results[0].value as Animation;
+    motion.onfinish?.({} as AnimationPlaybackEvent);
+
+    act(() => useAnimationStore.getState().cancelPresentation());
+
+    expect(motion.cancel).not.toHaveBeenCalled();
+  });
+
+  it("stops listening for a cancel when its card goes", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const view = render(<><Entry id={12} /><Entry id={20} /></>);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+    const motion = animate.mock.results[0].value as Animation;
+    view.unmount();
+
+    act(() => useAnimationStore.getState().cancelPresentation());
+
+    expect(motion.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[0, 1], [1, 0]])("keeps the panel open until both of two peels have landed, flight %i first", async (first, second) => {
+    // jsdom does not split the overflow shorthand into the two longhands a browser computes.
+    vi.stubGlobal("getComputedStyle", (node: HTMLElement) => {
+      const overflow = node.style.overflow || "visible";
+      return { overflowX: overflow, overflowY: overflow };
+    });
+    const other: GameEvent = { type: "SpellCopied", data: { card_id: 2, controller: 0, object_id: 30, original_id: 13 } };
+    useGameStore.setState({ announcedEvents: [copied(20), other] });
+    const { container } = render(<div style={{ overflow: "clip" }}><Entry id={12} /><Entry id={13} /><Entry id={20} /><Entry id={30} /></div>);
+    const panel = container.firstElementChild as HTMLElement;
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(2));
+    const land = (index: number) => (animate.mock.results[index].value as Animation).onfinish?.({} as AnimationPlaybackEvent);
+
+    land(first);
+    expect(panel.style.overflow).toBe("visible");
+    land(second);
+    expect(panel.style.overflow).toBe("clip");
   });
 
   it("stays hidden when the layout motion clears the card's inline visibility", async () => {

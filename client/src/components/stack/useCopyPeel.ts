@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 
 /** How long a copy takes to lift off the spell it copies, at normal speed. */
@@ -23,6 +24,8 @@ export const COPY_PEEL_ATTRIBUTE = "data-copy-peel";
 const flown = new WeakSet<GameEvent>();
 /** When each announcement was published, to a visible page. */
 const published = new WeakMap<GameEvent, number>();
+/** The boxes opened for flights in progress: how many flights need each, and its inline value before. */
+const openNodes = new WeakMap<HTMLElement, { owners: number; was: string }>();
 
 useGameStore.subscribe((state, previous) => {
   if (state.announcedEvents === previous.announcedEvents || document.hidden) return;
@@ -47,7 +50,8 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
  * CR 707.10: a copy of a spell lifts out of the original and settles into its own
  * place, so it can be told apart from a spell that was cast. Returns whether this
  * entry flies in that way, so that it takes no other arrival motion. A `speed` of
- * 0 shows it at once, also while it waits.
+ * 0, a cancelled presentation or an undo shows it in its place at once, also
+ * while it waits.
  */
 export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number): boolean {
   // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
@@ -55,9 +59,10 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     const copy = speed > 0 ? newCopy(entryId) : null;
     return copy ? { copy, speed } : null;
   });
-  const latestSpeed = useRef(speed);
+  // Ends a peel still waiting or flying.
+  const stop = useRef(() => {});
   useLayoutEffect(() => {
-    latestSpeed.current = speed;
+    if (!(speed > 0)) stop.current();
   }, [speed]);
   useLayoutEffect(() => {
     const card = ref.current;
@@ -65,15 +70,27 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     const { copy, speed: pace } = flight;
     const doc = card.ownerDocument;
     flown.add(copy);
+    let frame = 0;
+    let undo = () => {};
+    let unwatch = () => {};
+    const end = () => {
+      cancelAnimationFrame(frame);
+      card.removeAttribute(COPY_PEEL_ATTRIBUTE);
+      undo();
+      unwatch();
+    };
+    unwatch = watchCancel(end);
+    stop.current = end;
     // A spell that copied itself, or was countered since, is leaving or gone: there is nothing to lift off.
-    if (!spellOnStack(doc, copy.data.original_id)) return arrive(card, pace);
+    if (!spellOnStack(doc, copy.data.original_id)) {
+      undo = arrive(card, pace, unwatch);
+      return end;
+    }
     // Unseen until the resolving spell has left and the pile has come to rest.
     card.setAttribute(COPY_PEEL_ATTRIBUTE, "waiting");
-    let frame = 0;
     const deadline = performance.now() + MAX_WAIT_MS;
     let still = 0;
     let last = "";
-    let undo = () => {};
     const settle = () => {
       const box = card.getBoundingClientRect();
       const now = [box.x, box.y, box.width].map(Math.round).join();
@@ -84,20 +101,30 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
         return;
       }
       card.removeAttribute(COPY_PEEL_ATTRIBUTE);
-      // Motion switched off while it waited: just show the copy.
-      if (!(latestSpeed.current > 0)) return;
       // Looked up again: the original may have left the stack, or been drawn anew, while this waited.
       const original = spellOnStack(doc, copy.data.original_id);
-      undo = original && inSight(original) ? fly(card, original, pace) : arrive(card, pace);
+      undo = original && inSight(original) ? fly(card, original, pace, unwatch) : arrive(card, pace, unwatch);
     };
     frame = requestAnimationFrame(settle);
-    return () => {
-      cancelAnimationFrame(frame);
-      card.removeAttribute(COPY_PEEL_ATTRIBUTE);
-      undo();
-    };
+    return end;
   }, [flight, ref]);
   return flight !== null;
+}
+
+/** Calls `cancel` when the presentation is skipped or abandoned, or the game is undone, rewound or replaced. */
+function watchCancel(cancel: () => void): () => void {
+  const presentation = useAnimationStore.subscribe((next, previous) => {
+    if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration) cancel();
+  });
+  const game = useGameStore.subscribe((next, previous) => {
+    if (next.pendingUndoId !== previous.pendingUndoId
+        || next.rewindCount !== previous.rewindCount
+        || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+  });
+  return () => {
+    presentation();
+    game();
+  };
 }
 
 /** The card that shows a spell still on the stack. A grouped spell carries its members' ids on one card. */
@@ -107,11 +134,12 @@ function spellOnStack(doc: Document, id: ObjectId): HTMLElement | null {
 }
 
 /** The arrival of any other entry, for a copy with no original in sight. Returns how to end it early. */
-function arrive(card: HTMLElement, speed: number): () => void {
+function arrive(card: HTMLElement, speed: number, landed: () => void): () => void {
   const arrival = card.animate(
     [{ opacity: 0, translate: "30px 0px", scale: "0.9" }, { opacity: 1, translate: "0px 0px", scale: "1" }],
     { duration: COPY_PEEL_MS * Math.min(speed, 1), easing: "ease-out" },
   );
+  arrival.onfinish = landed;
   return () => arrival.cancel();
 }
 
@@ -127,7 +155,7 @@ function inSight(element: HTMLElement): boolean {
 }
 
 /** Out of the original, swinging left, into its own place. Returns how to end it early. */
-function fly(card: HTMLElement, original: HTMLElement, speed: number): () => void {
+function fly(card: HTMLElement, original: HTMLElement, speed: number, landed: () => void): () => void {
   const from = original.getBoundingClientRect();
   const to = card.getBoundingClientRect();
   // Screen pixels to the card's own: the stack may be drawn scaled.
@@ -136,20 +164,32 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number): () => voi
   const dy = (from.top - to.top) / scale;
   const side = Math.min(70, (to.width / scale) * 0.4);
   // The panel cuts off whatever leaves it; it is opened for the length of the flight.
-  const opened: [HTMLElement, string][] = [];
+  const opened: HTMLElement[] = [];
   for (let node = card.parentElement; node && node !== card.ownerDocument.body; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    // A pile that is scrolling keeps its scroll: opening it would jump the pile and lock it.
-    const scrolls = node.scrollHeight > node.clientHeight + 1 && (style.overflowY === "auto" || style.overflowY === "scroll");
-    if (!scrolls && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
-      opened.push([node, node.style.overflow]);
+    let open = openNodes.get(node);
+    // Already open for another copy's flight: hold it too, so that flight's landing does not clip this one.
+    if (!open) {
+      const style = getComputedStyle(node);
+      // A pile that is scrolling keeps its scroll: opening it would jump the pile and lock it.
+      const scrolls = node.scrollHeight > node.clientHeight + 1 && (style.overflowY === "auto" || style.overflowY === "scroll");
+      if (scrolls || (style.overflowX === "visible" && style.overflowY === "visible")) continue;
+      open = { owners: 0, was: node.style.overflow };
+      openNodes.set(node, open);
       node.style.overflow = "visible";
     }
+    open.owners += 1;
+    opened.push(node);
   }
   card.setAttribute(COPY_PEEL_ATTRIBUTE, "flying");
   const close = () => {
     card.removeAttribute(COPY_PEEL_ATTRIBUTE);
-    for (const [node, was] of opened.splice(0)) node.style.overflow = was;
+    for (const node of opened.splice(0)) {
+      const open = openNodes.get(node)!;
+      open.owners -= 1;
+      if (open.owners > 0) continue;
+      node.style.overflow = open.was;
+      openNodes.delete(node);
+    }
   };
   const glow = (size: number) => `drop-shadow(0 0 ${size}px #67e8f9)`;
   // `translate` and `scale`, not `transform`: the entry's own layout motion keeps that one.
@@ -161,7 +201,10 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number): () => voi
     ],
     { duration: COPY_PEEL_MS * Math.min(speed, 1), easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
   );
-  flight.onfinish = close;
+  flight.onfinish = () => {
+    close();
+    landed();
+  };
   return () => {
     flight.cancel();
     close();
