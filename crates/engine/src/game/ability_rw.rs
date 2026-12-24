@@ -2021,7 +2021,8 @@ fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
         TargetSelectionConstraint::Total { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
-        | TargetSelectionConstraint::SameZoneOwner { .. } => false,
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => false,
     }
 }
 
@@ -2082,6 +2083,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SpellCastWithVariantThisTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -2442,6 +2444,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
@@ -5227,6 +5230,7 @@ fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
         TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
+        TargetSelectionConstraint::DistinctCardTypes { categories: _ } => RwProfile::empty(),
         TargetSelectionConstraint::Total {
             property,
             value,
@@ -6716,6 +6720,7 @@ fn rw_effect(
             target: _,
             count,
             cost: _,
+            constraint: _,
         } => {
             let mut p = ext_write(StateKind::StackShape);
             p.writes_external.set(StateKind::SetMembership);
@@ -7579,6 +7584,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::DieResultCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
@@ -8061,6 +8067,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp

@@ -74,7 +74,10 @@
     "label": "Rilevatore di combo (sperimentale)",
     "title": "Rileva i loop infiniti: termina automaticamente i loop obbligatori, offre scorciatoie per i loop controllati da un giocatore e mostra le risorse ∞ (disattivato per impostazione predefinita)",
     "off": "Disattivato",
-    "interactive": "Interattivo"
+    "interactive": "Interattivo",
+    "tournament": "Torneo",
+    "interactiveTitle": "I loop obbligatori terminano automaticamente; per i loop controllati da un giocatore vengono offerte scorciatoie.",
+    "tournamentTitle": "Tieni premuto Ctrl (⌘ su Mac) dalla prima giocata del tuo loop finché il suo ultimo passo non si risolve; ti vengono offerti solo i loop che giochi mentre lo tieni premuto. I loop obbligatori terminano automaticamente solo mentre un giocatore tiene premuto il tasto. Un giocatore IA lo tiene premuto durante ciascuno dei propri turni."
   },
   "gameMenu": {
     "sections": {
@@ -230,8 +233,8 @@
         "body": "Risolvi significa che passi la priorità così la magia o abilità in cima alla pila può risolversi se anche tutti gli altri passano."
       },
       "passToEnd": {
-        "title": "Termina turno",
-        "body": "Termina turno, nel turno di qualsiasi giocatore, continua a passare la priorità fino alla fine del turno corrente, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere."
+        "title": "Termina turno / Passa tutto",
+        "body": "“Termina turno” nel tuo turno, o “Passa tutto” nel turno di un altro giocatore, continua a passare la priorità fino alla fine del turno corrente, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere."
       },
       "manaPayment": {
         "title": "Pagamento del mana",

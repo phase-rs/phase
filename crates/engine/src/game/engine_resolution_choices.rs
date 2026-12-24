@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rand::seq::SliceRandom;
 
 use crate::types::ability::{
-    AbilityCost, ChoiceType, ChosenAttribute, CostPaidObjectSnapshot, DigRestOrder,
+    AbilityCost, ChoiceType, ChosenAttribute, CoinFlipResult, CostPaidObjectSnapshot, DigRestOrder,
     DigRestSplitScope, Effect, EffectKind, ForwardedResultContext, GuessOutcome, LibraryPosition,
     ParentTargetMissingReason, PendingDamageRiderChoices, QuantityExpr, QuantityRef,
     ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
@@ -79,6 +79,10 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
             // CR 115.10a + CR 608.2d: a resolution-chosen turn-up picks the whole
             // object; unchosen candidates are not "the rest".
             | Effect::TurnFaceUp { .. }
+            // CR 707.12a + CR 608.2c: unchosen card copies cease to exist rather
+            // than becoming "the rest" for a trailing sibling clause (e.g.,
+            // "Exile Mizzix's Mastery").
+            | Effect::CastCopyOfCard { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -4054,35 +4058,30 @@ pub(super) fn handle_resolution_choice(
             }
         }
         (
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            },
+            WaitingFor::CoinFlipKeepChoice { player, sets, call },
             GameAction::SelectCoinFlips { keep_indices },
         ) => {
-            // CR 614.1a + CR 705.1: the player must keep exactly `keep_count`
-            // distinct, in-range flips and ignore the rest.
-            if keep_indices.len() != keep_count {
+            // CR 614.1a + CR 705.1: the player keeps exactly one coin of each set and
+            // ignores the rest of it.
+            if keep_indices.len() != sets.len() {
                 return Err(EngineError::InvalidAction(format!(
-                    "Must keep exactly {keep_count} coin flip(s), got {}",
+                    "Must keep one coin of each of {} flip(s), got {}",
+                    sets.len(),
                     keep_indices.len()
                 )));
             }
-            let mut seen = std::collections::HashSet::new();
-            for &index in &keep_indices {
-                if index >= results.len() {
-                    return Err(EngineError::InvalidAction(format!(
-                        "Coin flip index {index} out of range"
-                    )));
-                }
-                if !seen.insert(index) {
-                    return Err(EngineError::InvalidAction(format!(
-                        "Duplicate coin flip index {index}"
-                    )));
-                }
-            }
-            let kept: Vec<bool> = keep_indices.iter().map(|&index| results[index]).collect();
+            let kept: Vec<CoinFlipResult> = sets
+                .iter()
+                .zip(&keep_indices)
+                .enumerate()
+                .map(|(set, (coins, &index))| {
+                    coins.get(index).copied().ok_or_else(|| {
+                        EngineError::InvalidAction(format!(
+                            "Coin {index} of flip {set} is out of range"
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
             let pending = state
                 .take_active_coin_flip_frame()
                 .map_err(|error| EngineError::InvalidAction(error.to_string()))?
@@ -4096,8 +4095,9 @@ pub(super) fn handle_resolution_choice(
             let trigger_snapshot = pending.trigger_context.as_ref().map(|context| {
                 crate::game::triggers::push_resolving_trigger_context(state, context)
             });
-            let next =
-                crate::game::effects::flip_coin::resume_after_keep(state, pending, kept, events);
+            let next = crate::game::effects::flip_coin::resume_after_keep(
+                state, pending, call, kept, events,
+            );
             // CR 608.2c: resume the parent only after the coin run completes.
             let result = next.map(|next| match next {
                 Some(wf) => wf,
@@ -7537,10 +7537,12 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
             }
-            if !effects::choose_from_zone::selection_satisfies_constraint(
+            let mv_reading = effects::choose_from_zone::choose_from_zone_total_mv_reading(state);
+            if !effects::choose_from_zone::selection_satisfies_constraint_with_mv_reading(
                 state,
                 &chosen,
                 constraint.as_ref(),
+                mv_reading,
             ) {
                 return Err(EngineError::InvalidAction(
                     "Selected cards do not satisfy the tracked-set choice constraint".to_string(),
@@ -12178,6 +12180,7 @@ pub(crate) fn abort_resolution_cast(
 
     validate_resolution_cast_cleanup_authority(player, &cleanup)?;
     withdraw_resolution_cast_delayed_triggers(state, &cleanup)?;
+    crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, hit_card);
 
     let crate::types::ability::ResolutionCastCleanup {
         source_id,
@@ -19437,6 +19440,7 @@ mod random_result_resolution_context_tests {
             Boundary::Coin => Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 1 },
+                    call: Default::default(),
                 },
                 win_effect: Some(Box::new(branch)),
                 lose_effect: None,
@@ -19569,10 +19573,10 @@ mod random_result_resolution_context_tests {
             Boundary::Coin => {
                 // A fixture-local keep handler may select a win independently
                 // of RNG: the public baseline tests require mixed real coins.
-                let WaitingFor::CoinFlipKeepChoice { results, .. } = &mut state.waiting_for else {
+                let WaitingFor::CoinFlipKeepChoice { sets, .. } = &mut state.waiting_for else {
                     unreachable!()
                 };
-                results[0] = true;
+                sets[0][0] = CoinFlipResult::Won;
                 GameAction::SelectCoinFlips {
                     keep_indices: vec![0],
                 }
@@ -19702,6 +19706,7 @@ mod random_result_resolution_context_tests {
                     Effect::FlipCoins {
                         flips: CoinFlipRun::Exactly {
                             count: QuantityExpr::Fixed { value: 1 },
+                            call: Default::default(),
                         },
                         win_effect: Some(Box::new(gain(2))),
                         lose_effect: Some(Box::new(gain(2))),
@@ -19891,18 +19896,12 @@ mod random_result_resolution_context_tests {
         *frame.pending.chain = ResolvedAbility::new(effect, vec![], source, P0);
         frame.pending.trigger_context.as_mut().unwrap().die_result = Some(7);
         state.push_coin_flip_frame(coin);
-        let WaitingFor::CoinFlipKeepChoice {
-            player,
-            results,
-            keep_count,
-        } = &mut state.waiting_for
-        else {
+        let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &mut state.waiting_for else {
             panic!("Krark's Thumb must create the keep prompt");
         };
         assert_eq!(*player, P0);
-        assert_eq!(*keep_count, 1);
-        assert_eq!(results.len(), 2);
-        results[0] = true;
+        assert_eq!(sets.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
+        sets[0][0] = CoinFlipResult::Won;
         ambient.die_result = Some(11);
         install(&mut state, &ambient);
         // Both the scalar and synchronous authority are cleared at public ingress.

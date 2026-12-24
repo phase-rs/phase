@@ -56,6 +56,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { useLoopRecordingKey } from "../hooks/useLoopRecordingKey";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
@@ -117,6 +118,7 @@ import {
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
@@ -948,6 +950,8 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
+  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
   // cause the game setup effect to re-run.
@@ -2548,10 +2552,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);

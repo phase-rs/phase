@@ -30,11 +30,11 @@ use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
-    ContinuousModification, ControllerRef, CountScope, DamageChannel, Duration, Effect, FilterProp,
-    ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet, ObjectProperty, ObjectScope,
-    ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope, PossessionAxis, QuantityExpr,
-    QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility, RoundingMode,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
+    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, Duration,
+    Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet,
+    ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope,
+    PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility,
+    RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
     ZoneChangeOccurrence, ZoneRef,
@@ -421,7 +421,7 @@ enum CharacteristicMember {
 
 impl<'a> CharacteristicView<'a> {
     /// CR 205.2a: the member's card types.
-    fn core_types(&self) -> &[CoreType] {
+    pub(super) fn core_types(&self) -> &[CoreType] {
         match self {
             CharacteristicView::Object(obj) => &obj.card_types.core_types,
             CharacteristicView::Lki(lki) => &lki.card_types,
@@ -526,7 +526,7 @@ fn characteristic_view_for_object(
 enum TrackedMemberRead<'s> {
     /// Stamped producing transition with a recorded departure snapshot.
     Snapshot(&'s crate::types::game_state::LKISnapshot, u64),
-    /// Stamped producing transition from a zone that records no LKI
+    /// Live observation or producing transition from a zone that records no LKI
     /// (hand/library/graveyard): the live object is authoritative — the
     /// legacy cache slot necessarily describes an EARLIER, unrelated
     /// departure and must not be consulted.
@@ -556,6 +556,9 @@ fn tracked_member_read_authority(
     });
     match origin {
         None => TrackedMemberRead::Legacy,
+        // CR 701.20b: an observation has no departure to look up. A later
+        // producing move replaces the origin with its own departure.
+        Some(origin) if origin.departed_from.is_none() => TrackedMemberRead::Live,
         Some(origin) => match state
             .lki_by_incarnation
             .get(&object_id)
@@ -567,7 +570,9 @@ fn tracked_member_read_authority(
             // origin has no snapshot BY CONSTRUCTION, so live is
             // authoritative and the legacy slot is provably some other
             // departure.
-            None if zone_departure_records_lki(origin.departed_from) => TrackedMemberRead::Legacy,
+            None if origin.departed_from.is_some_and(zone_departure_records_lki) => {
+                TrackedMemberRead::Legacy
+            }
             None => TrackedMemberRead::Live,
         },
     }
@@ -1637,7 +1642,8 @@ fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionCon
         }
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
-        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => true,
     }
 }
 
@@ -2722,6 +2728,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -3079,6 +3086,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -3420,6 +3428,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         // CR 903.4: color identity is fixed by the printed card.
@@ -3724,6 +3733,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -8100,6 +8110,31 @@ fn resolve_ref_exact(
                         .map(|object| read(&object.additional_cost_payments))
                 })
                 .unwrap_or(0)
+        }
+        // CR 702.122c + CR 400.7: count the crew ledger's pairs on `relation`'s side of
+        // the source incarnation; the ledger keeps pairs whose other object has left.
+        QuantityRef::CrewHistoryCount { relation } => {
+            crate::game::filter::ability_source_incarnation(
+                state,
+                ctx.trigger_source.as_ref(),
+                ability,
+                ctx.source,
+            )
+            .map_or(0, |source| {
+                usize_to_i32_saturating(
+                    state
+                        .crew_history_this_turn
+                        .iter()
+                        .filter(|pair| {
+                            let side = match relation {
+                                CrewRelation::CrewedSource => pair.vehicle,
+                                CrewRelation::CrewedBySource => pair.crewer,
+                            };
+                            side == source
+                        })
+                        .count(),
+                )
+            })
         }
         QuantityRef::ConvokedCreatureCount => ctx
             .trigger_source
@@ -24331,7 +24366,7 @@ mod tests {
             [(
                 oak,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Hand,
+                    departed_from: Some(Zone::Hand),
                     departure_incarnation: 2,
                 },
             )]
@@ -24432,7 +24467,7 @@ mod tests {
         a.tracked_set_member_origins.entry(set).or_default().insert(
             oak,
             TrackedMemberOrigin {
-                departed_from: Zone::Battlefield,
+                departed_from: Some(Zone::Battlefield),
                 departure_incarnation: 1,
             },
         );
@@ -24520,7 +24555,7 @@ mod tests {
                 .insert(
                     oak,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -24593,7 +24628,7 @@ mod tests {
                 .insert(
                     member,
                     TrackedMemberOrigin {
-                        departed_from: zone,
+                        departed_from: Some(zone),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -24847,7 +24882,7 @@ mod tests {
                 .insert(
                     oak,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Battlefield,
+                        departed_from: Some(Zone::Battlefield),
                         departure_incarnation: 99,
                     },
                 );
@@ -24950,7 +24985,7 @@ mod tests {
             .insert(
                 oak,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Battlefield,
+                    departed_from: Some(Zone::Battlefield),
                     departure_incarnation: origin_incarnation,
                 },
             );
@@ -25994,7 +26029,7 @@ mod tests {
                 .get(&set_id)
                 .and_then(|origins| origins.get(&brute)),
             Some(&crate::types::game_state::TrackedMemberOrigin {
-                departed_from: Zone::Battlefield,
+                departed_from: Some(Zone::Battlefield),
                 departure_incarnation: live_incarnation - 1,
             }),
             "reach guard: publication must stamp the verified battlefield departure"
@@ -31529,7 +31564,8 @@ mod tests {
         crate::game::effects::flip_coin::resume_after_keep(
             &mut state,
             pending,
-            vec![true],
+            None,
+            vec![crate::types::ability::CoinFlipResult::Won],
             &mut events,
         )
         .expect("resuming after the keep choice must not error");

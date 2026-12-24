@@ -21,6 +21,8 @@ use crate::eval::{strategic_intent, StrategicIntent};
 #[cfg(test)]
 use engine::types::game_state::CastPaymentMode;
 
+use super::self_cost::BenefitAppraisal;
+
 /// Position of the node being scored within the current AI decision's search
 /// tree. `Root` is the node the AI will actually commit an action at
 /// (`score_candidates_core`); `Lookahead` is any hypothetical node inside beam
@@ -36,12 +38,23 @@ pub enum SearchDepth {
     Lookahead,
 }
 
+/// What every option of one sacrifice payment is judged against.
+#[derive(Clone, Copy)]
+pub(crate) struct SacrificePayment<'a> {
+    pub(crate) cheapest: &'a [ObjectId],
+    pub(crate) cheapest_price: f64,
+    pub(crate) appraisal: BenefitAppraisal,
+}
+
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
 /// shares a single bounded forecast memo and prepared replacement index.
 pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
+    /// Filled by the first option of a sacrifice payment; one sweep is one
+    /// decision, so the rest reuse it.
+    pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
 }
 
@@ -51,6 +64,7 @@ impl<'a> PolicySweep<'a> {
             state,
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
+            sacrifice_payment: None,
             dealers: Default::default(),
         }
     }

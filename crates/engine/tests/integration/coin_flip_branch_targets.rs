@@ -77,7 +77,7 @@ fn flips(events: &[GameEvent]) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => {
+            GameEvent::CoinFlipped { player_id, won, .. } => {
                 assert_eq!(*player_id, P0);
                 Some(*won)
             }
@@ -2992,6 +2992,7 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
             } else {
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 3 },
+                    call: Default::default(),
                 }
             },
             win_effect: Some(Box::new(AbilityDefinition::new(
@@ -3081,12 +3082,13 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
                     RunEvent::Complete,
                 ]
             } else {
+                // The three flips of one instruction happen together, before any branch.
                 vec![
                     RunEvent::Flip(true),
+                    RunEvent::Flip(true),
+                    RunEvent::Flip(true),
                     RunEvent::Counter(2),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(4),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(8),
                     RunEvent::Complete,
                 ]
@@ -4194,7 +4196,7 @@ fn cross_controller_activated_copy_rebinds_each_branch_without_mutating_original
         let actual: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -4623,10 +4625,50 @@ fn copied_coin_child_re_elects_a_departed_announcer_without_rebinding_other_grou
         .add_spell_to_graveyard(P0, "Synthetic opponent-announced coin", true)
         .with_ability_definition(definition)
         .id();
-    let mastery = scenario.add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"],
-            "Exile target card that's an instant or sorcery from your graveyard. For each card exiled this way, copy it, and you may cast the copy without paying its mana cost. Exile Mizzix's Mastery.\nOverload {5}{R}{R}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")")
-        .with_mana_cost(ManaCost::zero()).id();
+    let mut exile_gy = parse_oracle_text(
+        "Exile target instant or sorcery card from your graveyard.",
+        "Copy Carrier",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    )
+    .abilities
+    .remove(0);
+    let cast_copy = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::CastFromZone {
+            target: TargetFilter::ParentTarget,
+            without_paying_mana_cost: true,
+            mode: engine::types::ability::CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: engine::types::ability::CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        },
+    );
+    let mut copy_exiled = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::CopySpell {
+            target: TargetFilter::TrackedSet {
+                id: engine::types::identifiers::TrackedSetId(0),
+            },
+            retarget: engine::types::ability::CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: Vec::new(),
+            starting_loyalty_from_casualty_sacrifice: false,
+        },
+    );
+    copy_exiled.sub_ability = Some(Box::new(cast_copy));
+    exile_gy.sub_ability = Some(Box::new(copy_exiled));
+    let mastery = scenario
+        .add_spell_to_hand(P0, "Copy Carrier", false)
+        .with_ability_definition(exile_gy)
+        .with_mana_cost(ManaCost::zero())
+        .id();
     let mut runner = scenario.build();
     pin_outcomes(&mut runner, &[true]);
     runner.cast(mastery).target_object(source).commit();
@@ -4636,15 +4678,6 @@ fn copied_coin_child_re_elects_a_departed_announcer_without_rebinding_other_grou
         }
         runner.act(GameAction::PassPriority).unwrap();
     }
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ChooseFromZoneChoice { .. }
-    ));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![source],
-        })
-        .unwrap();
     let WaitingFor::CopyRetarget {
         copy_id,
         mode: Some(CopyChoiceMode::Announce),

@@ -61,8 +61,8 @@ use crate::types::ability::{filter_grammar_any, CardTypeSetSource, FilterGrammar
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
-    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipCall, CoinFlipResult,
+    CoinFlipRun, ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
     ExtraPhaseRecipient, FaceDownProfile, FilterProp, ForceBlockAttackerRef, GrantedAbilityScope,
@@ -3047,6 +3047,8 @@ pub(super) fn parse_targeted_action_ast(
             .map_or(target_text, |(stripped, _)| stripped.as_str());
         let stripped_total = super::lower::strip_total_target_phrase(target_text);
         let target_text = stripped_total.as_deref().unwrap_or(target_text);
+        let stripped_distinct = super::lower::strip_distinct_card_types_target_phrase(target_text);
+        let target_text = stripped_distinct.as_deref().unwrap_or(target_text);
         let counted_return =
             parse_count_expr(target_text)
                 .ok()?
@@ -6317,6 +6319,16 @@ fn is_you_controlled_target(target: &TargetFilter) -> bool {
     }
 }
 
+/// CR 702.171c + CR 115.10a: an untargeted choice among the creatures that saddled
+/// the source; it enters the TargetOnly path only when `parse_target` reads the whole phrase.
+fn is_untargeted_saddler_choice(rest_lower: &str) -> bool {
+    if nom_primitives::parse_article(rest_lower).is_err() {
+        return false;
+    }
+    let (target, remainder) = parse_target(rest_lower);
+    super::chooses_among_saddlers(&target) && terminal_punctuation_only(remainder)
+}
+
 pub(super) fn parse_choose_ast(
     text: &str,
     lower: &str,
@@ -6465,7 +6477,7 @@ pub(super) fn parse_choose_ast(
             return Some(ast);
         }
 
-        if super::is_choose_as_targeting(rest_lower) {
+        if super::is_choose_as_targeting(rest_lower) || is_untargeted_saddler_choice(rest_lower) {
             // CR 115.1 + CR 115.9b/c: a choose-target instruction can qualify
             // the stack object by both kind and the objects/players it targets.
             // Consume the complete target phrase before the generic effect
@@ -6555,7 +6567,7 @@ pub(super) fn parse_choose_ast(
                 && ctx.clause_player_scope.is_none()
                 && ctx.clause_subject_chooser.is_none()
                 && !nom_primitives::scan_contains(rest_lower, "target ")
-                && is_you_controlled_target(&target)
+                && (is_you_controlled_target(&target) || super::chooses_among_saddlers(&target))
                 && !target.is_context_ref()
                 && !target.denotes_player_target()
                 // A filter that reads an earlier object ("that shares a creature
@@ -15067,7 +15079,15 @@ pub(super) fn parse_exile_ast(
     // battlefield origins are excluded (cards there CAN bear counters), so this
     // never touches the anaphor recovery, hand arm, or return-to-battlefield
     // path below.
-    let (target_input, pre_lifted_counters) = super::split_counterless_enter_counters(rest_text);
+    // CR 115.1 + CR 205.2a: Strip any interior "of each card type" target
+    // constraint before `split_counterless_enter_counters` and thread the same
+    // slice through `parse_target_with_ctx`, `compound_exile_origin_scan`, and
+    // `compose_exile_graveyard_origin_and_target` so `target_input`'s suffix
+    // alignment with `rem` stays consistent. The constraint itself is attached
+    // during assembly.
+    let stripped_distinct = super::lower::strip_distinct_card_types_target_phrase(rest_text);
+    let exile_text = stripped_distinct.as_deref().unwrap_or(rest_text);
+    let (target_input, pre_lifted_counters) = super::split_counterless_enter_counters(exile_text);
     let (parsed_target, rem) = parse_target_with_ctx(target_input, ctx);
     let target_phrase = &target_input[..target_input.len() - rem.len()];
     // CR 701.3a + CR 601.2c: "exile [up to one] target Equipment attached to that
@@ -15144,7 +15164,7 @@ pub(super) fn parse_exile_ast(
     // sibling graveyard leg cannot leak Zone::Graveyard onto the battlefield
     // creature leg — while a non-"and" qualifier ("instead of putting it into
     // its owner's graveyard") still defines this leg's origin.
-    let origin = super::infer_origin_zone(&super::compound_exile_origin_scan(rest_text, rem));
+    let origin = super::infer_origin_zone(&super::compound_exile_origin_scan(exile_text, rem));
     let (origin, target) = super::compose_exile_graveyard_origin_and_target(
         origin,
         target,
@@ -19365,7 +19385,10 @@ fn try_parse_flip_n_coins(lower: &str) -> Option<ImperativeFamilyAst> {
     }
 
     Some(ImperativeFamilyAst::FlipCoins {
-        flips: CoinFlipRun::Exactly { count: expr },
+        flips: CoinFlipRun::Exactly {
+            count: expr,
+            call: CoinFlipCall::Called,
+        },
     })
 }
 

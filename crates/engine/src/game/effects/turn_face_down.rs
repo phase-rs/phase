@@ -2,7 +2,7 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, FaceDownCause, FaceDownProfile, ResolvedAbility,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CardIdentityRules, GameState};
 
 /// CR 708.2a + CR 708.2b + CR 712.16: Turn the face-up permanent(s) selected by
 /// the resolving ability's `target` slot face down via a spell or ability
@@ -73,6 +73,7 @@ pub(crate) fn turn_permanent_face_down(
     profile: &FaceDownProfile,
     events: &mut Vec<GameEvent>,
 ) -> bool {
+    let rules = state.card_identity_rules;
     let Some(obj) = state.objects.get_mut(&object_id) else {
         return false;
     };
@@ -105,10 +106,12 @@ pub(crate) fn turn_permanent_face_down(
     // Tenderfoot. Keep the flip stash; `zones::apply_zone_exit_cleanup`
     // runs the CR 708.9 face-down restore BEFORE the CR 710.4 flip revert
     // precisely so this single slot serves both.
-    let snapshot = match &obj.back_face {
-        Some(flip_stash) if obj.flipped => flip_stash.clone(),
-        _ => crate::game::printed_cards::snapshot_object_base_face(obj),
-    };
+    // CR 730.2f: an already face-down component keeps its own printed face.
+    let keeps_own_face = obj.is_face_down_component() && rules == CardIdentityRules::Kept;
+    if !(keeps_own_face || obj.flipped && obj.back_face.is_some()) {
+        obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
+    }
+    obj.record_what_everyone_saw();
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla
     // 2/2) face-down body.
     crate::game::morph::apply_face_down_creature_characteristics(obj, profile);
@@ -117,7 +120,6 @@ pub(crate) fn turn_permanent_face_down(
     // same field for an ENTERING face-down permanent; this authority turns a
     // permanent already on the battlefield, so it stamps its own.
     obj.face_down_cause = Some(profile.cause);
-    obj.back_face = Some(snapshot);
     events.push(GameEvent::TurnedFaceDown { object_id });
     // CR 613: the new face-down copiable characteristics (Layer 1) require a
     // full layer re-derive (mirrors the turn-face-up path).
