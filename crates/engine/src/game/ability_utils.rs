@@ -10574,11 +10574,13 @@ fn validate_per_player_target_fanout_targets(
     // CR 608.2b: a player header is a grouping marker, not a declared slot
     // (`chain_node_positions` skips it); it is dropped from storage exactly as
     // before and never published or stamped.
-    // Limit the live population check to the new all-player shape. The
-    // opponent path historically revalidates just the announced object.
-    let live_population = (per_player_target_fanout_population(ability)
-        == Some(&PlayerFilter::All))
-    .then(|| per_player_fanout_players(state, ability));
+    // CR 608.2b + CR 102.2 + CR 102.3: an object is a legal target only while
+    // its header names a player in the fanout's population, read from the
+    // ability's current controller (CR 109.5). A copy keeps the original's
+    // targets (CR 707.10) and its controller may leave them unchanged even if
+    // illegal (CR 707.10c), so a header can name the copy controller's teammate
+    // or the copy controller.
+    let seats = per_player_fanout_players(state, ability);
     let mut current_player = None;
     ability
         .targets
@@ -10586,10 +10588,7 @@ fn validate_per_player_target_fanout_targets(
         .enumerate()
         .map(|(position, target)| match target {
             TargetRef::Player(player_id) => {
-                current_player = live_population
-                    .as_ref()
-                    .is_none_or(|players| players.contains(player_id))
-                    .then_some(*player_id);
+                current_player = seats.contains(player_id).then_some(*player_id);
                 OccurrenceVerdict::Dropped
             }
             // CR 400.7 + CR 608.2b: the occurrence must still be the object that
@@ -28157,8 +28156,10 @@ mod tests {
     }
 
     /// CR 608.2b + CR 115.1: resolution validation pairs each chosen object
-    /// with the player header that precedes it, not with a live re-enumeration
-    /// of opponents. An object controlled by a different opponent is dropped.
+    /// with the player header that precedes it, and that header must itself
+    /// still be in the fanout's population. An object controlled by a different
+    /// opponent is dropped, and so is one whose header is no opponent of the
+    /// ability's current controller.
     #[test]
     fn per_opponent_fanout_validates_each_object_against_its_own_header() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -28183,6 +28184,22 @@ mod tests {
                 OccurrenceVerdict::Legal,
             ],
             "headers are grouping markers (never stored); each object is legal for its own opponent"
+        );
+
+        // CR 707.10 + CR 109.5: a copy keeps the announced targets, but its
+        // "opponent" is read from the copy's own controller. Player 1 is not
+        // its own opponent; player 2 still is.
+        let mut copied = ability.clone();
+        copied.controller = PlayerId(1);
+        assert_eq!(
+            validate_per_player_target_fanout_targets(&state, &copied),
+            vec![
+                OccurrenceVerdict::Dropped,
+                OccurrenceVerdict::Dropped,
+                OccurrenceVerdict::Dropped,
+                OccurrenceVerdict::Legal,
+            ],
+            "a header outside the current controller's opponents makes its object illegal"
         );
 
         ability.targets = vec![

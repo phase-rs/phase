@@ -8,7 +8,8 @@
 //! permanents must never be offered. The Two-Headed Giant tests use a four-player table, where the
 //! caster also has a teammate, who is no opponent (CR 102.3). Only textless fillers (vanilla
 //! creatures, one with a Knight subtype, textless artifacts and enchantments) and plain lands are
-//! synthetic; the support cards that carry an ability (Murder, Tropical Island) are printed cards.
+//! synthetic; the support cards that carry an ability (Murder, Tropical Island, Return the Favor)
+//! and the Grizzly Bears of the copy tests are printed cards.
 //!
 //! Each shape asserts the announced slot structure first (CR 601.2c, CR 603.3d: one player slot and
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
@@ -21,6 +22,7 @@ use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -1025,6 +1027,179 @@ fn theorist_offers_no_slot_for_a_teammate_in_two_headed_giant() {
     for kept in [mine, p1.0, p1.1, p2.1, p3.0] {
         assert_eq!(zone_of(&r, kept), Zone::Battlefield);
     }
+}
+
+/// Gives `copier` Return the Favor ("Copy target instant spell, sorcery spell, activated ability, or
+/// triggered ability. You may choose new targets for the copy.") and the {R}{R} plus Spree {1} that
+/// its copy mode costs.
+fn add_favor(s: &mut GameScenario, copier: PlayerId) -> ObjectId {
+    s.with_mana_pool(
+        copier,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+    );
+    s.add_real_card(copier, "Return the Favor", Zone::Hand, db())
+}
+
+/// With one ability of P0's on the stack, `copier` copies it with `favor` and leaves every target
+/// unchanged. Returns the stack ids of the original and of the copy above it.
+fn copy_keeping_targets(
+    r: &mut GameRunner,
+    copier: PlayerId,
+    favor: ObjectId,
+) -> (ObjectId, ObjectId) {
+    assert_eq!(
+        r.state().stack.len(),
+        1,
+        "only the original is on the stack"
+    );
+    let entry = &r.state().stack[0];
+    assert_eq!(entry.controller, P0);
+    let original = entry.id;
+    let announced = entry.ability().expect("an ability").targets.clone();
+
+    r.pass_holding_team().expect("pass to the copier");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == copier),
+        "the copier has priority: {:?}",
+        r.state().waiting_for
+    );
+    r.cast(favor).modes(&[0]).target_object(original).commit();
+
+    for _ in 0..20 {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        r.pass_holding_team().expect("pass");
+    }
+    let copy = match &r.state().waiting_for {
+        WaitingFor::CopyRetarget {
+            player,
+            copy_id,
+            can_keep_rest,
+            ..
+        } => {
+            assert_eq!(*player, copier, "the copy's controller chooses");
+            assert!(
+                *can_keep_rest,
+                "CR 707.10c: the targets may be left unchanged even if they would be illegal"
+            );
+            *copy_id
+        }
+        o => panic!("expected the copy's target choice, got {o:?}"),
+    };
+    r.act(GameAction::KeepAllCopyTargets)
+        .expect("keep every target");
+
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 2, "the copy is above the original");
+    assert_eq!(stack[0].id, original);
+    let top = &stack[1];
+    assert_eq!(top.id, copy);
+    assert_ne!(copy, original);
+    assert_eq!(
+        top.controller, copier,
+        "CR 707.10: the copy is the copier's"
+    );
+    assert_eq!(
+        top.ability().expect("an ability").targets,
+        announced,
+        "the copy kept the original's targets"
+    );
+    (original, copy)
+}
+
+/// Pass priority until the stack object `id` leaves the stack; returns how it left.
+fn resolve_top_entry(r: &mut GameRunner, id: ObjectId) -> StackResolutionOutcome {
+    for _ in 0..20 {
+        for event in r.pass_holding_team().expect("pass") {
+            if let GameEvent::StackResolved { object_id, outcome } = event {
+                assert_eq!(object_id, id, "the top object resolves first");
+                return outcome;
+            }
+        }
+    }
+    panic!("resolve_top_entry: {id:?} never left the stack");
+}
+
+/// P0 targets P3's Grizzly Bears, and P2 copies the ability and keeps that target. The copy is P2's
+/// (CR 707.10), so its "each opponent" is read from P2 (CR 109.5) and P2's teammate P3 is not among
+/// them (CR 102.3). The Bears are the copy's only target and are illegal, so the copy does not
+/// resolve (CR 608.2b). The original is P0's and still returns them.
+#[test]
+fn theorist_copy_cannot_return_a_teammates_creature_in_two_headed_giant() {
+    let (mut r, (theorist, favor, bears)) = two_headed_giant_table(|s| {
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            add_favor(s, P2),
+            s.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[bears]);
+    let objects: Vec<TargetRef> = r.state().stack[0]
+        .ability()
+        .expect("an ability")
+        .targets
+        .iter()
+        .filter(|t| matches!(t, TargetRef::Object(_)))
+        .cloned()
+        .collect();
+    assert_eq!(objects, vec![TargetRef::Object(bears)]);
+
+    let (original, copy) = copy_keeping_targets(&mut r, P2, favor);
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::AllTargetsIllegal,
+        "the copy's only target belongs to its controller's teammate"
+    );
+    assert_eq!(zone_of(&r, bears), Zone::Battlefield);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, original);
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, bears), Zone::Hand);
+    assert!(r.state().players[3].hand.contains(&bears));
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+/// P0 targets one creature of P1 and one of P2, and P1 copies the ability and keeps both targets.
+/// P1 is not its own opponent, so its creature is an illegal target for the copy; P2 is still an
+/// opponent of P1, so the copy resolves and returns P2's creature alone (CR 608.2b). The original
+/// then returns P1's.
+#[test]
+fn theorist_copy_returns_only_its_own_controllers_opponents_creature() {
+    let (mut r, (theorist, favor, p1_bears, p2_bears)) = table(|s| {
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            add_favor(s, P1),
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db()),
+            s.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db()),
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[p1_bears, p2_bears]);
+
+    let (original, copy) = copy_keeping_targets(&mut r, P1, favor);
+    assert_eq!(
+        resolve_top_entry(&mut r, copy),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p2_bears), Zone::Hand);
+    assert_eq!(
+        zone_of(&r, p1_bears),
+        Zone::Battlefield,
+        "the copy's controller is not its own opponent"
+    );
+
+    assert_eq!(
+        resolve_top_entry(&mut r, original),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, p1_bears), Zone::Hand);
 }
 
 /// "[+1]: Create a 1/1 blue Illusion creature token."
