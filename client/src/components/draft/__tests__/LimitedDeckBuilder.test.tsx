@@ -5491,7 +5491,9 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     expect(installed.virtualBasics.some(({ instanceId }) => instanceId === "displaced")).toBe(false);
     expect(installed.placements).not.toHaveProperty("displaced");
     expect(installed.virtualBasics.filter(({ name }) => name === "Plains")).toHaveLength(1000);
-  });
+    // The ceiling takes 1000 cards: rendering and updating them alone is about
+    // 2 s on an idle machine, too close to the default limit on a busy one.
+  }, 30_000);
 });
 
 describe("review round: Clear's Undo survives suggestions that change nothing", () => {

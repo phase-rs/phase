@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameObject, GameState } from "../src/adapter/types";
+import type { GameObject, GameState, Keyword } from "../src/adapter/types";
+import { buildKeywordViews } from "../src/test/factories/keywordViews";
 import { openOnlineFixture } from "./onlineGameFixture";
 import { database, sceneState } from "./phoneLayoutState";
 
@@ -30,7 +31,12 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
   // Both cards need enough lines to overflow, so switching cards tests the scroll reset.
   const choices = ["Forest", "Mountain", "Island", "Sol Ring", "Giant Growth", "Counterspell", "Lightning Bolt"];
   if (surface === "keyword") {
-    forest.keywords = ["Flying", "Reach"];
+    const keywords: Keyword[] = ["Flying", "Reach"];
+    forest.keywords = keywords;
+    // The preview lists the engine's keyword rows, not the object's own keywords.
+    state.derived = { ...(state.derived as object), ...buildKeywordViews({
+      [forest.id]: keywords.map((keyword) => ({ keyword, origin: { kind: "printed" } })),
+    }) };
     // Leave room to page again after the focused keyword has scrolled away.
     choices.push("Swamp", "Plains", "Llanowar Elves", "Serra Angel", "Grizzly Bears", "Opt", "Shock");
   }

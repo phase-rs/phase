@@ -11,6 +11,7 @@ import { DraftAdapter, draftViewPrompt, type DraftCardInstance, type DraftPlayer
 import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../constants/storage";
 import {
   createDefaultDraftWorkspacePreferences,
+  DRAFT_WORKSPACE_PACK_SCALE_DEFAULT,
   saveDraftBuilderLayoutChoices,
 } from "../../components/draft/workspace/workspacePreferences";
 import { projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
@@ -808,7 +809,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
-    for (const [raw, repaired] of [[1.11, 1.11], [0.734, 0.73], [0, 0.4], [3, 2.9], [Number.NaN, 1.65]] as const) {
+    for (const [raw, repaired] of [[1.11, 1.11], [0.734, 0.73], [0, 0.4], [3, 2.9], [Number.NaN, DRAFT_WORKSPACE_PACK_SCALE_DEFAULT]] as const) {
       setItem.mockClear();
       await act(async () => captured.presentation!.setPackScale(raw));
       expect(captured.presentation!.packScale).toBe(repaired);

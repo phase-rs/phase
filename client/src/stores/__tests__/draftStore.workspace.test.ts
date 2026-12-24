@@ -588,6 +588,15 @@ describe("draft store workspace authority", () => {
     expect(useDraftStore.getState().difficulty).toBe(4);
   });
 
+  it.each(["abandonDraft", "endRun"] as const)("keeps_the_chosen_bot_difficulty_when_%s_clears_a_draft", async (clear) => {
+    wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView() });
+    await useDraftStore.getState().startDraft("pool", "TST", "Test", 4);
+    expect(useDraftStore.getState()).toMatchObject({ phase: "drafting", difficulty: 4 });
+
+    await useDraftStore.getState()[clear]();
+    expect(useDraftStore.getState()).toMatchObject({ phase: "setup", draftId: null, difficulty: 4 });
+  });
+
   it("forwards the draft pick enhancement preference to the engine when a draft starts", async () => {
     wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView() });
     wasm.load_card_database.mockReturnValue(0);

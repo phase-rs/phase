@@ -829,7 +829,7 @@ describe("PackDisplay local workspace controller", () => {
     const firstCard = container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
     fireEvent.click(within(firstCard).getByRole("button", { name: "Pick Same to Pool" }));
     await user.dblClick(screen.getAllByRole("button", { name: "Same" })[0]);
-    expect(setPackScale.mock.calls.map(([value]) => value)).toEqual([0.8, 0.65, 1.65, 0.85]);
+    expect(setPackScale.mock.calls.map(([value]) => value)).toEqual([0.8, 0.65, DRAFT_WORKSPACE_PACK_SCALE_DEFAULT, 0.85]);
     expect(pickCard).toHaveBeenNthCalledWith(1, "unknown", "sideboard");
     expect(pickCard).toHaveBeenCalledTimes(1);
     expect(selectCard).toHaveBeenCalledWith("unknown");

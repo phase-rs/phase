@@ -7,9 +7,11 @@ import type { CardHoverInfo } from "../../card/CardPreview";
 import {
   activateWorkspaceInstance,
   buildCardPoolBoardModel,
+  crossZoneDestination,
   moveWorkspaceInstance,
   normalizeWorkspaceMoveTarget,
   resolveWorkspacePickPlacement,
+  type PoolSide,
   type WorkspaceCardEntryModel,
 } from "./workspacePlacement";
 import {
@@ -44,6 +46,8 @@ interface CompactSideboardProps extends BoardMoveProps {
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   collapsed?: boolean;
   onToggle(): void;
+  /** Where this Pool sits from the Deck, for Ctrl+Shift+Arrow moves. */
+  poolSide?: PoolSide;
   onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -86,6 +90,7 @@ export function CompactSideboard({
   onCrossZoneMove,
   onMoveHandled,
   onToggle,
+  poolSide = "below",
   onWorkspaceChange,
   onCardHover,
   responsiveLayout = "desktop",
@@ -238,7 +243,8 @@ export function CompactSideboard({
   };
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLButtonElement>, card: WorkspaceCardEntryModel) => {
-    if (interactionLocked || !event.ctrlKey || !event.shiftKey || event.key !== "ArrowUp") return;
+    if (interactionLocked || !event.ctrlKey || !event.shiftKey
+      || crossZoneDestination(poolSide, "sideboard", event.key) !== "deck") return;
     event.preventDefault();
     const next = moveWorkspaceInstance(workspace, pool, poolGroups, preferences, card.instanceId, {
       zone: "deck",

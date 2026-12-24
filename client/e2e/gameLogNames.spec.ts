@@ -70,8 +70,11 @@ test("a name in the game log opens its own card, also once that card lies face d
     await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
     await expect(page.locator("[data-card-preview]").getByRole("img", { name, exact: true })).toBeVisible();
     // An empty spot of the table: a click beside the card and its preview closes a pinned one.
-    await page.mouse.click(200, 600);
-    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    // The preview starts to listen one event turn after it opens, and this click can come sooner.
+    await expect(async () => {
+      await page.mouse.click(200, 600);
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0, { timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
   };
 
   await test.step("in the library", async () => {

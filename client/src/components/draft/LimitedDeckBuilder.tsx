@@ -23,15 +23,11 @@ import { draftSubmissionToParsedDeck } from "../../services/draftDeckAutosave";
 import { netCompanionFromPoolSideboard } from "../../services/savedDeckProjection";
 import { companionHasDraftedCopyOutsideDeck } from "../../viewmodel/limitedCompanion";
 import {
-  analyzeWorkspaceDeck,
   type DeckRegistrationRoute,
   type DraftCardInstance,
   type DraftPlayerView,
-  type DraftWorkspaceDeckAnalysis,
-  type DraftWorkspaceDeckRequest,
   type DraftWorkspaceDeckRow,
   type DraftWorkspaceDeckSectionKind,
-  type DraftWorkspaceVirtualCopy,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
@@ -43,6 +39,7 @@ import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
+import { useWorkspaceDeckAnalysis } from "./workspace/useWorkspaceDeckAnalysis";
 import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
 import {
   activateWorkspaceInstance,
@@ -667,76 +664,6 @@ function useCommanderDraftCompatibility({
     colorDistribution: result?.color_distribution ?? [],
     commanderColorIdentity: result?.commander_color_identity ?? [],
   };
-}
-
-type WorkspaceDeckAnalysisState =
-  | { status: "pending" }
-  | { status: "resolved"; analysis: DraftWorkspaceDeckAnalysis }
-  | { status: "error" };
-
-const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
-
-/**
- * The engine's reading of the current workspace's Deck: card types, curve,
- * mana symbols, basic-land identity and Clear's dispositions. Keyed by the
- * Deck request, including its columns and authorized additions. Pool-only
- * edits keep the same answer, so nothing ACTS on a stale classification. While the
- * next answer is pending, `display` keeps showing the previous one, so the
- * statistics and land rows do not blink out (or drop focus) on every edit.
- */
-function useWorkspaceDeckAnalysis(
-  view: DraftPlayerView,
-  workspace: DraftWorkspaceState,
-): {
-  current: WorkspaceDeckAnalysisState;
-  display: WorkspaceDeckAnalysisState;
-  /** Ask again -- after a failed card-data load, it refetches the export. */
-  retry: () => void;
-} {
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => {
-    // The Deck alone: its statistics and Clear's dispositions both read it.
-    const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
-      .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
-      .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
-    return {
-      deck_columns: Object.fromEntries(Object.entries(workspace.placements)
-        .filter(([, placement]) => placement.zone === "deck")
-        .map(([id, placement]) => [id, placement.column])),
-      physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
-      virtual_deck: virtualDeck,
-      authorized_addition_names: [...new Set([
-        ...view.addable_cards,
-        ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
-      ])],
-    };
-  }, [view, workspace]);
-  const key = useMemo(() => JSON.stringify(candidate), [candidate]);
-  // Keep the same request while its serialized engine input is unchanged.
-  // A retry needs a fresh identity even with the same cards.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const request = useMemo(() => ({ ...candidate }), [key, attempt]);
-  const [answer, setAnswer] = useState<{
-    request: DraftWorkspaceDeckRequest;
-    state: WorkspaceDeckAnalysisState;
-  } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    analyzeWorkspaceDeck(request).then(
-      (analysis) => {
-        if (!cancelled) setAnswer({ request, state: { status: "resolved", analysis } });
-      },
-      () => {
-        if (!cancelled) setAnswer({ request, state: { status: "error" } });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [request]);
-  const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
-  return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
 }
 
 /** The same drafted copies, in the same order: the pool a workspace's placements refer to. */

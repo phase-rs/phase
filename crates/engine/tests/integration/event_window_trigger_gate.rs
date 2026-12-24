@@ -1,5 +1,5 @@
 //! CR 603.2 (#9179 A, #8124, #6921): the "during <window>" qualifier of a
-//! dies/enters event-trigger head is part of the trigger event. It gates the
+//! event-trigger head is part of the trigger event. It gates the
 //! trigger when the event happens and is never rechecked on resolution
 //! (CR 603.4 rechecks only an intervening "if").
 //!
@@ -22,12 +22,19 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::StackEntryKind;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
-use engine::types::player::PlayerId;
+use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::zones::Zone;
 
+const BROTHERHOOD_SCRIBE: &str = "Metalcraft — {T}: You get {E} (an energy counter). Activate only if you control three or more artifacts.\nWhenever you get one or more {E} during your turn, creatures you control get +1/+1 until end of turn.";
+const THE_NINTH_DOCTOR: &str = "Haste\nInto the TARDIS — Whenever The Ninth Doctor becomes untapped during your untap step, you get an additional upkeep step after this step.";
+const THE_WATCHER_IN_THE_WATER: &str = "The Watcher in the Water enters tapped with nine stun counters on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)\nWhenever you draw a card during an opponent's turn, create a 1/1 blue Tentacle creature token.\nWhenever a Tentacle you control dies, untap up to one target Kraken and put a stun counter on up to one target nonland permanent.";
+const VAMPIRE_SCRIVENER: &str = "Flying\nWhenever you gain life during your turn, put a +1/+1 counter on this creature.\nWhenever you lose life during your turn, put a +1/+1 counter on this creature.";
+const ZUKO: &str = "First strike\nFirebending X, where X is the number of experience counters you have. (Whenever this creature attacks, add X {R}. This mana lasts until end of combat.)\nWhenever you cast a spell during combat, you get an experience counter.";
 const MURDER: &str = "Destroy target creature.";
 const MONGREL_PACK: &str =
     "When this creature dies during combat, create four 1/1 green Dog creature tokens.";
@@ -499,22 +506,27 @@ fn jenova_draws_only_for_mutants_dying_on_its_controllers_turn() {
     assert_eq!(hand_size(&runner, P1), p1_hand);
 }
 
-// CR 603.2: a printed limit must leave the turn qualifier on the event.
-fn resolve_window_stack(runner: &mut GameRunner) {
-    runner.advance_until_stack_empty();
+fn assert_clear(runner: &GameRunner) {
     assert!(
         runner.state().stack.is_empty(),
         "{:?}",
         runner.stack_names()
     );
-    assert_eq!(runner.waiting_for_kind(), "Priority");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
 }
 
+fn resolve_window_stack(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    assert_clear(runner);
+}
+
+/// CR 603.2: a printed limit must leave the turn qualifier on the event.
 #[test]
 fn printed_window_tolls_of_war_sacrifices() {
-    use engine::types::game_state::{CastPaymentMode, WaitingFor};
-    use engine::types::mana::ManaColor;
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
     for player in [P0, P1] {
@@ -714,4 +726,276 @@ fn printed_window_cheerleader_rechecks_tapped_on_resolution() {
             assert_eq!(count, u32::from(id == mine && !respond));
         }
     }
+}
+
+fn window_scenario(phase: Phase) -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(phase)
+        .with_library_top(P0, &LIBRARY)
+        .with_library_top(P1, &LIBRARY);
+    scenario
+}
+
+/// CR 603.2 + CR 603.4: The admitted trigger has no resolution check.
+fn assert_window_trigger(runner: &GameRunner, source: ObjectId) -> &GameEvent {
+    let entry = runner.state().stack.last().expect("window trigger");
+    assert_eq!(entry.controller, runner.state().objects[&source].controller);
+    let StackEntryKind::TriggeredAbility {
+        source_id,
+        condition: None,
+        trigger_event: Some(event),
+        ..
+    } = &entry.kind
+    else {
+        panic!("expected an unconditional trigger over the event");
+    };
+    assert_eq!(*source_id, source);
+    event
+}
+
+fn advance_empty_to(runner: &mut GameRunner, player: PlayerId, phase: Phase) {
+    for _ in 0..80 {
+        if runner.state().active_player == player && runner.state().phase == phase {
+            return;
+        }
+        assert!(
+            runner.state().stack.is_empty(),
+            "{:?}",
+            runner.stack_names()
+        );
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            ref other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).unwrap();
+    }
+    panic!("failed to reach {player:?} {phase:?}");
+}
+
+/// CR 506.1 + CR 603.2: Combat on either turn, only the controller's spells.
+#[test]
+fn zuko_window_on_both_players_combat_steps() {
+    let mut scenario = window_scenario(Phase::PreCombatMain);
+    let zuko = scenario
+        .add_creature_from_oracle(P0, "Zuko, Firebending Master", 2, 2, ZUKO)
+        .id();
+    let spells = [P0, P0, P0, P1].map(|player| {
+        scenario.add_basic_land(player, ManaColor::Red);
+        crate::support::bolt(&mut scenario, player)
+    });
+    let mut runner = scenario.build();
+    for (spell, active, phase, caster, fires, total) in [
+        (spells[0], P0, Phase::PreCombatMain, P0, false, 0),
+        (spells[1], P0, Phase::BeginCombat, P0, true, 1),
+        (spells[2], P1, Phase::BeginCombat, P0, true, 2),
+        (spells[3], P1, Phase::BeginCombat, P1, false, 2),
+    ] {
+        advance_empty_to(&mut runner, active, phase);
+        if runner.state().priority_player != caster {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner.cast(spell).target_player(P1).commit();
+        assert!(matches!(
+            runner.state().stack[0].kind,
+            StackEntryKind::Spell { .. }
+        ));
+        assert_eq!(
+            runner.state().stack.len(),
+            1 + usize::from(fires),
+            "{active:?} {phase:?}"
+        );
+        if fires {
+            assert!(
+                matches!(assert_window_trigger(&runner, zuko), GameEvent::SpellCast { controller: P0, object_id, .. } if *object_id == spell)
+            );
+        }
+        resolve_window_stack(&mut runner);
+        assert_eq!(
+            runner.state().players[0].player_counter(&PlayerCounterKind::Experience),
+            total
+        );
+    }
+}
+
+/// CR 119.9 + CR 121.1 + CR 603.2: A single gain and draw in opposite windows.
+#[test]
+fn scrivener_and_watcher_windows_on_revitalize() {
+    let mut scenario = window_scenario(Phase::End);
+    let scrivener = scenario
+        .add_creature_from_oracle(P1, "Vampire Scrivener", 2, 2, VAMPIRE_SCRIVENER)
+        .id();
+    let watcher = scenario
+        .add_creature_from_oracle(
+            P1,
+            "The Watcher in the Water",
+            9,
+            9,
+            THE_WATCHER_IN_THE_WATER,
+        )
+        .id();
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
+    let spells = [(); 2].map(|_| {
+        scenario
+            .add_spell_to_hand_from_oracle(P1, "Revitalize", true, "You gain 3 life.\nDraw a card.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+            .id()
+    });
+    let mut runner = scenario.build();
+    runner.act(GameAction::PassPriority).unwrap();
+    let tentacles = |runner: &GameRunner| {
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .filter(|id| {
+                let obj = &runner.state().objects[*id];
+                obj.controller == P1 && obj.name == "Tentacle"
+            })
+            .count()
+    };
+    for (spell, source, counters) in [(spells[0], watcher, 0), (spells[1], scrivener, 1)] {
+        let life = runner.life(P1);
+        let library = runner.state().players[1].library.len();
+        runner.cast(spell).commit();
+        runner.pass_both_players();
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(runner.life(P1), life + 3);
+        assert_eq!(runner.state().players[1].library.len(), library - 1);
+        let event = assert_window_trigger(&runner, source);
+        if source == watcher {
+            assert!(matches!(event, GameEvent::CardDrawn { player_id: P1, .. }));
+        } else {
+            assert!(matches!(
+                event,
+                GameEvent::LifeChanged {
+                    player_id: P1,
+                    amount: 3,
+                    ..
+                }
+            ));
+        }
+        runner.resolve_top();
+        assert_clear(&runner);
+        assert_eq!(tentacles(&runner), 1);
+        assert_eq!(plus_one_counters(&runner, scrivener), counters);
+        if source == watcher {
+            advance_empty_to(&mut runner, P1, Phase::PreCombatMain);
+            assert_clear(&runner);
+            assert_eq!(runner.state().players[1].library.len(), library - 2);
+            assert_eq!(tentacles(&runner), 1);
+        }
+    }
+}
+
+/// CR 107.14 + CR 603.2 + CR 514.2: Only the on-turn energy gain pumps.
+#[test]
+fn brotherhood_scribe_window_on_energy_gain() {
+    let mut scenario = window_scenario(Phase::End);
+    let scribe = scenario
+        .add_creature_from_oracle(P1, "Brotherhood Scribe", 1, 3, BROTHERHOOD_SCRIBE)
+        .id();
+    let thopters =
+        [P1, P1, P1, P0].map(|player| crate::support::ornithopter(&mut scenario, player));
+    let mut runner = scenario.build();
+    let check_stats = |runner: &GameRunner, bonus: i32| {
+        for (id, p, t) in [
+            (scribe, 1, 3),
+            (thopters[0], 0, 2),
+            (thopters[1], 0, 2),
+            (thopters[2], 0, 2),
+            (thopters[3], 0, 2),
+        ] {
+            let obj = &runner.state().objects[&id];
+            let pump = if id == thopters[3] { 0 } else { bonus };
+            assert_eq!(
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+                (Some(p + pump), Some(t + pump))
+            );
+        }
+    };
+    runner.act(GameAction::PassPriority).unwrap();
+    for (energy, bonus) in [(1, 0), (2, 1)] {
+        assert!(!runner.state().objects[&scribe].tapped);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: scribe,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(runner.state().objects[&scribe].tapped);
+        runner.pass_both_players();
+        assert_eq!(runner.state().players[1].energy, energy);
+        if bonus == 1 {
+            assert_eq!(runner.state().stack.len(), 1);
+            assert!(matches!(
+                assert_window_trigger(&runner, scribe),
+                GameEvent::EnergyChanged {
+                    player: P1,
+                    delta: 1
+                }
+            ));
+            runner.resolve_top();
+        }
+        assert_clear(&runner);
+        check_stats(&runner, bonus);
+        if bonus == 0 {
+            advance_empty_to(&mut runner, P1, Phase::PreCombatMain);
+        }
+    }
+    advance_empty_to(&mut runner, P0, Phase::Upkeep);
+    check_stats(&runner, 0);
+}
+
+/// CR 502.4 + CR 603.3 + CR 500.9: Resolve in upkeep and insert one more.
+#[test]
+fn ninth_doctor_window_holds_the_trigger_until_upkeep() {
+    let mut scenario = window_scenario(Phase::PreCombatMain);
+    let doctor = scenario
+        .add_creature_from_oracle(P0, "The Ninth Doctor", 2, 4, THE_NINTH_DOCTOR)
+        .id();
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let vitalize = scenario
+        .add_spell_to_hand_from_oracle(P0, "Vitalize", true, "Untap all creatures you control.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&doctor).unwrap().tapped = true;
+    runner.cast(vitalize).commit();
+    runner.pass_both_players();
+    assert!(!runner.state().objects[&doctor].tapped);
+    assert_clear(&runner);
+    assert!(runner.state().extra_phases.is_empty());
+    declare_attackers(&mut runner, &[(doctor, AttackTarget::Player(P1))]);
+    assert!(runner.state().objects[&doctor].tapped);
+    advance_empty_to(&mut runner, P1, Phase::Upkeep);
+    advance_empty_to(&mut runner, P0, Phase::Upkeep);
+    assert!(!runner.state().objects[&doctor].tapped);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(
+        matches!(assert_window_trigger(&runner, doctor), GameEvent::PermanentUntapped { object_id } if *object_id == doctor)
+    );
+    runner.resolve_top();
+    assert_clear(&runner);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    runner.pass_both_players();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_clear(&runner);
+    runner.pass_both_players();
+    assert_eq!(runner.state().phase, Phase::Draw);
 }

@@ -301,6 +301,7 @@
     "inspector": { "rail": "Karte und Deck", "stats": "Statistik", "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Schublade" },
     "drawer": { "label": "Deck", "view": "Deck ansehen", "done": "Fertig" },
+    "picks": { "label": "Deine Picks", "pending": "Deine Picks werden gelesen …", "unavailable": "Die Pick-Statistik ist nicht verfügbar." },
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {
       "label": "Filter",

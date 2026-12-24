@@ -301,6 +301,7 @@
     "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
     "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
+    "picks": { "label": "Your picks", "pending": "Reading your picks…", "unavailable": "Pick statistics are unavailable." },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",
