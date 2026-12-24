@@ -260,23 +260,10 @@ fn controlled_spell_filter(scope: ContinuationScope) -> TargetFilter {
 }
 
 fn owned_card_filter(scope: ContinuationScope) -> TargetFilter {
-    let typed = continuation_typed_filter(scope).properties(vec![
-        FilterProp::Owned {
-            controller: ControllerRef::You,
-        },
-        FilterProp::RepresentedByCard,
-        FilterProp::InAnyZone {
-            zones: vec![
-                Zone::Library,
-                Zone::Hand,
-                Zone::Graveyard,
-                Zone::Stack,
-                Zone::Exile,
-                Zone::Command,
-            ],
-        },
-    ]);
-    TargetFilter::Typed(typed)
+    TargetFilter::Typed(
+        continuation_typed_filter(scope)
+            .properties(super::shared::owned_off_battlefield_card_properties()),
+    )
 }
 
 fn continuation_typed_filter(scope: ContinuationScope) -> TypedFilter {

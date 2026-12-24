@@ -1772,8 +1772,11 @@ pub enum Keyword {
     /// per-instance additional costs during casting. Fully wired.
     Squad(ManaCost),
 
-    /// CR 702.29: Typecycling — "{subtype}cycling {cost}": discard this card and pay {cost}
-    /// to search your library for a card with the specified subtype.
+    /// CR 702.29e: Typecycling — "[Type]cycling [cost]": "[Cost], Discard this card:
+    /// Search your library for a [type] card, reveal it, and put it into your hand.
+    /// Then shuffle your library." `subtype` holds the [type]: usually one subtype
+    /// ("Plains"), or a title-cased combination of card types and/or a supertype
+    /// ("Basic Land", "Artifact Land").
     Typecycling {
         cost: ManaCost,
         subtype: String,

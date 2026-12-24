@@ -287,6 +287,7 @@ mod pay_x_effect_payment_ceiling;
 mod per_object_control_handoff;
 mod per_object_player_assignment;
 mod period_confirm_rows;
+mod period_defuse;
 mod perpetual_gains;
 mod perrie_the_pulverizer_attack_trigger_6219;
 mod petals_of_insight;
