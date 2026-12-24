@@ -1468,10 +1468,10 @@ mod tests {
 
         concede(&mut state, PlayerId(1));
         assert_eq!(state.match_phase, MatchPhase::BetweenGames);
-        assert_eq!(results(&state), [first.clone()]);
+        assert_eq!(results(&state), std::slice::from_ref(&first));
         assert_eq!(shown(&state), Some(0));
         for decided in [forfeit(&state), settle(&state, None)] {
-            assert_eq!(results(&decided), [first.clone()]);
+            assert_eq!(results(&decided), std::slice::from_ref(&first));
             assert_eq!(shown(&decided), None, "game one did not decide the match");
         }
 
@@ -1494,12 +1494,12 @@ mod tests {
             &mut vec![],
         )
         .expect("game two starts");
-        assert_eq!(results(&state), [first.clone()]);
+        assert_eq!(results(&state), std::slice::from_ref(&first));
         let record = state.game_record.get().as_ref().expect("carried over");
         assert!(record.departures.is_empty(), "nobody has left game two");
         assert_eq!(shown(&state), None, "game two is being played");
         for decided in [forfeit(&state), settle(&state, None)] {
-            assert_eq!(results(&decided), [first.clone()]);
+            assert_eq!(results(&decided), std::slice::from_ref(&first));
             assert_eq!(shown(&decided), None, "game one did not decide the match");
         }
 
