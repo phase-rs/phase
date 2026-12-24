@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "Concede reached a Full terminal state, but the native final views could not be published.",
     "concedeUnreconciled": "Could not reconcile the Concede outcome; the seat remains fenced.",
     "receiptUnsent": "The durable terminal receipt could not be sent; waiting for redelivery"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

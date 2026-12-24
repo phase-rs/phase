@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "Poddanie osiągnęło stan końcowy Full, ale nie udało się opublikować natywnych widoków końcowych.",
     "concedeUnreconciled": "Nie udało się uzgodnić wyniku poddania; miejsce pozostaje zablokowane.",
     "receiptUnsent": "Nie udało się wysłać trwałego potwierdzenia odbioru wyniku końcowego; oczekiwanie na ponowne dostarczenie"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

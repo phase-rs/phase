@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "La concesión alcanzó un estado final Full, pero no se pudieron publicar las vistas finales nativas.",
     "concedeUnreconciled": "No se pudo conciliar el resultado de la concesión; el asiento sigue bloqueado.",
     "receiptUnsent": "No se pudo enviar el acuse de recibo duradero del resultado final; esperando una nueva entrega"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

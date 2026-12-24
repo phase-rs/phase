@@ -201,6 +201,13 @@ export function LobbyView({
           setPasswordInput("");
           return;
         }
+        case "queueJoined":
+        case "queueUpdate":
+        case "queueMatched":
+        case "queuePairCancelled":
+          // Queue frames belong to queueStore; the lobby view owns only
+          // player counts and password prompts.
+          return;
         default:
           // The site that makes `AmbientLobbyFrame`'s exhaustiveness promise
           // real. This is the union's only consumer, and a `void` callback

@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "投了により Full の終了状態に達しましたが、ネイティブの最終ビューを公開できませんでした。",
     "concedeUnreconciled": "投了の結果を照合できませんでした。この席はロックされたままです。",
     "receiptUnsent": "最終結果の永続的な受領確認を送信できませんでした。再配信を待っています"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "Die Aufgabe hat einen Full-Endzustand erreicht, aber die nativen Endansichten konnten nicht veröffentlicht werden.",
     "concedeUnreconciled": "Das Ergebnis der Aufgabe konnte nicht abgeglichen werden; der Platz bleibt gesperrt.",
     "receiptUnsent": "Die dauerhafte Empfangsbestätigung für das Endergebnis konnte nicht gesendet werden; warte auf erneute Zustellung"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

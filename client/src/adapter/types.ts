@@ -689,6 +689,16 @@ export type CompanionSlot =
 
 // ── Lobby ────────────────────────────────────────────────────────────────
 
+export interface QueueMatchView {
+  pair_id: string;
+  format: GameFormat;
+  host_queue_id: string;
+  guest_queue_id: string;
+  host_name: string;
+  guest_name: string;
+  game_code?: string | null;
+}
+
 /**
  * Wire-level lobby row as broadcast by `phase-server`. Field names are
  * snake_case to match the Rust `LobbyGame` struct exactly — see

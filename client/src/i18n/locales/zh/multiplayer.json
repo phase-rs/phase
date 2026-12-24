@@ -373,5 +373,13 @@
     "finalViewsUnpublished": "认输已进入 Full 终局状态，但无法发布原生最终视图。",
     "concedeUnreconciled": "无法核对认输结果；该席位仍处于锁定状态。",
     "receiptUnsent": "无法发送持久的终局回执；正在等待重新投递"
+  },
+  "queue": {
+    "title": "Play now",
+    "leave": "Leave queue",
+    "static": "Always available",
+    "rotating": "Rotates weekly",
+    "waiting": "waiting",
+    "playAiWhileWaiting": "Play vs AI while waiting"
   }
 }

@@ -154,6 +154,7 @@ export interface BrokerClient {
     consumedReservationTokens?: string[],
   ): void;
   unregister(gameCode: string): Promise<void>;
+  claimQueueMatch(pairId: string, claimToken: string, gameCode: string): void;
   close(): void;
 }
 
@@ -323,11 +324,22 @@ export function makeBrokerClient(socket: PhaseSocket): BrokerClient {
     );
   };
 
+  const claimQueueMatch = (pairId: string, claimToken: string, gameCode: string): void => {
+    if (closed || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: "ClaimQueueMatch",
+        data: { pair_id: pairId, claim_token: claimToken, game_code: gameCode },
+      }),
+    );
+  };
+
   return {
     serverInfo,
     registerHost,
     updateMetadata,
     unregister,
+    claimQueueMatch,
     close: () => {
       if (closed) return;
       closed = true;

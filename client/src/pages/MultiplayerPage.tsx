@@ -21,6 +21,7 @@ import { HostSetup } from "../components/lobby/HostSetup";
 import type { LobbyGame } from "../components/lobby/GameListItem";
 import { JoinErrorDialog } from "../components/lobby/JoinErrorDialog";
 import { LobbyView } from "../components/lobby/LobbyView";
+import { QueuePanel } from "../components/lobby/QueuePanel";
 import { PlayerIdentityBanner } from "../components/lobby/PlayerIdentityBanner";
 import { ServerOfflinePrompt } from "../components/lobby/ServerOfflinePrompt";
 import { ConnectionToast } from "../components/multiplayer/ConnectionToast";
@@ -69,10 +70,12 @@ import {
   hostingLobbySource,
   isServerCompatible,
   lobbySources,
+  FORMAT_DEFAULTS,
   useMultiplayerStore,
   type ConnectionMode,
   type LobbySource,
 } from "../stores/multiplayerStore";
+import { useQueueStore } from "../stores/queueStore";
 import { refreshServerDirectory } from "../services/serverDirectory";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
@@ -178,6 +181,11 @@ type PendingAction =
        * thread between clicking a game and picking a deck.
        */
       context?: LobbyGame;
+    }
+  | {
+      type: "queue";
+      format: GameFormat;
+      originUrl: string;
     };
 
 export function MultiplayerPage() {
@@ -303,6 +311,7 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  const sourceStatus = useMultiplayerStore((s) => s.sourceStatus);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);
@@ -700,6 +709,11 @@ function MultiplayerPageContent({
         }
       }
 
+      if (action.type === "queue") {
+        void useQueueStore.getState().join(action.format, action.originUrl);
+        return true;
+      }
+
       if (action.type === "host") {
         const opponentCount = Math.max(0, action.settings.formatConfig.max_players - 1);
         const aiSeatIndexes = new Set(action.settings.aiSeats.map((seat) => seat.seatIndex));
@@ -851,6 +865,51 @@ function MultiplayerPageContent({
     },
     [activeDeckName, executeAction],
   );
+
+  const handleQueuePlay = useCallback(
+    (format: GameFormat, originUrl: string) => {
+      const action: PendingAction = { type: "queue", format, originUrl };
+      if (activeDeckName) {
+        void executeAction(action, activeDeckName);
+        return;
+      }
+      setPendingAction(action);
+      setDeckSelectReturn("lobby");
+      setView("deck-select");
+    },
+    [activeDeckName, executeAction],
+  );
+
+  // Host side of a queue match: the older queued player auto-hosts a normal
+  // P2P room, then claims the pair with the private token from QueueJoined.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const format = params.get("queueHost");
+    const pairId = params.get("pair");
+    if (!format || !pairId) return;
+    const q = useQueueStore.getState();
+    if (q.pairId !== pairId || q.role !== "host" || !q.claimToken) return;
+    const formatConfig = FORMAT_DEFAULTS[format as GameFormat];
+    if (!formatConfig) return;
+    navigate(location.pathname, { replace: true });
+    const mp = useMultiplayerStore.getState();
+    const settings: HostSettings = {
+      displayName: mp.displayName || "Player",
+      public: true,
+      password: "",
+      timerSeconds: null,
+      formatConfig: { ...formatConfig, max_players: 2 },
+      matchType: "Bo1",
+      loopDetection: { type: "Off" },
+      aiSeats: [],
+      startWhenFull: true,
+      ranked: false,
+      roomName: null,
+      queuePairId: pairId,
+      queueClaimToken: q.claimToken,
+    };
+    void handleHostSetupComplete(settings, null);
+  }, [location.search, location.pathname, navigate, handleHostSetupComplete]);
 
   // Host Draft follows the player's transport choice, as Host Game does. A
   // player-hosted or unmade choice opens the multiplayer draft setup page. A
@@ -1454,27 +1513,37 @@ function MultiplayerPageContent({
         )}
 
         {view === "lobby" && (
-          <LobbyView
-            // Remount on server change so local lobby state (playerCount,
-            // game list) resets and the subscription effect re-runs against
-            // the freshly-dialed socket — without this, switching servers
-            // left the previous region's PlayerCount on screen. lobbyRetryKey
-            // still drives the "Keep waiting" offline retry.
-            key={`${hostingServer ?? "direct"}:${lobbyRetryKey}`}
-            // Deliberately does NOT set a mode: the transport is chosen on
-            // Host Game itself, so arriving there keeps whatever the player
-            // last chose rather than silently overriding it.
-            onHostGame={() => {
-              preparationAttempt.current += 1;
-              // The lobby's own Host Game never inherits a Discord seed.
-              setHostSeed(null);
-              setView("host-setup");
-            }}
-            onHostDraft={handleHostDraft}
-            onJoinGame={handleJoinGame}
-            onSpectate={handleSpectate}
-            onServerOffline={handleServerOffline}
-          />
+          <>
+            <QueuePanel
+              enabled={
+                connectionMode === "p2p"
+                && hostingServer !== null
+                && sourceStatus.get(hostingServer)?.serverInfo?.queueEnabled === true
+              }
+              onPlay={handleQueuePlay}
+            />
+            <LobbyView
+              // Remount on server change so local lobby state (playerCount,
+              // game list) resets and the subscription effect re-runs against
+              // the freshly-dialed socket — without this, switching servers
+              // left the previous region's PlayerCount on screen. lobbyRetryKey
+              // still drives the "Keep waiting" offline retry.
+              key={`${hostingServer ?? "direct"}:${lobbyRetryKey}`}
+              // Deliberately does NOT set a mode: the transport is chosen on
+              // Host Game itself, so arriving there keeps whatever the player
+              // last chose rather than silently overriding it.
+              onHostGame={() => {
+                preparationAttempt.current += 1;
+                // The lobby's own Host Game never inherits a Discord seed.
+                setHostSeed(null);
+                setView("host-setup");
+              }}
+              onHostDraft={handleHostDraft}
+              onJoinGame={handleJoinGame}
+              onSpectate={handleSpectate}
+              onServerOffline={handleServerOffline}
+            />
+          </>
         )}
 
         {view === "host-setup" && (

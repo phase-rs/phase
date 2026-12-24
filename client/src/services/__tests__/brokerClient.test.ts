@@ -820,3 +820,17 @@ describe("requested game codes (lobby protocol 10)", () => {
     );
   });
 });
+
+describe("claimQueueMatch", () => {
+  it("sends ClaimQueueMatch with the pair id, token and game code", () => {
+    const ws = new MockWebSocket();
+    const client = makeBrokerClient(makePhaseSocket(ws));
+    client.claimQueueMatch("p1", "t1", "ABC123");
+    expect(ws.send).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: "ClaimQueueMatch",
+        data: { pair_id: "p1", claim_token: "t1", game_code: "ABC123" },
+      }),
+    );
+  });
+});
