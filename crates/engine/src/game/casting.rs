@@ -15262,7 +15262,8 @@ pub(super) fn reserved_assignment_payable(
 }
 
 /// CR 601.2g + CR 605.3a: whether `player` could make more mana for `object_id`
-/// than [`reserved_assignment_payable`] counts, so that its "no" proves nothing.
+/// than [`reserved_assignment_payable`] counts with the permanents `held` for
+/// the spell's other costs, so that its "no" proves nothing.
 /// It counts floating mana and abilities that only add a fixed amount, once for
 /// `{T}` (with or without sacrifices) or once per payment for a sacrifice (Blood
 /// Pet, Ashnod's Altar), and one ability per permanent. Any other source answers
@@ -15270,7 +15271,12 @@ pub(super) fn reserved_assignment_payable(
 /// Pet is a card for Titans' Nest to exile). So do triggered mana and production
 /// replacements (CR 605.4a + CR 106.12b), and convoke, improvise or delve
 /// (CR 702.51a + CR 702.126a + CR 702.66a).
-fn mana_estimate_may_fall_short(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+fn mana_estimate_may_fall_short(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    held: &[(ObjectId, ReservedUse)],
+) -> bool {
     use super::mana_sources::has_tap_component;
     use crate::types::ability::{DelayedTriggerCondition, ManaProduction};
     use crate::types::triggers::trigger_mode_observes_mana_event;
@@ -15351,7 +15357,8 @@ fn mana_estimate_may_fall_short(state: &GameState, player: PlayerId, object_id: 
         let counted_among_siblings =
             taps_for_one_mana || sources.iter().filter(|(other, ..)| other == id).count() == 1;
         // CR 604.1: sacrificing a permanent can end or start its static ability
-        // and so free another source (Anger gives Llanowar Elves haste).
+        // and so free another source (Anger gives Llanowar Elves haste). CR
+        // 118.10: one held for the spell can't also be sacrificed for mana.
         let mut can_sacrifice_static = false;
         if let Some(cost) = &ability.cost {
             cost.for_each_cost_node(&mut |node| {
@@ -15364,6 +15371,7 @@ fn mana_estimate_may_fall_short(state: &GameState, player: PlayerId, object_id: 
                         &sacrifice.target,
                     )
                     .iter()
+                    .filter(|&fuel| held.iter().all(|(id, _)| id != fuel))
                     .any(|fuel| {
                         state.objects[fuel]
                             .static_definitions
@@ -19463,10 +19471,41 @@ fn trial_resolution_cost_selection(
     })
 }
 
+/// CR 601.2g + CR 118.10: whether mana abilities may pay `pending`'s mana beside
+/// the sacrifices it already holds and `chosen`, held for `reserved_use`. An
+/// ability like Ashnod's Altar may be activated once for each permanent left.
+/// Refuses only if that estimate counts every mana source.
+fn trial_resolution_mana_beside_held(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    chosen: &[ObjectId],
+    reserved_use: ReservedUse,
+) -> bool {
+    let held: Vec<_> = pending
+        .deferred_sacrificed_permanents
+        .iter()
+        .filter_map(|sacrifice| sacrifice.selected_object())
+        .map(|id| (id, ReservedUse::Present))
+        .chain(chosen.iter().map(|&id| (id, reserved_use)))
+        .collect();
+    !held.is_empty()
+        && (mana_estimate_may_fall_short(state, player, pending.object_id, &held)
+            || reserved_assignment_payable(
+                state,
+                player,
+                pending.object_id,
+                &pending.cost,
+                &PaymentReservation {
+                    life: 0,
+                    objects: &held,
+                },
+            ))
+}
+
 /// CR 601.2g + CR 601.2h: whether `chosen` can pay a cost that `pay` pays at
 /// once. Mana abilities come before costs, so a set that leaves too little mana
-/// afterwards is judged again with `chosen` still on the battlefield, held for
-/// `reserved_use`. It fails only if that estimate counts every mana source.
+/// afterwards is judged again with `chosen` still on the battlefield.
 fn trial_resolution_immediate_cost(
     state: &GameState,
     player: PlayerId,
@@ -19476,22 +19515,8 @@ fn trial_resolution_immediate_cost(
     chosen: &[ObjectId],
     pay: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
 ) -> bool {
-    let object_id = pending.object_id;
-    trial_resolution_answer(state, player, object_id, prompt, pay)
-        || mana_estimate_may_fall_short(state, player, object_id)
-        || {
-            let held: Vec<_> = chosen.iter().map(|&id| (id, reserved_use)).collect();
-            reserved_assignment_payable(
-                state,
-                player,
-                object_id,
-                &pending.cost,
-                &PaymentReservation {
-                    life: 0,
-                    objects: &held,
-                },
-            )
-        }
+    trial_resolution_answer(state, player, pending.object_id, prompt, pay)
+        || trial_resolution_mana_beside_held(state, player, pending, chosen, reserved_use)
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -19884,28 +19909,14 @@ fn trial_resolution_required_cost(
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
             let cost = &pending.cost;
-            let held: Vec<_> = pending
-                .deferred_sacrificed_permanents
-                .iter()
-                .filter_map(|sacrifice| sacrifice.selected_object())
-                .map(|id| (id, ReservedUse::Present))
-                .collect();
             can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
-                // CR 601.2g + CR 118.10: beside the held sacrifices, a mana
-                // ability may be activated once for each permanent left to
-                // sacrifice to it. Refuse only if that counts every source.
-                || (!held.is_empty()
-                    && (mana_estimate_may_fall_short(state, player, object_id)
-                        || reserved_assignment_payable(
-                            state,
-                            player,
-                            object_id,
-                            cost,
-                            &PaymentReservation {
-                                life: 0,
-                                objects: &held,
-                            },
-                        )))
+                || trial_resolution_mana_beside_held(
+                    state,
+                    player,
+                    pending,
+                    &[],
+                    ReservedUse::Present,
+                )
                 || (matches!(prompt, WaitingFor::AssistChoosePlayer { .. })
                     && can_feasibly_pay_mana_cost_with_assist(
                         state,

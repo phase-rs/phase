@@ -944,6 +944,7 @@ fn gaeas_balance_can_tap_one_of_the_five_lands_it_must_sacrifice() {
 
 const BANKRUPT: &str = "Bankrupt in Blood";
 const FUMES: &str = "Necrotic Fumes";
+const CHIEFTAIN: &str = "Goblin Chieftain";
 
 struct TaxedDiscard {
     r: GameRunner,
@@ -1001,9 +1002,9 @@ impl TaxedDiscard {
         assert_finished(&self.r, 20);
     }
 
-    // CR 118.10: Malcolm and the second Pet pay for the spell, so only the
-    // first Pet can still be sacrificed for mana.
-    fn sacrifice_malcolm_and_second_pet(&mut self, pets: [ObjectId; 2], tax: u32) {
+    // CR 118.10: Malcolm and the last of `others` pay for the spell, so only
+    // the rest can still be sacrificed for mana.
+    fn sacrifice_malcolm_and_last(&mut self, others: &[ObjectId], tax: u32) {
         answer_cast(&mut self.r, self.malcolm, true);
         let WaitingFor::PayCost {
             player: P0,
@@ -1021,11 +1022,11 @@ impl TaxedDiscard {
         };
         assert_eq!(spell.object_id, self.spell);
         assert_eq!(spell.cost, ManaCost::generic(tax));
-        assert_eq!(choices.len(), 3);
-        assert!(choices.contains(&self.malcolm) && pets.iter().all(|id| choices.contains(id)));
+        assert_eq!(choices.len(), others.len() + 1);
+        assert!(choices.contains(&self.malcolm) && others.iter().all(|id| choices.contains(id)));
         self.r
             .act(GameAction::SelectCards {
-                cards: vec![self.malcolm, pets[1]],
+                cards: vec![self.malcolm, others[others.len() - 1]],
             })
             .unwrap();
     }
@@ -1125,7 +1126,7 @@ fn bankrupt_in_blood_with_an_island_and_blood_pets_draws_three() {
     let pets = statue_and_two_pets(&mut s);
     let island = s.add_real_card(P0, "Island", Zone::Battlefield, shared_card_db().unwrap());
     let mut cast = TaxedDiscard::new(s, BANKRUPT, false);
-    cast.sacrifice_malcolm_and_second_pet(pets, 2);
+    cast.sacrifice_malcolm_and_last(&pets, 2);
     cast.assert_cast_for(2);
     assert!(cast.r.state().objects[&island].tapped);
     cast.assert_zones(&[pets[0], pets[1], cast.malcolm], Zone::Graveyard);
@@ -1138,7 +1139,7 @@ fn bankrupt_in_blood_can_be_paid_with_simian_spirit_guide() {
     let pets = statue_and_two_pets(&mut s);
     let mut cast = TaxedDiscard::new(s, BANKRUPT, true);
     let guide = cast.kept;
-    cast.sacrifice_malcolm_and_second_pet(pets, 2);
+    cast.sacrifice_malcolm_and_last(&pets, 2);
     cast.activate(guide, 0);
     cast.activate(pets[0], 0);
     cast.finish_payment();
@@ -1158,7 +1159,7 @@ fn bankrupt_in_blood_can_be_paid_with_two_pentad_prism_counters() {
     let prism = s.add_real_card(P0, "Pentad Prism", Zone::Battlefield, db);
     s.with_counter(prism, charge.clone(), 2);
     let mut cast = TaxedDiscard::new(s, BANKRUPT, false);
-    cast.sacrifice_malcolm_and_second_pet(pets, 3);
+    cast.sacrifice_malcolm_and_last(&pets, 3);
     for _ in 0..2 {
         cast.activate(prism, 0);
         cast.r
@@ -1195,7 +1196,7 @@ fn bankrupt_in_blood_can_be_paid_with_titans_nest() {
     let mut cast = TaxedDiscard::new(s, BANKRUPT, false);
     let graveyard = &cast.r.state().players[0].graveyard;
     assert!(graveyard.len() == 1 && graveyard.contains(&cast.spell));
-    cast.sacrifice_malcolm_and_second_pet(pets, 2);
+    cast.sacrifice_malcolm_and_last(&pets, 2);
     cast.activate(pets[0], 0);
     cast.activate(nest, 0);
     assert!(
@@ -1226,7 +1227,7 @@ fn bankrupt_in_blood_can_be_paid_with_crystal_vein() {
     s.add_real_card(P1, THALIA, Zone::Battlefield, db);
     let vein = s.add_real_card(P0, "Crystal Vein", Zone::Battlefield, db);
     let mut cast = TaxedDiscard::new(s, BANKRUPT, false);
-    cast.sacrifice_malcolm_and_second_pet(pets, 3);
+    cast.sacrifice_malcolm_and_last(&pets, 3);
     // "{T}, Sacrifice this land: Add {C}{C}."
     cast.activate(vein, 1);
     cast.activate(pets[0], 0);
@@ -1240,6 +1241,31 @@ fn altar_against_thalia(s: &mut GameScenario) -> ObjectId {
     let db = shared_card_db().unwrap();
     s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
     s.add_real_card(P1, THALIA, Zone::Battlefield, db)
+}
+
+// CR 118.10: Malcolm and Goblin Chieftain are both sacrificed for the spell, so
+// the Altar has nothing left to pay Thalia's {1} with.
+#[test]
+fn bankrupt_in_blood_cannot_share_goblin_chieftain_with_ashnods_altar() {
+    let mut s = GameScenario::new();
+    altar_against_thalia(&mut s);
+    s.add_real_card(P0, CHIEFTAIN, Zone::Battlefield, shared_card_db().unwrap());
+    TaxedDiscard::new(s, BANKRUPT, false).assert_not_offered();
+}
+
+#[test]
+fn bankrupt_in_blood_with_an_island_sacrifices_goblin_chieftain() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    altar_against_thalia(&mut s);
+    let chieftain = s.add_real_card(P0, CHIEFTAIN, Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let mut cast = TaxedDiscard::new(s, BANKRUPT, false);
+    cast.sacrifice_malcolm_and_last(&[chieftain], 1);
+    cast.assert_cast_for(1);
+    assert!(cast.r.state().objects[&island].tapped);
+    cast.assert_zones(&[chieftain, cast.malcolm], Zone::Graveyard);
+    cast.assert_draws_three(4);
 }
 
 // CR 118.10: Malcolm can't be both exiled for the spell and sacrificed for mana.
@@ -1332,22 +1358,27 @@ fn shared_discovery_with_a_fourth_grizzly_bears_draws_three() {
 
 // CR 601.2g: the Elves can tap for Thalia's {1} before they are exiled. This
 // checks only that the cast starts, because the engine exiles them before the
-// mana payment. With the Elves already tapped, the copy can't be cast.
+// mana payment. With the Elves already tapped, or with Goblin Chieftain instead,
+// the copy can't be cast: the Altar can't sacrifice the exiled creature.
 #[test]
 fn necrotic_fumes_copy_can_tap_the_creature_it_exiles() {
     let db = shared_card_db().unwrap();
-    for elves_tapped in [false, true] {
+    for (name, tapped, castable) in [
+        ("Llanowar Elves", false, true),
+        ("Llanowar Elves", true, false),
+        (CHIEFTAIN, false, false),
+    ] {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
-        let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
-        let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let thalia = altar_against_thalia(&mut s);
+        let creature = s.add_real_card(P0, name, Zone::Battlefield, db);
         let mastery = s.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
         let fumes = s.add_real_card(P0, FUMES, Zone::Graveyard, db);
         let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
         s.with_mana_pool(P0, vec![red; 5]);
         let mut r = s.build();
         engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
-        r.state_mut().objects.get_mut(&elves).unwrap().tapped = elves_tapped;
+        r.state_mut().objects.get_mut(&creature).unwrap().tapped = tapped;
         r.cast(mastery).target_object(fumes).commit();
         r.resolve_top();
         let state = r.state();
@@ -1358,15 +1389,15 @@ fn necrotic_fumes_copy_can_tap_the_creature_it_exiles() {
             state.waiting_for
         );
         assert!(state.players[0].mana_pool.is_empty());
-        assert_eq!(state.objects[&elves].tapped, elves_tapped);
+        assert_eq!(state.objects[&creature].tapped, tapped);
 
         r.act(GameAction::SelectCards { cards: vec![fumes] })
             .unwrap();
         let state = r.state();
-        if elves_tapped {
+        if !castable {
             assert!(
                 matches!(state.waiting_for, WaitingFor::Priority { .. }),
-                "unexpected prompt: {:?}",
+                "unexpected prompt with {name}: {:?}",
                 state.waiting_for
             );
             assert!(state.pending_cast.is_none());

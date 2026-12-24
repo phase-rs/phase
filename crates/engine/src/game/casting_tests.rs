@@ -58889,11 +58889,16 @@ mod malcolm_cost_selection {
         others: Vec<ObjectId>,
         spell: ObjectId,
         selections: u32,
+        targets: u32,
+    }
+
+    fn discard_bankrupt(others: &[(&str, usize)], taxes: &[&str]) -> Discard {
+        discard_spell(BANKRUPT, others, taxes)
     }
 
     // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but P1's taxes
     // still apply. Candidates follow battlefield order, with Malcolm last.
-    fn discard_bankrupt(others: &[(&str, usize)], taxes: &[&str]) -> Discard {
+    fn discard_spell(spell: &str, others: &[(&str, usize)], taxes: &[&str]) -> Discard {
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
@@ -58907,7 +58912,7 @@ mod malcolm_cost_selection {
             .collect();
         let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
         s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
-        let spell = s.add_real_card(P0, BANKRUPT, Zone::Hand, db);
+        let spell = s.add_real_card(P0, spell, Zone::Hand, db);
         for name in ["Feed the Swarm", "Swamp", "Swamp", "Swamp"] {
             s.add_real_card(P0, name, Zone::Library, db);
         }
@@ -58934,6 +58939,7 @@ mod malcolm_cost_selection {
             others,
             spell,
             selections: work.trial_cost_selections,
+            targets: work.trial_target_assignments,
         }
     }
 
@@ -59070,14 +59076,34 @@ mod malcolm_cost_selection {
         cast.assert_pays_and_draws_three(6, &[&pets[..], &[cast.malcolm]].concat());
     }
 
+    // CR 601.2h: no target changes whether Malcolm's exile and Thalia's {1} can
+    // both be paid, so one stands for all of them.
+    #[test]
+    fn necrotic_fumes_tries_its_payment_for_one_target() {
+        for (islands, offered) in [(0, false), (1, true)] {
+            for bears in [1, 20] {
+                let others = [("Ashnod's Altar", 1), ("Island", islands)];
+                let opposing = [&[THALIA][..], &vec![BEARS; bears][..]].concat();
+                let cast = discard_spell("Necrotic Fumes", &others, &opposing);
+                assert_eq!(
+                    (cast.is_offered(), cast.targets),
+                    (offered, 1),
+                    "{others:?} against {bears} Grizzly Bears"
+                );
+            }
+        }
+    }
+
     // The first card of a row; the others are on the battlefield.
     #[derive(Clone, Copy, Debug)]
     enum First {
         Untapped,
         Tapped,
         InHand,
+        /// Chosen as one of the spell's sacrifices.
+        Held,
     }
-    use First::{InHand, Tapped, Untapped};
+    use First::{Held, InHand, Tapped, Untapped};
 
     const COUNTED: &[(First, &[&str])] = &[
         (Untapped, &[PET]),
@@ -59088,6 +59114,7 @@ mod malcolm_cost_selection {
         (Untapped, &["Underground Sea"]),
         (Tapped, &["Azorius Signet"]),
         (Tapped, &[PET, "Cryptolith Rite"]),
+        (Held, &["Goblin Chieftain", "Ashnod's Altar"]),
     ];
 
     // The Prism, the Familiar and the Temple can't be activated here.
@@ -59111,6 +59138,7 @@ mod malcolm_cost_selection {
         (Untapped, &["Island", "Mana Reflection"]),
         (Untapped, &["Inspiring Statuary"]),
         (Untapped, &["Ashnod's Altar", "Anger"]),
+        (Untapped, &["Goblin Chieftain", "Ashnod's Altar"]),
     ];
 
     #[test]
@@ -59120,7 +59148,7 @@ mod malcolm_cost_selection {
             for &(first, cards) in rows {
                 let mut s = GameScenario::new();
                 let zone = match first {
-                    Untapped | Tapped => Zone::Battlefield,
+                    Untapped | Tapped | Held => Zone::Battlefield,
                     InHand => Zone::Hand,
                 };
                 let source = s.add_real_card(P0, cards[0], zone, db);
@@ -59134,8 +59162,14 @@ mod malcolm_cost_selection {
                 state.objects.get_mut(&source).unwrap().tapped = matches!(first, Tapped);
                 state.layers_dirty.mark_full();
                 crate::game::layers::flush_layers(state);
+                let held = [(source, ReservedUse::Present)];
+                let held = if matches!(first, Held) {
+                    &held[..]
+                } else {
+                    &[]
+                };
                 assert_eq!(
-                    mana_estimate_may_fall_short(state, P0, spell),
+                    mana_estimate_may_fall_short(state, P0, spell, held),
                     falls_short,
                     "{first:?} {cards:?}"
                 );

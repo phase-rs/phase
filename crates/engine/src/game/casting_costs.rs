@@ -788,11 +788,22 @@ pub(super) fn resolution_target_trial_payment_policy<'a>(
     }
 }
 
-/// CR 601.2h: these payments read the player and board. A creature
-/// can be sacrificed for a spell even if the spell targets it.
+/// CR 601.2f + CR 601.2h: these payments read the player and board. The total
+/// is locked before them, and a creature can be sacrificed, exiled or tapped for
+/// a spell even if the spell targets it.
 fn resolution_target_payment_is_shareable(cost: &AbilityCost) -> bool {
-    use crate::types::ability::{ControllerRef, CostObjectCount, SacrificeRequirement};
+    use crate::types::ability::{
+        ControllerRef, CostObjectCount, SacrificeRequirement, TapCreaturesRequirement,
+    };
 
+    let reads_board_only = |filter: &TargetFilter| {
+        matches!(
+            filter,
+            TargetFilter::Typed(filter)
+                if filter.properties.is_empty()
+                    && matches!(filter.controller, None | Some(ControllerRef::You))
+        )
+    };
     match cost {
         AbilityCost::PayLife {
             amount: QuantityExpr::Fixed { .. },
@@ -805,13 +816,20 @@ fn resolution_target_payment_is_shareable(cost: &AbilityCost) -> bool {
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::Exactly { .. },
                 }
-            ) && matches!(
-                &cost.target,
-                TargetFilter::Typed(filter)
-                    if filter.properties.is_empty()
-                        && matches!(filter.controller, None | Some(ControllerRef::You))
-            )
+            ) && reads_board_only(&cost.target)
         }
+        // Necrotic Fumes.
+        AbilityCost::Exile {
+            count,
+            filter: Some(filter),
+            ..
+        } => *count < EXILE_COST_ANY_NUMBER && reads_board_only(filter),
+        // New Blood.
+        AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::Count { .. },
+            filter,
+            direction: TapStateChange::Tap,
+        } => reads_board_only(filter),
         AbilityCost::Composite { costs } => {
             costs.iter().all(resolution_target_payment_is_shareable)
         }
