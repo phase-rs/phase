@@ -46366,9 +46366,6 @@ fn is_choose_as_targeting(rest: &str) -> bool {
         {
             return false;
         }
-        if chooses_among_saddlers(&parse_target(after_article).0) {
-            return true;
-        }
         // Must reference controller to be targeting-like.
         // "they control" covers "target opponent chooses a creature they control"
         // where "they" refers to the targeted player (CR 608.2d).

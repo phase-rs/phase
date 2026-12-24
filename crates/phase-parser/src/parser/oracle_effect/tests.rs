@@ -107389,6 +107389,53 @@ fn calamity_repeats_an_untargeted_saddler_choice_and_its_copy() {
     );
 }
 
+/// CR 702.171c + CR 115.10a: an untargeted saddler choice takes the TargetOnly path only
+/// when its phrase is read to its end; unread words leave the clause unimplemented.
+#[test]
+fn a_saddler_choice_with_unread_words_stays_unimplemented() {
+    use crate::types::ability::FilterProp;
+    let root_of = |choice: &str| {
+        let parsed = parse_oracle_text(
+            &format!("Whenever Calamity attacks while saddled, choose {choice}.\nSaddle 1"),
+            "Calamity, Galloping Inferno",
+            &["Saddle".into()],
+            &["Legendary".into(), "Creature".into()],
+            &["Horse".into(), "Mount".into()],
+        );
+        parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("trigger effect")
+            .clone()
+    };
+
+    let whole = root_of("a creature that saddled it this turn");
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(chosen),
+    } = whole.effect.as_ref()
+    else {
+        panic!("expected a TargetOnly choice, got {:?}", whole.effect);
+    };
+    assert!(chosen.properties.contains(&FilterProp::SaddledSource));
+    assert_eq!(whole.target_choice_timing, TargetChoiceTiming::Resolution);
+    assert!(
+        !collect_chain_effects(&whole)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+        "{whole:?}"
+    );
+
+    let (filter, remainder) = parse_target("a creature that saddled it this turn of your choice");
+    assert!(chooses_among_saddlers(&filter), "{filter:?}");
+    assert_eq!(remainder.trim(), "of your choice");
+
+    let unread = root_of("a creature that saddled it this turn of your choice");
+    assert!(
+        matches!(unread.effect.as_ref(), Effect::Unimplemented { .. }),
+        "{unread:?}"
+    );
+}
+
 /// CR 608.2c + CR 118.12a: the counted repeat lands on the ROOT ability as
 /// `repeat_for`, which the runtime drives together with the unless-payment gate
 /// (the same player chooses each time).
