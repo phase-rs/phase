@@ -42123,9 +42123,11 @@ fn event_outcome_was_won_by_controller(event: &GameEvent, controller: PlayerId) 
     }
 }
 
-/// Resolve the payer for an unless-pay modifier from the trigger event context.
-/// `TriggeringPlayer` resolves to the player involved in the triggering event
-/// (e.g., the opponent who cast a spell for Esper Sentinel).
+/// Resolve the player an unless-pay modifier asks to pay. The filter decides
+/// where that player is read from: `TriggeringPlayer` is the player involved in
+/// the triggering event (e.g., the opponent who cast a spell for Esper
+/// Sentinel), `Controller` is the ability's controller, and the target-relative
+/// filters read the ability's targets.
 fn resolve_unless_payer(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -42156,7 +42158,11 @@ fn resolve_unless_payer(
                     })
                 })
         }
-        TargetFilter::Controller => Some(state.active_player),
+        // CR 109.5 + CR 118.12a: "unless you pay" asks the ability's
+        // controller, whosever turn it is.
+        TargetFilter::Controller => {
+            crate::game::targeting::resolve_effect_player_ref(state, ability, payer)
+        }
         // CR 702.21a + CR 603.7c: Ward firing on `BecomesTarget` produces a
         // counter ability whose unless-payer is the controller of the
         // offending spell — resolved via the trigger event's source object.
@@ -55338,6 +55344,39 @@ mod tests {
         assert_eq!(
             resolve_unless_payer(&state, &ability, &TargetFilter::TriggeringPlayer),
             Some(PlayerId(1))
+        );
+    }
+
+    /// CR 109.5: for an activated ability, "you" is the player who activated it,
+    /// neither the active player nor the source permanent's current controller.
+    /// Printed shape: P2 activates Crooked Scales ("... destroy target creature
+    /// you control unless you pay {3} ...") on P0's turn and P1 gains control of
+    /// it in response.
+    #[test]
+    fn resolve_unless_payer_controller_is_the_abilitys_controller() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.active_player = PlayerId(0);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(2),
+            "Crooked Scales".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&source).unwrap().controller = PlayerId(1);
+        let ability = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                cant_regenerate: false,
+            },
+            vec![],
+            source,
+            PlayerId(2),
+        );
+
+        assert_eq!(
+            resolve_unless_payer(&state, &ability, &TargetFilter::Controller),
+            Some(PlayerId(2))
         );
     }
 

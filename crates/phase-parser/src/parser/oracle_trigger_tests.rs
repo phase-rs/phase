@@ -19887,16 +19887,16 @@ fn trigger_unless_you_pay_n_life() {
 }
 
 #[test]
-fn trigger_unless_they_pay_life_binds_phase_that_player_to_scoped_player() {
-    // Blood Clock — phase-scoped "that player" is the active player whose
-    // upkeep began, not an event player from a spell/action trigger.
+fn trigger_unless_they_pay_life_binds_phase_that_player_to_triggering_player() {
+    // Blood Clock, CR 603.2b + CR 102.1: the triggering event is the upkeep
+    // beginning, so "that player" is that event's player, the active player.
     let def = parse_trigger_line(
             "At the beginning of each player's upkeep, that player returns a permanent they control to its owner's hand unless they pay 2 life.",
             "Blood Clock",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     assert!(
         matches!(
             unless_pay.cost,
@@ -21840,8 +21840,8 @@ fn trigger_prepositional_for_each_opponent_unless_still_hoists() {
 /// scope-subject scan — `effect_references_that_player` matches "to that
 /// player" in "deals 1 damage to that player" and returns `TriggeringPlayer`.
 /// This pins that arm ordering. It does not assert the resulting payer is the
-/// right one for this card: `TriggeringPlayer` is unresolvable on a phase
-/// trigger, so the payment is skipped — a known residual; no follow-up issue filed yet.
+/// right one for this card: on a phase trigger `TriggeringPlayer` resolves to
+/// the player whose upkeep it is, but Hex should ask each player separately.
 #[test]
 fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     let def = parse_trigger_line(
@@ -21861,18 +21861,17 @@ fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     );
 }
 
-/// NEGATIVE, CR 603.2b: Mogis's phase-scoped "that player" is
-/// answered by the `condition_introduces_scoped_phase_player` arm, which
-/// precedes the scope-subject scan and must keep winning.
+/// CR 603.2b + CR 102.1: Mogis's "that player" is the player whose upkeep
+/// began, i.e. the player of the triggering phase event, not Mogis's controller.
 #[test]
-fn trigger_scoped_phase_player_unless_keeps_controller_payer() {
+fn trigger_scoped_phase_player_unless_binds_triggering_player() {
     let def = parse_trigger_line(
             "At the beginning of each opponent's upkeep, Mogis deals 2 damage to that player unless they sacrifice a creature of their choice.",
             "Mogis, God of Slaughter",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     let AbilityCost::Sacrifice(cost) = &unless_pay.cost else {
         panic!("cost should be Sacrifice, got {:?}", unless_pay.cost);
     };
