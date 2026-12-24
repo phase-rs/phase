@@ -4502,6 +4502,20 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
         }
     }
 
+    // CR 613.6: keep which static abilities' effects started, for the entry check
+    // (`lost_effect_had_started`) after some of them were lost in this pass.
+    state.started_static_effects = started_effect_sets
+        .into_keys()
+        .filter_map(|key| match key {
+            ContinuousEffectGroupKey::Static {
+                source,
+                definition_index,
+            } => Some((source, definition_index)),
+            ContinuousEffectGroupKey::Transient { .. }
+            | ContinuousEffectGroupKey::GrantedStatic { .. } => None,
+        })
+        .collect();
+
     bf_ids
 }
 
@@ -7731,7 +7745,7 @@ fn started_effect_of_a_lost_ability_affects_entry(
         // as in layer 4 (`set_land_subtype_replacing`). So does a grant to an object
         // with no abilities of its own, which `starts_by_ability_layer` tells apart.
         .filter(|source| !source.is_phased_out() && source.granted_abilities_from == Some(0))
-        .flat_map(|source| started_effects_of_lost_abilities(state, source, recipient_ids))
+        .flat_map(|source| started_effects_of_lost_abilities(state, source))
         .any(|effect| {
             // An effect that can't reach an entrant can still count it.
             let (magnitude_counts, affected_set_counts) = effect_population_reads(&effect);
@@ -7750,7 +7764,6 @@ fn started_effect_of_a_lost_ability_affects_entry(
 fn started_effects_of_lost_abilities(
     state: &GameState,
     source: &crate::game::game_object::GameObject,
-    recipient_ids: &BTreeSet<ObjectId>,
 ) -> Vec<ActiveContinuousEffect> {
     let definitions = static_definitions_before_ability_loss(state, source);
     let starts_by_ability_layer = |def: &StaticDefinition| {
@@ -7782,9 +7795,7 @@ fn started_effects_of_lost_abilities(
                 .iter()
                 .filter(|effect| effect.def_index == Some(*def_index))
                 .min_by_key(|effect| effect.layer)
-                .is_some_and(|first| {
-                    lost_effect_had_started(state, first, *def_index, def, recipient_ids)
-                })
+                .is_some_and(|first| lost_effect_had_started(state, first, *def_index, def))
         })
         .map(|(def_index, _)| def_index)
         .collect();
@@ -7804,33 +7815,31 @@ fn lost_effect_had_started(
     first: &ActiveContinuousEffect,
     def_index: usize,
     def: &StaticDefinition,
-    recipient_ids: &BTreeSet<ObjectId>,
 ) -> bool {
     match first.layer {
-        Layer::Copy | Layer::Control | Layer::Text => true,
-        // CR 305.7: a land-type setting removes abilities in layer 4. There this
-        // effect may have applied first (Ashaya makes itself a nonbasic land, which
-        // Blood Moon then applies to) or never (Urborg, CR 613.8a).
-        Layer::Type | Layer::Color if land_type_was_set(state, first.source_id) => {
-            static_part_was_applied(state, None, first.source_id, def_index, |_| true)
-                || (first.layer == Layer::Type && {
-                    // It leaves no record if it applied to nothing.
-                    let older: Vec<ObjectId> = state
-                        .battlefield
-                        .iter()
-                        .copied()
-                        .filter(|id| !recipient_ids.contains(id))
-                        .collect();
-                    select_affected_ids(state, first, &older).is_empty()
-                })
+        // The last full pass recorded every effect that started. A lost effect is
+        // absent if it depended on the one that removed its ability (Urborg under
+        // Blood Moon, CR 613.8a), and present if it applied first (Ashaya makes
+        // itself a nonbasic land, which Blood Moon then applies to), also when it
+        // had nothing to apply to.
+        Layer::Copy | Layer::Control | Layer::Type | Layer::Color => {
+            state.objects.get(&first.source_id).is_some_and(|source| {
+                state
+                    .started_static_effects
+                    .contains(&(ObjectIncarnationRef::from_object(source), def_index))
+            })
         }
-        Layer::Type | Layer::Color => true,
+        // Word substitutions apply before the main gather, which skips them, so the
+        // record never holds one. No loss of abilities is that early.
+        Layer::Text => true,
         // CR 613.8a: an effect of layer 6 depends on another one that removes its
         // ability there, so it never starts. One that removes its own ability has
-        // started (Humility while Opalescence makes it a creature).
+        // started (Humility while Opalescence makes it a creature). The record
+        // can't answer here: the pass doesn't order such removals in layer 6, so an
+        // effect that should never start can be in it (Goblin Chieftain, #12582).
         Layer::Ability => static_part_was_applied(
             state,
-            Some(first.source_id),
+            first.source_id,
             first.source_id,
             def_index,
             |mod_index| {
@@ -7864,19 +7873,19 @@ fn static_definitions_before_ability_loss(
 }
 
 /// Whether the last full pass applied a modification that `part` accepts, of the
-/// static ability `def_index` of `source`, to `recipient` (to any object if `None`).
+/// static ability `def_index` of `source`, to `recipient`.
 fn static_part_was_applied(
     state: &GameState,
-    recipient: Option<ObjectId>,
+    recipient: ObjectId,
     source: ObjectId,
     def_index: usize,
     part: impl Fn(usize) -> bool,
 ) -> bool {
     state
         .attribution
-        .iter()
-        .filter(|(id, _)| recipient.is_none_or(|recipient| recipient == **id))
-        .flat_map(|(_, attribution)| attribution.by_layer.values().flatten())
+        .get(&recipient)
+        .into_iter()
+        .flat_map(|attribution| attribution.by_layer.values().flatten())
         .any(|applied| {
             matches!(
                 *applied,
@@ -7886,45 +7895,6 @@ fn static_part_was_applied(
                     mod_index,
                 } if applied_source == source && applied_def == def_index && part(mod_index)
             )
-        })
-}
-
-/// CR 305.7: whether an effect set the basic land type of `id` in the last full pass.
-fn land_type_was_set(state: &GameState, id: ObjectId) -> bool {
-    let sets_land_type = |modification: &ContinuousModification| {
-        matches!(
-            modification,
-            ContinuousModification::SetBasicLandType { .. }
-                | ContinuousModification::SetChosenBasicLandType
-        )
-    };
-    state
-        .attribution
-        .get(&id)
-        .and_then(|attribution| attribution.by_layer.get(&Layer::Type))
-        .into_iter()
-        .flatten()
-        .any(|applied| match *applied {
-            EffectRef::Transient { id, mod_index } => state
-                .transient_continuous_effects
-                .iter()
-                .filter(|effect| effect.id == id)
-                .any(|effect| {
-                    effect
-                        .modifications
-                        .get(mod_index)
-                        .is_some_and(sets_land_type)
-                }),
-            EffectRef::Static {
-                source,
-                def_index,
-                mod_index,
-            } => state.objects.get(&source).is_some_and(|source| {
-                static_definitions_before_ability_loss(state, source)
-                    .get(def_index)
-                    .and_then(|def| def.modifications.get(mod_index))
-                    .is_some_and(sets_land_type)
-            }),
         })
 }
 
@@ -33687,6 +33657,7 @@ mod tests {
     /// CR 613.8c: Ashaya waits for each animated land, so every step previews all of
     /// them. A preview of one land must cost the same whatever else is in play: ten
     /// more permanents add only the scans that don't depend on the number of lands.
+    /// A guard for that cost: the order of the effects is the same without it.
     #[test]
     fn previewing_an_animated_land_does_not_scan_the_battlefield() {
         // (objects scanned, previews) in one full pass.
@@ -37213,6 +37184,9 @@ mod tests {
     /// The wipe clears Human/Wizard first, then `AddSubtype{Frog}` survives, so
     /// the result is exactly `[Frog]`. Applying the add first would wipe Frog too
     /// and leave the subtype list empty.
+    ///
+    /// A guard for existing behavior, not a test of the live layer-4 selection:
+    /// one static is one effect, so nothing else can wait for it (CR 613.6).
     #[test]
     fn same_static_modifications_apply_in_written_order() {
         let mut state = setup();

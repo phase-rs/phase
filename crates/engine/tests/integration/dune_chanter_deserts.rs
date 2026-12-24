@@ -629,6 +629,10 @@ fn a_later_basic_land_type_setter_removes_desert() {
 /// CR 305.7 + CR 613.8a: Jinx on Urborg, Tomb of Yawgmoth removes the ability
 /// that makes each land a Swamp. That changes the existence of Urborg's effect,
 /// so Urborg's effect waits for Jinx's although it is older, and never applies.
+///
+/// A guard: an order in which every effect on lands waits for any effect that sets
+/// a land type gives this result too. It fails if the lost ability is not a reason
+/// to wait.
 #[test]
 fn a_basic_land_type_setter_on_urborg_ends_its_effect() {
     let mut scenario = board();
@@ -921,6 +925,9 @@ fn an_older_effect_waits_for_the_newer_one_that_changes_what_it_applies_to() {
 /// CR 305.7 + CR 613.7: Song of the Dryads on a land makes nothing a land that
 /// wasn't one, so Dune Chanter's older effect doesn't depend on the Song's. The
 /// Song applies last and replaces Desert.
+///
+/// A guard: timestamp order alone gives this result too. It fails if Dune Chanter's
+/// effect waits for every effect that sets a card type.
 #[test]
 fn song_of_the_dryads_on_your_land_removes_desert() {
     let mut scenario = board();
@@ -968,6 +975,11 @@ struct JinxedBoard {
 /// Asserts what every such board shares. The newer effect makes no permanent of
 /// P0's a land that wasn't one, so Dune Chanter's effect doesn't depend on it
 /// (CR 613.8a) and stays before Jinx's (CR 613.7).
+///
+/// The assert before the newer effect tests that Dune Chanter's effect doesn't wait
+/// for Jinx's.
+/// The asserts after it guard the comparison of what Dune Chanter's effect applies
+/// to with and without the newer one.
 #[track_caller]
 fn jinx_a_forest_then_cast(
     newer: &str,
@@ -1204,6 +1216,9 @@ fn toph_waits_for_darksteel_mutation_to_make_an_artifact() {
 /// CR 613.7 + CR 613.8a: Imprisoned in the Moon on an opponent's creature gives
 /// Prismatic Omen no new land, so the Omen's effect stays before Ultima's newer
 /// one and the blighted land keeps no land type.
+///
+/// A guard: timestamp order alone gives this result too. It fails if the Omen's
+/// effect waits for every effect that sets a card type.
 #[test]
 fn imprisoned_in_the_moon_does_not_restore_types_ultima_removed() {
     let mut scenario = board();
@@ -1246,6 +1261,9 @@ fn imprisoned_in_the_moon_does_not_restore_types_ultima_removed() {
 /// CR 205.1a + CR 613.7: Darksteel Mutation on your creature leaves it a
 /// creature, so Arcane Adaptation's older effect doesn't depend on the
 /// Mutation's, which removes the chosen type.
+///
+/// A guard: timestamp order alone gives this result too. It fails if the
+/// Adaptation's effect waits for every effect that sets a card type.
 #[test]
 fn darksteel_mutation_removes_the_type_arcane_adaptation_added() {
     let mut scenario = board();
@@ -1304,6 +1322,9 @@ fn arcane_adaptation_waits_for_awaken_the_ancient_to_make_a_creature() {
 /// effect waits for it and applies after Curse of Conformity's, which reads only
 /// nonlegendary creatures and waits for nothing. A creature that resolves later
 /// gets the same order as the one already there.
+///
+/// No static ability here reads the stack, so only the check for layer-4
+/// dependencies asks for the full pass when the new creature enters.
 #[test]
 fn a_permanent_that_enters_later_follows_the_same_order() {
     let mut scenario = board();
@@ -1333,16 +1354,26 @@ fn a_permanent_that_enters_later_follows_the_same_order() {
         "Xenograft waits for the March",
     );
 
-    runner.cast(new_bears).resolve();
+    runner.cast(new_bears).commit();
+    perf_counters::reset();
+    runner.advance_until_stack_empty();
+    let counters = perf_counters::snapshot();
 
     assert_zone(&runner, new_bears, Zone::Battlefield, "the new Bears");
     assert_subtypes(&runner, new_bears, &["Elf"], "the new Bears");
+    assert_eq!(
+        counters.layers_escalated, 1,
+        "the new Bears need a full layer pass"
+    );
 }
 
 /// CR 613.8a: Starfield of Nyx needs five enchantments, and Gliding Licid's newer
 /// effect makes the Licid the fifth. As an Aura the Licid is not one Starfield
 /// animates, but it changes whether Starfield animates the others, so Starfield's
 /// older effect waits for it.
+///
+/// A guard for the condition: it fails if only the Licid is compared before and
+/// after the change, not the enchantments Starfield can animate.
 #[test]
 fn starfield_of_nyx_waits_for_the_licid_that_becomes_the_fifth_enchantment() {
     for other_enchantments in [2, 3] {
@@ -1377,6 +1408,9 @@ fn starfield_of_nyx_waits_for_the_licid_that_becomes_the_fifth_enchantment() {
 /// creature type (CR 205.3m). Crewing the legendary Heart of Kiran makes it a
 /// creature, so the Nexus's older effect waits for the crew effect and applies
 /// after Curse of Conformity's.
+///
+/// The new Bears are a guard, not a test of the entry check: the Nexus's effect
+/// also reads creature spells on the stack, which alone forces a full layer pass.
 #[test]
 fn a_permanent_that_enters_later_follows_the_same_order_under_maskwood_nexus() {
     let mut scenario = board();
@@ -1628,33 +1662,41 @@ fn a_token_that_enters_after_painters_servant_was_mutated_has_the_chosen_color()
 }
 
 /// CR 613.6: an effect with parts in two layers. Kudo's "are Bears" applied in
-/// layer 4, so its "base power and toughness 2/2" applies in layer 7b too.
+/// layer 4, so its "base power and toughness 2/2" applies in layer 7b too. The
+/// same holds without another creature: the effect started with nothing to apply
+/// to, which is not the same as never having started.
 #[test]
 fn a_token_that_enters_after_kudo_was_mutated_is_a_two_two_bear() {
-    let mut scenario = board();
-    let kudo = scenario.add_real_card(P0, "Kudo, King Among Bears", Zone::Battlefield, db());
-    let old = scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db());
-    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
-    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
-    add_mana(&mut scenario, P0, &[ManaType::White; 4]);
-    let mut runner = scenario.build();
-    know_every_creature_type(&mut runner);
+    for older_goblin in [true, false] {
+        let mut scenario = board();
+        let kudo = scenario.add_real_card(P0, "Kudo, King Among Bears", Zone::Battlefield, db());
+        let old = older_goblin
+            .then(|| scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db()));
+        let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+        let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+        add_mana(&mut scenario, P0, &[ManaType::White; 4]);
+        let mut runner = scenario.build();
+        know_every_creature_type(&mut runner);
+        let board = format!("an older Goblin: {older_goblin}");
 
-    runner.cast(mutation).target_object(kudo).resolve();
-    assert_subtypes(
-        &runner,
-        old,
-        &["Goblin", "Warrior", "Bear"],
-        "the older Goblin",
-    );
-    assert_power_toughness(&runner, old, (2, 2), "the older Goblin");
-    runner.cast(alarm).resolve();
+        runner.cast(mutation).target_object(kudo).resolve();
+        assert_eq!(
+            runner.state().objects[&kudo].static_definitions.len(),
+            0,
+            "Kudo lost its ability; {board}"
+        );
+        if let Some(old) = old {
+            assert_subtypes(&runner, old, &["Goblin", "Warrior", "Bear"], &board);
+            assert_power_toughness(&runner, old, (2, 2), &board);
+        }
+        runner.cast(alarm).resolve();
 
-    let soldiers = tokens(&runner);
-    assert_eq!(soldiers.len(), 2);
-    for soldier in soldiers {
-        assert_subtypes(&runner, soldier, &["Soldier", "Bear"], "a new Soldier");
-        assert_power_toughness(&runner, soldier, (2, 2), "a new Soldier");
+        let soldiers = tokens(&runner);
+        assert_eq!(soldiers.len(), 2, "{board}");
+        for soldier in soldiers {
+            assert_subtypes(&runner, soldier, &["Soldier", "Bear"], &board);
+            assert_power_toughness(&runner, soldier, (2, 2), &board);
+        }
     }
 }
 
@@ -1696,6 +1738,8 @@ fn a_creature_that_enters_after_humility_removed_its_own_ability_is_a_one_one() 
 /// permanent, and the board needs no full layer pass when one enters: the effect
 /// depended on the one that removed the ability (Blood Moon on Urborg, Song of the
 /// Dryads on Dune Chanter), or the enchanted creature had no static ability.
+///
+/// A guard against needless full passes: without the entry check it passes too.
 #[test]
 fn an_effect_that_never_started_needs_no_full_layer_pass() {
     enum Loss {
@@ -1758,9 +1802,60 @@ fn an_effect_that_never_started_needs_no_full_layer_pass() {
     }
 }
 
+/// CR 613.8a: the same for Ashaya, your only creature, under an opponent's Song of
+/// the Dryads. Its effect never started. Once the Song has made Ashaya a land and
+/// nothing else, Ashaya's effect would apply to no older permanent, which must not
+/// pass for an effect that started with nothing to apply to.
+#[test]
+fn a_creature_that_enters_after_song_ended_ashaya_needs_no_full_layer_pass() {
+    let mut scenario = board();
+    // P1 casts the Song after combat, so the next precombat main phase is P0's.
+    scenario.at_phase(Phase::PostCombatMain);
+    let ashaya = scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db());
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    }
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let song = scenario.add_real_card(P1, "Song of the Dryads", Zone::Hand, db());
+    for player in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_real_card(player, "Forest", Zone::Library, db());
+        }
+    }
+    add_mana(&mut scenario, P1, &[ManaType::Green; 3]);
+    let mut runner = build_with_active(scenario, P1);
+
+    runner.cast(song).target_object(ashaya).resolve();
+    assert_zone(&runner, song, Zone::Battlefield, "the Song");
+    assert_core_types(&runner, ashaya, &[CoreType::Land], "the enchanted Ashaya");
+    assert_subtypes(&runner, ashaya, FOREST, "the enchanted Ashaya");
+    assert_eq!(
+        runner.state().objects[&ashaya].static_definitions.len(),
+        0,
+        "Ashaya lost its abilities"
+    );
+
+    pass_until_priority_in(&mut runner, P0, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0, "P0's own main phase");
+    runner.cast(bears).commit();
+    perf_counters::reset();
+    runner.advance_until_stack_empty();
+    let counters = perf_counters::snapshot();
+
+    assert_zone(&runner, bears, Zone::Battlefield, "the new Bears");
+    assert_core_types(&runner, bears, &[CoreType::Creature], "the new Bears");
+    assert_subtypes(&runner, bears, &["Bear"], "the new Bears");
+    assert_eq!(
+        (counters.layers_incremental, counters.layers_escalated),
+        (1, 0)
+    );
+}
+
 /// Goblin Chieftain's effect starts in layer 6, where Darksteel Mutation removes
 /// the ability, so a Goblin that enters gets nothing from it (CR 613.8a) and needs
 /// no full layer pass.
+///
+/// A guard against needless full passes: without the entry check it passes too.
 #[test]
 fn a_goblin_that_enters_after_its_chieftain_was_mutated_gets_nothing() {
     let mut scenario = board();
