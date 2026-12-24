@@ -199,16 +199,25 @@ impl Board {
         let state = self.runner.state();
         assert_eq!(state.phase, Phase::End, "the game is in the end step");
         assert!(state.stack.is_empty(), "every trigger has resolved");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "nothing in the end step waits on a prompt, got {:?}",
+            state.waiting_for
+        );
         events
             .iter()
-            .filter_map(|event| match event {
-                GameEvent::ZoneChanged {
+            .filter_map(|event| {
+                if let GameEvent::ZoneChanged {
                     object_id,
                     from: Some(Zone::Battlefield),
                     to: Zone::Exile,
                     ..
-                } => Some(*object_id),
-                _ => None,
+                } = event
+                {
+                    Some(*object_id)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -296,11 +305,12 @@ fn stack_outcomes(outcome: &CastOutcome, spell: ObjectId) -> Vec<StackResolution
     outcome
         .events()
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::StackResolved { object_id, outcome } if *object_id == spell => {
-                Some(*outcome)
+        .filter_map(|event| {
+            if let GameEvent::StackResolved { object_id, outcome } = event {
+                (*object_id == spell).then_some(*outcome)
+            } else {
+                None
             }
-            _ => None,
         })
         .collect()
 }
