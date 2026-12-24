@@ -5036,9 +5036,9 @@ mod create_multiplayer_draft_tests {
     /// is playable here it is playable with the database too.
     ///
     /// DELIBERATELY NOT ASSERTED HERE: that the deck is focused on two colours.
-    /// Without a card database every card scores a uniform 1.0 plus
-    /// `rarity_prior` (0.0 for a common), so `find_best_colors` ranks colours
-    /// by card count, weighted toward rarer cards. Equal totals resolve by
+    /// Without a card database every card scores the uniform fallback quality
+    /// (1.0) plus `rarity_prior` (0.0 for a common), so `find_best_colors` ranks
+    /// colours by card count, weighted toward rarer cards. Equal totals resolve by
     /// colour key, so the same pool builds the same deck every time (see
     /// `suggest.rs`'s `repeated_suggestions_break_equal_color_scores_by_color_key`).
     /// The three claims below are the ones this test asserts.

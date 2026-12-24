@@ -342,76 +342,76 @@ fn is_land(card: &DraftCardInstance) -> bool {
     card.type_line.to_ascii_lowercase().contains("land")
 }
 
+/// The five colour letters this file's colour logic uses, with their
+/// [`ManaColor`]. The single definition of which `DraftCardInstance::colors`
+/// entries count towards a colour.
+const COLOR_KEYS: [(&str, ManaColor); 5] = [
+    ("W", ManaColor::White),
+    ("U", ManaColor::Blue),
+    ("B", ManaColor::Black),
+    ("R", ManaColor::Red),
+    ("G", ManaColor::Green),
+];
+
+/// The [`COLOR_KEYS`] entry for `color`; `None` for anything else.
+fn color_key(color: &str) -> Option<(&'static str, ManaColor)> {
+    COLOR_KEYS.into_iter().find(|(key, _)| *key == color)
+}
+
+/// Sum `card_score` over the pool per colour and return the top 2 colour keys.
+/// Equal totals are ordered by the key string (B < G < R < U < W).
+///
+/// Scores are added in ascending order, not pool order: `f64` addition is not
+/// associative, so two colours holding the same scores could otherwise differ
+/// in the last bit and bypass the key tie-break.
+fn top_two_colors<'a, S>(
+    pool: &[DraftCardInstance],
+    card_score: impl Fn(&DraftCardInstance) -> S,
+) -> Vec<&'a str>
+where
+    S: Copy + Default + PartialOrd + std::ops::AddAssign,
+{
+    let mut scored: Vec<(S, &DraftCardInstance)> =
+        pool.iter().map(|card| (card_score(card), card)).collect();
+    scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut totals: HashMap<&'static str, S> = HashMap::new();
+    for (score, card) in scored {
+        for (key, _) in card.colors.iter().filter_map(|color| color_key(color)) {
+            *totals.entry(key).or_default() += score;
+        }
+    }
+
+    let mut ranked: Vec<(&'static str, S)> = totals.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    ranked.into_iter().take(2).map(|(key, _)| key).collect()
+}
+
 /// Find the 2 strongest colors in the pool by card count weighted by quality.
 fn find_best_colors<'a>(
     pool: &[DraftCardInstance],
     card_db: Option<&CardDatabase>,
 ) -> Vec<&'a str> {
     match card_db {
-        // Without a database: every card gets the uniform fallback quality (1.0)
-        // plus a rarity prior. Commons add exactly 1.0, so their totals are exact
-        // card counts, but the fractional rarity weights (for example 0.4 for an
-        // uncommon) make mixed-rarity f64 sums depend on addition order, which
-        // can split two equal totals in the last bit. Accumulate in fixed-point
-        // integers so the total is order-independent and the color-key
-        // tie-break is stable.
+        // Without a database the only weights are the uniform fallback quality
+        // and the fractional rarity priors, so totals that are equal on paper
+        // (ten commons against three commons and five uncommons) can still
+        // differ as `f64` sums. Fixed-point integers make them exactly equal.
         None => {
             const SCORE_SCALE: f64 = 1_000_000.0;
-            let mut color_scores: HashMap<&str, i64> = HashMap::new();
-
-            for card in pool {
-                let card_score = (score_card(card, None) * SCORE_SCALE).round() as i64;
-                for color in &card.colors {
-                    let key = match color.as_str() {
-                        "W" => "W",
-                        "U" => "U",
-                        "B" => "B",
-                        "R" => "R",
-                        "G" => "G",
-                        _ => continue,
-                    };
-                    *color_scores.entry(key).or_insert(0) += card_score;
-                }
-            }
-
-            let mut sorted: Vec<(&str, i64)> = color_scores.into_iter().collect();
-            sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-
-            sorted.into_iter().take(2).map(|(color, _)| color).collect()
+            top_two_colors(pool, |card| {
+                (score_card(card, None) * SCORE_SCALE).round() as i64
+            })
         }
-        // With a database: use the evaluated f64 scores directly. The evaluator
-        // produces non-integer values (creature efficiency, keyword bonuses) so
-        // per-card rounding would change the totals. The existing f64 accumulation
-        // with the color-key tie-break is the intended behaviour for the loaded
-        // path — it preserves genuine score differences and only breaks exact ties
-        // alphabetically.
-        Some(db) => {
-            let mut color_scores: HashMap<&str, f64> = HashMap::new();
-
-            for card in pool {
-                let card_score = score_card(card, Some(db));
-                for color in &card.colors {
-                    let key = match color.as_str() {
-                        "W" => "W",
-                        "U" => "U",
-                        "B" => "B",
-                        "R" => "R",
-                        "G" => "G",
-                        _ => continue,
-                    };
-                    *color_scores.entry(key).or_insert(0.0) += card_score;
-                }
-            }
-
-            let mut sorted: Vec<(&str, f64)> = color_scores.into_iter().collect();
-            sorted.sort_by(|a, b| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.0.cmp(b.0))
-            });
-
-            sorted.into_iter().take(2).map(|(color, _)| color).collect()
-        }
+        // Evaluated scores are not whole multiples of any fixed scale (creature
+        // efficiency divides by mana value), so rounding each card would change
+        // the totals. Sum them unrounded.
+        Some(_) => top_two_colors(pool, |card| score_card(card, card_db)),
     }
 }
 
@@ -468,14 +468,7 @@ fn compare_designation_keys(a: &DesignationKey<'_>, b: &DesignationKey<'_>) -> s
 /// The inverse direction of [`mana_type_to_color_str`]; `None` for any key that
 /// is not one of the five colour letters.
 fn color_key_to_mana_color(key: &str) -> Option<ManaColor> {
-    match key {
-        "W" => Some(ManaColor::White),
-        "U" => Some(ManaColor::Blue),
-        "B" => Some(ManaColor::Black),
-        "R" => Some(ManaColor::Red),
-        "G" => Some(ManaColor::Green),
-        _ => None,
-    }
+    color_key(key).map(|(_, color)| color)
 }
 
 /// The basic land that taps for one colour of mana.
@@ -696,15 +689,7 @@ fn distribute_lands(
     let mut color_counts: HashMap<&str, u32> = HashMap::new();
     for name in spell_names {
         if let Some(card) = card_by_name.get(name.as_str()) {
-            for color in &card.colors {
-                let key = match color.as_str() {
-                    "W" => "W",
-                    "U" => "U",
-                    "B" => "B",
-                    "R" => "R",
-                    "G" => "G",
-                    _ => continue,
-                };
+            for (key, _) in card.colors.iter().filter_map(|color| color_key(color)) {
                 *color_counts.entry(key).or_insert(0) += 1;
             }
         }
@@ -1019,50 +1004,168 @@ mod tests {
     }
 
     #[test]
-    fn genuinely_different_color_scores_rank_by_score_not_key() {
-        // Unequal scores must still rank by score, not by alphabetical key.
-        // Red: 2 commons (2.0) + 3 uncommons (4.2) = 6.2
-        // White: 4 commons (4.0) + 1 uncommon (1.4) = 5.4
-        // Red should win despite W < R alphabetically (key-only sort would pick White).
+    fn rarity_weight_ranks_a_later_color_key_above_an_equal_count() {
+        // Five cards each. White: 2 commons + 3 uncommons = 6.2; black and red:
+        // 5 commons = 5.0. A key-only sort, or a count without the rarity
+        // prior, would pick black and red.
         let mut pool = Vec::new();
-        for i in 0..4 {
+        for i in 0..5 {
             pool.push(instance(
-                &format!("White Common {i}"),
-                &["W"],
+                &format!("Black {i}"),
+                &["B"],
                 3,
-                "Creature — Soldier",
+                "Creature — Zombie",
             ));
-        }
-        let mut w_uc = instance("White Uncommon", &["W"], 3, "Creature — Knight");
-        w_uc.rarity = "uncommon".to_string();
-        pool.push(w_uc);
-
-        for i in 0..2 {
-            pool.push(instance(
-                &format!("Red Common {i}"),
-                &["R"],
-                3,
-                "Creature — Goblin",
-            ));
-        }
-        for i in 0..3 {
-            let mut uc = instance(&format!("Red Uncommon {i}"), &["R"], 3, "Creature — Shaman");
-            uc.rarity = "uncommon".to_string();
-            pool.push(uc);
+            pool.push(instance(&format!("Red {i}"), &["R"], 3, "Creature — Ogre"));
+            let mut white = instance(&format!("White {i}"), &["W"], 3, "Creature — Knight");
+            if i < 3 {
+                white.rarity = "uncommon".to_string();
+            }
+            pool.push(white);
         }
 
-        let colors = find_best_colors(&pool, None);
-        assert_eq!(
-            colors,
-            vec!["R", "W"],
-            "Red (6.2) should beat White (5.4), got {colors:?}"
+        for reversed in [false, true] {
+            if reversed {
+                pool.reverse();
+            }
+            assert_eq!(find_best_colors(&pool, None), vec!["W", "B"]);
+            let deck = suggest_deck(
+                &pool,
+                AiDifficulty::Medium,
+                None,
+                10,
+                0,
+                &DeckAddableCards::standard_basics(),
+            );
+            assert!(deck.lands.contains_key("Plains") && deck.lands.contains_key("Swamp"));
+            assert!(!deck.lands.contains_key("Mountain"));
+        }
+    }
+
+    #[test]
+    fn no_database_equal_totals_from_different_rarity_mixes_tie() {
+        // Blue: 10 commons. White: 3 commons + 5 uncommons. Both are 10 on
+        // paper, but white's `f64` sum is 10.000000000000002. Black's 14 lead,
+        // and leaves enough black and blue cards to fill all 23 spells.
+        let mut pool = Vec::new();
+        for i in 0..14 {
+            pool.push(instance(
+                &format!("Black {i}"),
+                &["B"],
+                3,
+                "Creature — Zombie",
+            ));
+        }
+        for i in 0..10 {
+            pool.push(instance(
+                &format!("Blue {i}"),
+                &["U"],
+                3,
+                "Creature — Drake",
+            ));
+        }
+        for i in 0..8 {
+            let mut white = instance(&format!("White {i}"), &["W"], 3, "Creature — Knight");
+            if i >= 3 {
+                white.rarity = "uncommon".to_string();
+            }
+            pool.push(white);
+        }
+
+        assert_eq!(find_best_colors(&pool, None), vec!["B", "U"]);
+        let deck = suggest_deck(
+            &pool,
+            AiDifficulty::Medium,
+            None,
+            40,
+            0,
+            &DeckAddableCards::standard_basics(),
         );
+        assert!(deck.lands.contains_key("Island") && !deck.lands.contains_key("Plains"));
+    }
 
-        // Reversed order should give the same result
-        let mut reversed_pool = pool.clone();
-        reversed_pool.reverse();
-        let colors_rev = find_best_colors(&reversed_pool, None);
-        assert_eq!(colors_rev, vec!["R", "W"], "reversed: got {colors_rev:?}");
+    #[test]
+    fn equal_score_multisets_tie_in_any_pool_order() {
+        // White meets its scores as 0.1, 0.2, 0.3 and blue as 0.3, 0.2, 0.1,
+        // which sum to different `f64` values in that order.
+        let pool: Vec<DraftCardInstance> = [
+            ("1", "W"),
+            ("2", "W"),
+            ("3", "W"),
+            ("3", "U"),
+            ("2", "U"),
+            ("1", "U"),
+        ]
+        .into_iter()
+        .map(|(tenths, color)| instance(tenths, &[color], 3, "Creature — Wizard"))
+        .collect();
+        let tenths = |card: &DraftCardInstance| card.name.parse::<f64>().unwrap() / 10.0;
+
+        assert_eq!(top_two_colors(&pool, tenths), vec!["U", "W"]);
+    }
+
+    /// The loaded-database path sums evaluated scores unrounded. Three Wind
+    /// Drakes (3.333… each) and two Savannah Lions (5.0 each) both total exactly
+    /// 10.0, so blue takes the second slot behind black by colour key. Rounding
+    /// each card would leave blue at 9.999999 and pick white.
+    #[test]
+    fn loaded_database_color_totals_are_not_rounded_per_card() {
+        let db = cube_regression_db();
+        let copies = |count: usize, name: &str, color: &str, cmc: u8, type_line: &str| {
+            (0..count)
+                .map(|i| {
+                    let mut card = instance(name, &[color], cmc, type_line);
+                    card.instance_id = format!("id-{name}-{i}");
+                    card.rarity = "cube".to_string();
+                    card
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut pool = copies(22, "Scathe Zombies", "B", 3, "Creature — Zombie");
+        pool.extend(copies(3, "Wind Drake", "U", 3, "Creature — Drake"));
+        pool.extend(copies(2, "Savannah Lions", "W", 1, "Creature — Cat"));
+
+        for reversed in [false, true] {
+            if reversed {
+                pool.reverse();
+            }
+            assert_eq!(find_best_colors(&pool, Some(&db)), vec!["B", "U"]);
+            let deck = suggest_deck(
+                &pool,
+                AiDifficulty::Medium,
+                Some(&db),
+                40,
+                0,
+                &DeckAddableCards::standard_basics(),
+            );
+            assert!(
+                deck.lands.contains_key("Swamp") && deck.lands.contains_key("Island"),
+                "lands {:?} should be Swamp/Island",
+                deck.lands
+            );
+            assert!(!deck.lands.contains_key("Plains"), "lands {:?}", deck.lands);
+        }
+    }
+
+    fn cube_regression_db() -> CardDatabase {
+        let creature =
+            |name: &str, shard: &str, generic: u8, power: u8, toughness: u8, keywords: &str| {
+                format!(
+                    r#""{name}": {{ "name": "{name}",
+                "mana_cost": {{ "type": "Cost", "shards": ["{shard}"], "generic": {generic} }},
+                "card_type": {{ "supertypes": [], "core_types": ["Creature"], "subtypes": [] }},
+                "power": "{power}", "toughness": "{toughness}", "loyalty": null, "defense": null,
+                "oracle_text": null, "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": {keywords} }}"#
+                )
+            };
+        let json = format!(
+            "{{ {}, {}, {} }}",
+            creature("Scathe Zombies", "Black", 2, 2, 2, "[]"),
+            creature("Wind Drake", "Blue", 2, 2, 2, r#"["Flying"]"#),
+            creature("Savannah Lions", "White", 0, 2, 1, "[]"),
+        );
+        CardDatabase::from_json_str(&json).unwrap()
     }
 
     /// Card DB with four W/U creatures plus an on-color (Plains/Island) and an
