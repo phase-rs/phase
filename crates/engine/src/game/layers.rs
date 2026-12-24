@@ -13065,8 +13065,10 @@ fn granted_static_dependency(
 /// it stays over-broad: for a type change, `b` need only write a type `a`'s
 /// filter tests (`type_change_can_change_selection`); for abilities and P/T, any
 /// change counts whenever the filter references that axis. It covers "what it
-/// applies to" only. The layer-4 selector (`needs_live_type_selection`) asks the
-/// current state whether such a type change does change the affected set, and
+/// applies to" only, and only through the affected filter: a type that just
+/// `a`'s condition reads (Rusted Relic's "as long as you control three or more
+/// artifacts") gives no edge. The layer-4 selector (`needs_live_type_selection`)
+/// asks the current state whether such a type change does change the affected set, and
 /// also decides existence changed by a land-type setting (CR 305.7) and every
 /// edge of a grant of every creature type. The referenced-provider reader uses
 /// the state-aware preview above. Each reevaluates one effect at a time
