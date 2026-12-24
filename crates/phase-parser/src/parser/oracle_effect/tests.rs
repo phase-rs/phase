@@ -17509,6 +17509,90 @@ fn effect_for_each_controlled_creature_copy_token_preserves_except_clause() {
     )));
 }
 
+/// CR 707.2 + CR 707.9a + CR 603.4: SHAPE — Face Yourself (verbatim Oracle text)
+/// lowers to a typed `CopyTokenOf` over the chosen target player's creatures,
+/// with extra haste and a granted end-step sacrifice trigger gated on its
+/// controller not controlling a planeswalker.
+#[test]
+fn effect_for_each_face_yourself_target_player_copy_token_preserves_haste_and_trigger() {
+    let def = parse_effect_chain(
+        "For each creature target player controls, create a token that's a copy of that creature, except it has haste and \"At the beginning of the end step, if you don't control a planeswalker, sacrifice this token.\"",
+        AbilityKind::Spell,
+    );
+    let Effect::CopyTokenOf {
+        target,
+        owner,
+        source_filter: Some(TargetFilter::Typed(source)),
+        count,
+        extra_keywords,
+        additional_modifications,
+        ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected CopyTokenOf, got {:?}", def.effect);
+    };
+    assert_eq!(*target, TargetFilter::None);
+    assert_eq!(*owner, TargetFilter::Controller);
+    assert_eq!(source.type_filters, [TypeFilter::Creature]);
+    assert_eq!(source.controller, Some(ControllerRef::TargetPlayer));
+    assert!(source.properties.is_empty(), "got {:?}", source.properties);
+    assert!(
+        def.repeat_for.is_none(),
+        "copy-source set must not lower to repeat_for"
+    );
+    assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+    assert_eq!(extra_keywords.as_slice(), [Keyword::Haste]);
+    let [ContinuousModification::GrantTrigger { trigger }] = additional_modifications.as_slice()
+    else {
+        panic!("expected one GrantTrigger, got {additional_modifications:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(trigger.trigger_zones, [Zone::Battlefield]);
+    assert!(trigger.valid_card.is_none() && trigger.valid_target.is_none());
+    assert!(!trigger.optional);
+    let Some(TriggerCondition::QuantityComparison {
+        lhs,
+        comparator,
+        rhs,
+    }) = trigger.condition.as_ref()
+    else {
+        panic!("expected QuantityComparison, got {:?}", trigger.condition);
+    };
+    assert_eq!(*comparator, Comparator::EQ);
+    assert_eq!(*rhs, QuantityExpr::Fixed { value: 0 });
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount {
+            filter: TargetFilter::Typed(pw),
+        },
+    } = lhs
+    else {
+        panic!("expected ObjectCount lhs, got {lhs:?}");
+    };
+    assert!(pw.type_filters.contains(&TypeFilter::Planeswalker));
+    assert_eq!(pw.controller, Some(ControllerRef::You));
+    assert!(pw.properties.iter().any(|p| matches!(
+        p,
+        FilterProp::InZone {
+            zone: Zone::Battlefield
+        }
+    )));
+    let execute = trigger.execute.as_deref().expect("sacrifice execute");
+    let Effect::Sacrifice {
+        target: sac_target,
+        count: sac_count,
+        ..
+    } = execute.effect.as_ref()
+    else {
+        panic!("expected Sacrifice, got {:?}", execute.effect);
+    };
+    assert_eq!(*sac_target, TargetFilter::SelfRef);
+    assert_eq!(
+        sac_count.count_expr(),
+        Some(&QuantityExpr::Fixed { value: 1 })
+    );
+}
+
 #[test]
 fn effect_for_each_copy_token_preserves_contextual_this_ability_except_clause() {
     let mut ctx = ParseContext {
@@ -21846,6 +21930,129 @@ fn assassins_trophy_its_controller_may_search_chain() {
         "chain must end after Shuffle; got extra: {:?}",
         shuffle.sub_ability
     );
+}
+
+/// CR 603.5 + CR 608.2d: printed triggers whose "may" belongs to a third-party
+/// subject stay optional, with that subject as the chooser.
+#[test]
+fn printed_third_party_may_triggers_stay_optional() {
+    use crate::parser::oracle_trigger::parse_trigger_line;
+    type Row = (
+        &'static str,
+        &'static str,
+        fn(&Effect) -> bool,
+        TargetFilter,
+    );
+    let rows: [Row; 2] = [
+        (
+            "Expedited Inheritance",
+            "Whenever a creature is dealt damage, its controller may exile that many cards from the top of their library. They may play those cards until the end of their next turn.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+            TargetFilter::EventTargetController,
+        ),
+        (
+            "Edric, Spymaster of Trest",
+            "Whenever a creature deals combat damage to one of your opponents, its controller may draw a card.",
+            |e| matches!(e, Effect::Draw { .. }),
+            TargetFilter::ParentTargetController,
+        ),
+    ];
+    for (name, text, is_variant, chooser) in rows {
+        let def = parse_trigger_line(text, name);
+        let execute = def.execute.unwrap_or_else(|| panic!("{name}: no execute"));
+        assert!(is_variant(&execute.effect), "{name}: {:?}", execute.effect);
+        assert!(execute.optional, "{name}");
+        assert_eq!(execute.optional_player, Some(chooser), "{name}");
+    }
+}
+
+/// CR 603.5 + CR 608.2d: the "may" rows are made-up shapes no printed card prints,
+/// each naming its nearest printed card; the plain rows are mandatory controls, of
+/// which Polymorph's and Reality Shift's are printed sentences.
+#[test]
+fn made_up_third_party_may_shapes_stay_optional() {
+    use crate::types::ability::AbilityKind;
+    type Row = (&'static str, &'static str, fn(&Effect) -> bool);
+    let may_rows: [Row; 5] = [
+        (
+            "Benthic Infiltrator",
+            "That player may exile the top card of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "Polymorph",
+            "Its controller may reveal cards from the top of their library until they reveal a creature card.",
+            |e| matches!(e, Effect::RevealUntil { .. }),
+        ),
+        (
+            "Aven Windreader",
+            "Its controller may reveal the top card of their library.",
+            |e| matches!(e, Effect::RevealTop { .. }),
+        ),
+        (
+            "Reality Shift",
+            "Its controller may manifest the top card of their library.",
+            |e| matches!(e, Effect::Manifest { .. }),
+        ),
+        (
+            "Bismuth Mindrender",
+            "Its controller may exile cards from the top of their library until they exile a nonland card.",
+            |e| matches!(e, Effect::ExileFromTopUntil { .. }),
+        ),
+    ];
+    let plain_rows: [Row; 7] = [
+        (
+            "Expedited Inheritance",
+            "Its controller exiles that many cards from the top of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "Benthic Infiltrator",
+            "That player exiles the top card of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "Polymorph",
+            "Its controller reveals cards from the top of their library until they reveal a creature card.",
+            |e| matches!(e, Effect::RevealUntil { .. }),
+        ),
+        (
+            "Aven Windreader",
+            "Its controller reveals the top card of their library.",
+            |e| matches!(e, Effect::RevealTop { .. }),
+        ),
+        (
+            "Reality Shift",
+            "Its controller manifests the top card of their library.",
+            |e| matches!(e, Effect::Manifest { .. }),
+        ),
+        (
+            "Bismuth Mindrender",
+            "Its controller exiles cards from the top of their library until they exile a nonland card.",
+            |e| matches!(e, Effect::ExileFromTopUntil { .. }),
+        ),
+        (
+            "Edric, Spymaster of Trest",
+            "Its controller draws a card.",
+            |e| matches!(e, Effect::Draw { .. }),
+        ),
+    ];
+    for (nearest, text, is_variant) in may_rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{nearest}: {:?}", def.effect);
+        assert!(def.optional, "{nearest}: {text}");
+        assert_eq!(
+            def.optional_player,
+            Some(TargetFilter::ParentTargetController),
+            "{nearest}: {text}"
+        );
+    }
+    for (nearest, text, is_variant) in plain_rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{nearest}: {:?}", def.effect);
+        assert!(!def.optional, "{nearest}: {text}");
+        assert_eq!(def.optional_player, None, "{nearest}: {text}");
+    }
 }
 
 /// CR 701.21a + CR 701.23a + CR 608.2c (issue #5977): The Hunger Tide Rises
