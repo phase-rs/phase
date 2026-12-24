@@ -10344,8 +10344,8 @@ mod tests {
     /// completion.
     ///
     /// Revert-to-red: deleting the liveness pre-check replays rock_b off the
-    /// battlefield, `sacrifice_permanent` errors, and the first assertion
-    /// fails.
+    /// battlefield, `sacrifice_payment_member` errors, and the first
+    /// assertion fails.
     #[test]
     fn ward_multi_resume_settles_unpaid_when_listed_permanent_left() {
         assert_ulamog_parses_to_ward_sacrifice_two();
