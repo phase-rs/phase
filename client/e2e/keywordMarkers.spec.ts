@@ -1237,7 +1237,7 @@ for (const viewport of [{ width: 844, height: 390 }, { width: 1920, height: 1080
           *, *::before, *::after { animation: none !important; transition: none !important; visibility: hidden !important; opacity: 1 !important }
           html, body { background: #000 !important }
           .permanent-keyword-overflow, .permanent-keyword-overflow::before,
-          :is(.permanent-keyword-overflow, [data-marker-shape]) > svg, :is(.permanent-keyword-overflow, [data-marker-shape]) > svg * { visibility: visible !important }
+          :is(.permanent-keyword-overflow, [data-marker-shape]) > svg, [data-marker-frame] { visibility: visible !important }
         ` });
         const cells = page.locator(".permanent-keyword-trigger > span");
         let overflows = 0;

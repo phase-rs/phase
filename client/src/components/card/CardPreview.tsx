@@ -2564,8 +2564,8 @@ function CardInfoPanel({
                 aria-describedby={tooltipId}
                 className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
-                <span className="inline-flex items-center gap-1">
-                  <span aria-hidden="true" className="inline-block h-[1.35em] w-[1.35em] shrink-0">
+                <span className="inline-flex items-baseline gap-1">
+                  <span aria-hidden="true" className="inline-block h-[1.35em] w-[1.35em] shrink-0 self-center">
                     <KeywordMarker keyword={kw} diamond={origin.kind !== "printed"} />
                   </span>
                   <RichLabel text={getKeywordDisplayText(kw)} size="xs" />

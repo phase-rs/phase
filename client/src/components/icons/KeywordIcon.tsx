@@ -8,7 +8,7 @@ import {
   type KeywordQualityArt,
   type KeywordQualityShape,
 } from "./keywordQualityArt";
-import { keywordDrawingOverflows, keywordIcon, keywordQualifier, keywordQualityKey, keywordQualityShape, keywordVariant, type KeywordQualifier } from "./keywordIcons";
+import { keywordIcon, keywordQualityKey, keywordQualityShape, type KeywordQualifier } from "./keywordIcons";
 
 function markerArtTransform(offset: { readonly x: number; readonly y: number } | undefined): string | undefined {
   return offset && (offset.x !== 0 || offset.y !== 0) ? `translate(${offset.x} ${offset.y})` : undefined;
@@ -43,7 +43,7 @@ function QualitySymbol({ art, fill, outline, shape, quality }: {
     : symbol;
 }
 
-/** The keyword drawing on the 24-unit art grid. Shared by the standalone icon and the marker. */
+/** The keyword drawing on the 24-unit art grid. The marker places it in its frame. */
 export function KeywordDrawing({ keyword }: { keyword: Keyword }) {
   const qualityShape = keywordQualityShape(keyword);
   const quality = keywordQualityKey(keyword);
@@ -84,7 +84,7 @@ export function KeywordDrawing({ keyword }: { keyword: Keyword }) {
   );
 }
 
-/** The optional cost/count badge; an HTML element in both the icon and the marker. */
+/** The optional cost/count badge; an HTML element over the marker. */
 export function KeywordCornerBadge({ qualifier }: { qualifier: KeywordQualifier }) {
   if (!qualifier.path && !qualifier.text) return null;
   return (
@@ -92,19 +92,6 @@ export function KeywordCornerBadge({ qualifier }: { qualifier: KeywordQualifier 
       {qualifier.path ? (
         <svg viewBox="0 0 24 24" className="h-full w-full" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d={qualifier.path} /></svg>
       ) : <span className="font-bold leading-none">{qualifier.text}</span>}
-    </span>
-  );
-}
-
-/** Decorative: the enclosing marker/detail row supplies the accessible name. */
-export function KeywordIcon({ keyword }: { keyword: Keyword }) {
-  const variant = keywordVariant(keyword);
-  return (
-    <span aria-hidden="true" data-keyword-icon={variant} className="relative inline-flex h-full w-full items-center justify-center">
-      <svg viewBox="0 0 24 24" className="h-full w-full" fill="currentColor" overflow={keywordDrawingOverflows(keyword) ? "visible" : undefined}>
-        <KeywordDrawing keyword={keyword} />
-      </svg>
-      {!keywordQualityShape(keyword) && <KeywordCornerBadge qualifier={keywordQualifier(keyword)} />}
     </span>
   );
 }

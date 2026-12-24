@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   KEYWORD_QUALITY_ART,
   KEYWORD_QUALITY_BASE_SHAPES,
+  KEYWORD_QUALITY_CENTER,
   keywordQualitySymbolOffset,
   type KeywordQuality,
+  type KeywordQualityArt,
 } from "../keywordQualityArt";
 import { MARKER_ART, type MarkerArt } from "../markerArt";
 
@@ -212,20 +214,28 @@ describe("keyword icon art centring", () => {
     expect(failures).toEqual([]);
   });
 
-  it("keeps shield symbols where the approved drawing has them and centres hexagon symbols on the box", () => {
+  it("centres every quality symbol: a little high in the shield, on the middle of the hexagon", () => {
+    // The person stands left of centre because of the small star beside it. The three dots of
+    // "several" balance by weight: one above, two below.
+    const offCentre: Partial<Record<KeywordQuality, { x: number; shieldY: number; hexagonY: number }>> = {
+      ChosenPlayer: { x: 13.3, shieldY: 11.3, hexagonY: 12 },
+      Several: { x: 12, shieldY: 10.7, hexagonY: 10.7 },
+    };
     const failures: string[] = [];
     for (const quality of Object.keys(KEYWORD_QUALITY_ART) as KeywordQuality[]) {
-      const shield = keywordQualitySymbolOffset("Protection", quality);
-      if (shield.x !== 0 || shield.y !== 0) {
-        failures.push(`shield:${quality}: offset (${shield.x}, ${shield.y})`);
-      }
-      const hexagon = keywordQualitySymbolOffset("HexproofFrom", quality);
-      const expectedY = quality === "Several" ? 0 : 0.7;
-      if (hexagon.x !== 0 || Math.abs(hexagon.y - expectedY) > 1e-9) {
-        failures.push(`hexagon:${quality}: offset (${hexagon.x}, ${hexagon.y}), expected (0, ${expectedY})`);
+      const art: KeywordQualityArt = KEYWORD_QUALITY_ART[quality];
+      const box = pathBBox(art.disc ? `${art.path} ${art.disc}` : art.path);
+      const scale = art.scale ?? 1;
+      const x = KEYWORD_QUALITY_CENTER.x + (box.cx - KEYWORD_QUALITY_CENTER.x) * scale;
+      const y = KEYWORD_QUALITY_CENTER.y + (box.cy - KEYWORD_QUALITY_CENTER.y) * scale;
+      const wanted = offCentre[quality] ?? { x: ART_CENTRE, shieldY: 11.3, hexagonY: ART_CENTRE };
+      for (const [shape, wantedY] of [["Protection", wanted.shieldY], ["HexproofFrom", wanted.hexagonY]] as const) {
+        const offset = keywordQualitySymbolOffset(shape, quality);
+        if (Math.abs(x + offset.x - wanted.x) > 0.35 || Math.abs(y + offset.y - wantedY) > 0.2) {
+          failures.push(`${shape}:${quality}: centre (${(x + offset.x).toFixed(2)}, ${(y + offset.y).toFixed(2)}), expected (${wanted.x}, ${wantedY})`);
+        }
       }
     }
     expect(failures).toEqual([]);
   });
-
 });

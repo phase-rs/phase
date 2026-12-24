@@ -2,7 +2,6 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useTranslation } from "react-i18next";
 
 import type { Keyword } from "../../adapter/types";
-import { KeywordIcon } from "../icons/KeywordIcon";
 import { KEYWORD_ICONS } from "../icons/keywordIcons";
 import { KEYWORD_QUALITY_ART, type KeywordQuality } from "../icons/keywordQualityArt";
 import { KeywordMarker } from "./KeywordMarker";
@@ -73,7 +72,6 @@ function KeywordMarkersGallery() {
               <div className="mt-2 flex flex-wrap items-center gap-4">
                 {[11, 16, 24].map((size) => (
                   <div key={size} className="flex items-center gap-2" style={{ fontSize: size }}>
-                    <span style={{ width: size, height: size }}><KeywordIcon keyword={keyword} /></span>
                     <span aria-label={t("markers.printed")} style={{ width: size, height: size }}><KeywordMarker keyword={keyword} diamond={false} /></span>
                     <span aria-label={t("markers.granted")} style={{ width: size, height: size }}><KeywordMarker keyword={keyword} diamond /></span>
                   </div>
@@ -92,7 +90,6 @@ function KeywordMarkersGallery() {
             <div className="mt-2 flex flex-wrap items-center gap-4">
               {[11, 16, 24].map((size) => (
                 <div key={size} className="flex items-center gap-2" style={{ fontSize: size }}>
-                  <span style={{ width: size, height: size }}><KeywordIcon keyword={variant} /></span>
                   <span aria-label={t("markers.printed")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} diamond={false} /></span>
                   <span aria-label={t("markers.granted")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} diamond /></span>
                 </div>
@@ -100,7 +97,7 @@ function KeywordMarkersGallery() {
             </div>
           </div>
         ))}
-        {families.map((keyword, index) => <div key={index} className="flex items-center gap-3 rounded border border-slate-600 p-3"><span className="h-6 w-6 text-2xl"><KeywordIcon keyword={keyword} /></span><code className="min-w-0 break-words text-xs">{JSON.stringify(keyword)}</code></div>)}
+        {families.map((keyword, index) => <div key={index} className="flex items-center gap-3 rounded border border-slate-600 p-3"><span className="h-6 w-6 text-2xl"><KeywordMarker keyword={keyword} diamond={false} /></span><code className="min-w-0 break-words text-xs">{JSON.stringify(keyword)}</code></div>)}
       </div>
     </div>
   );

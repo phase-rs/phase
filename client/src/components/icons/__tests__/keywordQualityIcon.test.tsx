@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Keyword } from "../../../adapter/types";
 import { KeywordMarker } from "../../board/KeywordMarker";
-import { KeywordIcon } from "../KeywordIcon";
 
 const redProtection: Keyword = { Protection: { Color: "Red" } };
 const whiteProtection: Keyword = { Protection: { Color: "White" } };
@@ -15,10 +14,10 @@ afterEach(cleanup);
 
 describe("keyword quality drawings", () => {
   it("fills the quality shape with a color and has no corner badge", () => {
-    const { container } = render(<KeywordIcon keyword={redProtection} />);
+    const { container } = render(<KeywordMarker keyword={redProtection} diamond={false} />);
     const icon = container.querySelector("[data-keyword-icon]")!;
     expect(icon).toHaveAttribute("aria-hidden", "true");
-    expect(icon.querySelector("span.absolute")).toBeNull();
+    expect(container.querySelector("span.absolute")).toBeNull();
     const paths = icon.querySelectorAll("svg path");
     expect(paths).toHaveLength(2);
     expect(paths[0]).toHaveAttribute("fill", "#d3202a");
@@ -26,7 +25,7 @@ describe("keyword quality drawings", () => {
   });
 
   it("draws White's center disc as its own outlined shape after the rays", () => {
-    const { container } = render(<KeywordIcon keyword={whiteProtection} />);
+    const { container } = render(<KeywordMarker keyword={whiteProtection} diamond={false} />);
     const paths = container.querySelectorAll("[data-keyword-icon] svg path");
     expect(paths).toHaveLength(3);
     expect(paths[1]).not.toHaveAttribute("stroke");
@@ -37,15 +36,15 @@ describe("keyword quality drawings", () => {
   });
 
   it("draws no disc for Blue", () => {
-    const { container } = render(<KeywordIcon keyword={blueProtection} />);
+    const { container } = render(<KeywordMarker keyword={blueProtection} diamond={false} />);
     const paths = container.querySelectorAll("[data-keyword-icon] svg path");
     expect(paths).toHaveLength(2);
   });
 
   it("outlines the quality shape with a white symbol for non-color qualities", () => {
-    const { container } = render(<KeywordIcon keyword={artifactProtection} />);
+    const { container } = render(<KeywordMarker keyword={artifactProtection} diamond={false} />);
     const icon = container.querySelector("[data-keyword-icon]")!;
-    expect(icon.querySelector("span.absolute")).toBeNull();
+    expect(container.querySelector("span.absolute")).toBeNull();
     const paths = icon.querySelectorAll("svg path");
     expect(paths[0]).toHaveAttribute("fill", "none");
     expect(paths[0]).toHaveAttribute("stroke", "currentColor");
@@ -58,7 +57,7 @@ describe("keyword quality drawings", () => {
       { Landwalk: "Island" } satisfies Keyword,
       { Protection: { Quality: "monocolored" } } satisfies Keyword,
     ]) {
-      const { container, unmount } = render(<KeywordIcon keyword={keyword} />);
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={false} />);
       expect(container.querySelector("span.absolute"), JSON.stringify(keyword)).not.toBeNull();
       unmount();
     }
@@ -69,8 +68,16 @@ describe("keyword quality drawings", () => {
       const { container, unmount } = render(<KeywordMarker keyword={redProtection} diamond={diamond} />);
       expect(container.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", diamond ? "diamond" : "circle");
       const icon = container.querySelector("[data-keyword-icon]");
-      expect(icon?.querySelector("span.absolute")).toBeNull();
+      expect(container.querySelector("span.absolute")).toBeNull();
       expect(icon?.querySelector("svg path")).toHaveAttribute("fill", "#d3202a");
+      unmount();
+    }
+  });
+
+  it("lets the wide outline reach past the art box, which would cut it off", () => {
+    for (const [keyword, overflow] of [[artifactProtection, "visible"], [redProtection, null], ["Flying", null]] as const) {
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond />);
+      expect(container.querySelector("[data-keyword-icon] svg")!.getAttribute("overflow"), JSON.stringify(keyword)).toBe(overflow);
       unmount();
     }
   });

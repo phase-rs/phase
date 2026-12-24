@@ -43,7 +43,7 @@ export type KeywordQuality = keyof typeof KEYWORD_QUALITY_ART;
 /** Scaling centre of the quality symbols on the 24-unit art grid (shield-friendly, above the box centre). */
 export const KEYWORD_QUALITY_CENTER = { x: 12, y: 11.3 } as const;
 
-/** Symbols stay buoyant inside the shield; the symmetrical hexagon centres them on the box. */
+/** Symbols sit a little high in the shield; the symmetrical hexagon centres them. "Several" stays: its dots already balance by weight. */
 export function keywordQualitySymbolOffset(shape: KeywordQualityShape, quality: KeywordQuality): { x: number; y: number } {
   return shape === "HexproofFrom" && quality !== "Several" ? { x: 0, y: 0.7 } : { x: 0, y: 0 };
 }
