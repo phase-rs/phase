@@ -8502,8 +8502,8 @@ fn assert_counted_offer(
     let mut hand = GameRunner::from_state(offered.clone());
     act(&mut hand, GameAction::DeclineShortcut);
     let declined = hand.state().clone();
-    // CR 608.2c: declining is a player action, which ends the last resolution's count and the
-    // library stamps a draw left, where the hand-played board has not acted again.
+    // Declining crosses an action boundary, where the engine clears the last resolution's count
+    // and the library stamps a draw left; the hand-played board has not acted again.
     let action_scoped = ["last_effect_count", "zone_change_library_knowledge_stamps"];
     let mut differs = differing_fields(&declined, undetected.runner.state());
     differs.retain(|field| !action_scoped.contains(&field.as_str()));
