@@ -55,9 +55,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 13 distinguishes face-only coin flips from called wins and losses
 /// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
 /// Version 14 lets an ability that came from another card use that card's
-/// spellbook and "To solve" condition (CR 707.2a). Older recordings replay with
-/// the lookup they were made with (see `CopiedCardData`).
-/// Version 16 flips every coin of one instruction before a player keeps any
+/// spellbook and "To solve" condition (CR 707.2a), and lets a solve ability do
+/// nothing to a permanent that left and came back (CR 400.7). Older recordings
+/// replay with the rules they were made with (see `CopiedCardData`).
+/// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+/// Version 17 flips every coin of one instruction before a player keeps any
 /// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
 /// flips before choosing which to ignore"), so one action answers for all of them;
 /// publishes those results together, ahead of the branches; finishes the run after a
@@ -74,7 +78,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.
-pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 16;
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
+
+/// First format version in which a returned permanent is a new object to a level ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 15;
 
 /// First format version in which a copied or granted ability brings its card's
 /// spellbook and "To solve" condition.

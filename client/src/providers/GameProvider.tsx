@@ -117,6 +117,7 @@ import {
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
@@ -2544,10 +2545,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);

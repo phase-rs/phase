@@ -60,7 +60,6 @@ import { useBandCentring } from "../hooks/useBandCentring.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
-import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
 import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
@@ -101,6 +100,7 @@ import { ArrowLayer } from "../arrows/ArrowLayer.tsx";
 import { BlockRequirementBadges } from "../components/combat/BlockRequirementBadges.tsx";
 import { AttackRequirementBadges } from "../components/combat/AttackRequirementBadges.tsx";
 import { BlockerConstraintBadges } from "../components/combat/BlockerConstraintBadges.tsx";
+import { BoardInputGatedContext } from "../components/board/BoardInteractionContext.tsx";
 import { GameBoard } from "../components/board/GameBoard.tsx";
 import { CardImage } from "../components/card/CardImage.tsx";
 import { GameCardPreview } from "../components/card/GameCardPreview.tsx";
@@ -230,6 +230,7 @@ import {
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
+import { presentTerminalResult } from "../stores/terminalResult.ts";
 import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID, SPECTATOR_PLAYER_ID } from "../constants/game";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -611,12 +612,7 @@ export function GamePage() {
         clearPromptOverlayState({ keepPresentation: true });
         if (gameId) clearGame(gameId);
         setTerminalReason(event.delivery.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-          ...(event.delivery.finalView && isValidFinalView(event.delivery.finalView)
-            ? { gameState: event.delivery.finalView }
-            : {}),
-        });
+        presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);
@@ -856,9 +852,7 @@ export function GamePage() {
         // Display is independent of native guest convergence. The provider /
         // adapter owns deletion after durable cleanup ownership is established.
         setTerminalReason(event.result.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.result.display.winner } },
-        });
+        presentTerminalResult(event.result.display.winner);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);
@@ -2277,17 +2271,19 @@ function GamePageContent({
           data-flex-zone="battlefield"
           data-tap-through
         >
-          <GameBoard
-            effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-            oppHud={oppHud}
-            playerHud={slimBar ? undefined : playerHud}
-            commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={commandReserve}
-            commandInRail={slimBar && !isSpectatorMode}
-            onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-            onViewZone={handleViewZone}
-            tableWashHost={tableWashHost}
-          />
+          <BoardInputGatedContext.Provider value={isReconnecting}>
+            <GameBoard
+              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+              oppHud={oppHud}
+              playerHud={slimBar ? undefined : playerHud}
+              commandUnderPilesFor={opponentDockPlayerId}
+              commandReserve={commandReserve}
+              commandInRail={slimBar && !isSpectatorMode}
+              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+              onViewZone={handleViewZone}
+              tableWashHost={tableWashHost}
+            />
+          </BoardInputGatedContext.Provider>
         </div>
 
         {/* Row 3: Player hand + zones. The hand is top-anchored in this row, so
