@@ -19,7 +19,7 @@ function isHit(event: GameEvent, hit: PreventedHit, prevention: DamagePrevented)
 }
 
 /** Whether `event` lies between two damage steps, or between two effects. CR 510.3: players get priority after each combat damage step. */
-const endsDamage = (event: GameEvent, inCombat: boolean): boolean =>
+export const endsDamage = (event: GameEvent, inCombat: boolean): boolean =>
   event.type === "PriorityPassed" || event.type === "PhaseChanged" || (!inCombat && event.type === "EffectResolved");
 
 /** The hit that already plays `hit`: its dealt part, or a swing another shield's share made. */

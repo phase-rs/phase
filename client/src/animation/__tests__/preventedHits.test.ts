@@ -99,6 +99,23 @@ describe("prevented hits", () => {
     });
   });
 
+  it("never join the flurry of the next damage step", () => {
+    // Twelve double strikers: the first hits are prevented in full, the second hits dealt.
+    const ids = Array.from({ length: 12 }, (_, id) => id + 1);
+    const total: GameEvent = {
+      type: "CombatDamageDealtToPlayer",
+      data: { player_id: 0, source_amounts: ids.map((id): [number, number] => [id, 1]), total_damage: 12 },
+    };
+    const flurries = normalizeEvents([
+      prevented(ME, ids.map((id): [number, number] => [id, 1])),
+      { type: "PriorityPassed", data: { player_id: 0 } },
+      ...ids.map((id) => dealt(id, ME, 1)), total,
+    ]).map(({ effects: [{ event, prevented: stopped }] }) =>
+      event.type === "GroupedDamageFlurry" ? [event.data.total_damage, event.data.hit_count, stopped] : event.type);
+
+    expect(flurries).toEqual([[0, 12, 12], [12, 12, undefined]]);
+  });
+
   it("stay one shield when the host names no hits", () => {
     const bare: GameEvent = { type: "DamagePrevented", data: { source_id: 1, target: ME, amount: 3 } };
     expect(normalizeEvents([bare])[0].effects[0].event).toBe(bare);

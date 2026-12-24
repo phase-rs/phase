@@ -1,4 +1,4 @@
-import { withPreventedHits } from "./preventedHits.ts";
+import { endsDamage, withPreventedHits } from "./preventedHits.ts";
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
@@ -593,9 +593,9 @@ function findAggregateReplacements(
     const playerId = event.data.player_id;
     // Hits of 0 were prevented (`withPreventedHits`): their attackers belong to the same swarm.
     const stopped: DamageIndexEntry[] = [];
-    for (let index = segmentStart; index <= segmentEnd; index++) {
+    for (let index = segmentEnd; index >= segmentStart && !endsDamage(events[index], true); index--) {
       const hit = events[index];
-      if (isCombatPlayerDamage(hit, playerId) && hit.data.amount === 0) stopped.push({ index, event: hit });
+      if (isCombatPlayerDamage(hit, playerId) && hit.data.amount === 0) stopped.unshift({ index, event: hit });
     }
     if (sourceAmounts.length === 0 || sourceAmounts.length + stopped.length < GROUPED_COMBAT_DAMAGE_THRESHOLD) continue;
 
