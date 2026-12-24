@@ -2882,7 +2882,9 @@ fn parse_split_partition_destination(
 /// keeps its own tapped state and control possessor; the count is the primary
 /// pile's size.
 ///
-/// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
+/// All-nom. The callers that locate it (`detect_search_split_destination_raw`,
+/// `is_zone_pair_search_split_clause`) strip the leading "put " with
+/// `scan_first_preceded`, so only the first "put " clause is tried.
 fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = parse_split_primary_count(input)?;
     let (input, (primary_destination, primary_enter_tapped, primary_control_possessor)) =

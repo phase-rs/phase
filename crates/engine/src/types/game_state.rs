@@ -13542,9 +13542,13 @@ pub enum BatchCompletion {
     LibrarySearchDeliverySettled {
         resume: LibrarySearchDeliveryResume,
     },
-    /// CR 701.23a + CR 616.1: The primary pile of a split search has settled.
-    /// Route the second, destination-uniform pile through its own replacement-
-    /// aware batch, then settle the shared search visibility exactly once.
+    /// CR 701.23a + CR 616.1: The primary pile of a split search has settled while
+    /// the rest pile still has to move. This engine moves both piles in one
+    /// simultaneous batch (CR 608.2f) and no longer produces this completion. It is
+    /// kept so a save paused in the older two-batch shape still restores: its rest
+    /// pile then routes through its own replacement-aware batch, carrying the riders
+    /// it has (defaulted when the save predates them), and the shared search
+    /// visibility settles exactly once.
     SearchPartitionPrimaryDelivered {
         rest_ids: Vec<ObjectId>,
         rest_destination: Zone,
