@@ -39540,41 +39540,8 @@ fn activate_with_cost_carrier_inner(
     // CR 118.12a: Normalize legacy card-data equip disjunctions before any
     // affordability or detour checks so EffectCost(ChooseOneOf) exports match
     // oracle-parsed OneOf at runtime.
-    // CR 601.2b + CR 601.2f: X is announced before the total cost is determined, so
-    // an `{X}` ability with a floor (X can't be 0) is judged at that floor with the
-    // reductions folded over the concretized cost, as they are when it is paid. The
-    // fold reduces only generic mana and an `{X}` shard contributes none, so folding
-    // the symbolic cost first would lose a reduction that applies at the floor.
-    let floor_preview_cost = carrier.as_ref().and_then(|snapshot| {
-        let at_floor = activation_cost_at_x_floor(&snapshot.base_cost, ability_def.min_x_value)?;
-        let mut reductions = snapshot.reductions.clone();
-        if lock_deferred_to_targets {
-            reductions.extend(
-                collect_activation_cost_modifiers(
-                    state,
-                    &ability_def,
-                    player,
-                    source_id,
-                    TargetGating::AnyTargets,
-                )
-                .reductions,
-            );
-        }
-        Some(finish_activation_fold(
-            state,
-            player,
-            &ability_def,
-            fold_activation_cost(
-                &at_floor,
-                snapshot.raise_total,
-                &reductions,
-                locked_activation_order(snapshot),
-                native,
-            ),
-        ))
-    });
-    let activation_cost = floor_preview_cost
-        .or_else(|| preview_cost.clone())
+    let activation_cost = preview_cost
+        .clone()
         .map(|cost| activation_cost_for_affordability(cost, ability_def.ability_tag));
 
     // CR 601.2b: If the activation cost requires a choice of object and no
