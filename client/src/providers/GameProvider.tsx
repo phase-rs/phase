@@ -17,6 +17,7 @@ import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
+import { cutAnnouncements } from "../animation/announcedEvents";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -55,6 +56,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { useLoopRecordingKey } from "../hooks/useLoopRecordingKey";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
@@ -115,6 +117,7 @@ import {
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
@@ -946,6 +949,8 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
+  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
   // cause the game setup effect to re-run.
@@ -1190,6 +1195,8 @@ export function GameProvider({
           if (event.type === "guestConnected") {
             notifyOpponentJoined(tRef.current);
           }
+          // An engine fault ends a peer-to-peer game without a loss event.
+          if (event.type === "error") cutAnnouncements();
           if (event.type === "terminalResult"
             && !(adapter instanceof P2PHostAdapter && adapter.usesNativeEngine())) {
             void clearGame(gameId);
@@ -2538,10 +2545,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);
@@ -2561,6 +2565,8 @@ export function GameProvider({
               }
             }
             if (event.type === "reconnectFailed" || event.type === "error") {
+              // An error ends a native game's connection without a loss event.
+              cutAnnouncements();
               const adapter = nativeAdapter;
               nativeAdapter = null;
               useMultiplayerStore.getState().setStateWithheld(null);

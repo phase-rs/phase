@@ -2,6 +2,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 // No app imports: this spec is also checked by the DOM-less Node TS project.
 type NativeState = Record<string, unknown> & { players: Array<Record<string, unknown> & { id: number }> };
@@ -51,6 +52,9 @@ const shockExport = cardExport("shock");
 // this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
 // goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
 const crasherExport = cardExport("festival crasher");
+// Vile Bile (Unhinged): "Whenever a player's skin or fingernail touches this creature, that player loses 2 life."
+// Its printed body is 2½/2½; the engine has no half-point power or toughness, so its fixture body is 2/2.
+const vileBileExport = cardExport("vile bile");
 // The game's own English and Japanese strings name the casting controls.
 const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
@@ -1151,7 +1155,7 @@ async function playFromHand(page: Page, objectId: number) {
   const card = page.locator(`[data-hand-card][data-object-id="${objectId}"]`);
   await expect(card).toBeVisible();
   // A desktop click selects a hand card; a double click plays it.
-  await card.dblclick();
+  await dblclickVisibleHandCard(page, card);
 }
 
 // Shock cast in response to a landfall Imago trigger: the spell row follows an ability row.
@@ -2398,6 +2402,832 @@ test.describe("with a mouse", () => {
       });
     }
   }
+
+  // The bubble is painted over player 0's untapped land while its entrance spring runs:
+  // pressing it must not tap the land.
+  const pressLandId = 50;
+  const pressSecondLandId = 51;
+  const pressVileId = 50;
+  const pressCrasherId = 32;
+  const pressAbilityId = 200;
+  const pressDatabase = { mountain: mountainExport, island: islandExport, "festival crasher": crasherExport, "vile bile": vileBileExport };
+  type PressAction = { type?: string; data?: Record<string, unknown> };
+  type PressObservation = Window & {
+    stackCalloutActions: PressAction[];
+    stackCalloutPress: {
+      inBubble: boolean; moving: boolean; pointerType: string | null;
+    } | null;
+    stackCalloutRelease: { pointerType: string | null } | null;
+    stackCalloutClicks: Array<{ onBubble: boolean }>;
+  };
+
+  function pressBoardState(withAbility: boolean, {
+    lands = [[pressLandId, mountainExport]],
+    creatures = [[pressCrasherId, 0, crasherExport]],
+    unCardActions = false,
+  }: {
+    lands?: Array<[number, CardExport]>;
+    creatures?: Array<[number, number, CardExport]>;
+    unCardActions?: boolean;
+  } = {}) {
+    const base = preCastBoardState([], lands, creatures);
+    const objects = base.objects as unknown as Record<string, Record<string, unknown>>;
+    const touchable: Array<{ object_id: number; incarnation: number }> = [];
+    for (const object of Object.values(objects)) {
+      if (object.name !== "Vile Bile") continue;
+      // Printed 2½/2½; the engine has no half-point power or toughness, so the card's fixture is 2/2.
+      Object.assign(object, { power: 2, base_power: 2, toughness: 2, base_toughness: 2 });
+      if (unCardActions) touchable.push({ object_id: Number(object.id), incarnation: 0 });
+    }
+    const trigger = (crasherExport.triggers as Array<{ description: string; execute: Record<string, unknown> }>)[0];
+    const ability = {
+      ...trigger.execute,
+      source_id: pressCrasherId,
+      controller: 0,
+      source_card_id: pressCrasherId,
+      description: trigger.description,
+      targets: [],
+    };
+    return {
+      ...base,
+      ...(touchable.length > 0 ? { un_actions: { enabled_players: [0], touchable } } : {}),
+      next_object_id: 201,
+      next_timestamp: 201,
+      stack: withAbility ? [{
+        id: pressAbilityId,
+        source_id: pressCrasherId,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: {
+          source_id: pressCrasherId,
+          source_name: crasherExport.name,
+          description: trigger.description,
+          ability,
+        } },
+      }] : [],
+    };
+  }
+
+  function isLandAction(action: PressAction, landId: number = pressLandId) {
+    const selection = action.data?.selection as { source?: { object_id?: number } } | undefined;
+    return action.data?.source_id === landId || selection?.source?.object_id === landId;
+  }
+
+  function isTouchObjectAction(action: PressAction) {
+    const nested = action.data?.action;
+    return typeof nested === "object" && nested !== null && "type" in nested && nested.type === "TouchObject";
+  }
+
+  async function preparePressBoard(page: Page, {
+    stackPanel = { dx: -796, dy: 120 },
+    unCardActions = false,
+  }: {
+    stackPanel?: { dx: number; dy: number };
+    unCardActions?: boolean;
+  } = {}) {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: pressDatabase }));
+    await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+    await page.addInitScript(({ dx, dy, unCardActions }) => {
+      localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
+        language: "en", stackDockSide: "right", logPanelLastChoice: "closed", cardSize: "small",
+        multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        animationSpeedMultiplier: 1, battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
+        boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        ...(unCardActions ? { unCardActionsEnabled: true } : {}),
+        flexLayout: {
+          gridBands: { top: { pct: 12, pxCap: 100 }, bottom: { pct: 18, pxCap: 150 } },
+          widgets: { stackPanel: { dx, dy } }, scales: { stack: 1 },
+          opponentHudByTableSize: {}, activePreset: "custom",
+        },
+      } }));
+      const observed = window as unknown as PressObservation;
+      observed.stackCalloutActions = [];
+      observed.stackCalloutPress = null;
+      observed.stackCalloutRelease = null;
+      observed.stackCalloutClicks = [];
+      type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+      const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+        send.apply(this, args);
+        const request = args[0] as {
+          type?: string; action?: PressAction;
+          request?: { command?: { kind?: string; action?: PressAction } };
+        } | null;
+        if (request?.type === "mutateLocal" && request.request?.command?.kind === "action" && request.request.command.action) {
+          observed.stackCalloutActions.push(request.request.command.action);
+        } else if (request?.type === "submitAction" && request.action) {
+          observed.stackCalloutActions.push(request.action);
+        }
+      };
+    }, { dx: stackPanel.dx, dy: stackPanel.dy, unCardActions });
+  }
+
+  async function submitPressState(page: Page, state: unknown) {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(state));
+    await page.getByRole("button", { name: "Load", exact: true }).click();
+  }
+
+  /** The first frame the ability bubble is visible over the card, with the premise probe armed. */
+  async function pressBubblePoint(page: Page, cardId: number, minOverlap = 8) {
+    return page.evaluate(({ id, minOverlap }) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{ x: number; y: number }>();
+      let frames = 0;
+      const tick = () => {
+        const bubble = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+        if (bubble && card) {
+          const style = getComputedStyle(bubble);
+          const bubbleBox = bubble.getBoundingClientRect();
+          const cardBox = card.getBoundingClientRect();
+          const left = Math.max(bubbleBox.left, cardBox.left);
+          const right = Math.min(bubbleBox.right, cardBox.right);
+          const top = Math.max(bubbleBox.top, cardBox.top);
+          const bottom = Math.min(bubbleBox.bottom, cardBox.bottom);
+          if (style.visibility !== "hidden" && Number(style.opacity) > 0 && right - left > minOverlap && bottom - top > minOverlap) {
+            const observed = window as unknown as PressObservation;
+            observed.stackCalloutActions = [];
+            window.addEventListener("pointerdown", (event) => {
+              const pointer = event as PointerEvent;
+              const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+              const calloutBox = callout?.getBoundingClientRect();
+              observed.stackCalloutPress = {
+                inBubble: Boolean(calloutBox
+                  && pointer.clientX >= calloutBox.left && pointer.clientX <= calloutBox.right
+                  && pointer.clientY >= calloutBox.top && pointer.clientY <= calloutBox.bottom),
+                moving: callout?.hasAttribute("data-stack-callout-moving") ?? false,
+                pointerType: pointer.pointerType,
+              };
+            }, { capture: true, once: true });
+            resolve({ x: (left + right) / 2, y: (top + bottom) / 2 });
+            return;
+          }
+        }
+        frames += 1;
+        if (frames > 600) {
+          reject(new Error("The ability bubble never appeared over the card"));
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return promise;
+    }, { id: cardId, minOverlap });
+  }
+
+  /** Real input takes longer than an entrance does. The stack panel keeps moving by a pixel, so the
+   *  bubble follows its card, and is a moving one, until this is stopped. A scroll wakes a bubble
+   *  that has stopped following. */
+  async function keepBubbleMoving(page: Page) {
+    await page.evaluate(() => {
+      const host = window as unknown as { stackCalloutStill?: boolean; stackPanelSlide?: number; stackPanelDrop?: number };
+      host.stackCalloutStill = false;
+      let step = 0;
+      const move = () => {
+        const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+        if (panel) panel.style.translate = `${(host.stackPanelSlide ?? 0) + (host.stackCalloutStill ? 0 : (step += 1) % 2)}px ${host.stackPanelDrop ?? 0}px`;
+        window.dispatchEvent(new Event("scroll"));
+        if (!host.stackCalloutStill) requestAnimationFrame(move);
+      };
+      requestAnimationFrame(move);
+    });
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
+    return () => page.evaluate(() => { (window as unknown as { stackCalloutStill?: boolean }).stackCalloutStill = true; });
+  }
+
+
+  /** Slides the stack panel, and with it the bubble, `px` to the side; a bubble kept moving goes on moving there. */
+  async function slidePanel(page: Page, px: number) {
+    await page.evaluate((by) => {
+      const host = window as unknown as { stackPanelSlide?: number; stackPanelDrop?: number };
+      host.stackPanelSlide = by;
+      document.querySelector<HTMLElement>('[data-testid="stack-panel"]')!.style.translate = `${by}px ${host.stackPanelDrop ?? 0}px`;
+    }, px);
+  }
+
+  /** Lowers the stack panel until its resting bubble lies over the top of a card, wherever the
+   *  board has put that card. */
+  async function layBubbleOver(page: Page, cardId: number) {
+    const bubble = shownCallout(page);
+    const card = page.locator(`[data-permanent-card="${cardId}"]`);
+    await waitForStill(bubble);
+    await waitForStill(card);
+    const cardBox = await rectangle(card);
+    const bubbleBox = await rectangle(bubble);
+    await page.evaluate((drop) => {
+      (window as unknown as { stackPanelDrop?: number }).stackPanelDrop = drop;
+    }, Math.max(0, Math.ceil(cardBox.y + cardBox.height * 0.75 - (bubbleBox.y + bubbleBox.height))));
+    await slidePanel(page, 0);
+    await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+    await waitForStill(bubble);
+    const laid = await rectangle(bubble);
+    expect(laid.y + laid.height, "the bubble lies over the card").toBeGreaterThan(cardBox.y + cardBox.height / 2);
+  }
+
+  const isBubbleAt = (page: Page, point: { x: number; y: number }) => page.evaluate(({ x, y }) =>
+    Boolean(document.elementFromPoint(x, y)?.closest("[data-stack-callout]")), point);
+
+  const touchCount = (page: Page) => page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions
+    .filter((action) => (action.data?.action as { type?: string } | undefined)?.type === "TouchObject").length);
+
+  const landActions = async (page: Page, landId = pressLandId) => (await page.evaluate(() =>
+    (window as unknown as PressObservation).stackCalloutActions)).filter((action) => isLandAction(action, landId)).length;
+
+  /** Vile Bile under the bubble, with its touches counted. */
+  async function loadVileBile(page: Page) {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -250, dy: 120 }, unCardActions: true });
+    await submitPressState(page, pressBoardState(true, {
+      lands: [], creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]], unCardActions: true,
+    }));
+    await expect(page.locator(`[data-permanent-card="${pressVileId}"]`)).toHaveAttribute("data-un-touch-object-id", String(pressVileId));
+    await waitForStill(shownCallout(page));
+    return pressBubblePoint(page, pressVileId, 16);
+  }
+
+  test("the wheel scrolls the moving bubble's long text", async ({ page }) => {
+    // A short window: the text's cap is 40% of its height.
+    await page.setViewportSize({ width: 1024, height: 720 });
+    await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+    await page.setViewportSize({ width: 1024, height: 260 });
+    const text = shownCallout(page).getByTestId("stack-callout-description");
+    await expect(text).toBeVisible();
+    await expect.poll(() => text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+    await keepBubbleMoving(page);
+    await page.mouse.move(2, 2);
+    const box = await rectangle(text);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 40);
+    await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  });
+
+  test("a press on the moving bubble over a land does not tap the land", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    const land = page.locator(`[data-permanent-card="${pressLandId}"]`);
+
+    // Positive guard: with no bubble, a plain click on the land sends its action and taps it.
+    await submitPressState(page, pressBoardState(false));
+    await expect(page.getByTestId("player-area-0")).toBeVisible();
+    await expect(land).toBeVisible();
+    await expect(shownCallout(page)).toHaveCount(0);
+    await page.evaluate(() => { (window as unknown as PressObservation).stackCalloutActions = []; });
+    await waitForStill(land);
+    await hitTest(land);
+    const landBox = await rectangle(land);
+    await page.mouse.click(landBox.x + landBox.width / 2, landBox.y + landBox.height / 2);
+    await expect.poll(async () => {
+      const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+      return actions.filter((action) => isLandAction(action)).length;
+    }).toBeGreaterThan(0);
+    await expect.poll(() => land.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
+
+    // Restore the board with the ability on the stack; its bubble opens by itself.
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    const stop = await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.mouse.click(point.x, point.y);
+    await stop();
+    const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+    expect(premise).not.toBeNull();
+    expect(premise!.inBubble).toBe(true);
+    expect(premise!.moving).toBe(true);
+    await page.mouse.move(0, 0);
+
+    const bubble = shownCallout(page);
+    await expect(bubble).toBeVisible();
+    await waitForStill(bubble);
+    const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+    expect(actions.filter((action) => isLandAction(action))).toEqual([]);
+    expect(await land.getAttribute("data-tap-angle")).toBeNull();
+  });
+
+  test.describe("with a finger", () => {
+    test.use({ hasTouch: true });
+
+    for (const mouse of [false, true]) test(`a finger on the moving bubble over Vile Bile does not touch the card, with ${mouse ? "a" : "no"} mouse over the page`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await preparePressBoard(page, { stackPanel: { dx: -250, dy: 120 }, unCardActions: true });
+      await submitPressState(page, pressBoardState(true, {
+        lands: [],
+        creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]],
+        unCardActions: true,
+      }));
+      const stop = await keepBubbleMoving(page);
+      // The mouse that loaded the game is still over the page, unless it leaves the window.
+      await page.mouse.move(2, 2);
+      if (!mouse) await page.mouse.move(-10, -10);
+      const point = await pressBubblePoint(page, pressVileId);
+      await page.touchscreen.tap(point.x, point.y);
+      await stop();
+      await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress)).not.toBeNull();
+      const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+      expect(premise!.inBubble).toBe(true);
+      expect(premise!.moving).toBe(true);
+      expect(premise!.pointerType).toBe("touch");
+
+      const bubble = shownCallout(page);
+      await expect(bubble).toBeVisible();
+      await waitForStill(bubble);
+        await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter(isTouchObjectAction).length;
+      }).toBe(0);
+      const vile = page.locator(`[data-permanent-card="${pressVileId}"]`);
+      await expect(vile).toHaveAttribute("data-un-touch-object-id", String(pressVileId));
+
+      // The resting bubble may cover nearly all of the card, so it is moved to leave the left half clear.
+      const [vileBox, bubbleBox] = [await rectangle(vile), await rectangle(bubble)];
+      await slidePanel(page, Math.ceil(vileBox.x + vileBox.width / 2 - bubbleBox.x));
+      await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+      await waitForStill(bubble);
+      const exposed = await page.evaluate((id) => {
+        const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+        const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        if (!card || !callout) throw new Error("Vile Bile and its resting bubble are not both mounted");
+        const cardBox = card.getBoundingClientRect();
+        const calloutBox = callout.getBoundingClientRect();
+        for (let row = 1; row < 10; row++) {
+          for (let column = 1; column < 10; column++) {
+            const x = cardBox.left + (cardBox.width * column) / 10;
+            const y = cardBox.top + (cardBox.height * row) / 10;
+            if (x >= calloutBox.left && x <= calloutBox.right && y >= calloutBox.top && y <= calloutBox.bottom) continue;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || callout.contains(hit)) continue;
+            const hitCardId = hit instanceof Element
+              ? hit.closest<HTMLElement>("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null
+              : null;
+            if (hitCardId !== String(id)) continue;
+            return { x, y, hitCardId };
+          }
+        }
+        throw new Error("No exposed point of Vile Bile's face is left by the resting bubble");
+      }, pressVileId);
+      expect(exposed.hitCardId).toBe(String(pressVileId));
+      await page.touchscreen.tap(exposed.x, exposed.y);
+      await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter(isTouchObjectAction).length;
+      }).toBe(1);
+    });
+
+    test("a finger tapping a clear Island does not let go of a mouse press on the moving bubble over a Mountain", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await preparePressBoard(page, { stackPanel: { dx: -689, dy: 180 } });
+      await submitPressState(page, pressBoardState(true, {
+        lands: [[pressLandId, islandExport], [pressSecondLandId, mountainExport]],
+      }));
+      const underBubble = page.locator(`[data-permanent-card="${pressSecondLandId}"]`);
+      const clear = page.locator(`[data-permanent-card="${pressLandId}"]`);
+
+      // Record the mouse's release, and where each click lands.
+      await page.evaluate(() => {
+        const observed = window as unknown as PressObservation;
+        window.addEventListener("pointerup", (event) => {
+          if (event.pointerType === "mouse") observed.stackCalloutRelease = { pointerType: event.pointerType };
+        }, { capture: true });
+        window.addEventListener("click", (event) => {
+          observed.stackCalloutClicks.push({
+            onBubble: event.target instanceof Element && Boolean(event.target.closest("[data-stack-callout]")),
+          });
+        }, { capture: true });
+      });
+
+      await layBubbleOver(page, pressSecondLandId);
+      await keepBubbleMoving(page);
+      const client = await page.context().newCDPSession(page);
+      const point = await pressBubblePoint(page, pressSecondLandId, 16);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      // The finger goes down, the mouse lets go, and only then does the finger lift: a tap that
+      // ends while the mouse is held costs the mouse its click in Chromium.
+      const clearBox = await rectangle(clear);
+      const finger = { x: clearBox.x + clearBox.width / 2, y: clearBox.y + clearBox.height / 2 };
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger] });
+      await page.mouse.up();
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+      expect(premise).not.toBeNull();
+      expect(premise!.inBubble).toBe(true);
+      expect(premise!.moving).toBe(true);
+      expect(premise!.pointerType).toBe("mouse");
+      await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease)).not.toBeNull();
+      const release = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease);
+      expect(release!.pointerType).toBe("mouse");
+      // The bubble keeps the mouse's click.
+      await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutClicks
+        .some((click) => click.onBubble))).toBe(true);
+      await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter((action) => isLandAction(action, pressLandId)).length;
+      }).toBeGreaterThan(0);
+      await expect.poll(() => clear.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
+
+      const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+      expect(actions.filter((action) => isLandAction(action, pressSecondLandId))).toEqual([]);
+      expect(await underBubble.getAttribute("data-tap-angle")).toBeNull();
+      expect(await clear.getAttribute("data-tap-angle")).not.toBeNull();
+    });
+  });
+
+  test("a bubble opening under a still mouse keeps the preview until its entrance finishes", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    const bubble = shownCallout(page);
+    await expect(bubble).toBeVisible();
+    await layBubbleOver(page, pressLandId);
+    const fullSizeBox = await bubble.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    });
+    const bolt = page.locator('[data-testid="stack-callout-toggle"]');
+    await bolt.evaluate((element) => (element as HTMLElement).focus());
+    await page.keyboard.press("Enter");
+    await expect(shownCallout(page)).toHaveCount(0);
+    await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    await expect(bolt).toBeFocused();
+
+    const hoverPoint = await page.evaluate(({ left, top, right, bottom }) => {
+      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => card.getBoundingClientRect());
+      const fractions = [0.1, 0.25, 0.5, 0.75, 0.9];
+      for (const inset of [40, 30, 20]) {
+        const candidates: Array<[number, number]> = [];
+        for (const fraction of fractions) {
+          candidates.push(
+            [left + inset, top + (bottom - top) * fraction],
+            [right - inset, top + (bottom - top) * fraction],
+            [left + (right - left) * fraction, top + inset],
+            [left + (right - left) * fraction, bottom - inset],
+          );
+        }
+        for (const [x, y] of candidates) {
+          if (cards.some((box) => x >= box.left + 1 && x <= box.right - 1 && y >= box.top + 1 && y <= box.bottom - 1)) {
+            return { x, y, inset };
+          }
+        }
+      }
+      throw new Error("No board card lies well inside the bubble");
+    }, fullSizeBox);
+    await page.mouse.move(0, 0);
+    await page.mouse.move(hoverPoint.x, hoverPoint.y);
+    const preview = page.locator("[data-card-preview]").first();
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0.99);
+
+    type CalloutFrame = { t: number; width: number | null; covered: boolean; preview: boolean };
+    type CalloutObservation = Window & { __calloutRecording: Promise<CalloutFrame[]> };
+    await page.evaluate(() => {
+      const host = window as unknown as CalloutObservation;
+      const frames: CalloutFrame[] = [];
+      const start = performance.now();
+      const previewShown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-card-preview]")).some((element) => {
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden"
+          && Number(style.opacity) > 0.99 && box.width > 0 && box.height > 0;
+      });
+      const recording = Promise.withResolvers<CalloutFrame[]>();
+      const firstFrame = Promise.withResolvers<void>();
+      host.__calloutRecording = recording.promise;
+      let waitingForFirstFrame = true;
+      const read = () => {
+        const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        const box = callout?.getBoundingClientRect();
+        frames.push({
+          t: performance.now() - start,
+          width: box && box.width > 0 ? box.width : null,
+          covered: callout?.matches(":hover") ?? false,
+          preview: previewShown(),
+        });
+        if (waitingForFirstFrame) {
+          waitingForFirstFrame = false;
+          firstFrame.resolve();
+        }
+        if (performance.now() - start >= 1000) {
+          recording.resolve(frames);
+          return;
+        }
+        requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return firstFrame.promise;
+    });
+    await bolt.evaluate((element) => (element as HTMLElement).focus());
+    await page.keyboard.press("Enter");
+    const frames = await page.evaluate(() => (window as unknown as CalloutObservation).__calloutRecording);
+    expect(frames.length).toBeGreaterThan(8);
+    const settledWidth = Math.max(...frames.map((frame) => frame.width ?? 0));
+    const growing = frames.filter((frame) => frame.width !== null && frame.width < settledWidth - 0.05);
+    // A slow machine draws fewer of them.
+    expect(growing.length).toBeGreaterThanOrEqual(3);
+    expect(growing.filter((frame) => frame.covered).length).toBeGreaterThanOrEqual(3);
+    for (const frame of growing) expect(frame.preview).toBe(true);
+    const end = frames[frames.length - 1]!;
+    expect(end.width).not.toBeNull();
+    expect(Math.abs(end.width! - settledWidth)).toBeLessThan(0.05);
+    // The browser notices what now lies under a still mouse in its own time.
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  });
+
+  test("dragging the moving bubble's scrollbar scrolls its text", async ({ playwright, baseURL }) => {
+    // A headless browser hides its scrollbars unless it is started without that.
+    const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    const page = await browser.newPage({ baseURL, locale: "en-US", serviceWorkers: "block" });
+    await page.setViewportSize({ width: 1024, height: 720 });
+    await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+    await page.setViewportSize({ width: 1024, height: 260 });
+    const text = shownCallout(page).getByTestId("stack-callout-description");
+    await expect.poll(() => text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+    expect(await text.evaluate((element) => (element as HTMLElement).offsetWidth - element.clientWidth)).toBeGreaterThan(2);
+    await page.mouse.move(2, 2);
+    await keepBubbleMoving(page);
+    const box = await rectangle(text);
+    const x = box.x + box.width - 4;
+    // On the thumb, below the bar's arrow.
+    await page.mouse.move(x, box.y + 24);
+    await page.mouse.down();
+    await page.mouse.move(x, box.y + box.height - 6, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await browser.close();
+  });
+
+  test("right and middle clicks on the moving bubble stay on it", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { seen: string[] }).seen = seen;
+      for (const type of ["contextmenu", "auxclick", "mousedown", "click"]) window.addEventListener(type, (event) => {
+        seen.push(`${type}:${(event as MouseEvent).button}:${(event.target as Element).closest("[data-stack-callout]") ? "bubble" : "board"}`);
+      }, true);
+    });
+    await page.mouse.click(point.x, point.y, { button: "middle" });
+    await page.mouse.click(point.x, point.y, { button: "right" });
+    const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+    // The right click opens the board's menu there, as on main, so its release is the menu's.
+    expect(seen.filter((entry) => !entry.startsWith("auxclick:2")).sort())
+      .toEqual(["auxclick:1:bubble", "contextmenu:2:bubble", "mousedown:1:bubble", "mousedown:2:bubble"]);
+  });
+
+  test("a still mouse on Vile Bile touches it once while a bubble slides over and off", async ({ page }) => {
+    const point = await loadVileBile(page);
+    await slidePanel(page, 500);
+    await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+    await page.mouse.move(2, 2);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => touchCount(page)).toBe(1);
+    await slidePanel(page, 0);
+    await expect.poll(() => page.evaluate(() => document.querySelector("[data-stack-callout]:hover") !== null)).toBe(true);
+    await slidePanel(page, 500);
+    await expect.poll(() => page.locator(`[data-permanent-card="${pressVileId}"]`).evaluate((element) => element.matches(":hover"))).toBe(true);
+    await page.waitForTimeout(300);
+    expect(await touchCount(page)).toBe(1);
+  });
+
+  test("a still mouse on the moving bubble touches Vile Bile once the bubble slides clear, and not before", async ({ page }) => {
+    const point = await loadVileBile(page);
+    const stop = await keepBubbleMoving(page);
+    await page.mouse.move(2, 2);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => page.evaluate(() => document.querySelector("[data-stack-callout]:hover") !== null)).toBe(true);
+    await page.waitForTimeout(300);
+    expect(await touchCount(page)).toBe(0);
+    // It leaves while it is still moving, and the mouse stays where it is.
+    await slidePanel(page, 500);
+    await expect.poll(() => touchCount(page)).toBe(1);
+    await stop();
+    await page.mouse.move(point.x + 1, point.y);
+    await page.waitForTimeout(300);
+    expect(await touchCount(page)).toBe(1);
+  });
+
+  test("the board's right-click and the keyboard's menu still open after presses on the moving bubble", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    const stop = await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.evaluate(() => {
+      const host = window as unknown as { menus: string[] };
+      host.menus = [];
+      document.addEventListener("contextmenu", (event) => {
+        const target = event.target as Element;
+        host.menus.push(target.closest("[data-stack-callout]") ? "bubble" : target.closest("[data-permanent-card]") ? "card" : target.closest("[data-stack-entry]") ? "entry" : "other");
+      });
+    });
+    const menus = () => page.evaluate(() => (window as unknown as { menus: string[] }).menus);
+    await page.mouse.click(point.x, point.y, { button: "right" });
+    await expect.poll(menus).toEqual(["bubble"]);
+    await page.keyboard.press("Escape");
+    await page.locator('[data-testid="stack-callout-toggle"]').first().evaluate((element) => (element as HTMLElement).focus());
+    await page.keyboard.press("Shift+F10");
+    await expect.poll(menus).toEqual(["bubble", "entry"]);
+    await page.keyboard.press("Escape");
+    await stop();
+    await slidePanel(page, 600);
+    await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+    await page.mouse.click(point.x, point.y, { button: "right" });
+    await expect.poll(menus).toEqual(["bubble", "entry", "card"]);
+  });
+
+  test("a button of the moving bubble works once, and not when it has moved away before the release", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await loadBoard(page, { targetCount: 2 });
+    const button = shownCallout(page).getByRole("button", { name: "All targets", exact: true });
+    const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
+    await expect(button).toBeVisible();
+    await page.mouse.move(2, 2);
+    const stop = await keepBubbleMoving(page);
+    const box = await rectangle(button);
+    const on = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.click(on.x, on.y);
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await stop();
+    await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+    await page.mouse.move(on.x, on.y);
+    await page.mouse.down();
+    await slidePanel(page, -500);
+    await expect.poll(() => button.evaluate((element, { x, y }) =>
+      element.contains(document.elementFromPoint(x, y)), on)).toBe(false);
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+  });
+
+  test("a mouse that moves from a card onto the moving bubble closes the preview, as on main", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    const crasher = page.locator(`[data-permanent-card="${pressCrasherId}"]`);
+    const box = await rectangle(crasher);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.mouse.move(point.x, point.y);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
+  });
+
+  test("a press on a card dragged onto the moving bubble closes the preview at the release", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    const box = await rectangle(page.locator(`[data-permanent-card="${pressCrasherId}"]`));
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.mouse.down();
+    await page.mouse.move(point.x, point.y, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
+  });
+
+  test("a mouse resting on a card keeps its preview while the bubble keeps moving over it", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await slidePanel(page, 600);
+    await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+    await page.mouse.move(2, 2);
+    await page.mouse.move(point.x, point.y);
+    const preview = page.locator("[data-card-preview]").first();
+    await expect(preview).toBeVisible();
+    await slidePanel(page, 0);
+    const stop = await keepBubbleMoving(page);
+    await expect.poll(() => page.evaluate(() => document.querySelector("[data-stack-callout]:hover") !== null)).toBe(true);
+    const seen = await page.evaluate(async () => {
+      let gone = 0;
+      for (let frame = 0; frame < 60; frame += 1) {
+        await new Promise(requestAnimationFrame);
+        if (!document.querySelector("[data-card-preview]")) gone += 1;
+      }
+      return gone;
+    });
+    expect(seen).toBe(0);
+    await stop();
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  });
+
+  test.describe("with a mouse and a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a finger's tap lands on the land where the mouse right-clicked the bubble before", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+      await submitPressState(page, pressBoardState(true));
+      await layBubbleOver(page, pressLandId);
+      const stop = await keepBubbleMoving(page);
+      const point = await pressBubblePoint(page, pressLandId, 16);
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      await page.keyboard.press("Escape");
+      await stop();
+      await slidePanel(page, 600);
+      await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+      expect(await landActions(page)).toBe(0);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect.poll(() => landActions(page)).toBeGreaterThan(0);
+    });
+
+    test("a finger held on Vile Bile while the bubble comes, settles and goes touches it once", async ({ page }) => {
+      const point = await loadVileBile(page);
+      const client = await page.context().newCDPSession(page);
+      const finger = (type: "touchStart" | "touchMove" | "touchEnd", x = point.x) => client.send("Input.dispatchTouchEvent", {
+        type, touchPoints: type === "touchEnd" ? [] : [{ x, y: point.y }],
+      });
+      await slidePanel(page, 500);
+      await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+      await finger("touchStart");
+      await expect.poll(() => touchCount(page)).toBe(1);
+      await slidePanel(page, 0);
+      await expect.poll(() => isBubbleAt(page, point)).toBe(true);
+      await finger("touchMove", point.x + 1);
+      await waitForStill(shownCallout(page));
+      await finger("touchMove");
+      await slidePanel(page, 500);
+      await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+      await finger("touchMove", point.x + 1);
+      await finger("touchEnd");
+      await page.waitForTimeout(300);
+      expect(await touchCount(page)).toBe(1);
+    });
+
+    test("a finger resting on the moving bubble does not touch Vile Bile when the bubble leaves", async ({ page }) => {
+      const point = await loadVileBile(page);
+      const client = await page.context().newCDPSession(page);
+      expect(await isBubbleAt(page, point)).toBe(true);
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await slidePanel(page, 500);
+      await expect.poll(() => isBubbleAt(page, point)).toBe(false);
+      await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x + 1, y: point.y }] });
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(300);
+      expect(await touchCount(page)).toBe(0);
+    });
+
+    test("a finger's first swipe right after the mouse moved scrolls the moving bubble's text", async ({ page }) => {
+      await page.setViewportSize({ width: 1024, height: 720 });
+      await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+      await page.setViewportSize({ width: 1024, height: 260 });
+      const text = shownCallout(page).getByTestId("stack-callout-description");
+      await expect.poll(() => text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+      await keepBubbleMoving(page);
+      const client = await page.context().newCDPSession(page);
+      const box = await rectangle(text);
+      const x = box.x + box.width / 2;
+      await page.mouse.move(2, 2);
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: box.y + box.height - 8 }] });
+      for (let step = 1; step <= 8; step += 1) {
+        await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: box.y + box.height - 8 - step * 8 }] });
+      }
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    });
+
+    test("a finger lifting elsewhere leaves the mouse's click on the moving bubble's button", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed" });
+      const button = shownCallout(page).getByRole("button").first();
+      await expect(button).toBeVisible();
+      await keepBubbleMoving(page);
+      const client = await page.context().newCDPSession(page);
+      const box = await rectangle(button);
+      await page.evaluate(() => {
+        const host = window as unknown as { mouseOnButton: number };
+        host.mouseOnButton = 0;
+        window.addEventListener("click", (event) => {
+          if ((event as PointerEvent).pointerType === "mouse" && (event.target as Element).closest("[data-stack-callout] button")) host.mouseOnButton += 1;
+        }, true);
+      });
+      // The finger is down first, so it is not the mouse's click that its tap costs.
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 4, y: 4 }] });
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await client.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => (window as unknown as { mouseOnButton: number }).mouseOnButton)).toBe(1);
+    });
+  });
 });
 for (const width of [1366, 1367]) {
   test(`bolt tab: a touch screen ${width}px wide ${width <= 1366 ? "makes room for" : "keeps main's layout around"} the bolt`, async ({ page }) => {

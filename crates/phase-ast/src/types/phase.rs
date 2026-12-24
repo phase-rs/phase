@@ -215,8 +215,9 @@ impl TurnSegment {
     }
 }
 
-/// Turn-direction scope for a phase stop (MTGO-style). Determines on whose
-/// turns a stop fires: the scope is evaluated against the owner's team turn.
+/// Turn-direction scope for a seat's standing preference: the turns a phase stop
+/// (MTGO-style) fires on, and the turns a held loop-recording key opens its seat's
+/// window on. The scope is evaluated against the owner's team turn.
 ///
 /// CR 102.1: The active player is the player whose turn it is.
 #[derive(

@@ -26,6 +26,12 @@ import {
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function setViewportWidth(width: number) {
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
@@ -606,9 +612,8 @@ describe("OpponentHud", () => {
     }
 
     function mountWithTargeting(legalPlayers: number[] = [1, 2, 3]) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       const wf = targetSelectionWaitingFor(legalPlayers);
-      useGameStore.setState({ dispatch });
       act(() => {
         useGameStore.setState({
           gameState: createGameState({ waiting_for: wf }),
@@ -814,13 +819,12 @@ describe("OpponentHud", () => {
   // with or without the fix. The four seated FFA-disambiguation tests above are
   // this row's reach guards.
   it("offers no target commit on a multiplayer tab to a spectating client", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const wf = targetingLocalSeat([{ Player: 1 }]);
     act(() => {
       useMultiplayerStore.setState({ isSpectator: true });
       useUiStore.setState({ focusedOpponent: 1 });
       useGameStore.setState({
-        dispatch,
         gameMode: "spectate",
         gameState: createGameState({ waiting_for: wf }),
         waitingFor: wf,
@@ -840,10 +844,9 @@ describe("OpponentHud", () => {
   // means `isMultiplayer` is false and exactly one plate renders.
   describe("1v1 opponent pill", () => {
     function mountOneOnOne(waitingFor: WaitingFor) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
         useGameStore.setState({
-          dispatch,
           gameState: createGameState({
             players: buildPlayers([
               { id: 0, life: 20 },

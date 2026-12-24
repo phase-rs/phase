@@ -633,6 +633,20 @@ pub(crate) fn mana_source_selections(
     player: PlayerId,
     purpose: ManaActivationPurpose,
 ) -> Vec<ManaSourceSelection> {
+    mana_source_selections_where(state, player, purpose, |_| true)
+}
+
+/// [`mana_source_selections`] over only the permanents `admits` accepts, for a
+/// caller that can rule a permanent out without enumerating its mana options.
+/// Every row names its own source and rows of different sources never merge, so
+/// the result is the full enumeration's rows for the admitted permanents, in
+/// the same order.
+pub(crate) fn mana_source_selections_where(
+    state: &GameState,
+    player: PlayerId,
+    purpose: ManaActivationPurpose,
+    admits: impl Fn(&crate::game::game_object::GameObject) -> bool,
+) -> Vec<ManaSourceSelection> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let mut selections = Vec::new();
@@ -641,7 +655,7 @@ pub(crate) fn mana_source_selections(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.controller != player {
+        if object.controller != player || !admits(object) {
             continue;
         }
 

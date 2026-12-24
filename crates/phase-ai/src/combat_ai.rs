@@ -5781,7 +5781,7 @@ mod tests {
         );
 
         reset_expanded_comparison_counters();
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         let action = crate::search::choose_action(&state, PlayerId(0), &config, &mut rng)
             .expect("engine-issued DeclareAttackers decision");
@@ -6084,7 +6084,7 @@ mod tests {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
         reset_expanded_comparison_counters();
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         let action = crate::search::choose_action(&state, PlayerId(0), &config, &mut rng)
             .expect("engine-issued public attacker selection");
@@ -6188,7 +6188,7 @@ mod tests {
         add_creature(&mut state, PlayerId(2), "Wall", 8, 8, vec![]);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
 
@@ -6322,7 +6322,7 @@ mod tests {
         ));
 
         reset_expanded_comparison_counters();
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         let action = crate::search::choose_action(&state, PlayerId(0), &config, &mut rng)
             .expect("public DeclareAttackers decision");
@@ -6439,7 +6439,7 @@ mod tests {
         open.phase = engine::types::phase::Phase::DeclareAttackers;
         open.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&open);
         reset_expanded_comparison_counters();
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         let open_action = crate::search::choose_action(&open, PlayerId(0), &config, &mut rng)
             .expect("public attacker selection");
@@ -6495,7 +6495,7 @@ mod tests {
         install_combat_prevention_shield(&mut state, PlayerId(1));
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
 

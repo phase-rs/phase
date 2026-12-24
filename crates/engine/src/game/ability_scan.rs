@@ -49,7 +49,7 @@
 //! `Effect`, `QuantityRef`, `QuantityExpr`, `AbilityCondition`, `TargetFilter`,
 //! `ObjectScope`, `TriggerCondition`, `TriggerDefinition`, `DelayedTriggerCondition`,
 //! `Duration` (its `ForAsLongAs` `StaticCondition`), `StaticCondition`, `PlayerFilter`,
-//! `ReplacementCondition`, the target-count and target-set specs (`MultiTargetSpec`,
+//! `ReplacementCondition`, `ReplacementRecipient`, the target-count and target-set specs (`MultiTargetSpec`,
 //! `TargetSelectionConstraint`), the loop and modal headers (`RepeatContinuation`,
 //! `ModalChoice`), and the player scope selectors (`PlayerScope`, `ControllerRef`,
 //! `CountScope`). The `ResolvedAbility` and `ModalChoice` fields are destructured
@@ -109,12 +109,13 @@ use crate::types::ability::{
     NameStickerSet, ObjectScope, ParsedCondition, PendingEntersModifications,
     PerpetualGrantModification, PerpetualModification, PlayerFilter, PlayerScope, PtValue,
     QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
-    ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility, SearchSelectionConstraint,
-    SolveCondition, SpellCastingOption, SpellStackToGraveyardReplacement, StaticCondition,
-    TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
-    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TurnWindow, TypedFilter,
-    UnlessPayModifier, UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause,
-    ZoneChangeOccurrence, ZoneChoiceCandidateSource, ZoneOwner,
+    ReplacementRecipient, ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility,
+    SearchSelectionConstraint, SolveCondition, SpellCastingOption,
+    SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
+    TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
+    TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
+    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChangeOccurrence, ZoneChoiceCandidateSource,
+    ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -131,9 +132,9 @@ use crate::types::keywords::{
 use crate::types::mana::CouldProduceMeasure;
 use crate::types::mana::{ManaRestriction, ManaSpellGrant};
 use crate::types::object_data::BackFaceData;
-use crate::types::statics::{CastFrequency, StaticMode};
+use crate::types::statics::{CastFrequency, StaticMode, TriggerCause};
 use crate::types::token_spec::{TokenCharacteristics, TokenSpec};
-use crate::types::triggers::AttackTargetFilter;
+use crate::types::triggers::{AttackTargetFilter, TriggerMode};
 
 /// The three independent classification axes, accumulated over one AST walk.
 /// `true` on an axis means "reads (or may read) that dimension"; the fail-safe
@@ -370,7 +371,7 @@ pub(crate) enum ScanMode {
 
 /// Which part of a trigger or replacement definition a scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DefinitionPart {
+pub(crate) enum DefinitionPart {
     /// Every field.
     Whole,
     /// CR 603.2 + CR 603.4 + CR 614.1: what decides whether it applies (its event, filters and
@@ -698,6 +699,7 @@ fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMod
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
         TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
+        TargetSelectionConstraint::DistinctCardTypes { categories: _ } => Axes::NONE,
         TargetSelectionConstraint::Total {
             property,
             value,
@@ -1622,6 +1624,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             target,
             count,
             cost: _,
+            constraint: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
@@ -2266,7 +2269,13 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             replacement,
             target,
         } => Axes::CONSERVATIVE
-            .or(scan_target_filter(target, target_ctx, mode))
+            .or(match target {
+                ReplacementRecipient::Filter(filter) => {
+                    scan_target_filter(filter, target_ctx, mode)
+                }
+                // A prior instruction result, not a filter or triggering-event read.
+                ReplacementRecipient::PriorDamageRecipients => Axes::NONE,
+            })
             .or(replacement_definition_axes(
                 replacement,
                 None,
@@ -2498,7 +2507,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             flipper,
         } => {
             let flips = match flips {
-                CoinFlipRun::Exactly { count } => scan_quantity_expr(count, mode),
+                CoinFlipRun::Exactly { count, .. } => scan_quantity_expr(count, mode),
                 CoinFlipRun::UntilLoss => Axes::NONE,
             };
             [win_effect, lose_effect].into_iter().flatten().fold(
@@ -5717,14 +5726,15 @@ fn scan_trigger_definition(
         //      reach the firewall.
         room_door: _,
 
-        // ---- read-free: pure event SHAPE (CR 603.2). The only `TriggerMode`
-        //      variants carrying a payload hold an ability tag, a planeswalk role,
-        //      an ability-lifecycle point, or an `Unknown(String)` fallback; none
-        //      reaches a `TargetFilter` or a `QuantityExpr`.
-        //      ⚠ `mode: _` is load-bearing for COMPILATION as well as for
-        //      classification: binding this field by name would shadow the
-        //      `mode: ScanMode` parameter that every delegation below threads.
-        mode: _,
+        // ---- read-bearing: an event matcher like the filters above, scanned with
+        //      them below. `AbilityTriggered` carries a `TriggerCause`, whose
+        //      entering cause names the entrant as a `TargetFilter` (CR 603.2d +
+        //      CR 603.6a). Every other `TriggerMode` payload holds an ability tag, a
+        //      planeswalk role, an ability-lifecycle point, or an `Unknown(String)`
+        //      fallback, and reaches no `TargetFilter` or `QuantityExpr`.
+        //      Bound as `trigger_mode`: `mode` would shadow the `mode: ScanMode`
+        //      parameter that every delegation below threads.
+        mode: trigger_mode,
 
         // ---- read-free: zone / phase / flag / literal-threshold metadata. No payload
         //      position of any field below reaches a `TargetFilter` or a
@@ -5826,6 +5836,9 @@ fn scan_trigger_definition(
             mode,
         ));
     }
+    if let TriggerMode::AbilityTriggered { cause, source: _ } = trigger_mode {
+        matcher = matcher.or(trigger_cause_axes(cause, mode));
+    }
     // CR 603.6: each disjunctive clause carries its own card matcher. EXHAUSTIVE
     // destructure with no `..`, like the parent: a future `ZoneChangeClause` field
     // is `E0027` here until classified.
@@ -5857,6 +5870,33 @@ fn scan_trigger_definition(
         ..matcher
     });
     acc
+}
+
+/// CR 603.2d: read-axes of a trigger cause, matched against the one event that
+/// triggered the ability. Exhaustive, so a new cause is classified before it compiles.
+fn trigger_cause_axes(cause: &TriggerCause, mode: ScanMode) -> Axes<'_> {
+    match cause {
+        TriggerCause::EntersBattlefield {
+            entrant_filter,
+            entrant: _,
+        } => scan_target_filter(entrant_filter, FilterReadContext::SnapshotOrEvent, mode),
+        TriggerCause::Any
+        | TriggerCause::CreatureAttacking
+        | TriggerCause::CreatureDying
+        | TriggerCause::ControlledCreature { event: _ }
+        | TriggerCause::ControllerCastOrCopiedSpell { core_types: _ }
+        | TriggerCause::RoomEntered
+        | TriggerCause::PlayerAction {
+            player: _,
+            action: _,
+        }
+        | TriggerCause::TurnedFaceUp
+        | TriggerCause::BattlefieldTransition {
+            enter: _,
+            leave: _,
+            qualifiers: _,
+        } => Axes::NONE,
+    }
 }
 
 /// CR 603.2 + CR 603.2h: read-axes of a trigger's fire-count / fire-window
@@ -9748,6 +9788,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             CostPaymentProhibition::PayLife => Axes::NONE,
         },
         StaticMode::PlayerProtection(target) => scan_protection_target(target, mode),
+        StaticMode::DoubleTriggers { cause } => trigger_cause_axes(cause, mode),
         StaticMode::MustAttackDefender { defender } => match defender {
             RequiredDefender::Matching { filter } => scan_player_filter(filter, mode),
             RequiredDefender::Fixed { .. } | RequiredDefender::Permanent { .. } => Axes::NONE,
@@ -9832,7 +9873,6 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::MustBlockAttacker { .. }
         | StaticMode::CantDraw { .. }
         | StaticMode::DrawFromBottom { .. }
-        | StaticMode::DoubleTriggers { .. }
         | StaticMode::IgnoreHexproof
         | StaticMode::ExtraBlockers { .. }
         | StaticMode::RevealTopOfLibrary { .. }
@@ -10209,6 +10249,7 @@ pub(crate) fn transient_effect_history(
         end_permission: _,
         granting_object: _,
         source_name: _,
+        public_source_name: _, // Display only; no rules reads.
     } = effect;
     let mode = ScanMode::LoopFirewall;
     let mut acc = scan_duration(duration, mode).or(scan_target_filter(
@@ -10461,6 +10502,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         replacement_definitions,
         static_definitions,
         prepare_face,
+        solve_condition,
     } = values;
     let mut acc = Axes::NONE;
     for keyword in keywords {
@@ -10489,6 +10531,9 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
     }
     if let Some(face) = prepare_face {
         acc = acc.or(scan_back_face_data(face, mode));
+    }
+    if let Some(condition) = solve_condition {
+        acc = acc.or(scan_solve_condition(condition, mode));
     }
     acc
 }
@@ -10860,6 +10905,8 @@ fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
         attach_to: _,
         blocking_attacker: _,
         blocking_attacker_incarnation: _,
+        copied_face: _,
+        blocking_choice: _,
     } = spec;
     let TokenCharacteristics {
         // Display name, fixed P/T/loyalty, types/subtypes/supertypes and colors
@@ -11868,16 +11915,24 @@ fn controller_speed() -> QuantityRef {
     }
 }
 
-/// CR 603.4: the comparisons a trigger's intervening-if and its effect's conditions read.
+/// The comparisons a trigger reads: under `Gate` the condition that decides whether it fires, an
+/// intervening-if (CR 603.4) or a state trigger's own condition (CR 603.8); under `Whole` also its
+/// effect's conditions, which are read as it resolves (CR 608.2c).
 pub(crate) fn trigger_definition_comparators(
     def: &TriggerDefinition,
+    part: DefinitionPart,
     out: &mut Vec<ComparatorRead>,
 ) {
     if let Some(condition) = &def.condition {
         trigger_condition_comparators(condition, out);
     }
-    if let Some(execute) = &def.execute {
-        ability_definition_comparators(execute, out);
+    match part {
+        DefinitionPart::Whole => {
+            if let Some(execute) = &def.execute {
+                ability_definition_comparators(execute, out);
+            }
+        }
+        DefinitionPart::Gate => {}
     }
 }
 
@@ -13437,6 +13492,38 @@ mod tests {
         assert_eq!(
             static_definition_history(&hollow_one()),
             HistoryReads::of(HistoryMember::CardsDiscardedThisTurnByPlayer)
+        );
+    }
+
+    /// CR 603.2d + CR 603.6a: an entering cause's entrant filter is matched against the
+    /// entering permanent, so an ability-triggered observer and a trigger doubler each read it.
+    /// SYNTHETIC: no printed card has a history-reading entrant filter like `EnteredThisTurn`;
+    /// nearest printed: Traveling Chocobo, whose entrant filter reads only type and controller.
+    #[test]
+    fn an_entering_cause_reads_its_entrant_filter() {
+        use crate::types::statics::CausingObject;
+        use crate::types::triggers::CausedAbilitySource;
+        let cause = TriggerCause::EntersBattlefield {
+            entrant_filter: TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::EnteredThisTurn]),
+            ),
+            entrant: CausingObject::Any,
+        };
+        let observer = TriggerDefinition::new(TriggerMode::AbilityTriggered {
+            cause: cause.clone(),
+            source: CausedAbilitySource::Any,
+        });
+        assert_eq!(
+            trigger_definition_gate_history(&observer),
+            HistoryReads::of(HistoryMember::TurnNumber)
+        );
+        assert_eq!(
+            static_mode_axes(
+                &StaticMode::DoubleTriggers { cause },
+                ScanMode::LoopFirewall
+            )
+            .history,
+            HistoryReads::of(HistoryMember::TurnNumber)
         );
     }
 
@@ -18355,7 +18442,7 @@ mod comparator_query_tests {
             .unwrap_or_else(|| panic!("the card database carries {name}"));
         let mut out = Vec::new();
         for def in &face.triggers {
-            trigger_definition_comparators(def, &mut out);
+            trigger_definition_comparators(def, DefinitionPart::Whole, &mut out);
         }
         for def in &face.replacements {
             replacement_definition_comparators(def, &mut out);
@@ -18555,7 +18642,7 @@ mod comparator_query_tests {
             })
             .unwrap_or_else(|| panic!("{:?}", parsed.triggers));
         let mut reads = Vec::new();
-        trigger_definition_comparators(trigger, &mut reads);
+        trigger_definition_comparators(trigger, DefinitionPart::Whole, &mut reads);
         assert_eq!(reads, Vec::new());
     }
     // ------------------------------------------------------------------
@@ -18681,6 +18768,7 @@ mod comparator_query_tests {
             static_definitions: std::sync::Arc::new(vec![]),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }
@@ -20174,6 +20262,8 @@ mod comparator_query_tests {
                 attach_to: TokenHostRequest::NotRequested,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                copied_face: None,
+                blocking_choice: Default::default(),
             }
         };
         for carrier in ["keywords", "static_abilities", "sacrifice_at"] {

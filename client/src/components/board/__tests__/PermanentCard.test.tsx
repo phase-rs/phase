@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, GameState, Keyword, WaitingFor } from "../../../adapter/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { clearCardLandings } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
@@ -31,14 +32,16 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
-import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
+import { BoardInteractionContext, useBoardInteractionState } from "../BoardInteractionContext.tsx";
+import { GameBoard } from "../GameBoard.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
-  dispatchActionWithOutcome: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
   reportActionError: vi.fn(),
 }));
@@ -51,50 +54,50 @@ vi.mock("../../../components/animation/cardVfx/cardAnchors.ts", async () => {
   };
 });
 
-const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false }));
+const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false, realCardImage: false }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({
     src: imageMock.src, isLoading: imageMock.isLoading, isRotated: false, isFlip: false, advanceFailedSource: vi.fn(),
   }),
   useCardBackImage: () => ({ src: "/card-back.png", isLoading: false, advanceFailedSource: vi.fn() }),
 }));
-vi.mock("../../card/CardImage.tsx", () => ({
-  CardImage: ({
-    cardName,
-    faceDown,
-    oracleText,
-    tokenFilters,
-  }: {
-    cardName: string;
-    faceDown?: boolean;
-    oracleText?: string;
-    tokenFilters?: { subtypes?: string[] };
-  }) => (
-    <div
-      aria-label={faceDown ? "Face-down card" : cardName}
-      data-face-down={faceDown ? "true" : "false"}
-      data-oracle-text={oracleText ?? ""}
-      data-token-subtypes={tokenFilters?.subtypes?.join(",") ?? ""}
-      style={{ height: "var(--card-h)", width: "var(--card-w)" }}
-    />
-  ),
-}));
-
-
-vi.mock("../KeywordStrip.tsx", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../KeywordStrip.tsx")>();
+vi.mock("../../card/CardImage.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../card/CardImage.tsx")>();
   return {
-    ...actual,
-    KeywordStrip: (props: React.ComponentProps<typeof actual.KeywordStrip>) => (
-      <>
-        <output data-testid="keyword-strip" className="sr-only">
-          {JSON.stringify(props.keywords)}
-        </output>
-        <actual.KeywordStrip {...props} />
-      </>
+    CardImage: (props: React.ComponentProps<typeof actual.CardImage>) => imageMock.realCardImage ? (
+      <actual.CardImage {...props} />
+    ) : (
+      <div
+        aria-label={props.faceDown ? "Face-down card" : props.cardName}
+        data-face-down={props.faceDown ? "true" : "false"}
+        data-oracle-text={props.oracleText ?? ""}
+        data-token-subtypes={props.tokenFilters?.subtypes?.join(",") ?? ""}
+        style={{ height: "var(--card-h)", width: "var(--card-w)" }}
+      />
     ),
   };
 });
+
+
+// GameBoard render dependencies for the board-path test below; none of these are
+// exercised by the direct PermanentCard/AttachmentFan tests in this file.
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
+vi.mock("../OpponentSeatHeader.tsx", () => ({ OpponentSeatHeader: () => null }));
+vi.mock("../ArchenemyPanel.tsx", () => ({ ArchenemyPanel: () => null }));
+vi.mock("../CombatLine.tsx", () => ({ CombatLine: () => null }));
+vi.mock("../PlanechasePanel.tsx", () => ({ PlanechasePanel: () => null }));
+vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
+  DraggableWidget: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("../../hand/OpponentHand.tsx", () => ({ OpponentHand: () => null }));
+vi.mock("../../zone/ExilePile.tsx", () => ({ ExilePile: () => null }));
+vi.mock("../../zone/GraveyardPile.tsx", () => ({ GraveyardPile: () => null }));
+vi.mock("../../zone/LibraryPile.tsx", () => ({ LibraryPile: () => null }));
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
 
@@ -192,6 +195,48 @@ function renderPermanent(
       <PermanentCard objectId={1} />
     </BoardInteractionContext.Provider>,
   );
+}
+
+function renderPermanentWithCount(
+  countBadge: React.ComponentProps<typeof PermanentCard>["countBadge"],
+  boardOverrides: Partial<React.ContextType<typeof BoardInteractionContext>> = {},
+) {
+  function CountedPermanent() {
+    const board = useBoardInteractionState();
+    return (
+      <BoardInteractionContext.Provider value={{ ...board, ...boardOverrides }}>
+        <PermanentCard objectId={1} countBadge={countBadge} />
+      </BoardInteractionContext.Provider>
+    );
+  }
+
+  return render(<CountedPermanent />);
+}
+
+/**
+ * The board path's EntryBlockingAttackerChoice fixture: attacker 1 is in the
+ * prompt's valid_attackers list; permanent 4 is not.
+ */
+function entryBlockingAttackerState(): { gameState: GameState; waitingFor: WaitingFor } {
+  const offered = makeObject({ id: 1, card_id: 101, name: "Soldier" });
+  const unoffered = makeObject({
+    id: 4,
+    card_id: 104,
+    name: "Thopter",
+    color: ["Blue"],
+    base_color: ["Blue"],
+  });
+  const waitingFor: WaitingFor = {
+    type: "EntryBlockingAttackerChoice",
+    data: { player: 0, object_id: 42, valid_attackers: [1] },
+  };
+  const gameState: GameState = {
+    ...makeState(),
+    objects: buildObjectMap(offered, unoffered),
+    battlefield: [1, 4],
+    waiting_for: waitingFor,
+  };
+  return { gameState, waitingFor };
 }
 
 /**
@@ -356,6 +401,7 @@ describe("PermanentCard", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it("badges a face-up card-art token copy as a token", () => {
@@ -368,6 +414,24 @@ describe("PermanentCard", () => {
 
     expect(screen.getByTitle("Token copy of a real card")).toHaveTextContent("Token");
     expect(screen.queryByText("Copy")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { countBadge: undefined, row: "top-1" },
+    { countBadge: "fan", row: "top-7" },
+    { countBadge: { kind: "pile", value: 5 }, row: "top-7" },
+  ] as const)("puts the token copy in $row with count $countBadge", ({ countBadge, row }) => {
+    const gameState = makeState();
+    Object.assign(gameState.objects[1], { is_token: true, display_source: "Card" });
+    gameState.derived = buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    usePreferencesStore.setState({ showKeywordStrip: true });
+
+    renderPermanentWithCount(countBadge);
+
+    const label = screen.getByTitle("Token copy of a real card");
+    expect(label).toHaveClass(row);
+    expect(label).not.toHaveClass(row === "top-1" ? "top-7" : "top-1");
   });
 
   it("does not badge an ordinary generic token as a card-art token copy", () => {
@@ -420,42 +484,84 @@ describe("PermanentCard", () => {
     expect(screen.queryByText("Token")).not.toBeInTheDocument();
   });
 
-  it("renders the engine-authored temporary can't-be-blocked badge with its public source", () => {
+  it("shows the engine-authored temporary can't-be-blocked state once, as a status pill naming its public source", () => {
     const gameState = makeState();
-    gameState.derived = { cant_be_blocked: [1], temporary_cant_be_blocked: { 1: 2 } };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
 
-    const badge = screen.getByLabelText("Can't be blocked");
-    fireEvent.pointerMove(badge.closest(".group")!, { pointerType: "mouse" });
-
-    expect(screen.getByRole("tooltip")).toBeVisible();
-    expect(screen.getByRole("tooltip")).toHaveTextContent(
-      "Can't be blocked (from Test Equipment)",
-    );
+    // Precondition: the pill is there. The old corner badge (aria-label "Can't be blocked") is not.
+    const pill = screen.getByRole("button", { name: "Statuses of Test Creature" });
+    expect(pill).toHaveTextContent("Can't be blocked");
+    expect(screen.queryAllByLabelText("Can't be blocked")).toHaveLength(0);
+    fireEvent.click(pill);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Can't be blocked");
+    expect(screen.getByRole("dialog")).toHaveTextContent("(from Rogue's Passage)");
   });
 
-  it("renders the engine-authored permanent can't-be-blocked badge without temporary attribution", () => {
+  it("shows the engine-authored permanent can't-be-blocked state as a pill without temporary attribution", () => {
     const gameState = makeState();
-    gameState.derived = { cant_be_blocked: [1] };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
 
-    expect(screen.getByLabelText("Can't be blocked")).toBeInTheDocument();
+    const pill = screen.getByRole("button", { name: "Statuses of Test Creature" });
+    expect(pill).toHaveTextContent("Can't be blocked");
+    expect(screen.queryAllByLabelText("Can't be blocked")).toHaveLength(0);
+    fireEvent.click(pill);
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("(from");
   });
 
-  it("renders the engine-authored temporary can't-be-blocked badge on a face-down recipient without source attribution", () => {
+  it("shows the temporary can't-be-blocked pill on a face-down recipient without source attribution", () => {
     const gameState = makeState();
     gameState.objects[1].face_down = true;
-    gameState.derived = { cant_be_blocked: [1], temporary_cant_be_blocked: { 1: null } };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
 
-    expect(screen.getByLabelText("Can't be blocked")).toBeInTheDocument();
-    expect(screen.queryByText(/\(from/)).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "Statuses of Face-down card" });
+    expect(trigger).toHaveTextContent("Can't be blocked");
+    expect(screen.queryAllByLabelText("Can't be blocked")).toHaveLength(0);
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Can't be blocked");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("(from");
+  });
+
+  for (const display of ["full_card", "art_crop"] as const) {
+    it(`labels the Class level pill and keeps its fallback numeral aria-hidden, with no bookmark (${display})`, () => {
+      usePreferencesStore.setState({ battlefieldCardDisplay: display });
+      const gameState = makeState();
+      gameState.derived = { battlefield_statuses: { 1: [{ kind: "class_level", level: 2 }] } };
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+      const { container } = renderPermanent();
+
+      const trigger = screen.getByRole("button", { name: "Statuses of Test Creature" });
+      const label = within(trigger).getByText("Class level 2", { selector: ".permanent-status-label" });
+      expect(isInaccessible(label)).toBe(false);
+      const numeral = screen.getByText("II");
+      expect(numeral.closest(".permanent-status-level")).toBe(label.parentElement);
+      expect(numeral).toHaveAttribute("aria-hidden", "true");
+      expect(container.querySelector(".clip-bookmark")).toBeNull();
+    });
+  }
+
+  it("renders no Class level numeral for a fan with mixed levels", () => {
+    const gameState = makeState();
+    gameState.derived = { battlefield_statuses: {
+      1: [{ kind: "class_level", level: 2 }], 4: [{ kind: "class_level", level: 3 }],
+    } };
+    gameState.objects[4] = makeObject({ id: 4 });
+    gameState.battlefield.push(4);
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    render(<PermanentCard objectId={1} countBadge="fan" statusMemberIds={[1, 4]} />);
+
+    expect(screen.getByRole("button", { name: "Statuses of Test Creature" })).toHaveTextContent(/^Class level$/);
+    expect(screen.queryByText(/^(II|III)$/)).not.toBeInTheDocument();
   });
 
   it("does not render a temporary can't-be-blocked badge without an engine marker", () => {
@@ -467,6 +573,7 @@ describe("PermanentCard", () => {
 
     expect(screen.getByLabelText("Test Creature")).toBeInTheDocument();
     expect(screen.queryByLabelText("Can't be blocked")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Statuses of Test Creature" })).not.toBeInTheDocument();
   });
 
   it("shows neither provenance badge on a face-down token classified as copied (CR 708.2)", () => {
@@ -757,6 +864,44 @@ describe("PermanentCard", () => {
     expect(screen.getByTitle("Attacked by 1 creature")).toBeInTheDocument();
   });
 
+  describe("attacked permanent sword", () => {
+    const countBadge = { kind: "row-total", value: 999 } as const;
+    const incomingAttackerCounts = new Map([[1, 1]]);
+
+    beforeEach(() => {
+      const gameState = makeState();
+      gameState.objects[1] = makeObject({
+        name: "Test Planeswalker",
+        card_types: { supertypes: [], core_types: ["Planeswalker"], subtypes: [] },
+        power: null,
+        toughness: null,
+        loyalty: 4,
+      });
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+
+    it.each([false, true])("keeps the sword inside the attacked card and offsets it only when counted (%s)", (counted) => {
+      const { container } = renderPermanentWithCount(counted ? countBadge : undefined, { incomingAttackerCounts });
+
+      const sword = screen.getByTitle("Attacked by 1 creature");
+      expect(container.querySelector('[data-permanent-card="1"]')).toContainElement(sword);
+      expect(sword).toHaveClass("left-1", "top-1");
+      expect(sword.style.zoom).toBe("var(--screen-scale)");
+      expect(sword.style.left).toBe(counted ? "var(--permanent-count-sword-left)" : "");
+    });
+
+    it("dispatches ChooseTarget for the counted card when the sword receives a click", () => {
+      renderPermanentWithCount(countBadge, { incomingAttackerCounts, validTargetObjectIds: new Set([1]) });
+
+      fireEvent.click(screen.getByTitle("Attacked by 1 creature"));
+
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+        type: "ChooseTarget",
+        data: { target: { Object: 1 } },
+      });
+    });
+  });
+
   it("keeps the under-attack ring on an attacked permanent that is not a valid target", () => {
     const { container } = renderPermanent(
       undefined,
@@ -776,17 +921,18 @@ describe("PermanentCard", () => {
   it("renders only the engine-classified battlefield keyword badges", () => {
     const gameState = makeState();
     gameState.objects[1].keywords = ["Flying", "Ravenous", "Evoke"];
-    gameState.derived = {
-      battlefield_keyword_badges: { 1: ["Flying"] },
-    };
+    gameState.derived = buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
 
     renderPermanent();
 
-    expect(screen.getByTestId("keyword-strip")).toHaveTextContent("Flying");
-    expect(screen.getByTestId("keyword-strip")).not.toHaveTextContent("Ravenous");
-    expect(screen.getByTestId("keyword-strip")).not.toHaveTextContent("Evoke");
+    const trigger = screen.getByRole("button", { name: "Keywords of Test Creature" });
+    fireEvent.click(trigger);
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText("Flying")).toBeVisible();
+    expect(panel.queryByText("Ravenous")).not.toBeInTheDocument();
+    expect(panel.queryByText("Evoke")).not.toBeInTheDocument();
   });
 
   // CR 708.2 + CR 708.2a: a face-down permanent carries none of the hidden
@@ -797,15 +943,73 @@ describe("PermanentCard", () => {
     const gameState = makeState();
     gameState.objects[1].face_down = true;
     gameState.objects[1].keywords = [];
-    gameState.derived = {
-      battlefield_keyword_badges: { 1: ["Menace"] },
-    };
+    gameState.derived = buildKeywordViews({
+      1: [{ keyword: "Menace", origin: { kind: "granted", source_name: "Killer's Mask" } }],
+    });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
 
     renderPermanent();
 
-    expect(screen.getByTestId("keyword-strip")).toHaveTextContent("Menace");
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Face-down card" }));
+    const row = within(screen.getByRole("dialog")).getByRole("listitem");
+    expect(row).toHaveTextContent("MenaceGranted(from Killer's Mask)");
+  });
+
+  it("shows ward {2} without a printed origin on the creature cloaked by Cryptic Coat", () => {
+    const ward: Keyword = { Ward: { type: "Mana", data: { type: "Cost", generic: 2, shards: [] } } };
+    const creature = makeObject({ name: "", face_down: true, face_down_cause: "Cloak", keywords: [ward], base_keywords: [ward] });
+    const gameState = buildGameState({
+      objects: buildObjectMap(creature),
+      battlefield: [creature.id],
+      derived: buildKeywordViews({ [creature.id]: [{ keyword: ward, origin: { kind: "cloaked" } }] }),
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    renderPermanent();
+
+    const name = "Keywords of Face-down card";
+    fireEvent.click(screen.getByRole("button", { name }));
+    const row = within(screen.getByRole("dialog", { name })).getByRole("listitem");
+    expect(within(row).getByText("Ward {2}", { exact: true })).toBeVisible();
+    expect(within(row).getByText("(from being cloaked)")).toBeVisible();
+    expect(within(row).queryByText(/^(Printed|Granted)$/)).not.toBeInTheDocument();
+  });
+
+  it("names both marker controls and dialogs for each permanent without exposing a face-down name", () => {
+    const visible = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1)
+      .params({ base_keywords: ["Flying", "Vigilance"], keywords: ["Flying", "Vigilance", "Menace"] }).build();
+    const secret = makeObject({ id: 2, name: "Grizzly Bears", face_down: true, keywords: ["Menace"] });
+    const gameState = buildGameState({
+      objects: buildObjectMap(visible, secret),
+      battlefield: [1, 2],
+      derived: {
+        ...buildKeywordViews({
+          1: [
+            { keyword: "Flying", origin: { kind: "printed" } },
+            { keyword: "Vigilance", origin: { kind: "printed" } },
+            { keyword: "Menace", origin: { kind: "granted" } },
+          ],
+          2: [{ keyword: "Menace", origin: { kind: "granted", source_name: "Killer's Mask" } }],
+        }),
+        battlefield_statuses: { 1: [{ kind: "suspected" }], 2: [{ kind: "goaded", players: [0] }] },
+      },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    render(<><PermanentCard objectId={1} /><PermanentCard objectId={2} /></>);
+
+    for (const heading of ["Keywords", "Statuses"]) {
+      for (const cardName of ["Serra Angel", "Face-down card"]) {
+        const name = `${heading} of ${cardName}`;
+        fireEvent.click(screen.getByRole("button", { name }));
+        const panel = screen.getByRole("dialog", { name });
+        expect(panel).toBeVisible();
+        expect(screen.getByText(heading, { exact: true })).toBeVisible();
+        expect(document.body.innerHTML).not.toContain(secret.name);
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      }
+    }
   });
 
   // CR 732.2a / CR 701.34a: an accepted counter-growth ∞ loop (Kilo proliferate → Pentad
@@ -991,6 +1195,14 @@ describe("PermanentCard", () => {
       Object.defineProperty(document, "elementFromPoint", { value: vi.fn(under), configurable: true });
     }
 
+    /** A real mouse moving onto `target`: the browser sends the crossing, then the move, at a new screen point. */
+    let screenX = 0;
+    function mouseOnto(target: Element, init: { clientX?: number; clientY?: number } = {}) {
+      const event = { pointerId: 1, pointerType: "mouse", screenX: (screenX += 1), screenY: 300, ...init };
+      fireEvent.pointerOver(target, event);
+      fireEvent.pointerMove(target, { ...event, buttons: 0 });
+    }
+
     let elsewhere: HTMLElement;
 
     beforeEach(() => {
@@ -1011,10 +1223,10 @@ describe("PermanentCard", () => {
       const { container } = renderPermanent();
       const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
 
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(host.firstElementChild ?? host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
+      mouseOnto(host.firstElementChild ?? host);
+      mouseOnto(elsewhere);
+      mouseOnto(host);
 
       expect(touches()).toEqual([[touchAction], [touchAction]]);
     });
@@ -1034,9 +1246,13 @@ describe("PermanentCard", () => {
       const { container } = renderPermanent();
       const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
 
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOut(host, { pointerId: 1, pointerType: "mouse", relatedTarget: null });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      // It comes back at the very point it left from.
+      const point = { pointerId: 1, pointerType: "mouse", screenX: 200, screenY: 300 };
+      fireEvent.pointerOver(host, point);
+      fireEvent.pointerMove(host, point);
+      fireEvent.pointerOut(host, { ...point, relatedTarget: null });
+      fireEvent.pointerOver(host, point);
+      fireEvent.pointerMove(host, point);
 
       expect(touches()).toEqual([[touchAction], [touchAction]]);
     });
@@ -1074,10 +1290,10 @@ describe("PermanentCard", () => {
 
       // A hovering mouse (zero buttons) sliding onto the card also touches.
       under = elsewhere;
-      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse" });
+      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse", screenX: 500 });
       expect(touches()).toHaveLength(3);
       under = host;
-      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse" });
+      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse", screenX: 200 });
       expect(touches()).toHaveLength(4);
     });
 
@@ -1090,9 +1306,9 @@ describe("PermanentCard", () => {
       expect(host.contains(attachment)).toBe(true);
 
       // An uncaptured pointer crossing onto the attachment's edge, then the host.
-      fireEvent.pointerOver(attachment.firstElementChild ?? attachment, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(attachment.firstElementChild ?? attachment);
       expect(touches()).toEqual([]);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction]]);
 
       // A captured pointer hit-tested onto the attachment's edge, then the host.
@@ -1134,15 +1350,15 @@ describe("PermanentCard", () => {
       expect(host.contains(button)).toBe(true);
 
       // Route 1: an uncaptured pointer crossing onto the collapsed button, then the host face.
-      fireEvent.pointerOver(button, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(button);
       expect(touches()).toEqual([]);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction]]);
 
       // Moving back to the control sends zero new touches; re-entering the host face touches again.
-      fireEvent.pointerOver(button, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(button);
       expect(touches()).toHaveLength(1);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction], [touchAction]]);
 
       // Route 2: a captured pointer hit-tested onto the collapsed button, then the host face.
@@ -1174,7 +1390,7 @@ describe("PermanentCard", () => {
       gameState.un_actions = { enabled_players: [0], touchable: [{ object_id: 1, incarnation: 0 }] };
       gameState.derived = {
         ...gameState.derived,
-        battlefield_keyword_badges: { 1: ["Trample"] },
+        ...buildKeywordViews({ 1: [{ keyword: "Trample", origin: { kind: "granted", source_name: "Rancor" } }] }),
       };
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
       usePreferencesStore.setState({ showKeywordStrip: true, tapRotation: "mtga" });
@@ -1247,44 +1463,44 @@ describe("PermanentCard", () => {
       // re-entering host face sends a new touch.
       //
       // One pointer entry onto the badge overhang: outboard point lies outside the fractional face
-      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY });
+      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY });
       expect(touches()).toEqual([]);
 
       // Zero-button move while still outboard sends zero touches
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY, buttons: 0 });
       expect(touches()).toEqual([]);
 
       // Zero-button move crossing onto the rotated card face (first inboard contact)
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toEqual([[touchAction]]);
 
       // Moving to host face (center at 200, 250) preserves the touch
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
-      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, buttons: 0 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 });
+      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // Moving back to badge inboard preserves the touch
-      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY });
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // An outboard excursion over the same badge clears the touch
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // Moving back inboard sends a new touch
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toEqual([[touchAction], [touchAction]]);
 
       // Moving away to elsewhere ends the touch
       const elsewhere = document.createElement("div");
       document.body.appendChild(elsewhere);
-      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500 });
-      fireEvent.pointerMove(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, buttons: 0 });
+      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500 });
+      fireEvent.pointerMove(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500, buttons: 0 });
       expect(touches()).toHaveLength(2);
 
       // Re-entering host face is a new touch
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 });
       expect(touches()).toEqual([[touchAction], [touchAction], [touchAction]]);
       elsewhere.remove();
 
@@ -1371,11 +1587,11 @@ describe("PermanentCard", () => {
 
       // Point at (149, 226) = center + (−51, −24) — 1px outside upright face.
       // With 0° this is outside; with 90° it would be inside.
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 149, clientY: 226 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 149, clientY: 226, screenX: 149, screenY: 226 });
       expect(touches()).toEqual([]);
 
       // Moving 1px inboard to (150, 226) = center + (−50, −24) — inside upright face.
-      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 150, clientY: 226, buttons: 0 });
+      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 150, clientY: 226, screenX: 150, screenY: 226, buttons: 0 });
       expect(touches()).toEqual([[touchAction]]);
     });
 
@@ -1405,7 +1621,7 @@ describe("PermanentCard", () => {
         toJSON: () => {},
       };
       vi.spyOn(attachment, "getBoundingClientRect").mockReturnValue(attachmentRect as DOMRect);
-      fireEvent.pointerOver(attachment, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
+      mouseOnto(attachment, { clientX: 200, clientY: 250 });
       expect(touches()).toEqual([[touchOf(2)]]);
     });
 
@@ -1416,25 +1632,19 @@ describe("PermanentCard", () => {
       expect(host.hasAttribute("data-un-touch-object-id")).toBe(false);
       stubElementFromPoint(() => host);
       fireEvent.pointerMove(document, { pointerId: 5, buttons: 1, pointerType: "touch" });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([]);
     });
 
     it("reports nothing for an object the engine does not list or a player who did not opt in", () => {
       setUnActions([0], [2]);
       const first = renderPermanent();
-      fireEvent.pointerOver(first.container.querySelector('[data-object-id="1"]') as HTMLElement, {
-        pointerId: 1,
-        pointerType: "mouse",
-      });
+      mouseOnto(first.container.querySelector('[data-object-id="1"]') as HTMLElement);
       first.unmount();
 
       setUnActions([1], [1]);
       const second = renderPermanent();
-      fireEvent.pointerOver(second.container.querySelector('[data-object-id="1"]') as HTMLElement, {
-        pointerId: 1,
-        pointerType: "mouse",
-      });
+      mouseOnto(second.container.querySelector('[data-object-id="1"]') as HTMLElement);
 
       expect(touches()).toEqual([]);
     });
@@ -2334,6 +2544,26 @@ describe("PermanentCard", () => {
     expect(queryByLabelText("Exiled Two")).not.toBeNull();
   });
 
+  it.each([
+    ["a permanent", '[data-permanent-card="1"]', "Test Creature"],
+    ["an exile ghost", '[data-exile-ghost="10"]', "Exiled One"],
+  ])("shows the name tile of %s on the full-card board while its art loads", (_surface, selector, name) => {
+    const gameState = makeState();
+    gameState.objects[1].name = "Test Creature";
+    gameState.objects[10] = makeObject({ id: 10, card_id: 1000, zone: "Exile", name: "Exiled One" });
+    gameState.exile = [10];
+    gameState.derived = { linked_exile_ids: { "1": [10] } };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    Object.assign(imageMock, { src: null, isLoading: true, realCardImage: true });
+    try {
+      const { container } = renderPermanent();
+      const surface = within(container.querySelector<HTMLElement>(selector)!);
+      expect(surface.getByRole("img", { name })).toHaveTextContent(name);
+    } finally {
+      Object.assign(imageMock, { src: "/test.png", isLoading: false, realCardImage: false });
+    }
+  });
+
   it("restores host preview when moving from an attachment back to its host", () => {
     const { container } = renderPermanent();
     const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
@@ -2476,6 +2706,57 @@ describe("PermanentCard", () => {
       type: "ChooseTarget",
       data: { target: { Object: 2 } },
     });
+  });
+
+  // Fails if GameBoard.tsx:182 stops adding getWaitingForObjectChoiceIds(waitingFor) (gameStateView.ts:427's valid_attackers) to validTargetObjectIds.
+  it("highlights and dispatches ChooseTarget for an attacker in an entry-blocking attacker choice's valid_attackers", () => {
+    // CR 509.4: the engine offers the live attackers; the board click returns
+    // the existing ChooseTarget object pick, not a declare-blockers action.
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
+
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="1"] [data-card-affordance-highlight="true"]'),
+    ).toHaveClass("ring-lime-300");
+
+    fireEvent.click(container.querySelector('[data-object-id="1"]') as HTMLElement);
+
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Object: 1 } },
+    });
+  });
+
+  // Fails if GameBoard.tsx:182 adds any battlefield permanent beyond gameStateView.ts:427's valid_attackers list to validTargetObjectIds.
+  it("neither highlights nor dispatches ChooseTarget for a permanent outside the entry-blocking attacker choice's valid_attackers", () => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
+
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="4"] [data-card-affordance-highlight="true"]'),
+    ).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-object-id="4"]') as HTMLElement);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
   });
 
   it("dispatches a target click even when a stale combat mode lingers during target selection", () => {
