@@ -2319,6 +2319,12 @@
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
     },
+    "casualty": {
+      "question": "Zapłacić za casualty {{power}}?",
+      "pay": "Zapłać za casualty {{power}}",
+      "description": "Poświęć stwora o sile {{power}} lub większej",
+      "without": "Kontynuuj bez casualty"
+    },
     "bargain": {
       "question": "Negocjować to zaklęcie?",
       "pay": "Negocjuj to zaklęcie",

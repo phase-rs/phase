@@ -2319,6 +2319,12 @@
       "more": "Paga ancora una volta ({{total}} in totale)",
       "stop": "Fermati a {{declared}}"
     },
+    "casualty": {
+      "question": "Pagare danno collaterale {{power}}?",
+      "pay": "Paga danno collaterale {{power}}",
+      "description": "Sacrifica una creatura con forza pari o superiore a {{power}}",
+      "without": "Continua senza danno collaterale"
+    },
     "bargain": {
       "question": "Contrattare questa magia?",
       "pay": "Contratta questa magia",

@@ -2360,6 +2360,12 @@
       "more": "もう1回支払う（合計{{total}}回）",
       "stop": "{{declared}}回で止める"
     },
+    "casualty": {
+      "question": "犠牲{{power}}を支払う？",
+      "pay": "犠牲{{power}}を支払う",
+      "description": "パワーが{{power}}以上であるクリーチャー1体を生け贄に捧げる",
+      "without": "犠牲なしで続ける"
+    },
     "bargain": {
       "question": "この呪文を協約する？",
       "pay": "この呪文を協約する",

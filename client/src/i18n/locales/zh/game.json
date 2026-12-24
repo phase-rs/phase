@@ -2328,6 +2328,12 @@
       "more": "再支付一次（共{{total}}次）",
       "stop": "支付{{declared}}次后停止"
     },
+    "casualty": {
+      "question": "支付催命{{power}}？",
+      "pay": "支付催命{{power}}",
+      "description": "牺牲一个力量等于或大于{{power}}的生物",
+      "without": "不支付催命并继续"
+    },
     "bargain": {
       "question": "为此咒语议价？",
       "pay": "为此咒语议价",
