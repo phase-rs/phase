@@ -1348,6 +1348,95 @@ fn a_permanent_that_enters_later_follows_the_same_order() {
     assert_subtypes(&runner, new_bears, &["Elf"], "the new Bears");
 }
 
+/// CR 613.8a: Starfield of Nyx needs five enchantments, and Gliding Licid's newer
+/// effect makes the Licid the fifth. As an Aura the Licid is not one Starfield
+/// animates, but it changes whether Starfield animates the others, so Starfield's
+/// older effect waits for it.
+#[test]
+fn starfield_of_nyx_waits_for_the_licid_that_becomes_the_fifth_enchantment() {
+    for other_enchantments in [2, 3] {
+        let mut scenario = board();
+        let starfield = scenario.add_real_card(P0, "Starfield of Nyx", Zone::Battlefield, db());
+        let anthems: Vec<ObjectId> = (0..other_enchantments)
+            .map(|_| scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db()))
+            .collect();
+        let licid = scenario.add_real_card(P0, "Gliding Licid", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        add_mana(&mut scenario, P0, &[ManaType::Blue]);
+        let mut runner = scenario.build();
+
+        runner.activate(licid, 0).target_object(bears).resolve();
+
+        let what = format!("{other_enchantments} other enchantments");
+        assert_core_types(&runner, licid, &[CoreType::Enchantment], &what);
+        assert_subtypes(&runner, licid, &["Aura"], &what);
+        assert_core_types(&runner, starfield, &[CoreType::Enchantment], &what);
+        let expected: &[CoreType] = if other_enchantments == 3 {
+            &[CoreType::Enchantment, CoreType::Creature]
+        } else {
+            &[CoreType::Enchantment]
+        };
+        for anthem in anthems {
+            assert_core_types(&runner, anthem, expected, &what);
+        }
+    }
+}
+
+/// The same order with Maskwood Nexus, whose effect gives your creatures every
+/// creature type (CR 205.3m). Crewing the legendary Heart of Kiran makes it a
+/// creature, so the Nexus's older effect waits for the crew effect and applies
+/// after Curse of Conformity's.
+#[test]
+fn a_permanent_that_enters_later_follows_the_same_order_under_maskwood_nexus() {
+    let mut scenario = board();
+    let nexus = scenario.add_real_card(P0, "Maskwood Nexus", Zone::Hand, db());
+    let curse = scenario.add_real_card(P0, "Curse of Conformity", Zone::Hand, db());
+    let kiran = scenario.add_real_card(P0, "Heart of Kiran", Zone::Battlefield, db());
+    let old_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let new_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let mut mana = vec![ManaType::Colorless; 4];
+    mana.extend([ManaType::White; 5]);
+    mana.extend([ManaType::Green; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+    let sorted_types = |types: &[String]| {
+        let mut types = types.to_vec();
+        types.sort();
+        types
+    };
+    let every_type = sorted_types(db().creature_type_vocabulary());
+    let types_of = |runner: &GameRunner, id: ObjectId| {
+        sorted_types(&runner.state().objects[&id].card_types.subtypes)
+    };
+
+    runner.cast(nexus).resolve();
+    assert_eq!(types_of(&runner, old_bears), every_type, "under the Nexus");
+    runner.cast(curse).target_player(P0).resolve();
+    assert_subtypes(&runner, old_bears, &[], "the Curse is newer");
+    for creature_ids in [vec![], vec![old_bears]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: kiran,
+                creature_ids,
+            })
+            .expect("a 3/3 crews Heart of Kiran");
+    }
+    runner.advance_until_stack_empty();
+    assert_core_types(
+        &runner,
+        kiran,
+        &[CoreType::Artifact, CoreType::Creature],
+        "the crewed Heart of Kiran",
+    );
+    assert_eq!(types_of(&runner, old_bears), every_type, "after the crew");
+
+    runner.cast(new_bears).resolve();
+
+    assert_zone(&runner, new_bears, Zone::Battlefield, "the new Bears");
+    assert_eq!(types_of(&runner, new_bears), every_type, "the new Bears");
+}
+
 // ---------------------------------------------------------------------------
 // Cards that read the Desert type
 // ---------------------------------------------------------------------------
