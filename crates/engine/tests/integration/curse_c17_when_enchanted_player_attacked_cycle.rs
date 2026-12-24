@@ -1897,10 +1897,10 @@ struct UnattachedCurseTable {
 
 /// P0 casts the Curse `name` on P1 for exactly `cost`, P2 attacks P1, and in
 /// response to the trigger P0 casts Song of the Dryads on the Curse (Sigarda's
-/// Aid lets P0 cast it as though it had flash, CR 601.3b). The Curse is then a
-/// Forest land and not an Aura, so it becomes unattached and stays on the
-/// battlefield (CR 704.5p). Returns with the trigger still on the stack and P2
-/// still attacking P1; every Sol Ring and P2's creature are tapped.
+/// Aid lets P0 cast it as though it had flash, CR 702.8a + CR 117.1a). The Curse
+/// is then a Forest land and not an Aura, so it becomes unattached and stays on
+/// the battlefield (CR 704.5p). Returns with the trigger still on the stack and
+/// P2 still attacking P1; every Sol Ring and P2's creature are tapped.
 ///
 /// Every card is the printed definition from the card fixture.
 fn unattached_curse_table(name: &str, cost: &[ManaType]) -> UnattachedCurseTable {
