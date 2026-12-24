@@ -5884,16 +5884,28 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // `GameState::PartialEq` compares only `objects.len()`, so stable-engine object CONTENT is
     // covered by `board_covers_modulo_fodder`'s `objects_content_eq` above, not here.
     // CR 732.2a: history the period grew and no live surface reads is no part of the remainder.
-    // CR 608.2h + CR 111.7: this comparison drops the stack, so last-known records are judged
-    // only when neither frame held one.
     let mut equalized = pb.clone();
     // CR 603.2c: the judges read the flushed frames, whose journals the projection clears.
-    let equalizes = equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads);
-    let records_grew = pb.lki_cache != equalized.lki_cache
-        || pb.lki_copiable_values != equalized.lki_copiable_values;
-    let equalized_history =
-        equalizes && (!records_grew || (pf.stack.is_empty() && cf.stack.is_empty()));
-    if equalized_history {
+    if equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads) {
+        let records_grew = pb.lki_cache != equalized.lki_cache
+            || pb.lki_copiable_values != equalized.lki_copiable_values;
+        // CR 405.5 + CR 608.2h + CR 113.7a: this comparison drops the stack, so a grown record
+        // that a carrier of either frame can still read is put back for the comparison.
+        if records_grew && !(pf.stack.is_empty() && cf.stack.is_empty()) {
+            let referenced: HashSet<ObjectId> = pf
+                .carrier_referenced_lki()
+                .into_iter()
+                .chain(cf.carrier_referenced_lki())
+                .map(|record| record.object_id)
+                .collect();
+            let grown_record = |id: &ObjectId| {
+                pa.lki_cache.get(id) != pb.lki_cache.get(id)
+                    || pa.lki_copiable_values.get(id) != pb.lki_copiable_values.get(id)
+            };
+            if referenced.iter().any(grown_record) {
+                HistoryMember::LastKnownRecords.equalize(&mut equalized.0, &pb.0);
+            }
+        }
         pb = equalized;
     }
     if !eq_except_growable(&pa, &pb, &growing, Some(&recipient_cohort)) {
@@ -6525,9 +6537,10 @@ fn history_covers_reading(prior: &GameState, current: &GameState, reads: History
 }
 
 /// CR 732.2a + CR 732.1b: equalizes in `copy` the history members other than the turn cycle's
-/// that it grew from `prior`, and collapses its inserted unit run; whether something grew, each
-/// grown member is attributed and unread under `reads`, and each member judged by its own
-/// predicate passes it on `judged`, the unprojected frames that `prior` and `copy` stand for.
+/// that it grew from `prior`, and collapses its inserted unit run; whether something grew or
+/// collapsed. A grown member stays equalized only when it is attributed and unread under `reads`,
+/// and, if judged by its own predicate, passes it on `judged`, the unprojected frames that `prior`
+/// and `copy` stand for; any other grown member is put back for the caller's comparison to judge.
 fn equalize_history(
     copy: &mut GameState,
     prior: &GameState,
@@ -6535,6 +6548,7 @@ fn equalize_history(
     reads: HistoryReads,
 ) -> bool {
     use strum::IntoEnumIterator;
+    let original = copy.clone();
     let grown: Vec<HistoryMember> = HistoryMember::iter()
         .filter(|member| !member.turn_cycle() && member.equalize(copy, prior))
         .collect();
@@ -6542,29 +6556,27 @@ fn equalize_history(
     if grown.is_empty() && !collapsed {
         return false;
     }
-    // CR 608.2h + CR 603.2c: a last-known record is read by id from whatever holds the id, and a
-    // batched record only by the move it names; each is judged by its own predicate below.
-    if grown.iter().any(|member| {
-        !matches!(
+    let [before, after] = judged;
+    for member in grown {
+        // CR 608.2h + CR 603.2c: a last-known record is read by id from whatever holds the id,
+        // and a batched record only by the move it names; each is judged by its own predicate.
+        let blocked = !matches!(
             member,
             HistoryMember::LastKnownRecords | HistoryMember::BatchedZoneChangeTriggerFired
-        ) && (!member.is_attributed() || reads.reads(*member))
-    }) {
-        return false;
+        ) && (!member.is_attributed() || reads.reads(member));
+        let holds: Option<fn(&GameState, &GameState) -> bool> = match member {
+            HistoryMember::TrackedObjectSets => Some(tracked_sets_grow_unread),
+            HistoryMember::LastKnownRecords => Some(last_known_records_grow_unread),
+            HistoryMember::BatchedZoneChangeTriggerFired => Some(batched_records_grow_stale),
+            _ => None,
+        };
+        // CR 732.2a: a member some surface reads, or whose growth its judge refuses, is part of
+        // the remainder, so it is put back for the comparison.
+        if blocked || holds.is_some_and(|holds| !holds(before, after)) {
+            member.equalize(copy, &original);
+        }
     }
-    let [before, after] = judged;
-    let judge = |member: HistoryMember, holds: fn(&GameState, &GameState) -> bool| {
-        !grown.contains(&member) || holds(before, after)
-    };
-    judge(HistoryMember::TrackedObjectSets, tracked_sets_grow_unread)
-        && judge(
-            HistoryMember::LastKnownRecords,
-            last_known_records_grow_unread,
-        )
-        && judge(
-            HistoryMember::BatchedZoneChangeTriggerFired,
-            batched_records_grow_stale,
-        )
+    true
 }
 
 /// CR 603.2c: the period only added batched zone-change records, each naming a move this turn
@@ -8062,6 +8074,24 @@ fn eq_except_growable(
     b.0.tracked_set_member_origins
         .retain(|id, _| id.0 < window_floor);
     b.0.next_tracked_set_id = a.next_tracked_set_id;
+    // CR 508.1k + CR 508.1b: a grown attacker's attack records go with it; a kept attacker's stay.
+    for frame in [&mut a, &mut b] {
+        let kept = |id: &ObjectId| !grown.contains(id);
+        if let Some(combat) = frame.0.combat.as_mut() {
+            combat.attackers.retain(|info| kept(&info.object_id));
+            combat
+                .creature_attacked_defenders_this_combat
+                .retain(|id, _| kept(id));
+            combat
+                .attacking_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
+        }
+        frame.0.creatures_attacked_this_turn.retain(kept);
+        frame
+            .0
+            .creature_attacked_defenders_this_turn
+            .retain(|id, _| kept(id));
+    }
     if let Some(cohort) = fodder_recipients {
         // Quotient only the proven homogeneous recipient cohort. Ineligible
         // rows stay intact in the ordinary remainder, including legacy rows.
@@ -8578,6 +8608,15 @@ pub(crate) fn grown_objects_read_by_another(
                 && matches!(def.valid_card, Some(TargetFilter::SelfRef))
         })
         .collect();
+    // CR 608.2c + CR 603.7c: a set within what an earlier instruction of the reader's own
+    // resolution made.
+    fn names_only_own_made(filter: &TargetFilter) -> bool {
+        match filter {
+            TargetFilter::LastCreated => true,
+            TargetFilter::And { filters } => filters.iter().any(names_only_own_made),
+            filter => tracked_set_read(filter).is_some(),
+        }
+    }
     fire_time_surfaces(current, &mut |source, surface| {
         if dormant.iter().any(|def| surface.of_trigger(def)) {
             return false;
@@ -8589,9 +8628,7 @@ pub(crate) fn grown_objects_read_by_another(
                     .filter(|read| {
                         !matches!(
                             read,
-                            SiblingRead::Filtered { filter, .. }
-                                if matches!(filter, TargetFilter::LastCreated)
-                                    || tracked_set_read(filter).is_some()
+                            SiblingRead::Filtered { filter, .. } if names_only_own_made(filter)
                         )
                     })
                     .collect();
@@ -28393,6 +28430,43 @@ mod tests {
         );
     }
 
+    /// CR 508.1k + CR 508.1b: a grown attacker's combat and turn attack records leave the
+    /// remainder with it; a kept attacker's stay compared.
+    #[test]
+    fn eq_except_growable_sets_aside_a_grown_attackers_records_only() {
+        use crate::game::combat::{AttackerInfo, CombatState};
+        let (celebrant, token) = (ObjectId(10), ObjectId(50));
+        let attacks = |frame: &mut GameState, attacker: ObjectId| {
+            let combat = frame.combat.get_or_insert_with(CombatState::default);
+            combat
+                .attackers
+                .push(AttackerInfo::attacking_player(attacker, PlayerId(1)));
+            combat
+                .creature_attacked_defenders_this_combat
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+            frame.creatures_attacked_this_turn.insert(attacker);
+            frame
+                .creature_attacked_defenders_this_turn
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+        };
+        let mut prior = GameState::new_two_player(7);
+        prior.combat = Some(CombatState::default());
+        let mut grown = prior.clone();
+        attacks(&mut grown, token);
+        let compared = |current: &GameState| {
+            eq_except_growable(
+                &project_out_resources(&prior),
+                &project_out_resources(current),
+                &HashSet::from([token]),
+                None,
+            )
+        };
+        assert!(compared(&grown), "the grown token's attack records");
+        let mut kept = prior.clone();
+        attacks(&mut kept, celebrant);
+        assert!(!compared(&kept), "the kept Celebrant's attack records");
+    }
+
     /// **`without_certified_departure` adds the certified magnitude back into
     /// `library_delta`, and only that much.**
     ///
@@ -30958,5 +31032,196 @@ mod tests {
             &frame_without(&prior, [&dualcaster]),
             &frame_without(&current, [&dualcaster])
         ));
+    }
+
+    /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards
+    /// equal to the sacrificed creature's power", paid with a Kiki-Jiki, Mirror Breaker token
+    /// copying Su-Chi, reads that token's last-known power while the activation is on the stack,
+    /// so the carrier walk holds the token's incarnation.
+    #[test]
+    fn the_carrier_walk_reaches_a_sacrificed_token_an_activation_on_the_stack_reads() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let kiki = sc.add_real_card(p0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+        let su_chi = sc.add_real_card(p0, "Su-Chi", Zone::Battlefield, db);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = activate_action(runner.state(), kiki);
+        play_and_settle(&mut runner, action, &[su_chi], p1);
+        let token = new_token(&before, runner.state(), "Su-Chi");
+        let paid = ObjectIncarnationRef::of(token, runner.state().objects[&token].incarnation);
+        let action = activate_action(runner.state(), altar);
+        runner.act(action).expect("Altar of Dementia is activated");
+        crate::test_support::drive_until(
+            &mut runner,
+            |s| {
+                !s.stack.is_empty()
+                    && matches!(
+                        s.waiting_for,
+                        crate::types::game_state::WaitingFor::Priority { .. }
+                    )
+            },
+            |action| {
+                2 * i32::from(action.related_object_ids().contains(&token))
+                    + i32::from(matches!(
+                        action,
+                        GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == p1
+                    ))
+            },
+        );
+        let state = runner.state();
+        assert!(!state.battlefield.contains(&token), "reach: sacrificed");
+        let mut altar_only = state.clone();
+        altar_only.stack.retain(|entry| entry.source_id == altar);
+        assert_eq!(
+            altar_only.stack.len(),
+            1,
+            "reach: Altar's activation on the stack"
+        );
+        assert!(altar_only.carrier_referenced_lki().contains(&paid));
+    }
+
+    /// CR 732.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you
+    /// didn't create a token this way", `And([LastCreated, Typed{Token}])`, only of the token its
+    /// resolution made, so it reads no grown Arbor token; the same count over a set that is not a
+    /// subset of what it made (`Typed{Token}`, `Or(LastCreated, …)`, `Not(LastCreated)`) does.
+    #[test]
+    fn the_growth_reader_walk_skips_a_conjunction_naming_only_the_readers_own_tokens() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{AbilityCondition, QuantityExpr, QuantityRef, TargetFilter};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::WaitingFor;
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let nantuko = sc.add_real_card(p0, "Springheart Nantuko", Zone::Battlefield, db);
+        let arbor = sc.add_real_card(p0, "Dryad Arbor", Zone::Battlefield, db);
+        let forest = sc.add_real_card(p0, "Forest", Zone::Hand, db);
+        sc.with_mana_pool(
+            p0,
+            [ManaType::Green, ManaType::Colorless]
+                .repeat(2)
+                .into_iter()
+                .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = sc.build();
+        runner.attach_as_bestowed_aura(nantuko, arbor);
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let card_id = runner.state().objects[&forest].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: forest,
+                card_id,
+            })
+            .expect("P0 plays Forest");
+        let mut tokens = Vec::new();
+        let mut prior = runner.state().clone();
+        for _ in 0..2 {
+            while !matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ) {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            prior = runner.state().clone();
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("pay {1}{G}");
+            tokens.push(new_token(&prior, runner.state(), "Dryad Arbor"));
+        }
+        let mut current = runner.state().clone();
+        assert_eq!(current.last_created_token_ids, tokens[1..], "reach");
+        assert!(
+            current.stack.last().is_some_and(|e| e.source_id == nantuko),
+            "reach: the second token's landfall trigger on the stack"
+        );
+        let bound = TrackedSetId(900);
+        current.tracked_object_sets.insert(bound, tokens.clone());
+
+        let with_count = |filter: Option<TargetFilter>| {
+            let mut frame = current.clone();
+            let obj = frame.objects.get_mut(&nantuko).expect("Nantuko");
+            let mut found = None;
+            for def in std::sync::Arc::make_mut(&mut obj.base_trigger_definitions) {
+                let Some(AbilityCondition::Or { conditions }) = def
+                    .execute
+                    .as_mut()
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.condition.as_mut())
+                else {
+                    continue;
+                };
+                if let Some(AbilityCondition::QuantityCheck {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter: count },
+                        },
+                    ..
+                }) = conditions.get_mut(1)
+                {
+                    found = Some(count.clone());
+                    if let Some(filter) = &filter {
+                        *count = filter.clone();
+                    }
+                }
+            }
+            obj.materialize_base_trigger_definitions();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&frame), &tokens);
+            (found.expect("Nantuko's token count"), read)
+        };
+        let (printed, read) = with_count(None);
+        let TargetFilter::And { filters } = &printed else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        let [TargetFilter::LastCreated, typed @ TargetFilter::Typed(_)] = &filters[..] else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        assert!(!read, "Nantuko's printed And(LastCreated, Token) count");
+        let nested = TargetFilter::And {
+            filters: vec![typed.clone(), printed.clone()],
+        };
+        assert!(!with_count(Some(nested)).1, "a nested And(LastCreated, …)");
+        let bound_tokens = TargetFilter::TrackedSetFiltered {
+            id: bound,
+            filter: Box::new(typed.clone()),
+            caused_by: None,
+        };
+        assert!(
+            !with_count(Some(bound_tokens)).1,
+            "a count of the tokens a tracked set holds"
+        );
+        assert!(with_count(Some(typed.clone())).1, "Typed{{Token}}");
+        let either = TargetFilter::Or {
+            filters: vec![TargetFilter::LastCreated, typed.clone()],
+        };
+        assert!(
+            with_count(Some(either.clone())).1,
+            "Or(LastCreated, Typed{{Token}})"
+        );
+        let either_in_and = TargetFilter::And {
+            filters: vec![typed.clone(), either],
+        };
+        assert!(
+            with_count(Some(either_in_and)).1,
+            "And(Typed{{Token}}, Or(LastCreated, Typed{{Token}}))"
+        );
+        let not = TargetFilter::Not {
+            filter: Box::new(TargetFilter::LastCreated),
+        };
+        assert!(with_count(Some(not)).1, "Not(LastCreated)");
     }
 }

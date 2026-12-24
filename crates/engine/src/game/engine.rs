@@ -7977,10 +7977,27 @@ fn remade_spell_copies(before: &GameState, after: &GameState) -> Vec<(ObjectId, 
         .stack
         .iter()
         .filter(|entry| copy(before, entry) && !after.objects.contains_key(&entry.id));
+    let shift = after.next_object_id.wrapping_sub(before.next_object_id);
     for spent in spent_copies {
         let Some(spent_object) = before.objects.get(&spent.id) else {
             continue;
         };
+        // CR 707.10c + CR 400.7: a copied target naming an object the repetition minted before the
+        // copy was made names that object's successor, minted one repetition later.
+        let minted = spent.id.0.saturating_sub(shift)..spent.id.0;
+        let mut spent_kind = spent.kind.clone();
+        if let crate::types::game_state::StackEntryKind::Spell {
+            ability: Some(ability),
+            ..
+        } = &mut spent_kind
+        {
+            for id in minted.clone().rev().map(ObjectId) {
+                ability.rename_target_object_for_loop(
+                    id,
+                    crate::game::period_confirm::rebound_minted(id, minted.clone(), shift),
+                );
+            }
+        }
         let twin = made.iter().position(|candidate| {
             let mut kind = candidate.kind.clone();
             if let crate::types::game_state::StackEntryKind::Spell {
@@ -7994,7 +8011,7 @@ fn remade_spell_copies(before: &GameState, after: &GameState) -> Vec<(ObjectId, 
                 let mut object = object.clone();
                 object.spell_announcement = spent_object.spell_announcement;
                 candidate.controller == spent.controller
-                    && kind == spent.kind
+                    && kind == spent_kind
                     && crate::analysis::resource::fodder_content_eq(spent_object, &object)
                     && values(spent_object) == values(&object)
             })

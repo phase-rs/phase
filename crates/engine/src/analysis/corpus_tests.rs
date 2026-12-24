@@ -248,42 +248,50 @@ fn judge_compares_reading_against_expectation() {
     let is_deferred = |status: &RowStatus| matches!(status, RowStatus::Deferred { .. });
     let is_confirmed = |status: &RowStatus| matches!(status, RowStatus::Confirmed { .. });
 
+    let refused_as = |name: &str, refusal: OfferRefusal, driven: Option<Driven>| {
+        corpus::judge(
+            named(name),
+            &Expect::Deferred(Deferral::Refused(refusal)),
+            driven,
+        )
+    };
     let reversal = "Narset's Reversal + Twinning Staff + Archmage Emeritus";
-    assert!(is_deferred(&judged(
+    assert!(is_deferred(&refused_as(
         reversal,
+        OfferRefusal::UnanswerablePrompt,
         Some(Driven::Refused(OfferRefusal::UnanswerablePrompt))
     )));
-    assert!(is_failed(&judged(
+    assert!(is_failed(&refused_as(
         reversal,
+        OfferRefusal::UnanswerablePrompt,
         Some(Driven::Refused(OfferRefusal::NoAxis))
     )));
 
     let celebrant = "Combat Celebrant + Helm of the Host";
     let fodder = |refusals: &[crate::analysis::resource::FodderCoverRefusal]| {
-        Some(Driven::Refused(OfferRefusal::Cover(
+        OfferRefusal::Cover(
             crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth([
                 refusals.to_vec(),
                 refusals.to_vec(),
             ]),
-        )))
+        )
     };
     {
         use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, NonObjectRemainder};
-        assert!(is_deferred(&judged(
-            celebrant,
-            fodder(&[NonObjectRemainder])
-        )));
-        assert!(is_failed(&judged(
-            celebrant,
+        let remainder = || fodder(&[NonObjectRemainder]);
+        let celebrant_refused = |driven: Option<Driven>| refused_as(celebrant, remainder(), driven);
+        assert!(is_deferred(&celebrant_refused(Some(Driven::Refused(
+            remainder()
+        )))));
+        assert!(is_failed(&celebrant_refused(Some(Driven::Refused(
             fodder(&[GrownNotInert, NonObjectRemainder])
-        )));
+        )))));
+        assert!(is_failed(&celebrant_refused(Some(Driven::NoSpanNamed))));
+        assert!(is_failed(&celebrant_refused(Some(Driven::Resolved))));
+        assert!(is_failed(&celebrant_refused(Some(Driven::GameOver {
+            winner: Some(P0)
+        }))));
     }
-    assert!(is_failed(&judged(celebrant, Some(Driven::NoSpanNamed))));
-    assert!(is_failed(&judged(celebrant, Some(Driven::Resolved))));
-    assert!(is_failed(&judged(
-        celebrant,
-        Some(Driven::GameOver { winner: Some(P0) })
-    )));
 
     let control = "Blasphemous Act + Repercussion";
     assert!(is_deferred(&judged(control, Some(Driven::Resolved))));
@@ -503,13 +511,17 @@ const RESPOND_LEGS: &[RespondLeg] = &[
         murder("Luminous Broodmoth"),
         corpus::broodmoth_solemnity_dementia_board,
     ),
+    (
+        "Combat Celebrant + Helm of the Host",
+        murder("Combat Celebrant"),
+        corpus::celebrant_helm_board,
+    ),
+    (
+        "Narset's Reversal + Twinning Staff + Archmage Emeritus",
+        murder("Archmage Emeritus"),
+        corpus::reversal_staff_emeritus_board,
+    ),
 ];
-
-/// A family whose leg is built on the named row's board once that row is offered.
-const LEGS_DEFERRED: &[(corpus::ResourceFamily, &str)] = &[(
-    corpus::ResourceFamily::Combat,
-    "Combat Celebrant + Helm of the Host",
-)];
 
 /// CR 117.7: on each offered family's board, P1 holding its removal still sees the offer, and P1
 /// casting it in response at the combo piece leaves nothing offered.
@@ -540,23 +552,7 @@ fn every_offered_family_is_answered_by_a_response() {
         leg_families.len(),
         "one leg per family: {legs:?}"
     );
-    let waiting: HashSet<_> = LEGS_DEFERRED.iter().map(|(family, _)| *family).collect();
-    assert!(leg_families.is_disjoint(&waiting));
-    assert_eq!(
-        leg_families
-            .union(&waiting)
-            .copied()
-            .collect::<HashSet<_>>(),
-        offered
-    );
-    for (family, name) in LEGS_DEFERRED {
-        let (row, expect) = declared(name);
-        assert_eq!(row.family, *family);
-        assert!(
-            !matches!(expect, corpus::Expect::Offer(_)),
-            "{name} is offered: turn its LEGS_DEFERRED entry into a leg"
-        );
-    }
+    assert_eq!(leg_families, offered);
 
     let named_in = |state: &GameState, ids: &im::Vector<ObjectId>, name: &str| {
         ids.iter().any(|id| state.objects[id].name == name)
@@ -594,6 +590,52 @@ fn every_offered_family_is_answered_by_a_response() {
             response.target
         );
     }
+}
+
+/// CR 732.2a: beside Wedding Announcement ("If you attacked with two or more creatures this
+/// turn, draw a card."), which reads the turn's attack declarations each repetition grows, Combat
+/// Celebrant + Helm of the Host keeps that history in its remainder and is refused, where the bare
+/// board is offered.
+#[test]
+fn a_read_attack_history_stays_in_the_celebrant_loops_remainder() {
+    use crate::analysis::resource::FodderCoverRefusal::NonObjectRemainder;
+    use crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth;
+    use crate::game::period_confirm::OfferRefusal::Cover;
+    let db = card_db();
+    let bare = corpus::celebrant_helm_board_beside(db, None, &[])
+        .expect("board")
+        .played();
+    assert!(
+        matches!(bare, Some(corpus::Driven::Offered { .. })),
+        "{bare:?}"
+    );
+    let beside = corpus::celebrant_helm_board_beside(db, None, &["Wedding Announcement"])
+        .expect("board")
+        .played();
+    assert!(
+        matches!(
+            &beside,
+            Some(corpus::Driven::Refused(Cover(FodderGrowth(pairs))))
+                if *pairs == [vec![NonObjectRemainder], vec![NonObjectRemainder]]
+        ),
+        "{beside:?}"
+    );
+}
+
+/// CR 121.1: the draw family's falling library is the proposer's, not an opponent's.
+#[test]
+fn the_draw_family_admits_the_proposers_library_only() {
+    let draw = corpus::ResourceFamily::Draw;
+    assert!(corpus::family_matches_axis(
+        draw,
+        &ResourceAxis::LibraryDelta(P0),
+        P0
+    ));
+    assert!(!corpus::family_matches_axis(
+        draw,
+        &ResourceAxis::LibraryDelta(P1),
+        P0
+    ));
 }
 
 /// Kilo's untap loop without Scheming Aspirant proliferates nothing: refused for no progress

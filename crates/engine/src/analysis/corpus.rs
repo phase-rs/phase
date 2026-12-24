@@ -15,7 +15,7 @@
 
 use std::sync::LazyLock;
 
-use crate::analysis::resource::{FodderCoverRefusal, ObjectGrowthVerdict, ResourceAxis};
+use crate::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
 #[cfg(test)]
 use crate::analysis::{detect_loop, LoopProbe};
 use crate::analysis::{IterationCount, LoopCertificate, WinKind};
@@ -184,9 +184,8 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
-    use FodderCoverRefusal::NonObjectRemainder;
-    use ObjectGrowthVerdict::{FodderGrowth, ResourceRecurrence};
-    use OfferRefusal::{Cover, IllegalReplayedPlay, NoRecurrence, UnanswerablePrompt};
+    use ObjectGrowthVerdict::ResourceRecurrence;
+    use OfferRefusal::{Cover, NoRecurrence, UnanswerablePrompt};
     vec![
         ComboRow {
             name: "Heliod, Sun-Crowned + Walking Ballista",
@@ -384,13 +383,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Dualcaster Mage", "Twinflame"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([
-                    vec![NonObjectRemainder],
-                    vec![NonObjectRemainder],
-                ])),
-                drive_dualcaster_twinflame,
-            ),
+            spec: offer(UNBOUNDED, drive_dualcaster_twinflame),
         },
         ComboRow {
             name: "Felidar Guardian + Saheeli Rai",
@@ -411,7 +404,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_ratadrabik_boromir),
+            spec: refused(Cover(ResourceRecurrence(None)), drive_ratadrabik_boromir),
         },
         ComboRow {
             name: "Niv-Mizzet, Parun + Ophidian Eye",
@@ -425,7 +418,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_reversal_staff_emeritus),
+            spec: offer(13, drive_reversal_staff_emeritus),
         },
         ComboRow {
             name: "Aggravated Assault + Sword of Feast and Famine",
@@ -438,14 +431,8 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             name: "Combat Celebrant + Helm of the Host",
             cards: &["Combat Celebrant", "Helm of the Host"],
             family: ResourceFamily::Combat,
-            win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([
-                    vec![NonObjectRemainder],
-                    vec![NonObjectRemainder],
-                ])),
-                drive_celebrant_helm,
-            ),
+            win_kind: WinKind::LethalDamage,
+            spec: offer(49, drive_celebrant_helm),
         },
         ComboRow {
             name: "Time Sieve + Thopter Assembly",
@@ -462,9 +449,9 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
                 "Lotus Cobra",
                 "Tireless Provisioner",
             ],
-            family: ResourceFamily::Landfall,
+            family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_nantuko_arbor),
+            spec: offer(UNBOUNDED, drive_nantuko_arbor),
         },
         ComboRow {
             name: "Ashaya, Soul of the Wild + Quirion Ranger + Lotus Cobra",
@@ -525,7 +512,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_abdel_restoration),
+            spec: offer(UNBOUNDED, drive_abdel_restoration),
         },
         ComboRow {
             name: "Underworld Breach + Lion's Eye Diamond + Brain Freeze",
@@ -562,7 +549,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Death,
             win_kind: WinKind::Advantage,
-            spec: refused(IllegalReplayedPlay, drive_chatterfang_soultrader),
+            spec: offer(UNBOUNDED, drive_chatterfang_soultrader),
         },
         ComboRow {
             name: "Nim Deathmantle + Ashnod's Altar + Cathodion",
@@ -823,10 +810,13 @@ pub(crate) fn family_matches_axis(
             axis,
             ResourceAxis::LandfallTriggers | ResourceAxis::EtbTriggers | ResourceAxis::Mana(_)
         ),
-        F::Draw => matches!(
-            axis,
-            ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_)
-        ),
+        // CR 121.1: a draw moves the top card of its drawer's library, so the proposer's falling
+        // library is the draw family's axis too.
+        F::Draw => match axis {
+            ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_) => true,
+            ResourceAxis::LibraryDelta(seat) => *seat == proposer,
+            _ => false,
+        },
         F::Combat => matches!(axis, ResourceAxis::CombatPhases),
         F::Turns => matches!(axis, ResourceAxis::ExtraTurns),
         F::Counters => matches!(axis, ResourceAxis::Counter(_, _) | ResourceAxis::Life(_)),
@@ -4425,8 +4415,20 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
 /// Host's "At the beginning of combat on your turn, create a token that's a copy of equipped
 /// creature".
 pub(crate) fn celebrant_helm_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
+    celebrant_helm_board_beside(db, armed, &[])
+}
+
+/// [`celebrant_helm_board`] with each of `beside` on P0's battlefield.
+pub(crate) fn celebrant_helm_board_beside(
+    db: &CardDatabase,
+    armed: Option<&Response>,
+    beside: &[&str],
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let celebrant = put(&mut sc, db, P0, "Combat Celebrant", Zone::Battlefield)?;
+    for card in beside {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
     sc.with_life(P1, 200);
     arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
@@ -4511,7 +4513,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
     put(&mut sc, db, P0, "Forest", Zone::Hand)?;
     played(
         finish(sc),
-        20,
+        30,
         |s| {
             if !idle(s) {
                 return None;
@@ -4528,6 +4530,19 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
             })
         },
         |s, a| {
+            // CR 603.3b: Nantuko's trigger goes on the stack first, so its {1}{G} is paid by
+            // Cobra's mana and Provisioner's Treasure, which resolve before it.
+            if let (
+                WaitingFor::OrderTriggers { triggers, .. },
+                GameAction::OrderTriggers { order },
+            ) = (&s.waiting_for, a)
+            {
+                return i32::from(
+                    order
+                        .first()
+                        .is_some_and(|&at| triggers[at].source_name == "Springheart Nantuko"),
+                );
+            }
             i32::from(matches!(
                 a,
                 GameAction::ChooseAlternativeCast {
@@ -4764,8 +4779,18 @@ fn drive_abdel_restoration(db: &CardDatabase) -> Option<Driven> {
             })
         },
         |s, a| {
-            if let GameAction::OrderTriggers { order } = a {
-                return i32::from(order.first() == Some(&0));
+            // CR 603.3b: Abdel's trigger goes on top, so it exiles the Angel before the Angel's
+            // trigger blinks Abdel.
+            if let (
+                WaitingFor::OrderTriggers { triggers, .. },
+                GameAction::OrderTriggers { order },
+            ) = (&s.waiting_for, a)
+            {
+                return i32::from(
+                    order
+                        .first()
+                        .is_some_and(|&at| triggers[at].source_name == "Restoration Angel"),
+                );
             }
             names_card(s, a, "Restoration Angel") * 2
                 + names_card(s, a, "Abdel Adrian, Gorion's Ward") * 2

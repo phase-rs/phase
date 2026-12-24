@@ -14853,6 +14853,42 @@ fn a_spell_copy_remade_with_its_copied_decisions_is_paired_and_a_retargeted_one_
     );
 }
 
+/// CR 707.10c + CR 400.7: a remade copy of Chain of Smog whose copied target names the object
+/// the repetition minted before the spent copy (as Narset's Reversal's copy names the previous
+/// copy) pairs with the spent copy when it names that object's successor; one naming an older
+/// object keeps comparing by id and stays unpaired.
+#[test]
+fn a_remade_copy_targeting_the_repetitions_minted_object_is_paired() {
+    let (mut runner, chain) = chain_of_smog_board("Professor Onyx");
+    cast_chain_of_smog(&mut runner, chain);
+    let f1 = next_chain_of_smog_copy(&mut runner, P0);
+    let f2 = next_chain_of_smog_copy(&mut runner, P0);
+    let copy = |frame: &GameState| lone_spell_copy(frame).expect("a lone copy");
+    let aimed = |frame: &GameState, target: ObjectId| {
+        let mut frame = frame.clone();
+        match &mut frame.stack[0].kind {
+            crate::types::game_state::StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } => ability.targets = vec![TargetRef::Object(target)],
+            other => panic!("reach: a copied spell, got {other:?}"),
+        }
+        frame
+    };
+    let (spent, shift) = (copy(&f1), f2.next_object_id - f1.next_object_id);
+    assert!(shift > 0, "reach: the repetition mints objects");
+    let minted = ObjectId(spent.0 - 1);
+    assert_eq!(
+        remade_objects(&aimed(&f1, minted), &aimed(&f2, ObjectId(minted.0 + shift))),
+        vec![(spent, copy(&f2))]
+    );
+    let older = ObjectId(spent.0 - shift - 1);
+    assert_eq!(
+        remade_objects(&aimed(&f1, older), &aimed(&f2, ObjectId(older.0 + shift))),
+        vec![]
+    );
+}
+
 /// CR 732.2a + CR 732.2b: Witherbloom Apprentice's magecraft drain opens the precast shortcut
 /// window for a live cast of Chain of Smog, and none inside a simulation probe.
 #[test]

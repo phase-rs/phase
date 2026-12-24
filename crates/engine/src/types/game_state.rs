@@ -53946,6 +53946,20 @@ impl GameState {
     }
 
     pub(crate) fn retain_carrier_referenced_lki(&mut self) {
+        let referenced_lki = self.carrier_referenced_lki();
+        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
+            .into_iter()
+            .filter_map(|(object_id, mut history)| {
+                history.retain(|incarnation, _| {
+                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
+                });
+                (!history.is_empty()).then_some((object_id, history))
+            })
+            .collect();
+    }
+
+    /// The object incarnations whose last-known records a carrier can still read.
+    pub(crate) fn carrier_referenced_lki(&mut self) -> HashSet<ObjectIncarnationRef> {
         // CR 104.4b + CR 732.2a: incarnation-versioned LKI is historical support
         // state, not independently loop-material state. Retain only snapshots
         // reachable from trigger-event carriers that can still resume or resolve
@@ -54065,15 +54079,7 @@ impl GameState {
             }
         }
 
-        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
-            .into_iter()
-            .filter_map(|(object_id, mut history)| {
-                history.retain(|incarnation, _| {
-                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
-                });
-                (!history.is_empty()).then_some((object_id, history))
-            })
-            .collect();
+        referenced_lki
     }
 
     /// CR 104.4b + CR 608.2h: the source incarnations whose last-known copiable

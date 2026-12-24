@@ -32,7 +32,6 @@ use crate::game::engine::{
     replay_bounded_offer, EngineError, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
     MAX_OBJECT_GROWTH,
 };
-use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
 use crate::game::play_trace::{
     self, AnswerOptionality, CostChoices, CostMove, EntryKind, NamedSpan, PeriodReach, PlayLocus,
@@ -47,8 +46,7 @@ use crate::types::game_state::{
     PriorityPassingMode, PriorityYield, ReplacementAutoChoiceRecord, StackEntry, StackEntryKind,
     WaitingFor, YieldTarget,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
-use crate::types::mana::ManaSourceSelection;
+use crate::types::identifiers::ObjectId;
 use crate::types::phase::PhaseStop;
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::DrawnResult;
@@ -104,6 +102,10 @@ pub(crate) struct PeriodItem {
     next_object_id: u64,
     /// Ids from here up to `next_object_id` were minted in the period before it was recorded.
     minted_since: u64,
+    /// Ids from here up to `next_object_id` were minted in the repetition before it was recorded,
+    /// which an id the replay no longer holds is rebound from.
+    #[serde(default)]
+    repetition_since: u64,
     cost_move: Option<CostMove>,
     /// The decision point the answer was made at, which the every-option proof enumerates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,14 +119,20 @@ pub(crate) struct PeriodItem {
 }
 
 impl PeriodItem {
-    /// CR 400.7: an object the period minted before this item was recorded is the replay's object
-    /// minted at the same point; every other object is the one recorded.
+    /// CR 400.7 + CR 111.7: an object the period minted before this item was recorded, or one the
+    /// repetition minted that the replay no longer holds, is the replay's object minted at the
+    /// same point; every other object is the one recorded.
     fn rebound_id(&self, id: ObjectId, replay: &GameState) -> ObjectId {
-        if (self.minted_since..self.next_object_id).contains(&id.0) {
-            ObjectId(id.0.wrapping_add(replay.next_object_id.wrapping_sub(self.next_object_id)))
+        let since = if replay.objects.contains_key(&id) {
+            self.minted_since
         } else {
-            id
-        }
+            self.repetition_since.min(self.minted_since)
+        };
+        rebound_minted(
+            id,
+            since..self.next_object_id,
+            replay.next_object_id.wrapping_sub(self.next_object_id),
+        )
     }
 
     /// The source of the trigger this target answer was made for, as `replay` names it.
@@ -1007,6 +1015,10 @@ fn period_items(
     } else {
         0
     };
+    let per_repetition = entries
+        .get(span.end)
+        .map_or(frame.next_object_id, |entry| entry.next_object_id)
+        .saturating_sub(entries[span.start].next_object_id);
     (span.start + rotation..span.end)
         .chain(span.start..span.start + rotation)
         .filter_map(|at| {
@@ -1031,6 +1043,7 @@ fn period_items(
                     mandatory_answer: false,
                     next_object_id: entry.next_object_id + minted,
                     minted_since: entry.next_object_id,
+                    repetition_since: entry.next_object_id,
                     cost_move: None,
                     point: None,
                     ordered: None,
@@ -1038,6 +1051,7 @@ fn period_items(
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
+            let repetition_since = entry.next_object_id.saturating_sub(per_repetition);
             let (action, play, cost_move, mandatory_answer, point, ordered, trigger_source) =
                 match &entry.kind {
                     EntryKind::Play { action, .. } => (
@@ -1080,6 +1094,7 @@ fn period_items(
                 mandatory_answer,
                 next_object_id: entry.next_object_id,
                 minted_since,
+                repetition_since,
                 cost_move,
                 point,
                 ordered,
@@ -1095,97 +1110,41 @@ fn rebound(item: &PeriodItem, replay: &GameState) -> GameAction {
     renamed(&item.action, |id| item.rebound_id(id, replay), replay)
 }
 
-/// `action` with each object it names replaced by the one `map` gives for it. CR 400.7: a mana
-/// source selection whose source is replaced names that object as `state` holds it.
+/// CR 400.7 + CR 111.7: `id` when outside `minted`; inside it, the object minted `shift` ids later.
+pub(crate) fn rebound_minted(id: ObjectId, minted: std::ops::Range<u64>, shift: u64) -> ObjectId {
+    if minted.contains(&id.0) {
+        ObjectId(id.0.wrapping_add(shift))
+    } else {
+        id
+    }
+}
+
+/// `action` with each object it names replaced by the one `map` gives for it. CR 400.7: an
+/// incarnation pin whose object is replaced names that object as `state` holds it, and one whose
+/// replacement `state` does not hold keeps the object recorded.
 fn renamed(
     action: &GameAction,
     map: impl Fn(ObjectId) -> ObjectId,
     state: &GameState,
 ) -> GameAction {
-    use crate::game::combat::AttackTarget;
-    let target = |t: &TargetRef| match t {
-        TargetRef::Object(id) => TargetRef::Object(map(*id)),
-        TargetRef::Player(p) => TargetRef::Player(*p),
-    };
-    let selected = |selection: &ManaSourceSelection| {
-        let id = map(selection.source.object_id);
-        ManaSourceSelection {
-            source: state
-                .objects
-                .get(&id)
-                .filter(|_| id != selection.source.object_id)
-                .map_or(selection.source, ObjectIncarnationRef::from_object),
-            ..selection.clone()
+    use crate::types::actions::{ObjectRefMut, ObjectRefs};
+    let mut renamed = action.clone();
+    let mut keep_next = false;
+    renamed.for_each_object_ref_mut(&mut |object| match object {
+        ObjectRefMut::Incarnation(id, epoch) => {
+            let mapped = map(id);
+            match state.objects.get(&mapped) {
+                Some(object) if mapped != id => *epoch = object.incarnation,
+                _ => keep_next = mapped != id,
+            }
         }
-    };
-    match action {
-        GameAction::ChooseTarget { target: chosen } => GameAction::ChooseTarget {
-            target: chosen.as_ref().map(target),
-        },
-        GameAction::SelectTargets { targets } => GameAction::SelectTargets {
-            targets: targets.iter().map(target).collect(),
-        },
-        GameAction::SelectCards { cards } => GameAction::SelectCards {
-            cards: cards.iter().copied().map(map).collect(),
-        },
-        GameAction::ActivateAbility {
-            source_id,
-            ability_index,
-            payment_mode,
-        } => GameAction::ActivateAbility {
-            source_id: map(*source_id),
-            ability_index: *ability_index,
-            payment_mode: *payment_mode,
-        },
-        GameAction::TapLandForMana {
-            selection,
-            payment_mode,
-        } => GameAction::TapLandForMana {
-            selection: selected(selection),
-            payment_mode: *payment_mode,
-        },
-        GameAction::ActivateManaSource { selection } => GameAction::ActivateManaSource {
-            selection: selected(selection),
-        },
-        GameAction::CastSpell {
-            object_id,
-            card_id,
-            targets,
-            payment_mode,
-        } => GameAction::CastSpell {
-            object_id: map(*object_id),
-            card_id: *card_id,
-            targets: targets.iter().copied().map(map).collect(),
-            payment_mode: *payment_mode,
-        },
-        // CR 400.7 + CR 508.1a: a replayed attack declares the creatures its own repetition made.
-        GameAction::DeclareAttackers { attacks, bands } => GameAction::DeclareAttackers {
-            attacks: attacks
-                .iter()
-                .map(|(attacker, at)| {
-                    let at = match at {
-                        AttackTarget::Player(seat) => AttackTarget::Player(*seat),
-                        AttackTarget::Planeswalker(id) => AttackTarget::Planeswalker(map(*id)),
-                        AttackTarget::Battle(id) => AttackTarget::Battle(map(*id)),
-                    };
-                    (map(*attacker), at)
-                })
-                .collect(),
-            bands: bands
-                .iter()
-                .map(|band| band.iter().copied().map(&map).collect())
-                .collect(),
-        },
-        // CR 400.7 + CR 509.1a: a replayed block names the creatures its own repetition made.
-        GameAction::DeclareBlockers { assignments } => GameAction::DeclareBlockers {
-            assignments: assignments
-                .iter()
-                .map(|(blocker, attacker)| (map(*blocker), map(*attacker)))
-                .collect(),
-        },
-        // An action naming no object, or one whose objects the period does not mint.
-        other => other.clone(),
-    }
+        ObjectRefMut::Id(id) => {
+            if !std::mem::take(&mut keep_next) {
+                *id = map(*id);
+            }
+        }
+    });
+    renamed
 }
 
 /// CR 603.2c: one occurrence of a triggered ability, by its source and text.
@@ -1221,6 +1180,67 @@ pub(crate) fn entry_identity(entry: &StackEntry) -> TopOfStack {
         } => TopOfStack::Trigger(Occurrence::of(source_name, description.as_ref())),
         other => TopOfStack::Other(std::mem::discriminant(other)),
     }
+}
+
+/// Each entry a replayed cycle resolved, by its identity, its depth counting itself, and the
+/// identity of the entry directly beneath it.
+type CycleLog = Vec<(TopOfStack, usize, Option<TopOfStack>)>;
+
+thread_local! {
+    static CYCLE_RESOLUTIONS: std::cell::RefCell<Option<CycleLog>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While held, the replay's resolutions are logged; the enclosing cycle's log is restored on drop.
+#[must_use]
+struct CycleResolutions(Option<CycleLog>);
+
+impl CycleResolutions {
+    fn enter() -> Self {
+        CycleResolutions(CYCLE_RESOLUTIONS.with(|log| log.replace(Some(Vec::new()))))
+    }
+}
+
+impl Drop for CycleResolutions {
+    fn drop(&mut self) {
+        CYCLE_RESOLUTIONS.with(|log| log.replace(self.0.take()));
+    }
+}
+
+/// Whether a replayed cycle is logging its resolutions.
+pub(crate) fn cycle_resolutions_held() -> bool {
+    CYCLE_RESOLUTIONS.with(|log| log.borrow().is_some())
+}
+
+/// Logs one resolution of the replayed cycle, while its log is held.
+pub(crate) fn note_cycle_resolution(
+    identity: TopOfStack,
+    depth: usize,
+    beneath: Option<TopOfStack>,
+) {
+    CYCLE_RESOLUTIONS.with(|log| {
+        if let Some(log) = log.borrow_mut().as_mut() {
+            log.push((identity, depth, beneath));
+        }
+    });
+}
+
+/// CR 603.3b: whether `state`'s top is an instance the cycle's last resolution of its trigger sat
+/// directly on, one deeper, so the batch that went onto the stack with it is still resolving.
+fn top_is_batched_sibling(state: &GameState) -> bool {
+    let Some(top) = top_of_stack(state) else {
+        return false;
+    };
+    CYCLE_RESOLUTIONS.with(|log| {
+        log.borrow().as_ref().is_some_and(|log| {
+            let preceding = log
+                .iter()
+                .rev()
+                .find(|(identity, ..)| *identity == top)
+                .map(|(_, depth, beneath)| (*depth, beneath.as_ref()));
+            play_trace::batched_sibling(&top, state.stack.len(), preceding)
+        })
+    })
 }
 
 fn top_of_stack(state: &GameState) -> Option<TopOfStack> {
@@ -1946,6 +1966,7 @@ impl FrameEnd {
             && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.holder)
             && self.depth_at(state) >= self.depth
             && top_of_stack(state) == self.top
+            && !top_is_batched_sibling(state)
     }
 
     /// At a frame end `state` the replay `reached`, the period's drawing steps are counted afresh
@@ -3386,6 +3407,7 @@ fn replay_cycle_judged(
     declared: Declared<'_>,
     judge: &mut Option<Judge>,
 ) -> Result<Vec<String>, OfferRefusal> {
+    let _resolutions = CycleResolutions::enter();
     let mut done = vec![false; items.len()];
     let mut performed = Vec::new();
     let mut last_priority: Option<GameState> = None;
@@ -9122,6 +9144,7 @@ mod tests {
             mandatory_answer: true,
             next_object_id: 0,
             minted_since: 0,
+            repetition_since: 0,
             cost_move: None,
             point: None,
             ordered: None,
@@ -9226,6 +9249,7 @@ mod tests {
             mandatory_answer,
             next_object_id: 0,
             minted_since: 0,
+            repetition_since: 0,
             cost_move: None,
             point: None,
             ordered: None,
@@ -10723,6 +10747,141 @@ mod tests {
             GameAction::DeclareBlockers {
                 assignments: vec![(ObjectId(4), ObjectId(110)), (ObjectId(114), ObjectId(5))],
             }
+        );
+    }
+
+    fn object_at(state: &mut GameState, id: u64, name: &str) -> ObjectId {
+        state.next_object_id = id;
+        crate::game::zones::create_object(
+            state,
+            crate::types::identifiers::CardId(0),
+            PlayerId(0),
+            name.to_string(),
+            crate::types::zones::Zone::Battlefield,
+        )
+    }
+
+    /// CR 400.7 + CR 111.7: an id the repetition minted before a recorded answer is rebound only
+    /// when the replay no longer holds it (a consumed Food); one the replay still holds (a Shrieking
+    /// Drake that stays) names the object recorded; one the period minted before the answer is
+    /// rebound either way, and one below both floors never is.
+    #[test]
+    fn an_id_below_the_record_floor_is_rebound_only_when_the_replay_lost_it() {
+        let mut replay = GameState::new_two_player(7);
+        let drake = object_at(&mut replay, 40, "Shrieking Drake");
+        replay.next_object_id = 60;
+        let item = PeriodItem {
+            seat: PlayerId(0),
+            action: GameAction::PassPriority,
+            play: None,
+            mandatory_answer: false,
+            next_object_id: 50,
+            minted_since: 45,
+            repetition_since: 40,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+        };
+        assert_eq!(drake, ObjectId(40));
+        assert_eq!(item.rebound_id(drake, &replay), drake, "held");
+        assert_eq!(item.rebound_id(ObjectId(41), &replay), ObjectId(51), "lost");
+        assert_eq!(
+            item.rebound_id(ObjectId(46), &replay),
+            ObjectId(56),
+            "period"
+        );
+        assert_eq!(
+            item.rebound_id(ObjectId(39), &replay),
+            ObjectId(39),
+            "older"
+        );
+    }
+
+    /// CR 400.7: every object-naming action names, through the minted-object mapping, the replay's
+    /// object, an incarnation pin naming it as the replay holds it; a pin whose replacement the
+    /// replay does not hold keeps the object recorded.
+    #[test]
+    fn every_object_naming_action_names_the_replays_objects() {
+        use crate::types::game_state::{CounterCostChoice, CounterRemovalResponse};
+        use crate::types::identifiers::ObjectIncarnationRef;
+        use crate::types::mana::{
+            ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType,
+        };
+        let mut state = GameState::new_two_player(7);
+        let made = object_at(&mut state, 110, "Food");
+        state.objects.get_mut(&made).expect("made").incarnation = 3;
+        let map = |id: ObjectId| if id.0 >= 10 { ObjectId(id.0 + 100) } else { id };
+        let counters = |id: u64| GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: ObjectId(id),
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: 1,
+            }]),
+        };
+        assert_eq!(renamed(&counters(10), map, &state), counters(110));
+        for (recorded, replayed) in [
+            (
+                GameAction::ChooseRingBearer {
+                    target: ObjectId(11),
+                },
+                GameAction::ChooseRingBearer {
+                    target: ObjectId(111),
+                },
+            ),
+            (
+                GameAction::ChooseLegend { keep: ObjectId(12) },
+                GameAction::ChooseLegend {
+                    keep: ObjectId(112),
+                },
+            ),
+            (
+                GameAction::Equip {
+                    equipment_id: ObjectId(3),
+                    target_id: ObjectId(13),
+                },
+                GameAction::Equip {
+                    equipment_id: ObjectId(3),
+                    target_id: ObjectId(113),
+                },
+            ),
+            (
+                GameAction::SelectCards {
+                    cards: vec![ObjectId(14), ObjectId(4)],
+                },
+                GameAction::SelectCards {
+                    cards: vec![ObjectId(114), ObjectId(4)],
+                },
+            ),
+        ] {
+            assert_eq!(renamed(&recorded, map, &state), replayed);
+        }
+        let tap = |source: ObjectIncarnationRef| GameAction::TapLandForMana {
+            selection: ManaSourceSelection {
+                source,
+                ability_index: None,
+                mana_type: ManaType::Black,
+                output: ManaSourceOutput::Concrete(ManaType::Black),
+                atomic_combination: None,
+                restrictions: Vec::new(),
+                penalty: ManaSourcePenalty::None,
+                taps_for_mana: Vec::new(),
+            },
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        };
+        assert_eq!(
+            renamed(&tap(ObjectIncarnationRef::of(ObjectId(10), 0)), map, &state),
+            tap(ObjectIncarnationRef::of(made, 3)),
+            "held: named as the replay holds it"
+        );
+        assert_eq!(
+            renamed(&tap(ObjectIncarnationRef::of(ObjectId(15), 0)), map, &state),
+            tap(ObjectIncarnationRef::of(ObjectId(15), 0)),
+            "not held: the object recorded"
+        );
+        assert_eq!(
+            renamed(&GameAction::PassPriority, map, &state),
+            GameAction::PassPriority
         );
     }
 }
