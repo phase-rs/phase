@@ -3797,9 +3797,9 @@ impl StaticMode {
     }
 
     /// Whether this mode restricts a player: can't gain or lose life (CR 119.7,
-    /// CR 119.8), can't win or lose the game (CR 104.2b, CR 104.3e), can't play
-    /// lands (CR 305.1). These modes carry no player of their own, so they bind
-    /// to the player their subject names.
+    /// CR 119.8), can't win or lose the game (CR 101.2), can't play lands
+    /// (CR 101.2 + CR 305.1). These modes carry no player of their own, so they
+    /// bind to the player their subject names.
     pub fn is_player_restriction(&self) -> bool {
         matches!(
             self,
