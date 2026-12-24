@@ -4588,6 +4588,7 @@ mod tests {
             id,
             Vec::new(),
             super::super::zones::ExitLkiScope::Latest,
+            None,
         );
         let object = before.objects.get_mut(&id).unwrap();
         object.name = "Bonecrusher Giant".into();

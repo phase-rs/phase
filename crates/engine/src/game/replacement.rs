@@ -1511,6 +1511,46 @@ pub(crate) fn abandon_departed_substitute_continuation(
     state.abandon_active_replacement_tails_of(leaving);
 }
 
+/// CR 800.4a + CR 614.6: whether a choice the leaving players are asked sits inside a
+/// substitute in work that goes on without them: a parked draw unless payment, a resolution
+/// whose controller stays, or a surviving player's turn-based draw. Notion Thief makes one
+/// card of P0's "draw two cards" P1's, and P1's Abundance asks. Only the leaver's part then
+/// goes ([`abandon_departed_substitute_continuation`]); the survivor's other draws and
+/// instructions are still owed.
+///
+/// The substitute is found by a surviving player's draw still in flight beneath it, or,
+/// once that draw has finished, by the leaver's own replacement continuation.
+///
+/// Read it before the departure takes the leavers' objects off the stack: an ability a
+/// leaver controls ceases to exist, with everything it still owed. A staged payment
+/// re-materializes its own draws (`payment_transaction::settle_after_outside_action`).
+pub(crate) fn departed_choice_sits_in_surviving_work(
+    state: &GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+) -> bool {
+    if super::engine_payment_choices::draw_payment_is_parked(state) {
+        return true;
+    }
+    if state.payment_transaction.is_some() || state.payment_transaction_replay {
+        return false;
+    }
+    let surviving_draw = state
+        .active_multi_draw_frame()
+        .is_some_and(|frame| frame.draw_sequences.has_sequence_outside(leaving));
+    match &state.resolving_stack_entry {
+        // CR 109.4 + CR 112.2: a stolen spell is its new controller's, and its caster's
+        // again once the thief has left.
+        Some(entry)
+            if leaving.contains(&super::stack::stack_object_controller(state, entry))
+                && leaving.contains(&entry.controller) =>
+        {
+            false
+        }
+        Some(_) => surviving_draw || state.active_replacement_tail_belongs_to(leaving),
+        None => surviving_draw,
+    }
+}
+
 pub type ReplacementMatcher = fn(&ProposedEvent, ObjectId, &GameState) -> bool;
 pub type ReplacementApplier =
     fn(ProposedEvent, ReplacementId, &mut GameState, &mut Vec<GameEvent>) -> ApplyResult;
@@ -20737,9 +20777,8 @@ fn mana_commute_class(modification: &crate::types::ability::ManaModification) ->
 /// non-positive product lands on 0 in either order and 0 × anything stays 0.
 ///
 /// The coin-flip population of this class is assumed to mean "ignore all but
-/// one": `flip_coin.rs` fixes `CoinFlipKeepChoice { keep_count: 1 }` for every
-/// multi-flip run, so a count-scaling coin-flip replacement's whole effect is
-/// that count.
+/// one": `CoinFlipKeepChoice` keeps one coin of each flip's set, so a
+/// count-scaling coin-flip replacement's whole effect is that count.
 fn event_count_multiplier_commute_class(expr: &QuantityExpr) -> Option<CommuteClass> {
     match expr {
         // The shape the parser emits for "proliferate twice instead" (Tekuthal)
@@ -24414,9 +24453,9 @@ pub(crate) fn abandon_survivorless_token_park(state: &mut GameState, leaving: &H
     // abandoned choice of the leaving player; left behind it would go stale.
     state.pending_single_discard = None;
     state.replacement_may_cost_paused = false;
-    // CR 121.6b: under a surviving parked draw payment only the leaver's part
-    // of the draw authority goes with the abandoned choice.
-    if super::engine_payment_choices::draw_payment_is_parked(state) {
+    // CR 121.6b: inside a surviving player's work only the leaver's part of the
+    // substitute goes with the abandoned choice.
+    if departed_choice_sits_in_surviving_work(state, leaving) {
         abandon_departed_substitute_continuation(state, leaving);
     } else {
         abandon_post_replacement_continuation(state);
