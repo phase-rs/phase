@@ -199,6 +199,7 @@ mod slitherwisp_flash_spell_cast_trigger;
 mod sliver_overlord_activation_offer;
 mod slow_motion_upkeep_sacrifice_return;
 mod snow_mana_production;
+mod sojourners_companion_artifact_landcycling;
 mod solar_tide_entwine_non_mana;
 mod solid_ground_earthbend_counter_replacement;
 mod solitude_up_to_one_exile_lifegain_rider;
