@@ -471,14 +471,14 @@ fn pass_both(runner: &mut GameRunner) {
     }
 }
 
-fn assert_trigger_window(runner: &GameRunner, source: ObjectId, pending: bool) {
+fn assert_trigger_window(runner: &GameRunner, expected_source: Option<ObjectId>) {
     let state = runner.state();
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
-    assert_eq!(state.stack.len(), usize::from(pending));
-    if pending {
+    assert_eq!(state.stack.len(), usize::from(expected_source.is_some()));
+    if let Some(source) = expected_source {
         assert_eq!(state.stack[0].source_id, source);
         assert!(matches!(
             state.stack[0].kind,
@@ -541,7 +541,7 @@ fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
     let pending = count >= threshold;
-    assert_trigger_window(&runner, source, pending);
+    assert_trigger_window(&runner, pending.then_some(source));
 
     let bounced = match response {
         Response::None => None,
@@ -551,7 +551,7 @@ fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
     if let Some(target) = bounced {
         runner.cast(bounce).target_object(target).commit();
         pass_both(&mut runner);
-        assert_trigger_window(&runner, source, true);
+        assert_trigger_window(&runner, Some(source));
         assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
         for id in &counted {
             if *id != target {
@@ -562,7 +562,7 @@ fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
     if pending {
         pass_both(&mut runner);
     }
-    assert_trigger_window(&runner, source, false);
+    assert_trigger_window(&runner, None);
     let state = runner.state();
     assert_eq!(state.objects[&survivor].zone, Zone::Battlefield);
     // CR 609.3: an impossible sacrifice still leaves the sweep to perform.
@@ -618,12 +618,12 @@ fn portcullis_trigger_counts_only_other_creatures() {
         runner.cast(entrant).commit();
         pass_both(&mut runner);
         assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
-        assert_trigger_window(&runner, source, others == 2);
+        assert_trigger_window(&runner, (others == 2).then_some(source));
         if others == 2 {
             pass_both(&mut runner);
         } else {
             assert!(runner.state().battlefield.contains(&entrant));
         }
-        assert_trigger_window(&runner, source, false);
+        assert_trigger_window(&runner, None);
     }
 }
