@@ -15,23 +15,14 @@ import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
 import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
-// `WaitingFor` variants that do NOT render a centered dialog/overlay.
-// Board-level interactions (Priority, combat declarations) and pre-game
-// flows render inline on the board rather than as a centered modal.
-//
-// NOTE: combat damage *assignment* (`AssignCombatDamage` / `AssignBlockerDamage`)
-// is deliberately ABSENT — unlike attacker/blocker declaration, it renders a
-// centered `ChoiceOverlay` modal (via `CardChoiceModal` → `DamageAssignmentModal`).
-// Listing it here would leave the host un-anchored (`className=""`), so the
-// modal's `fixed inset-0 z-50` would be trapped inside framer-motion's
-// transform stacking context and paint BELOW the board/HUD/hand (see the
-// anchoring contract on lines 114-123). Centered modals must stay out of this set.
 export { CLICK_THROUGH_WAITING_FOR_TYPES, isClickThroughWaitingFor } from "../../viewmodel/dialogPrompts.ts";
 
 /** Longer than a dialog's own closing fade at the slowest pacing. */
 const ANSWERED_EXIT_MS = 1000;
 
-export function DialogHost({ children }: { children: ReactNode }) {
+/** `children` are the engine's prompts; `viewers` are the dialogs the player
+ *  opens, which stay in use while an answered prompt is out of reach. */
+export function DialogHost({ children, viewers }: { children: ReactNode; viewers?: ReactNode }) {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
   // Only treat a `WaitingFor` as a host-anchored dialog when the local
@@ -89,17 +80,8 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // `pointer-events: none`, so its buttons are dead and clicks fall through to the
   // board/hand behind it. While such a modal is up the player interacts with it,
   // not the board, so suppress click-through to restore pointer events.
-  const clickThrough = isClickThroughDialog(waitingFor, objects) && !hasUiDialog;
-  // BASE INVARIANT: every visible prompt is anchored in this viewport-level
-  // DialogHost stacking context, so no prompt can ever be trapped beneath the
-  // board. The board grid is its own lower stacking context; framer-motion
-  // leaves a `transform`/`will-change: transform` on
-  // this node, which would demote an un-anchored (className="") host to a
-  // `z-auto` context that paints BELOW the board — burying the dialog behind
-  // the HUD and hand. Anchoring at GAME_Z_LAYER.dialogHost keeps the context
-  // above the board regardless of any transform framer applies.
-  // Click-through is achieved with `pointer-events: none` (below), NOT by
-  // un-anchoring, so board taps still reach the battlefield.
+  const promptClickThrough = isClickThroughDialog(waitingFor, objects);
+  const clickThrough = promptClickThrough && !hasUiDialog;
   // An answered prompt's dialog is out of sight while its animations play, and
   // through its own exit once the next board lands, so it never shows again.
   const answeredPrompt = useUiStore((s) => s.answeredPrompt);
@@ -108,7 +90,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
     (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects === 0,
   );
   const instantFade = shouldReduceMotion || noPacing;
-  const answered = answeredPrompt != null && !hasUiDialog && !clickThrough
+  const answered = answeredPrompt != null && !promptClickThrough
     && (answeredPrompt === waitingFor || !(isDialogVisibleFor(waitingFor) && canActForWaitingState));
   // A boolean, so prompts that follow in quick succession don't restart the wait.
   const passed = answeredPrompt != null && answeredPrompt !== waitingFor;
@@ -134,6 +116,16 @@ export function DialogHost({ children }: { children: ReactNode }) {
     // Only the change of `answered` matters; the prompt is read when it happens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answered]);
+  // BASE INVARIANT: every visible prompt is anchored in this viewport-level
+  // DialogHost stacking context, so no prompt can ever be trapped beneath the
+  // board. The board grid is its own lower stacking context; framer-motion
+  // leaves a `transform`/`will-change: transform` on
+  // this node, which would demote an un-anchored (className="") host to a
+  // `z-auto` context that paints BELOW the board — burying the dialog behind
+  // the HUD and hand. Anchoring at GAME_Z_LAYER.dialogHost keeps the context
+  // above the board regardless of any transform framer applies.
+  // Click-through is achieved with `pointer-events: none` (below), NOT by
+  // un-anchoring, so board taps still reach the battlefield.
   const anchored = dialogVisible;
   // Any mana-payment panel is bottom-anchored and can overlap the very lands /
   // creatures the player must tap to pay (manual mana, convoke, improvise). Unlike
@@ -184,13 +176,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
           with `pointer-events-auto`. Otherwise the dialog handles events
           normally. */}
       <motion.div
-        // The fade is set only on the way out, so what returns is at full
-        // strength at once. The host stays hit-testable and catches taps.
-        className={[
-          anchored ? `fixed inset-0 ${GAME_Z_LAYER.dialogHost}` : "",
-          answered ? "opacity-0" : "",
-          answered && !instantFade ? "transition-opacity duration-150" : "",
-        ].filter(Boolean).join(" ")}
+        className={anchored ? `fixed inset-0 ${GAME_Z_LAYER.dialogHost}` : ""}
         style={
           anchored
             ? { pointerEvents: clickThrough || peeked ? "none" : undefined }
@@ -203,9 +189,14 @@ export function DialogHost({ children }: { children: ReactNode }) {
             : { type: "spring", stiffness: 320, damping: 32 }
         }
       >
-        {/* Kept mounted, so a prompt that stands after all has its selection. */}
+        {/* Kept mounted, so a prompt that stands after all has its selection.
+            The fade is set only on the way out, so what returns is at full
+            strength at once. The host stays hit-testable and catches taps. */}
         <div
-          className="contents"
+          className={[
+            answered ? "opacity-0" : "",
+            answered && !instantFade ? "transition-opacity duration-150" : "",
+          ].filter(Boolean).join(" ")}
           inert={answered}
           onFocusCapture={(event) => {
             lastFocusRef.current = event.target as HTMLElement;
@@ -213,6 +204,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
         >
           {children}
         </div>
+        {viewers}
       </motion.div>
       {showPeekTab ? (
         <PeekRestoreTab

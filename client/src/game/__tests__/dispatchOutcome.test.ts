@@ -832,6 +832,25 @@ describe("a dialog prompt's answer while it animates", () => {
     await pending;
   });
 
+  it("marks it when the answer ends the game", async () => {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({
+        state: { ...state, waiting_for: { type: "GameOver" as const, data: { winner: 0 } } },
+        legalResult: legal, seq: nextSnapshotSeq(),
+      })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
+
+    play.resolve();
+    await pending;
+  });
+
   it("leaves a newer mark when an overtaken answer settles", async () => {
     seedChoice(nextSnapshotSeq);
     const play = hold();

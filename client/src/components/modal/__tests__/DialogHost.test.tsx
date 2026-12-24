@@ -482,7 +482,7 @@ describe("DialogHost around an answered prompt", () => {
   });
 
   const shown = () => screen.getByTestId("prompt").parentElement!;
-  const faded = () => shown().parentElement!.className;
+  const faded = () => shown().className;
   const mount = () => render(<DialogHost><div data-testid="prompt" /></DialogHost>);
 
   it("puts it out of sight and reach, through the next board", () => {
@@ -522,16 +522,72 @@ describe("DialogHost around an answered prompt", () => {
     }
   });
 
-  it("shows the next prompt, and a dialog the player opened", () => {
+  const outOfReach = (element: Element) => element.closest("[inert], .opacity-0") != null;
+  const mountWithViewer = (onClick = vi.fn()) =>
+    render(
+      <DialogHost viewers={<button type="button" data-testid="viewer" onClick={onClick} />}>
+        <div data-testid="prompt" />
+      </DialogHost>,
+    );
+
+  it("keeps it out of reach while a viewer the player opens is in use", () => {
+    const onClick = vi.fn();
+    mountWithViewer(onClick);
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    act(() => useUiStore.setState({ enchantmentsDialogPlayer: 0 }));
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(faded()).toContain("opacity-0");
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+    fireEvent.click(screen.getByTestId("viewer"));
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    act(() => setWaitingFor(priority));
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+  });
+
+  it("does the same with a viewer already open, and after it closes", () => {
+    useUiStore.setState({ enchantmentsDialogPlayer: 0 });
+    mountWithViewer();
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+
+    act(() => useUiStore.setState({ enchantmentsDialogPlayer: null }));
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+  });
+
+  it("keeps it hidden under another seat's prompt", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    act(() => setWaitingFor({ ...asked, data: { ...asked.data, player: 1 } } as WaitingFor));
+
+    expect(faded()).toContain("opacity-0");
+  });
+
+  it("shows a prompt an undo puts back after the next board", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    act(() => setWaitingFor(priority));
+
+    act(() => setWaitingFor({ ...asked }));
+
+    expect(faded()).not.toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(false);
+  });
+
+  it("shows the next prompt", () => {
     mount();
     act(() => useUiStore.setState({ answeredPrompt: asked }));
 
     act(() => setWaitingFor({ ...asked }));
     expect(faded()).not.toContain("opacity-0");
 
-    act(() => setWaitingFor(asked));
-    act(() => useUiStore.setState({ enchantmentsDialogPlayer: 0 }));
-    expect(faded()).not.toContain("opacity-0");
   });
 
   it.each([

@@ -3,6 +3,10 @@ import { getBoardChoiceView } from "./gameStateView.ts";
 
 // Which prompts are dialogs in `DialogHost`, shared with the dispatch queue.
 
+// Variants that render no centered dialog: board-level interactions and pre-game
+// flows render inline on the board. Combat damage assignment is deliberately
+// absent, since it renders a centered modal. A centered modal listed here would
+// leave `DialogHost` un-anchored and paint below the board.
 const NON_DIALOG_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> = new Set<WaitingFor["type"]>([
   "Priority",
   "DeclareAttackers",

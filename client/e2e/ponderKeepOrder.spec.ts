@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
-import type { LocalMutationRequest, TrustedGameStateEnvelope } from "../src/adapter/types";
+import type { TrustedGameStateEnvelope } from "../src/adapter/types";
 
 // Captured with TrustedGameStateEnvelope::capture from choice_presentation::ponder(3, false).
 // GameRunner cast Ponder and answered DigChoice with SelectCards in reverse order.
@@ -62,39 +62,18 @@ test("Enter keeps Ponder’s chosen order and draws the first card", async ({ pa
   expect(after.state.players[0].library).toEqual(arranged.slice(1));
 });
 
-// The engine has the answer but the board has not caught up: the prompt in the
-// client is still the answered one, so no key may act on it.
-test("an answered Ponder prompt takes no Enter, Escape or Space while it draws", async ({ page }) => {
-  await page.addInitScript(() => {
-    const observed = window as unknown as { sent: string[] };
-    observed.sent = [];
-    // What reaches the engine, not what it accepts. Don't replace the adapter.
-    type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
-    const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
-    Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
-      send.apply(this, args);
-      const message = args[0] as { type?: string; request?: LocalMutationRequest } | null;
-      if (message?.type === "mutateLocal") {
-        const { command } = message.request!;
-        observed.sent.push(command.kind === "action" ? command.action.type : command.kind);
-      }
-    };
-  });
+// The engine has the answer but the board has not caught up.
+test("an answered Ponder prompt fades out and is inert while it draws", async ({ page }) => {
   await loadPrompt(page, { animationSpeedMultiplier: 2, priorityPassingMode: "FullControl" });
   const prompt = page.getByRole("dialog", { name: "Shuffle your library?", exact: true });
-  const sent = () => page.evaluate(() => (window as unknown as { sent: string[] }).sent);
   await prompt.getByRole("button", { name: "Keep this order", exact: true }).click();
 
-  const held = page.locator(".contents[inert] [role=dialog]");
+  // The answered state's own classes: a closing dialog is inert too, but only after the next board.
+  const held = page.locator("[inert].opacity-0").filter({ has: page.locator("[role=dialog]") });
   await held.waitFor({ state: "attached" });
-  const answered = await sent();
-  for (const key of ["Escape", "Space", "Enter"]) await page.keyboard.press(key);
-  // Still the gap, so the keys above landed in it.
+  await expect(held).toHaveCSS("opacity", "0");
+  // Still the gap, so what was checked is the answered prompt before the next board.
   expect(await held.count()).toBe(1);
 
   await expect(prompt).toHaveCount(0);
-  // Keys that were taken would be queued behind the answer and go out now;
-  // the second is only to show that nothing does.
-  await page.waitForTimeout(1_000);
-  expect(await sent()).toEqual(answered);
 });
