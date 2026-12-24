@@ -31,6 +31,8 @@ const RENEGADE_SILENT: &str = "At the beginning of your end step, goad up to one
 struct Played {
     events: Vec<GameEvent>,
     declined: usize,
+    /// Each permanent that phased out, with the phase or step it happened in.
+    phased_out_in: Vec<(Phase, ObjectId)>,
 }
 
 /// Pass priority until `phase` is reached with an empty stack. Each target slot
@@ -38,6 +40,7 @@ struct Played {
 /// is declined when there is none. Any other prompt fails the test.
 fn play_until(runner: &mut GameRunner, phase: Phase, wanted: &[ObjectId]) -> Played {
     let mut played = Played::default();
+    let mut current = runner.state().phase;
     let mut wanted = wanted.to_vec();
     for _ in 0..64 {
         let action = match &runner.state().waiting_for {
@@ -73,6 +76,15 @@ fn play_until(runner: &mut GameRunner, phase: Phase, wanted: &[ObjectId]) -> Pla
             other => panic!("unexpected prompt: {other:?}"),
         };
         let result = runner.act(action).expect("a legal action");
+        for event in &result.events {
+            match event {
+                GameEvent::PhaseChanged { phase } => current = *phase,
+                GameEvent::PermanentPhasedOut { object_id, .. } => {
+                    played.phased_out_in.push((current, *object_id));
+                }
+                _ => {}
+            }
+        }
         played.events.extend(result.events);
     }
     panic!("never reached {phase:?} with an empty stack");
@@ -283,7 +295,9 @@ fn vronos_phases_out_exactly_the_chosen_planeswalkers() {
         assert!(played.declined > 0, "at least one target is declined");
         assert_eq!(phased_out(&activation.events), vec![]);
         assert_phase_out_resolved(&played.events, vronos);
-        assert_eq!(phased_out(&played.events), chosen);
+        // "At the beginning of the next end step": not when the [+1] resolves.
+        let expected: Vec<_> = chosen.iter().map(|id| (Phase::End, *id)).collect();
+        assert_eq!(played.phased_out_in, expected);
         assert_phased_in(&runner, &[vronos, garruk]);
         if chosen.is_empty() {
             assert_phased_in(&runner, &[jace]);
@@ -313,7 +327,7 @@ fn renegade_silent_phases_itself_out_when_its_goad_target_is_declined() {
         "the goad target is offered and declined"
     );
     assert_phase_out_resolved(&played.events, silent);
-    assert_eq!(phased_out(&played.events), vec![silent]);
+    assert_eq!(played.phased_out_in, vec![(Phase::End, silent)]);
     assert_phased_out(&runner, silent);
     assert_phased_in(&runner, &[mine, theirs]);
     assert!(runner.state().objects[&theirs].goaded_by.is_empty());
