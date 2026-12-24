@@ -22,6 +22,10 @@ const POOLS = {
   dka: { name: "Dark Ascension" },
 };
 
+// `useSetList` caches its first answer for the whole file, so every test serves
+// the same one.
+const SET_LIST = { ISD: { type: "expansion" }, DKA: { type: "expansion" } };
+
 const SCRYFALL_SETS = {
   isd: { name: "Innistrad", icon_svg_uri: "", released_at: "2011-09-30" },
   dka: { name: "Dark Ascension", icon_svg_uri: "", released_at: "2012-02-03" },
@@ -33,7 +37,8 @@ function mockDataFetch() {
     vi.fn(async (url: string) =>
       ({
         ok: true,
-        json: async () => (url.includes("scryfall") ? SCRYFALL_SETS : POOLS),
+        json: async () =>
+          url.includes("scryfall") ? SCRYFALL_SETS : url.includes("set-list") ? SET_LIST : POOLS,
       }) as unknown as Response,
     ),
   );
@@ -350,5 +355,92 @@ describe("SetSelector", () => {
     );
     // No pack list and no separate start step in this mode.
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("narrows the grid by set name or code", async () => {
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+    await screen.findByRole("button", { name: "Add a pack of Innistrad" });
+    const search = screen.getByRole("searchbox", { name: "Search sets or codes" });
+    const tile = (name: string) => screen.queryByRole("button", { name: `Add a pack of ${name}` });
+
+    await userEvent.type(search, "ASCEN");
+    expect(tile("Dark Ascension")).toBeInTheDocument();
+    expect(tile("Innistrad")).not.toBeInTheDocument();
+
+    await userEvent.clear(search);
+    await userEvent.type(search, " isd ");
+    expect(tile("Innistrad")).toBeInTheDocument();
+    expect(tile("Dark Ascension")).not.toBeInTheDocument();
+
+    await userEvent.type(search, "zzz");
+    expect(screen.getByRole("status")).toHaveTextContent("No sets match.");
+  });
+
+  it("offers only the category filters the loaded data can answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        ({
+          ok: true,
+          json: async () =>
+            url.includes("scryfall")
+              ? SCRYFALL_SETS
+              : url.includes("set-list")
+                ? SET_LIST
+                : { ...POOLS, dka: { name: "Dark Ascension", standard_legality: "legal" } },
+        }) as unknown as Response,
+      ),
+    );
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+    await screen.findByRole("button", { name: "Add a pack of Innistrad" });
+
+    const filters = within(screen.getByRole("group", { name: "Filter sets" }));
+    expect(filters.queryByRole("button", { name: "Masters" })).not.toBeInTheDocument();
+    expect(filters.queryByRole("button", { name: "Remastered" })).not.toBeInTheDocument();
+
+    await userEvent.click(filters.getByRole("button", { name: "Standard" }));
+    expect(screen.getByRole("button", { name: "Add a pack of Dark Ascension" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a pack of Innistrad" })).not.toBeInTheDocument();
+  });
+
+  it("fills every open pack from a set tile", async () => {
+    const onStartDraft = vi.fn();
+    render(<SetSelector onStartDraft={onStartDraft} defaultPackCount={3} />);
+
+    await addPack("Dark Ascension");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Fill 2 open packs with Innistrad" }),
+    );
+    // Full: the shortcut goes away rather than overwriting the list.
+    expect(screen.queryByRole("button", { name: /open packs? with/ })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Start Draft" }));
+    expect(onStartDraft).toHaveBeenCalledWith([
+      { code: "DKA", name: "Dark Ascension" },
+      { code: "ISD", name: "Innistrad" },
+      { code: "ISD", name: "Innistrad" },
+    ]);
+  });
+
+  it("compensates the scroll when a stuck pack bar grows", async () => {
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    let barHeight = 40;
+    // Stuck: the bar sits below the shell chrome while its place in the flow
+    // has scrolled away above.
+    vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return (this.getAttribute("aria-hidden") === "true"
+          ? { height: 0, top: -500 }
+          : { height: barHeight, top: 56 }) as DOMRect;
+      },
+    );
+
+    render(<SetSelector onStartDraft={vi.fn()} defaultPackCount={3} />);
+    await addPack("Innistrad");
+
+    barHeight = 96;
+    await addPack("Dark Ascension");
+    expect(scrollBy).toHaveBeenCalledWith({ top: 56, behavior: "instant" });
   });
 });
