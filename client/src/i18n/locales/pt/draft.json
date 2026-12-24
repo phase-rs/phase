@@ -174,8 +174,7 @@
       "remastered": "Remastered"
     },
     "fillTile": "Preencher {{count}}",
-    "fillOpenPacks_one": "Preencher o booster livre com {{name}}",
-    "fillOpenPacks_other": "Preencher {{count}} boosters livres com {{name}}",
+    "fillOpenPacks": "Preencher {{count}} boosters livres com {{name}}",
     "startDraft": "Iniciar draft",
     "startSealed": "Iniciar sealed"
   },

@@ -666,8 +666,7 @@
       "remastered": "重制"
     },
     "fillTile": "填满 {{count}} 包",
-    "fillOpenPacks_one": "用 {{name}} 填满空缺的补充包",
-    "fillOpenPacks_other": "用 {{name}} 填满 {{count}} 个空缺补充包",
+    "fillOpenPacks": "用 {{name}} 填满 {{count}} 个空缺补充包",
     "startDraft": "开始轮抽",
     "startSealed": "开始现开"
   },

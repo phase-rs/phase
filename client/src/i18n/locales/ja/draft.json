@@ -174,8 +174,7 @@
       "remastered": "リマスター"
     },
     "fillTile": "{{count}}パック埋める",
-    "fillOpenPacks_one": "空きパックを{{name}}にする",
-    "fillOpenPacks_other": "空いている{{count}}パックを{{name}}にする",
+    "fillOpenPacks": "空いている{{count}}パックを{{name}}にする",
     "startDraft": "ドラフトを開始",
     "startSealed": "シールドを開始"
   },

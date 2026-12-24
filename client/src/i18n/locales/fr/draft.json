@@ -174,8 +174,7 @@
       "remastered": "Remastered"
     },
     "fillTile": "Remplir {{count}}",
-    "fillOpenPacks_one": "Remplir le booster libre avec {{name}}",
-    "fillOpenPacks_other": "Remplir {{count}} boosters libres avec {{name}}",
+    "fillOpenPacks": "Remplir {{count}} boosters libres avec {{name}}",
     "startDraft": "Lancer le draft",
     "startSealed": "Lancer le scellé"
   },

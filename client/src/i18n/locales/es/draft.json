@@ -174,8 +174,7 @@
       "remastered": "Remastered"
     },
     "fillTile": "Llenar {{count}}",
-    "fillOpenPacks_one": "Llenar el sobre libre con {{name}}",
-    "fillOpenPacks_other": "Llenar {{count}} sobres libres con {{name}}",
+    "fillOpenPacks": "Llenar {{count}} sobres libres con {{name}}",
     "startDraft": "Empezar draft",
     "startSealed": "Empezar sellado"
   },

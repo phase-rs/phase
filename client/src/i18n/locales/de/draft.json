@@ -174,8 +174,7 @@
       "remastered": "Remastered"
     },
     "fillTile": "{{count}}× füllen",
-    "fillOpenPacks_one": "Offenen Booster mit {{name}} füllen",
-    "fillOpenPacks_other": "{{count}} offene Booster mit {{name}} füllen",
+    "fillOpenPacks": "{{count}} offene Booster mit {{name}} füllen",
     "startDraft": "Draft starten",
     "startSealed": "Sealed starten"
   },
