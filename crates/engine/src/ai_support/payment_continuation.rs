@@ -558,6 +558,7 @@ fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }

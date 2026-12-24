@@ -562,6 +562,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (optionsRef.current.objectId !== undefined) clearReleaseOrigin(optionsRef.current.objectId);
       gestureRef.current = gesture;
       liveRef.current = true;
+      // A hover lift that started after the press would go on writing the y the drag writes.
+      if (scope.current) visualElementStore.get(scope.current)?.getValue("y")?.stop();
       movedRef.current = movedPastPanStart(info.offset);
       if (movedRef.current) clickGuards.current.add(gesture.pointerId ?? true);
       roseShadow.stop();

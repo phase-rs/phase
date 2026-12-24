@@ -77,7 +77,7 @@ fn blue_mana_cost() -> ManaCost {
 /// Printed `Suspend 4—{U}` — the parameters the redundant grant used to clobber.
 fn printed_suspend_four_blue() -> Keyword {
     Keyword::Suspend {
-        count: 4,
+        count: engine::types::keywords::SuspendCount::Fixed(4),
         cost: blue_mana_cost(),
     }
 }

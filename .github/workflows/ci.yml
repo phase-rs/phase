@@ -448,6 +448,15 @@ jobs:
           tool: cargo-nextest
 
       - name: Download test archive
+        id: test-archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextest-archive
+
+      - name: Download test archive again if the first copy was cut off
+        # The action can stop partway through these large files and still pass.
+        # It sets download-path only once the whole file has arrived.
+        if: steps.test-archive.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nextest-archive
@@ -456,6 +465,14 @@ jobs:
         run: mkdir -p target
 
       - name: Download test runtime binaries
+        id: test-binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+
+      - name: Download test runtime binaries again if the first copy was cut off
+        if: steps.test-binaries.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-runtime-binaries
@@ -1077,6 +1094,21 @@ jobs:
       - name: Install frozen client dependencies
         run: cd client && pnpm install --frozen-lockfile
 
+      - name: Restore Gradle dependencies
+        # Maven Central rate-limits the shared runner IPs (HTTP 429), which
+        # failed this job at random while it downloaded the same pinned
+        # artifacts every run. Cargo.lock is in the key because the Tauri
+        # plugins' own Gradle projects come from their crates. After a key
+        # change, restore-keys keeps everything that did not change.
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('client/src-tauri/gen/android/**/*.gradle*', 'client/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: gradle-android-
+
       - name: Build ARM64 debug APK through the project CLI
         run: |
           set -euo pipefail
@@ -1090,6 +1122,17 @@ jobs:
             cd client
             "$NODE_BIN" "$TAURI_JS" android build --debug --target aarch64 --apk
           )
+
+      - name: Save Gradle dependencies
+        # Only main saves: pull requests and the merge queue can read main's
+        # caches but not each other's, so their copies would only use up quota.
+        if: github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Inspect ARM64 debug APK
         run: |
@@ -1308,8 +1351,8 @@ jobs:
         run: cd client && pnpm test -- --run --coverage
 
   draft-match-wasm-proof:
-    # Runs on the engines browser-wasm builds, so it is skipped with that job in
-    # the merge queue.
+    # Runs on the engines browser-wasm builds, so it is skipped with that job
+    # everywhere but a push to main.
     name: Draft match proof (real WASM)
     needs: browser-wasm
     runs-on: ubuntu-latest
@@ -1350,14 +1393,16 @@ jobs:
         working-directory: client
 
   browser-wasm:
-    # Builds the wasm-dev engines once for every browser test shard and for
+    # Builds the wasm-e2e engines once for every browser test shard and for
     # draft-match-wasm-proof.
     #
-    # Skipped in the merge queue, which skips both dependents too. None of the
-    # three is a required check, so they cannot stop a merge there, yet they were
-    # about half of each queue run's runner time. Pull requests run them before
-    # the queue, and the push to main runs them again before staging deploys.
-    if: github.event_name != 'merge_group'
+    # Runs only on a push to main, where it gates the staging deploy; skipping it
+    # skips both dependents too. None of the three is a required check, so they
+    # cannot stop a merge, yet they were about half of each run's runner time. On
+    # 2026-12-23 pull requests held 55 of the 60 runner slots, 28 of them with
+    # browser shards, and merge queue groups waited so long for a runner that
+    # they hit the queue's 120-minute limit.
+    if: github.event_name == 'push'
     name: Browser tests (build WASM)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1382,7 +1427,7 @@ jobs:
           node-version: 24
 
       - name: Build both WASM engines
-        run: ./scripts/build-wasm.sh wasm-dev
+        run: ./scripts/build-wasm.sh wasm-e2e
 
       - name: Require generated bindings
         run: |
@@ -1409,13 +1454,12 @@ jobs:
     # At six shards the suite (~170 test-minutes) left shards at 23-33 minutes,
     # so most main runs timed out and skipped the staging deploy. At nine
     # shards and ~190 test-minutes the split by test count leaves shards 1 and 9
-    # at 25-30+ minutes, which skipped every deploy again from 2026-12-20. Fork
-    # pull requests run this job, so they keep the 30-minute bound; a main run
-    # gets 45, because a timeout there also blocks the staging deploy.
+    # at 25-30+ minutes, which skipped every deploy again from 2026-12-20. A
+    # timeout here blocks the staging deploy, so shards get 45 minutes.
     name: Browser tests (real WASM, shard ${{ matrix.shard }}/9)
     needs: browser-wasm
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 45 }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
