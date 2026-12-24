@@ -4522,17 +4522,25 @@ export function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: Interac
       });
     }
   }
-  const label = [...grouped.values()]
-    .map(({ symbols, count }) => {
-      const mana = symbols.map((symbol) => `{${symbol}}`).join("");
-      return count === 1 ? mana : `${mana} × ${count}`;
-    })
-    .join(" + ");
-  const restrictions = [...grouped.values()]
-    .flatMap((group) => manaRestrictionLabels(t, group.restrictions));
+  const groups = [...grouped.values()].map((group) => {
+    const mana = group.symbols.map((symbol) => `{${symbol}}`).join("");
+    return {
+      mana: group.count === 1 ? mana : `${mana} × ${group.count}`,
+      restrictions: [...new Set(manaRestrictionLabels(t, group.restrictions))].join(" "),
+    };
+  });
+  const label = groups.map((group) => group.mana).join(" + ");
+  // With several groups, each sentence names its own mana so it isn't read as covering the rest.
+  const restrictions = groups
+    .filter((group) => group.restrictions)
+    .map((group) =>
+      groups.length === 1
+        ? group.restrictions
+        : t("gamePage.manaRestrictions.forMana", { mana: group.mana, restrictions: group.restrictions }),
+    );
   return {
     label: t("gamePage.manaRestrictions.tapFor", { mana: label }),
-    description: restrictions.length > 0 ? [...new Set(restrictions)].join(" ") : undefined,
+    description: restrictions.length > 0 ? restrictions.join(" ") : undefined,
   };
 }
 

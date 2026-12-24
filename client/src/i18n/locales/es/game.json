@@ -1356,6 +1356,7 @@
       "onlyForTypeSpellsOrAbilitiesAny": "Solo para hechizos o habilidades de tipo {{spellType}}.",
       "onlyForActivation": "Solo para activar habilidades.",
       "onlyForActivationOfTypeSources": "Solo para activar habilidades de fuentes de tipo {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Solo para activar habilidades {{tag}}.",
       "onlyForXCosts": "Solo para costes que contengan X.",
       "onlyForSpellWithKeywordKind": "Solo para hechizos con {{keyword}}.",

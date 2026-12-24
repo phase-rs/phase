@@ -150,6 +150,24 @@ describe("projectedManaChoices", () => {
     expect(description([{ type: "onlyForActivation" }])).toBe("Only for activating abilities.");
   });
 
+  it("names the restricted mana when an option also carries unrestricted mana", () => {
+    const t = i18n.getFixedT("en", "game");
+    const citadel: InteractionManaRestriction[] = [
+      { type: "onlyForActivation" },
+      { type: "onlyForTypeSpellsOrAbilities", data: { spellType: "Land", ability: "ofSpellType" } },
+    ];
+    const unit = (symbol: string, restrictions: InteractionManaRestriction[]): InteractionPresentationSurface => ({
+      type: "mana",
+      data: { role: "producedMana", index: null, symbols: [symbol], restrictions },
+    });
+
+    // Sunken Citadel's two black mana plus Wild Growth's additional {G}.
+    expect(projectedManaChoiceLabel(t, [unit("B", citadel), unit("B", citadel), unit("G", [])])).toEqual({
+      label: "Tap for {B} × 2 + {G}",
+      description: "{B} × 2: Only for activating abilities of Land sources.",
+    });
+  });
+
   it("keys each tapLandForMana choice by its action id", () => {
     const choices = projectedManaChoices(
       interactionWith([tapChoice("act-green", FOREST, "G")]),
