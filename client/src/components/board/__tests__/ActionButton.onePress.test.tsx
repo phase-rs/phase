@@ -477,3 +477,130 @@ describe("a button that stops acting keeps its look for a moment", () => {
     act(() => usePreferencesStore.setState({ animationSpeedMultiplier: before }));
   });
 });
+
+describe("the tooltip goes with the lit look", () => {
+  const button = (slot: string) => document.querySelector<HTMLButtonElement>(`[data-corner-slot="${slot}"]`)!;
+  const hover = (slot: string) => act(() => {
+    const move = new Event("pointermove");
+    Object.assign(move, { pointerType: "mouse" });
+    button(slot).dispatchEvent(move);
+  });
+  const tips = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]'), (tip) => tip.textContent);
+  const shown = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]')).filter((tip) => tip.style.visibility === "visible");
+
+  it("stays through the 250ms, closes as the button dims, and opens again only when pointed at", async () => {
+    hover("main");
+    expect(shown()).toHaveLength(1);
+    press();
+    commit(board(1));
+    await settle();
+    later(249);
+    expect(shown()).toHaveLength(1);
+    later(1);
+    expect(tips().filter((tip) => tip?.includes("Pass priority"))).toEqual([]);
+    expect(main()).not.toHaveAttribute("aria-describedby");
+    later(1000);
+    hover("main");
+    expect(shown()).toHaveLength(0);
+    later(2000);
+    expect(main()).toHaveTextContent("Waiting");
+    expect(tips()).toEqual([]);
+    commit(board(0, 1));
+    // The pointer has not moved since: nothing opens by itself.
+    expect(shown()).toHaveLength(0);
+    hover("main");
+    expect(shown()).toHaveLength(1);
+  });
+
+  it("closes the tooltips of the buttons beside it too", async () => {
+    commit(board(0, 1));
+    hover("turn");
+    hover("all");
+    expect(shown()).toHaveLength(2);
+    press();
+    commit(board(1, 1));
+    await settle();
+    later(249);
+    expect(shown()).toHaveLength(2);
+    later(1);
+    expect(shown()).toHaveLength(0);
+  });
+
+  it("closes in a window the game passes by itself once the button dims", () => {
+    hover("main");
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    later(250);
+    expect(shown()).toHaveLength(0);
+  });
+});
+
+describe("no second press before the button has dimmed", () => {
+  /** A second press on the button by each way there is. */
+  const again: [string, () => void][] = [
+    ["click", () => press()],
+    ["Space", () => { space(); fireEvent.keyUp(document.body, { key: " ", code: "Space" }); }],
+    ["Enter on the focused button", () => {
+      fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+      main().focus();
+      fireEvent.keyDown(main(), { key: "Enter", code: "Enter" });
+      fireEvent.click(main(), { detail: 0 });
+      fireEvent.keyUp(main(), { key: "Enter", code: "Enter" });
+    }],
+  ];
+
+  it.each(again)("%s, 100ms and 249ms after the press, sends nothing", async (_, second) => {
+    press();
+    commit(board(1));
+    await settle();
+    later(100);
+    second();
+    later(149);
+    expect(dim()).toBe(false);
+    second();
+    expect(sent()).toEqual(["PassPriority"]);
+  });
+
+  it.each(again)("%s while the pass is still on its way sends nothing", (_, second) => {
+    press();
+    later(249);
+    second();
+    expect(sent()).toEqual(["PassPriority"]);
+  });
+});
+
+describe("Waiting comes in the end", () => {
+  it("counts the wait for others across a window the game passes by itself", async () => {
+    press();
+    commit(board(1));
+    await settle();
+    later(1200);
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    later(100);
+    commit(board(2));
+    act(() => setAutomaticPass(false));
+    later(699);
+    expect(main()).toHaveTextContent("Go to Combat");
+    later(1);
+    expect(main()).toHaveTextContent("Waiting");
+    // Said once, it stays said over the next such window.
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    expect(main()).toHaveTextContent("Waiting");
+    commit(board(1));
+    act(() => setAutomaticPass(false));
+    expect(main()).toHaveTextContent("Waiting");
+  });
+
+  it("starts the wait again after a window that is the player's to decide", async () => {
+    press();
+    commit(board(1));
+    await settle();
+    later(1500);
+    commit(board(0));
+    commit(board(1));
+    later(1500);
+    expect(main()).not.toHaveTextContent("Waiting");
+  });
+});

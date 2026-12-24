@@ -117,6 +117,11 @@ function useStillFor(off: boolean): number {
   return left;
 }
 
+/** A button's children without its tooltip: a dimmed one shows none, and leaves none open. */
+function withoutTooltip(children: ReactNode): ReactNode[] {
+  return (Array.isArray(children) ? children : [children]).map((child) => (isValidElement(child) && child.type === GameplayTooltip ? null : child));
+}
+
 /**
  * The settled rows switched off: same words, same place. `open` names the presses that still act. A button in a `still`
  * slot takes nothing but keeps its look (`data-corner-still`); the others get the disabled look.
@@ -136,13 +141,15 @@ function disabledRows(node: ReactNode, open: (press: string) => boolean, still: 
   const keeps = still(String(props["data-corner-slot"]));
   // Off already: only a button that still looks lit has a change left to make.
   if (props["aria-disabled"] && (props["data-corner-still"] === undefined || keeps)) return node;
-  return cloneElement(node, keeps ? { "aria-disabled": true, "data-corner-still": "" } : {
+  if (keeps) return cloneElement(node, { "aria-disabled": true, "data-corner-still": "" });
+  return cloneElement(node as ReactElement<Record<string, unknown>>, {
     "aria-disabled": true,
+    "aria-describedby": undefined,
     "data-corner-still": undefined,
     // The motion fades between faces, so the disabled look comes and goes as gently as a new label does.
     "data-corner-face": `dim ${String(props["data-corner-face"]).split(" ").slice(1).join(" ")}`,
     className: `${String(props.className)} pointer-events-none`,
-  });
+  }, ...withoutTooltip(props.children as ReactNode));
 }
 
 /**
@@ -150,12 +157,13 @@ function disabledRows(node: ReactNode, open: (press: string) => boolean, still: 
  * while another player holds priority): off at once but looking as they did for STILL_MS, then dimmed, and only after
  * WAITING_AFTER_MS the rows that say so. The main button may have stopped acting before the rows did, so its look has its
  * own end (`mainStill`). While the player's own press still plays out (`own`) nobody is waited for: the rows stay however
- * long that takes, and the wait counts from its end. Rows of a Pass turn or Resolve All (`run`) stay no longer than
+ * long that takes, and the wait counts from its end; a window the game passes by itself (`passing`) asks this player for
+ * nothing, so the wait for others goes on over it. Rows of a Pass turn or Resolve All (`run`) stay no longer than
  * STILL_MS once it is over: there is nothing left to stop. One press makes one change, to the next decision. Held rows take
  * no press, by pointer or keyboard (the panel drops their clicks). Read from refs during render so the very commit that
  * starts the wait already draws the settled rows: the panel never commits a brief state.
  */
-function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: string, open: (press: string) => boolean, mainStill: boolean): { rows: ReactNode; holding: boolean } {
+function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: string, open: (press: string) => boolean, mainStill: boolean, passing: boolean): { rows: ReactNode; holding: boolean } {
   const settled = useRef<ReactNode>(null);
   const settledRun = useRef(run);
   const waitingSince = useRef<number | null>(null);
@@ -166,7 +174,7 @@ function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: st
     settledRun.current = run;
   }
   const still = useStillFor(pending) > 0;
-  waitingSince.current = pending && !own ? waitingSince.current ?? now : null;
+  waitingSince.current = own ? null : pending ? waitingSince.current ?? now : passing ? waitingSince.current : null;
   const waited = now - (waitingSince.current ?? now);
   const holding = pending && settled.current !== null && waited < WAITING_AFTER_MS && (still || settledRun.current === run);
   const left = holding && !own && !still ? WAITING_AFTER_MS - waited : 0;
@@ -785,7 +793,7 @@ export function ActionButton() {
               aria-disabled={mainOff || undefined}
               data-corner-still={mainOff && !mainLooksOff ? "" : undefined}
               onClick={mainOff ? undefined : () => passOnce(pressBegan.current)}
-              aria-describedby={mainOff && mainLooksOff ? undefined : priorityDescriptionId}
+              aria-describedby={mainLooksOff ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
                 mainFace === "idle" ? "secondary" : mainFace.tone,
                 "primary",
@@ -794,7 +802,7 @@ export function ActionButton() {
               )}
             >
               <CornerLabel>{mainFace === "idle" ? t("playerLatency.waiting") : mainFace.label}</CornerLabel>
-              {!(mainOff && mainLooksOff) && (
+              {!mainLooksOff && (
                 <GameplayTooltip id={priorityDescriptionId}>
                   {showStackPanel ? t("actionButton.resolveTooltip") : t("actionButton.priorityTooltip")}
                 </GameplayTooltip>
@@ -828,7 +836,7 @@ export function ActionButton() {
   ] : [];
   const open = (press: string | undefined) => !actionBlocked && press !== undefined
     && (press === run || (press === "stopPassing" && turnControl === stopPassingButton) || standing.includes(press));
-  const held = useSettledRows(panelRows, pending, own, run, open, mainStill);
+  const held = useSettledRows(panelRows, pending, own, run, open, mainStill, selfPassing);
   if (!showPriorityPanel) lastMain.current = null;
   else if (!pending || !held.holding) lastMain.current = mainFace;
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);

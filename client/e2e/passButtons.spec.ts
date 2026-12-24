@@ -139,7 +139,7 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
   };
 }
 
-type Observation = Window & { passCompleted: string[]; passPending: number };
+type Observation = Window & { passCompleted: string[]; passPending: number; passAsked: number };
 
 /** Records which typed actions the engine worker has completed, and how many requests are still in flight (as stackReview.spec.ts does). */
 async function observeEngine(page: Page) {
@@ -147,6 +147,7 @@ async function observeEngine(page: Page) {
     const seen = window as unknown as Observation;
     seen.passCompleted = [];
     seen.passPending = 0;
+    seen.passAsked = 0;
     type Reply = { id?: number; type?: string; data?: { kind?: string; outcome?: { status?: string } } };
     type Request = { id?: number; type?: string; request?: { command?: { kind: string; action?: { type?: string } } } };
     const workers = new WeakMap<Worker, Map<number, string | null>>();
@@ -171,6 +172,7 @@ async function observeEngine(page: Page) {
         });
       }
       const command = request.type === "mutateLocal" ? request.request?.command : undefined;
+      if (command?.kind === "action" && command.action?.type === "PassPriority") seen.passAsked++;
       if (!pending.has(request.id)) {
         pending.set(request.id, command?.kind === "action" ? (command.action?.type ?? null) : null);
         seen.passPending++;
@@ -194,6 +196,28 @@ async function load(page: Page, st: unknown, language = "en", fullControl = fals
   await page.getByRole("textbox").fill(typeof st === "string" ? st : JSON.stringify(st));
   await page.getByRole("button", { name: menu.loadState.load, exact: true }).click();
   await page.getByTestId("player-area-0").waitFor();
+}
+
+/** The pass requests the page has made of the engine for the viewer: the AI seats send theirs another way. */
+const viewerPasses = (page: Page) => page.evaluate(() => (window as unknown as Observation).passAsked);
+
+/** Passes by the main button and at once presses it again by click, Space and Enter: it takes none of them. */
+async function passAndPressAgain(page: Page, label: string) {
+  const button = page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
+  await expect(button).toHaveText(label);
+  await expect(button).toBeEnabled();
+  const box = (await button.boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.click(...at);
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await page.mouse.click(...at);
+  await page.keyboard.press(" ");
+  // Reached by keyboard, the button owns Enter and Space.
+  await page.keyboard.press("Tab");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press(" ");
+  await expect.poll(() => viewerPasses(page)).toBe(1);
 }
 
 /** Visible controls, the log panel, the status row and line, and the hand cards that intersect either pass button; empty when nothing overlaps. */
@@ -279,12 +303,13 @@ test.describe("step names", () => {
   // the viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard
   // for the Space gate; that is guarded by the unit tests in useKeyboardShortcuts.enterAutoPass.test.tsx.
   for (const seats of [3]) {
-    test(`after the viewer really passes (${seats} seats) Pass turn and Waiting are disabled`, async ({ page }) => {
-      await load(page, state(seats, "PreCombatMain", { populated: true }));
-      await page.getByRole("button", { name: "Go to Combat", exact: true }).click();
-      await expect(page.getByRole("button", { name: "End turn", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
+    test(`after the viewer really passes (${seats} seats) nothing passes again before their next decision`, async ({ page }) => {
+      await observeEngine(page);
+      // Full Control: every window of the viewer's is theirs to decide, so no pass but the pressed one is sent for them.
+      await load(page, state(seats, "PreCombatMain", { populated: true }), "en", true);
+      await passAndPressAgain(page, "Go to Combat");
+      await expect(page.getByRole("button", { name: "Go to Attackers", exact: true })).toBeEnabled();
+      expect(await viewerPasses(page)).toBe(1);
       expect(await noOverflow(page)).toBe(true);
     });
   }
@@ -297,12 +322,15 @@ test.describe("another player's turn", () => {
 
   for (const seats of [2, 4]) {
     test(`${seats} seats: the main button says Pass Priority, and passes it`, async ({ page }) => {
+      await observeEngine(page);
       await load(page, state(seats, "PreCombatMain", { populated: true, active: 1 }), "en", true);
       const panel = page.locator("[data-action-button-panel]");
       await expect(panel.getByRole("button", { name: "Pass All", exact: true })).toBeEnabled();
       await expect(panel.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
-      await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
-      await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
+      await passAndPressAgain(page, "Pass Priority");
+      // The viewer's next window: the button takes a press again.
+      await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+      expect(await viewerPasses(page)).toBe(1);
     });
   }
 
@@ -1381,6 +1409,30 @@ test.describe("one press, one pass", () => {
     // Between two decisions it is its own words, switched off: never other words, and never back and forth.
     expect(seen.filter((face) => /Waiting|none/.test(face))).toEqual([]);
     expect(seen.length, seen.join(" > ")).toBeLessThanOrEqual(9);
+  });
+
+  test("somebody else decides for longer than two seconds: the button says Waiting, and takes nothing", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const { passes: passed, deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const word = (await button.textContent())!.trim();
+    await button.click();
+    await page.waitForTimeout(1000);
+    // Dimmed by now, still under its own word.
+    await expect(button).toHaveText(word);
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(button).not.toHaveAttribute("data-corner-still");
+    await expect(button).toHaveText("Waiting");
+    await page.keyboard.press(" ");
+    expect(passed).toHaveLength(1);
+    deliver(mine, []);
+    await expect(button).toHaveText(word);
+    await expect(button).toBeEnabled();
   });
 
   // Online the next window can be on screen before the second half of a double click: this stand-in server answers at once.

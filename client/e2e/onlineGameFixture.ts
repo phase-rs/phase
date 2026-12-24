@@ -16,6 +16,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   legalActions,
   legalActionsByObject,
   offersPass = false,
+  afterPass,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -29,6 +30,8 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   legalActionsByObject?: Record<string, GameAction[]>;
   /** The server offers the viewer its pass as a bound submission, a new one after each it takes. `passes` holds those taken. */
   offersPass?: boolean;
+  /** The board the server answers the first pass with, offering the viewer nothing: somebody else decides on it. */
+  afterPass?: Record<string, unknown>;
 }) {
   const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
   let state = initialState;
@@ -38,7 +41,8 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
   const passes: string[] = [];
-  const shown = () => (offersPass ? {
+  const theirs = () => afterPass !== undefined && state === afterPass;
+  const shown = () => (offersPass && !theirs() ? {
     ...state,
     derived: {
       ...(state.derived as Record<string, unknown> | undefined),
@@ -101,10 +105,11 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         // Only the pass on offer is taken; the next board carries a new one.
         if (message.data?.submission?.interactionId !== `pass-${passes.length}`) return;
         passes.push(message.data.submission.interactionId);
+        if (afterPass && passes.length === 1) state = afterPass;
         stateRevision += 1;
         socket.send(JSON.stringify({
           type: "StateUpdate",
-          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...offered },
+          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...(theirs() ? { legal_actions: [] } : offered) },
         }));
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
