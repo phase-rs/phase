@@ -503,11 +503,16 @@ describe("CardTurnLayer", () => {
     document.head.append(rules);
     tile(1).insertAdjacentHTML("beforeend", `<div class="counted-keyword-strip"></div>
       <div class="permanent-status-lane"><span class="permanent-status-pill" data-status-fit="icon"></span></div>`);
+    const offsetWidth = vi.spyOn(tile(1), "offsetWidth", "get").mockReturnValue(120);
     commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
 
     const [copy] = copies();
     expect(getComputedStyle(copy.querySelector(".counted-keyword-strip")!).top).toBe("21px");
     expect(getComputedStyle(copy.querySelector(".permanent-status-pill")!).paddingLeft).toBe("3px");
+    // The new face can stand in a row of smaller cards.
+    offsetWidth.mockReturnValue(60);
+    await pass(20);
+    expect(copy.querySelector<HTMLElement>(".card-turn-markers")!.style.scale).toBe("0.5");
     // A swing hides the tile it copies for itself.
     tile(1).style.visibility = "hidden";
     expect(getComputedStyle(copy.querySelector(".permanent-status-pill")!).visibility).toBe("hidden");

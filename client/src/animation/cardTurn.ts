@@ -163,6 +163,11 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   copy.className = TURN_COPY_CLASS;
   copy.setAttribute("aria-hidden", "true");
   copy.setAttribute("inert", "");
+  // Markers are copied in pixels, so they keep a box of the tile's size as it is now.
+  const markers = document.createElement("div");
+  markers.className = "card-turn-markers";
+  markers.style.width = `${tile.offsetWidth}px`;
+  markers.style.height = `${tile.offsetHeight}px`;
   for (const child of tile.children) {
     if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)
       || child.classList.contains(TURN_RING_CLASS)) continue;
@@ -170,7 +175,7 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
       const marker = combatCardCopy(child);
       // Hidden with the tile or the forge that shows the copy, like the rest of it.
       for (const part of [marker, ...marker.querySelectorAll<HTMLElement>("*")]) part.style.removeProperty("visibility");
-      copy.append(marker);
+      markers.append(marker);
       continue;
     }
     let clone = child.cloneNode(true) as Element;
@@ -191,7 +196,16 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
     }
     copy.append(clone);
   }
+  copy.append(markers);
   return copy;
+}
+
+/** Sizes the copied markers to the tile the copy lies on: another row's tiles
+ *  can be larger or smaller than the one it was taken from. */
+export function fitMarkers(copy: HTMLElement, tile: HTMLElement): void {
+  const markers = copy.querySelector<HTMLElement>(".card-turn-markers");
+  const width = Number.parseFloat(markers?.style.width ?? "");
+  if (markers && width > 0) markers.style.scale = `${tile.offsetWidth / width}`;
 }
 
 /**
@@ -218,9 +232,11 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   return ring;
 }
 
-/** A card that left its pile must not keep the pile's outline. */
+/** A card that left its pile must not keep the pile's outline, nor a status
+ *  that only some of the pile had. */
 export function dropPileParts(copy: HTMLElement): void {
   for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
+  for (const count of copy.querySelectorAll(".permanent-status-count")) count.closest(".permanent-status-pill")?.remove();
 }
 
 /** Whether the tile's own card has painted this face. A copy carries no mark,

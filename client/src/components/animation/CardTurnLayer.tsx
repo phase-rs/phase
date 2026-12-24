@@ -8,6 +8,7 @@ import {
   dropPileParts,
   faceKey,
   findTurnTile,
+  fitMarkers,
   giveDepth,
   liftTileParts,
   mirrorTilePaint,
@@ -99,6 +100,7 @@ export function CardTurnLayer() {
       owners.set(tile, turn);
       turn.tile = tile;
       if (tileMembers(tile).length === 1) dropPileParts(turn.copy);
+      fitMarkers(turn.copy, tile);
       tile.append(turn.copy);
       tile.setAttribute(TURNING_ATTRIBUTE, "");
       return true;
@@ -182,6 +184,7 @@ export function CardTurnLayer() {
       const frame = () => {
         if (!check(turn)) return;
         const tile = turn.tile!;
+        if (!turn.moving) fitMarkers(turn.copy, tile);
         if (!turn.moving && (tilePaintsFace(tile, turn.face) || performance.now() >= deadline)) {
           close(turn, tile);
         }

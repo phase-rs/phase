@@ -1445,6 +1445,14 @@ button.permanent-count-badge:hover {
   anchor-scope: --status-pt, --status-keywords;
 }
 
+.card-turn-markers {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  transform-origin: 0 0;
+}
+
 .permanent-pt-anchor { anchor-name: --status-pt; }
 .permanent-keyword-trigger { anchor-name: --status-keywords; }
 
