@@ -24,6 +24,7 @@ use server_core::protocol::{
     AiSeatRequest, ClientMessage, DeckChoice, DeckData, SeatKind, SeatMutation, ServerMessage,
     StateCodec,
 };
+use server_core::reconnect::SeatAbsence;
 use server_core::session::{GameSession, HostingMode};
 use server_core::{FullSessionKey, PlayerSlotInfo};
 use tokio::time::Instant;
@@ -452,6 +453,29 @@ impl Room {
         }
     }
 
+    /// What the server recorded when the player now at `seat` dropped.
+    async fn absence(&self, seat: u8) -> Option<SeatAbsence> {
+        let registry = self.app.sessions.lock().await;
+        registry.reconnect.absence(&self.code, PlayerId(seat))
+    }
+
+    /// The grace a player who drops from now on gets.
+    async fn set_grace(&self, grace: Duration) {
+        self.app.sessions.lock().await.reconnect.grace_period = grace;
+    }
+
+    /// B reconnects on the connection it joined on, which never closed.
+    async fn b_reconnects_on_its_own_connection(&mut self) -> Frame {
+        self.b
+            .send(&ClientMessage::Reconnect {
+                game_code: self.code.clone(),
+                player_token: self.b.token.clone(),
+                full_key: self.key.clone(),
+            })
+            .await;
+        self.b.wait_for(&["GameCreated", "Error"]).await
+    }
+
     /// A asks for its seat back on a fresh socket, by its token.
     async fn a_reconnects(&mut self) {
         let mut returning = Client::connect(&self.url, self.a.name, self.a.land).await;
@@ -748,6 +772,84 @@ fn a_seat_removed_while_a_guest_returns_leaves_the_guest_their_seat() {
         room.remove_seat(1).await;
         gate.release.notify_one();
         room.everyone_plays_their_own_seat().await;
+    });
+}
+
+/// B now holds the number A dropped from, so B's return must not end A's wait.
+#[test]
+fn a_renumbered_guests_reconnect_leaves_another_guests_grace_alone() {
+    room_test(|| async {
+        let mut room = Room::with_an_empty_seat_below_the_guests().await;
+        room.a_drops_from(2).await;
+        let dropped = room.absence(2).await.expect("A's grace is running");
+        room.remove_seat(1).await;
+        assert_eq!(
+            room.absence(1).await,
+            Some(dropped),
+            "A's grace moved with A"
+        );
+        assert_eq!(room.absence(2).await, None, "B never left");
+
+        let answer = room.b_reconnects_on_its_own_connection().await;
+        assert_eq!(answer.kind(), "GameCreated", "{}", answer.text);
+        assert_eq!(
+            room.absence(1).await,
+            Some(dropped),
+            "A keeps the original deadline"
+        );
+
+        room.a_reconnects().await;
+        let attached = room.a.wait_for(&["SessionAttached", "Error"]).await;
+        assert_eq!(attached.data()["player_id"], 1, "{}", attached.text);
+        assert_eq!(room.absence(1).await, None, "A's own return ends the wait");
+        room.everyone_plays_their_own_seat().await;
+    });
+}
+
+#[test]
+fn a_renumbered_guests_lapsed_grace_still_counts_against_them_alone() {
+    room_test(|| async {
+        let mut room = Room::with_an_empty_seat_below_the_guests().await;
+        room.set_grace(Duration::ZERO).await;
+        room.a_drops_from(2).await;
+        room.remove_seat(1).await;
+
+        let answer = room.b_reconnects_on_its_own_connection().await;
+        assert_eq!(answer.kind(), "GameCreated", "{}", answer.text);
+
+        room.a_reconnects().await;
+        let refused = room.a.wait_for(&["SessionAttached", "Error"]).await;
+        assert_eq!(refused.data()["message"], "Reconnect grace period expired");
+        let lapsed = room.app.sessions.lock().await.reconnect.check_expired();
+        assert_eq!(
+            lapsed,
+            [room.code.clone()],
+            "the sweep still finds A's lapse"
+        );
+    });
+}
+
+#[test]
+fn a_seats_next_guest_does_not_inherit_the_removed_guests_grace() {
+    room_test(|| async {
+        let mut room = Room::open(3, &[]).await;
+        room.set_grace(Duration::ZERO).await;
+        room.a_drops_from(1).await;
+        room.empty_seat(1).await;
+        assert_eq!(room.absence(1).await, None, "nobody is waited for");
+
+        let next = Client::connect(&room.url, "C", "Island").await;
+        let mut next = next.join(&room.code, 1).await;
+        next.send(&ClientMessage::Reconnect {
+            game_code: room.code.clone(),
+            player_token: next.token.clone(),
+            full_key: room.key.clone(),
+        })
+        .await;
+        let answer = next.wait_for(&["GameCreated", "Error"]).await;
+        assert_eq!(answer.kind(), "GameCreated", "{}", answer.text);
+        let registry = room.app.sessions.lock().await;
+        assert!(registry.reconnect.check_expired().is_empty());
     });
 }
 

@@ -2942,11 +2942,23 @@ fn full_seat_in_session(session: &GameSession, identity: &SocketIdentity) -> Opt
     session.player_for_token(token)
 }
 
-/// Moves every route to the seat its player holds after a seat edit, called
-/// with the session guard that made the edit. `tokens_before` are the seats'
-/// tokens before it. A route whose token no longer holds a seat is dropped: it
-/// can pass no authority check, and its old key may now be another player's.
-/// Returns the new seats of the players who moved.
+/// The seat the player at `old_seat` holds after a seat edit, `None` once they
+/// hold none. `tokens_before` are the seats' tokens before it.
+fn seat_after_edit(
+    tokens_before: &[String],
+    session: &GameSession,
+    old_seat: PlayerId,
+) -> Option<PlayerId> {
+    tokens_before
+        .get(usize::from(old_seat.0))
+        .and_then(|token| session.player_for_token(token))
+}
+
+/// Moves every route to the seat its player holds after a seat edit
+/// ([`seat_after_edit`]), called with the session guard that made the edit. A
+/// route whose token no longer holds a seat is dropped: it can pass no authority
+/// check, and its old key may now be another player's. Returns the new seats of
+/// the players who moved.
 fn reseat_full_senders(
     players: &mut HashMap<PlayerId, socket_mailbox::Sender>,
     tokens_before: &[String],
@@ -2956,10 +2968,7 @@ fn reseat_full_senders(
     // Rebuilt from an empty map, so a route cannot overwrite one that has yet
     // to move out of its way.
     for (old_seat, sender) in std::mem::take(players) {
-        let Some(seat) = tokens_before
-            .get(usize::from(old_seat.0))
-            .and_then(|token| session.player_for_token(token))
-        else {
+        let Some(seat) = seat_after_edit(tokens_before, session, old_seat) else {
             continue;
         };
         if seat != old_seat {
@@ -27055,7 +27064,15 @@ async fn handle_client_message(
                         return;
                     }
                 };
-                state.lock().await.unindex_tokens(&invalidated_tokens);
+                {
+                    let mut registry = state.lock().await;
+                    registry.unindex_tokens(&invalidated_tokens);
+                    // Under the lease that made the edit, so no return or
+                    // departure can meet a grace record at its old seat.
+                    registry.reconnect.reseat_game(&game_code, |seat| {
+                        seat_after_edit(&tokens_before, &session, seat)
+                    });
+                }
                 (
                     session,
                     tokens_before,
