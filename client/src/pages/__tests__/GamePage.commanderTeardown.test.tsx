@@ -415,7 +415,7 @@ describe("GamePage — game-over life summary", () => {
   it("shows the engine's unbounded life as ∞ and the opponent's finite total", async () => {
     MotionGlobalConfig.skipAnimations = true;
     const gameState = gameStateFactory.withPlayers({ id: 0, life: 92 }, { id: 1, life: 20 }).build();
-    storeOverrides.gameState = { ...gameState, derived: { life_magnitude: { 0: "Unbounded" } } };
+    storeOverrides.gameState = { ...gameState, waiting_for: { type: "GameOver", data: { winner: 0 } }, derived: { life_magnitude: { 0: "Unbounded" } } };
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
     mockMultiplayerState.activePlayerId = 0;
 
@@ -436,7 +436,7 @@ describe("GamePage — game-over life summary", () => {
         library: Array.from({ length: 12 }, (_, n) => n + 1),
       },
     ).build();
-    storeOverrides.gameState = gameState;
+    storeOverrides.gameState = { ...gameState, waiting_for: { type: "GameOver", data: { winner: 0 } } };
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
     mockMultiplayerState.activePlayerId = 0;
 
@@ -462,7 +462,7 @@ describe("GamePage — game-over results after the ending is shown", () => {
   // REVERT-FAILING: drop `endingPresented` from the screen's condition and the results show mid-swing.
   it("holds the results until the board has finished playing the lethal update", async () => {
     MotionGlobalConfig.skipAnimations = true;
-    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build();
+    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({ waiting_for: { type: "GameOver", data: { winner: 0 } } });
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
     mockMultiplayerState.activePlayerId = 0;
     useAnimationStore.setState({ isPlaying: true });
