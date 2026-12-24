@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::create_damage_replacement;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, DamageModification, Effect, PreventionAmount, RedirectionLifetime,
@@ -106,7 +107,7 @@ fn resolve_one_attack_flip(
             .events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -344,7 +345,7 @@ fn trample_case(won: bool) {
     // instance, so doubling must change both portions to 4/6.
     // CR 615.8: losing instead prevents the entire next instance, not just 2.
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "reach guard: the blocker's independent combat damage must occur"
     );
@@ -365,7 +366,10 @@ fn trample_case(won: bool) {
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
     } else {
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
+            0
+        );
         assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
         assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
     }
@@ -436,7 +440,7 @@ fn chosen_source_one_shot_damage_replacement_doubles_every_trample_recipient() {
     events.extend(assign_trample(&mut runner, attacker, &[(blocker, 2)], 3));
     assert_damage_complete(&runner);
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "reach guard: the blocker's independent combat damage must occur"
     );
@@ -487,7 +491,10 @@ fn multiple_blockers_case(won: bool) {
     ));
     assert_damage_complete(&runner);
     // CR 510.2 + CR 700.1 + CR 615.8: all three portions share one instance.
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        4
+    );
     for blocker in [first, second] {
         assert_eq!(
             damage_amounts(&events, blocker, TargetRef::Object(attacker)),
@@ -495,7 +502,7 @@ fn multiple_blockers_case(won: bool) {
         );
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
         assert_eq!(
-            runner.state().objects[&blocker].damage_marked,
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
             if won { 4 } else { 0 }
         );
         assert_eq!(
@@ -565,13 +572,29 @@ fn goblin_psychopath_loss_redirects_every_blocked_portion_to_its_controller() {
     // simultaneous combat damage instance go to its controller instead.
     assert_eq!(runner.life(P0), 15);
     assert_eq!(runner.life(P1), 20);
-    let mut redirected = damage_amounts(&events, attacker, TargetRef::Player(P0));
-    redirected.sort_unstable();
-    assert_eq!(redirected, vec![2, 3]);
+    // CR 510.2 + CR 614.9 + CR 120.4b: after redirection the same source
+    // deals both assignments to one player in a single combat damage hit.
+    assert_eq!(
+        damage_amounts(&events, attacker, TargetRef::Player(P0)),
+        [5]
+    );
+    let player_hits: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id,
+                source_amounts,
+                total_damage,
+                ..
+            } => Some((*player_id, source_amounts.as_slice(), *total_damage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(player_hits, [(P0, &[(attacker, 5)][..], 5)]);
     assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
     assert_eq!(runner.state().objects[&attacker].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         4,
         "reach guard: both blockers must still deal their independent combat damage"
     );
@@ -581,7 +604,10 @@ fn goblin_psychopath_loss_redirects_every_blocked_portion_to_its_controller() {
             vec![2]
         );
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
+            0
+        );
         assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
     }
 }
@@ -732,7 +758,10 @@ fn impulsive_maneuvers_first_striker_does_not_consume_an_ordinary_attackers_shie
                 .expect("combat exists")
                 .first_strike_done
         );
-        assert_eq!(runner.state().objects[&ordinary].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&ordinary].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(
             damage_amounts(&events, blocker, TargetRef::Object(ordinary)),
             vec![2]
@@ -751,7 +780,10 @@ fn impulsive_maneuvers_first_striker_does_not_consume_an_ordinary_attackers_shie
             assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
         } else {
             assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&blocker].damage_marked(Reader::Outside),
+                0
+            );
             for (source, expected) in [(first, 2), (ordinary, 5)] {
                 assert!(events.iter().any(|event| matches!(event,
                     GameEvent::DamagePrevented { source_id, amount, .. }
@@ -808,63 +840,91 @@ fn impulsive_maneuvers_opponent_controller_keeps_opposite_flips_bound_to_their_s
 
 #[test]
 fn finite_prevention_shield_depletes_after_three_total_simultaneous_damage() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let first = scenario.add_creature(P0, "Two power", 2, 2).id();
-    let second = scenario.add_creature(P0, "Three power", 3, 3).id();
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Shieldmate's Blessing", true, SHIELDMATES_BLESSING)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::White],
-            generic: 0,
-        })
-        .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::White, spell, false, vec![])],
-    );
-    let mut runner = scenario.build();
-    let outcome = runner.cast(spell).target_player(P1).resolve();
-    assert!(matches!(
-        outcome.final_waiting_for(),
-        WaitingFor::Priority { .. }
-    ));
-    assert!(outcome.state().stack.is_empty());
-    assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
-    assert!(
-        outcome
-            .state()
-            .pending_damage_replacements
+    for bears_share in 0..=2 {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shieldmate's Blessing", true, SHIELDMATES_BLESSING)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, spell, false, vec![])],
+        );
+        let mut runner = scenario.build();
+        let outcome = runner.cast(spell).target_player(P1).resolve();
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+        assert!(outcome.state().stack.is_empty());
+        assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
+        assert!(
+            outcome
+                .state()
+                .pending_damage_replacements
+                .iter()
+                .any(|shield| {
+                    shield.shield_kind
+                        == ShieldKind::Prevention {
+                            amount: PreventionAmount::Next(3),
+                        }
+                        && !shield.is_consumed
+                }),
+            "the real Oracle text must install a live finite three-point shield"
+        );
+        let mut events = declare_attacks(&mut runner, &[bears, giant]);
+        events.extend(reach_combat_damage(&mut runner, &[]));
+        // Spend the Giant's share first so both attackers remain eligible for every pick.
+        let recipient = TargetRef::Player(P1);
+        for point in 0..3 {
+            let chosen = if point < 3 - bears_share {
+                giant
+            } else {
+                bears
+            };
+            let action = crate::support::prevent_point_action(
+                runner.state(),
+                P1,
+                None,
+                recipient.clone(),
+                &[bears, giant],
+                chosen,
+            );
+            events.extend(runner.act(action).expect("prevent one point").events);
+        }
+        assert_damage_complete(&runner);
+        // CR 615.7: a finite shield prevents only three points, even though both
+        // sources deal damage simultaneously (CR 510.2). Depletion must stay final.
+        let prevented: u32 = events
             .iter()
-            .any(|shield| {
-                shield.shield_kind
-                    == ShieldKind::Prevention {
-                        amount: PreventionAmount::Next(3),
-                    }
-                    && !shield.is_consumed
-            }),
-        "the real Oracle text must install a live finite three-point shield"
-    );
-    let mut events = declare_attacks(&mut runner, &[first, second]);
-    events.extend(reach_combat_damage(&mut runner, &[]));
-    assert_damage_complete(&runner);
-    // CR 615.7: a finite shield prevents only three points, even though both
-    // sources deal damage simultaneously (CR 510.2). Depletion must stay final.
-    let prevented: u32 = events
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamagePrevented { amount, .. } => Some(*amount),
-            _ => None,
-        })
-        .sum();
-    assert_eq!(prevented, 3);
-    let dealt: u32 = [first, second]
-        .into_iter()
-        .flat_map(|source| damage_amounts(&events, source, TargetRef::Player(P1)))
-        .sum();
-    assert_eq!(
-        dealt, 2,
-        "positive reach: the rest of the simultaneous damage must be delivered"
-    );
-    assert_eq!(runner.life(P1), 18);
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented { amount, .. } => Some(*amount),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(prevented, 3);
+        for (source, expected) in [(bears, 2 - bears_share), (giant, bears_share)] {
+            let dealt = damage_amounts(&events, source, recipient.clone());
+            assert_eq!(
+                dealt.iter().sum::<u32>(),
+                expected,
+                "source {source:?}, Bears share {bears_share}"
+            );
+        }
+        assert_eq!(runner.life(P1), 18);
+        assert!(
+            runner
+                .state()
+                .pending_damage_replacements
+                .iter()
+                .all(|shield| shield.is_consumed),
+            "the depleted shield must not remain available"
+        );
+    }
 }

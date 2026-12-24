@@ -231,7 +231,7 @@ fn trigger_compound_enters_and_upkeep_splits() {
     );
     let expected_condition = Some(AbilityCondition::RevealedHasCardType {
         card_types: vec![],
-        additional_filter: Some(FilterProp::IsChosenCreatureType),
+        additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
         subtype_filter: None,
     });
     for (idx, def) in defs.iter().enumerate() {

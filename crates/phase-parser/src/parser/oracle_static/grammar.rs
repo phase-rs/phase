@@ -2211,6 +2211,18 @@ fn map_self_cost_graveyard_keyword(word: &str) -> Option<Keyword> {
     Some(keyword)
 }
 
+/// CR 205.3 + CR 613.1d: "all creature types" as the object of a grant ("gains
+/// all creature types", "with all creature types") is a type-changing effect
+/// (layer 4), not the Changeling keyword (layer 6). The phrase must be the whole
+/// fragment (trailing period allowed).
+pub(crate) fn is_all_creature_types_phrase(text: &str) -> bool {
+    let lower = text.trim().trim_end_matches('.').trim().to_lowercase();
+    let matched = all_consuming(tag::<_, _, OracleError<'_>>("all creature types"))
+        .parse(lower.as_str())
+        .is_ok();
+    matched
+}
+
 /// Map a keyword grant to its typed form, declining unsupported payloads.
 pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     let word = text.trim().trim_end_matches('.').trim();
@@ -2230,11 +2242,9 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     if let Some(keyword) = map_self_cost_graveyard_keyword(word) {
         return Some(keyword);
     }
-    // CR 702.73a: "all creature types" is the Changeling CDA effect.
-    // Granting Changeling keyword triggers layer system post-fixup to add all types.
-    if word.eq_ignore_ascii_case("all creature types") {
-        return Some(Keyword::Changeling);
-    }
+    // "all creature types" is NOT a keyword: it is a layer-4 type grant
+    // (`ContinuousModification::AddAllCreatureTypes`). Callers that accept the
+    // phrase check `is_all_creature_types_phrase` before mapping a keyword.
     if let Some(keyword) = parse_landwalk_keyword(word) {
         return Some(keyword);
     }

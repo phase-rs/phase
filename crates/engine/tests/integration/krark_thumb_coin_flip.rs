@@ -73,6 +73,7 @@ fn parses_krark_coin_flip_replacement() {
             flips:
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Multiply { factor, .. },
+                    ..
                 },
             ..
         } => assert_eq!(*factor, 2, "Krark doubles the flip count"),
@@ -214,6 +215,7 @@ fn setup_single_flip(seed: u64) -> (engine::game::scenario::GameRunner, ObjectId
         },
     );
     let mut runner = scenario.build();
+    runner.state_mut().rng_seed = seed;
     runner.state_mut().rng = GameRng::seed_from_u64(seed);
     (runner, spell)
 }
@@ -355,6 +357,7 @@ fn single_flip_suspends_for_keep_choice_with_no_coin_flipped() {
             player,
             results,
             keep_count,
+            ..
         } => {
             assert_eq!(*player, P0);
             assert_eq!(results.len(), 2, "Krark doubled the single flip");
@@ -458,6 +461,7 @@ fn flip_coins_three_with_krark_prompts_three_times() {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 3 },
+                call: Default::default(),
             },
             win_effect: None,
             lose_effect: None,
@@ -603,6 +607,7 @@ fn flip_run_runner(
     }
     let spell = add_flip_spell(&mut scenario, effect);
     let mut runner = scenario.build();
+    runner.state_mut().rng_seed = seed;
     runner.state_mut().rng = GameRng::seed_from_u64(seed);
     (runner, spell)
 }
@@ -738,7 +743,7 @@ fn opponents_thumb_does_not_double_an_until_loss_run() {
         let flips: Vec<(PlayerId, bool)> = events
             .iter()
             .filter_map(|e| match e {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -898,6 +903,7 @@ fn every_kept_completion_reports_resolved_once() {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 3 },
+                call: Default::default(),
             },
             win_effect: None,
             lose_effect: None,
@@ -1039,7 +1045,11 @@ fn downgrade_coin_flips_to_v7(wire: &mut serde_json::Value) -> DowngradeCount {
                     }
                 }
                 downgrade_frame(object, count);
-                for child in object.values_mut() {
+                // A v7 journal held no frame commands, so its copies have no legacy shape.
+                for (_, child) in object
+                    .iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                {
                     walk(child, count);
                 }
             }
@@ -1224,8 +1234,13 @@ fn legacy_v7_single_flip_save_is_refused_current_completes() {
         "Krark's replacement count is rewritten: {rewrites:?}"
     );
     assert_eq!(rewrites.frames, 1, "the one coin-flip frame is rewritten");
+    let mut carriers = legacy.clone();
+    carriers
+        .as_object_mut()
+        .expect("the resolution wire is a JSON object")
+        .remove("resolved_rules_journal");
     assert!(
-        !legacy.to_string().contains("\"flips\""),
+        !carriers.to_string().contains("\"flips\""),
         "no current-shape run survives the downgrade"
     );
     assert_legacy_coin_refused(legacy);
@@ -1244,6 +1259,7 @@ fn legacy_v7_flip_n_save_is_refused_current_completes() {
     let effect = Effect::FlipCoins {
         flips: CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 3 },
+            call: Default::default(),
         },
         win_effect: None,
         lose_effect: None,
@@ -1426,6 +1442,7 @@ fn legacy_v7_definitions_restore_and_play() {
             .with_subtypes(vec!["Bear"])
             .id();
         let mut runner = scenario.build();
+        runner.state_mut().rng_seed = seed;
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
 
         let fresh_trigger = runner.state().objects[&march].trigger_definitions[0]

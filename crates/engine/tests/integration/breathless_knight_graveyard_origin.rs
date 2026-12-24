@@ -19,6 +19,7 @@
 //! reanimation (yes), cast from a graveyard (yes), the Knight itself cast from
 //! hand (no).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{ControllerRef, TargetFilter, TriggerCondition};
@@ -42,7 +43,7 @@ const GRAVE_CASTER: &str = "You may cast this card from your graveyard.";
 
 fn knight_counters(state: &engine::types::game_state::GameState, knight: ObjectId) -> u32 {
     state.objects[&knight]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

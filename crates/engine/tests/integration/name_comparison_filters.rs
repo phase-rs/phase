@@ -23,6 +23,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::morph::apply_face_down_creature_characteristics;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{FaceDownProfile, TargetRef};
@@ -43,7 +44,11 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -176,7 +181,7 @@ fn apprentices_folly_chapter_target_excludes_only_your_token_names() {
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 0);
     }
 
@@ -302,7 +307,7 @@ fn apprentices_folly_chapter_target_accepts_a_nameless_face_down_creature() {
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 0);
     }
     assert_eq!(

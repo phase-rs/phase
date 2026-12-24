@@ -12,6 +12,7 @@
 //!   dropped — `choosing_aragorn_himself_offers_no_counter_choice` sees the
 //!   counter prompt it must not see.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -29,7 +30,11 @@ fn keyword_counter(runner: &GameRunner, object: ObjectId, kind: KeywordKind) -> 
         .state()
         .objects
         .get(&object)
-        .and_then(|card| card.counters.get(&CounterType::Keyword(kind)).copied())
+        .and_then(|card| {
+            card.counters(Reader::Outside)
+                .get(&CounterType::Keyword(kind))
+                .copied()
+        })
         .unwrap_or(0)
 }
 

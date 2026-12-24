@@ -184,7 +184,6 @@ fn portal_threshold_counts_only_linked_creature_cards() {
 fn reset_rng(runner: &mut GameRunner, seed: u64) {
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -208,7 +207,7 @@ fn flips_won(events: &[GameEvent]) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => {
+            GameEvent::CoinFlipped { player_id, won, .. } => {
                 assert_eq!(*player_id, P0);
                 Some(*won)
             }

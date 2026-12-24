@@ -20,6 +20,7 @@
 //! Horror token is created; if the quantity ever silently drops again the token
 //! is absent and the assertions flip.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameScenario, P0};
@@ -69,8 +70,9 @@ fn issue_6012_nissa_plus_one_creates_horror_token_sized_to_loyalty() {
             .expect("nissa exists");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.loyalty = Some(LOYALTY);
-        obj.counters.insert(CounterType::Loyalty, LOYALTY);
+        obj.set_loyalty(Some(LOYALTY));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, LOYALTY);
         obj.abilities = Arc::new(parsed.abilities.clone());
         obj.base_abilities = Arc::new(parsed.abilities);
     }
@@ -82,7 +84,7 @@ fn issue_6012_nissa_plus_one_creates_horror_token_sized_to_loyalty() {
     runner.activate(nissa, plus_one_index).resolve();
     let expected_loyalty = LOYALTY + 1;
     assert_eq!(
-        runner.state().objects[&nissa].loyalty,
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
         Some(expected_loyalty),
         "activating Nissa's +1 must add a loyalty counter before resolution"
     );
@@ -111,12 +113,12 @@ fn issue_6012_nissa_plus_one_creates_horror_token_sized_to_loyalty() {
         token.card_types.subtypes
     );
     assert_eq!(
-        token.power,
+        token.power(Reader::Outside),
         Some(expected_loyalty as i32),
         "token power must equal Nissa's post-activation loyalty ({expected_loyalty})"
     );
     assert_eq!(
-        token.toughness,
+        token.toughness(Reader::Outside),
         Some(expected_loyalty as i32),
         "token toughness must equal Nissa's post-activation loyalty ({expected_loyalty})"
     );

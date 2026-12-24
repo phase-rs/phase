@@ -11,6 +11,7 @@
 //! The printed costs are deliberately unpayable ({9}) so the face-down {3}
 //! alternative (CR 708.4) is the only castable route.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, Effect, ManaContribution, ManaProduction,
@@ -90,7 +91,10 @@ fn cast_face_down_and_flip(oracle_text: &str, mana: u32) -> FlipOutcome {
         .map(|o| o.id)
         .expect("a face-down 2/2 must be on the battlefield");
 
-    let flip = runner.act(GameAction::TurnFaceUp { object_id, x: 0 });
+    let flip = runner.act(GameAction::TurnFaceUp {
+        object_id,
+        x: Some(0),
+    });
     assert!(flip.is_ok(), "the paid turn-up must be legal: {flip:?}");
 
     let mut settled = false;
@@ -117,7 +121,7 @@ fn cast_face_down_and_flip(oracle_text: &str, mana: u32) -> FlipOutcome {
     FlipOutcome {
         prompts,
         counters: obj.map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -271,7 +275,7 @@ fn an_effect_driven_turn_up_puts_no_counter() {
     let obj = &runner.state().objects[&object_id];
     assert!(!obj.face_down, "the effect turned it face up");
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -360,7 +364,7 @@ fn a_paused_megamorph_payment_still_places_the_counter() {
     let paused = runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("the source's own cost pauses the payment rather than failing it");
     assert!(
@@ -418,7 +422,7 @@ fn a_paused_megamorph_payment_still_places_the_counter() {
         "the resumed payment committed the flip — {prompts:?}"
     );
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

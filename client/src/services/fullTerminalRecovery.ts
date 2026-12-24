@@ -8,6 +8,7 @@ import {
   loadFullTerminalDelivery,
   replaceFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "./fullTerminalResult";
 import type { FullSessionKey } from "./multiplayerSession";
 import { sameFullSessionKey } from "./fullSessionKey";
@@ -17,7 +18,10 @@ import type { PhaseSocketFactory } from "./openPhaseSocket";
 export interface FullTerminalRoute {
   serverUrl: string;
   fullKey: FullSessionKey;
-  /** Pre-terminal player token: the terminal bootstrap's proof of seat. */
+  /**
+   * Pre-terminal player token: the terminal bootstrap's proof of seat, and the
+   * recipient a delivery retained for it is bound to.
+   */
   playerToken: string;
   /** The pointer already committed a delivery and must never reconnect to gameplay. */
   terminalOnly: boolean;
@@ -36,7 +40,10 @@ export interface FullTerminalRecoveryOwner {
   emit(event: FullTerminalRecoveryEvent): void;
   /** Runs before a server or storage failure is published. */
   onFailure?(): void;
-  /** Message for a terminal-only pointer whose committed delivery cannot be read. */
+  /**
+   * Message for a terminal-only pointer when no result for its recipient is
+   * read from this browser and its server holds none.
+   */
   unreadableMessage: string;
   /** Marks the stored pointer terminal-only, leaving any replacement pointer alone. */
   retainTerminalRoute(): void;
@@ -44,15 +51,17 @@ export interface FullTerminalRecoveryOwner {
   releaseTerminalRoute(): void;
 }
 
-/** `reconnect`: the server holds no terminal result, so the seat resumes play. */
+/** `reconnect`: the server holds no terminal result for a seat that is not terminal-only, so it resumes play. */
 export type FullTerminalRecoveryOutcome = "reconnect" | "settled";
 
 /**
  * Recovers a seat's terminal result before any playable reconnect. A delivery
- * committed locally is re-displayed and re-acknowledged; otherwise the server
- * is asked through the terminal-only bootstrap, because a game whose result
- * was prepared has retired the key that an ordinary reconnect presents. Only a
- * seat the server reports as still live returns `reconnect`.
+ * retained locally for this route's recipient is re-displayed and
+ * re-acknowledged; otherwise the server is asked through the terminal-only
+ * bootstrap with the route's token, terminal-only routes included, because a
+ * game whose result was prepared has retired the key that an ordinary
+ * reconnect presents. Only a seat that is not terminal-only and that the
+ * server reports as still live returns `reconnect`.
  *
  * Every step that holds a result keeps the pointer terminal-only until the
  * server acknowledges the delivery, so a failed ACK, a lost socket or a closed
@@ -81,12 +90,9 @@ export async function recoverFullTerminal(
     }).catch(() => {});
   };
 
-  const retained = await loadFullTerminalDelivery(route.fullKey);
+  const recipient: FullTerminalRecipient = { endpoint: route.serverUrl, playerToken: route.playerToken };
+  const retained = await loadFullTerminalDelivery(recipient, route.fullKey);
   if (owner.isCancelled()) return "settled";
-  if (route.terminalOnly && !retained) {
-    publish({ type: "terminalUnavailable", message: owner.unreadableMessage });
-    return "settled";
-  }
 
   if (retained) {
     // A retained terminal capability is read only through the raw terminal
@@ -96,7 +102,9 @@ export async function recoverFullTerminal(
     // establish matching authority before reusing a private view.
     publish({ type: "terminalDelivery", delivery: { ...retained, finalView: undefined } });
     try {
-      // The read is bound to the retained credential by the request helper.
+      // The read is bound to the retained credential by the request helper,
+      // and the cache returned this delivery for this route's address and
+      // recipient only.
       // A reply naming another game or delivery is still not this pointer's
       // result: it is never retained, published, or acknowledged, and the
       // retained summary stays on screen with the pointer intact.
@@ -110,7 +118,7 @@ export async function recoverFullTerminal(
         && retained.finalView !== undefined
         ? { ...refreshed, finalView: retained.finalView }
         : refreshed;
-      if (effectiveRefresh && !(await replaceFullTerminalDelivery(effectiveRefresh))) {
+      if (effectiveRefresh && !(await replaceFullTerminalDelivery(recipient, effectiveRefresh))) {
         throw new Error("Failed to retain terminal delivery");
       }
       const display = effectiveRefresh ?? retained;
@@ -138,8 +146,15 @@ export async function recoverFullTerminal(
     return "settled";
   }
   if (owner.isCancelled()) return "settled";
-  if (!bootstrap) return "reconnect";
-  if (!(await commitFullTerminalDelivery(bootstrap))) {
+  if (!bootstrap) {
+    // A terminal-only route never resumes play: with no result for this seat, its saved result can't be read.
+    if (route.terminalOnly) {
+      publish({ type: "terminalUnavailable", message: owner.unreadableMessage });
+      return "settled";
+    }
+    return "reconnect";
+  }
+  if (!(await commitFullTerminalDelivery(recipient, bootstrap))) {
     fail(null, "Failed to retain terminal delivery");
     return "settled";
   }

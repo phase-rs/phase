@@ -1,7 +1,7 @@
 use crate::game::ability_utils::damage_replacement_target_role_legality;
 use crate::game::effects::choose_damage_source;
 use crate::game::effects::prevent_damage::resolve_source_filter;
-use crate::game::game_object::AttachTarget;
+use crate::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use crate::game::targeting;
 use crate::types::ability::{
     damage_replacement_target_roles, DamageRedirectTarget, DamageReplacementTargetRole, Effect,
@@ -11,7 +11,7 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
 
@@ -139,11 +139,11 @@ pub fn resolve(
                             Box::new(ability.clone()),
                             state,
                         ));
-                        state.waiting_for = WaitingFor::DamageSourceChoice {
+                        state.set_waiting_for(WaitingFor::DamageSourceChoice {
                             player: ability.controller,
                             source_filter: prompt_filter,
                             options,
-                        };
+                        });
                         events.push(GameEvent::EffectResolved {
                             kind: EffectKind::CreateDamageReplacement,
                             source_id: ability.source_id,
@@ -312,7 +312,7 @@ pub fn resolve(
             // Destiny, Jade Monolith, Goblin Psychopath, and the CR 611.2a
             // duration-bound class — Heroic Sacrifice, Gideon's Sacrifice).
             // Materialize relative and declared destinations independently:
-            // Controller must not borrow the original-recipient target slot.
+            // Neither "you" nor a self-reference borrows the protected target's slot.
             let (runtime_recipient, redirect_target) = match recipient {
                 // CR 109.5 + CR 113.8: "you" belongs to the creating ability's
                 // controller, not its source's or storage host's later controller.
@@ -323,6 +323,26 @@ pub fn resolve(
                         id: ability.controller,
                     }),
                 ),
+                // CR 201.5 + CR 113.7: a self-reference names the creating
+                // ability's source. Only a shield hosted on that same object
+                // can use the host-relative SourceObject at damage time.
+                DamageRedirectTarget::SourceObject if redirect_lifetime.is_one_opportunity() => {
+                    let source = ability.effect_source_ref(state);
+                    let hosted_on_source = recipient_target
+                        .as_ref()
+                        .is_none_or(|host| *host == TargetRef::Object(ability.source_id));
+                    if hosted_on_source && source.is_some_and(|pin| pin.is_current(state)) {
+                        (recipient, None)
+                    } else {
+                        // CR 400.7 + CR 614.9: retain even a stale incarnation.
+                        // Looking up the id again could redirect to a returned permanent.
+                        shield.redirect_destination = source;
+                        (
+                            DamageRedirectTarget::ChosenTarget,
+                            source.map(|pin| TargetFilter::SpecificObject { id: pin.object_id }),
+                        )
+                    }
+                }
                 DamageRedirectTarget::ChosenTarget => {
                     // The redirect target is the LAST declared object slot — the
                     // original-recipient slot (Jade Monolith) is declared first when
@@ -363,6 +383,35 @@ pub fn resolve(
                 | DamageRedirectTarget::SourceObject
                 | DamageRedirectTarget::AttachedToSource => (recipient, None),
             };
+            if redirect_lifetime.is_one_opportunity() {
+                // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
+                // choice alongside its qualifier when the shield requires one.
+                if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {
+                    let Some(source) = state
+                        .last_chosen_damage_source
+                        .as_ref()
+                        .and_then(|choice| state.objects.get(&choice.source_id))
+                    else {
+                        events.push(GameEvent::EffectResolved {
+                            kind: EffectKind::CreateDamageReplacement,
+                            source_id: ability.source_id,
+                            subject: None,
+                        });
+                        return Ok(());
+                    };
+                    shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
+                }
+                // CR 608.2b + CR 400.7: only a chosen destination takes its pin
+                // from the live target. A self-reference already has its source pin.
+                if let (
+                    DamageRedirectTarget::ChosenTarget,
+                    Some(TargetFilter::SpecificObject { id }),
+                ) = (recipient, &redirect_target)
+                {
+                    shield.redirect_destination =
+                        state.objects.get(id).map(ObjectIncarnationRef::from_object);
+                }
+            }
             // CR 614.5 vs CR 611.2a: preserve the amount and lifetime while
             // storing the concrete destination for the damage-time applier.
             shield = shield.redirection_shield(
@@ -504,13 +553,10 @@ fn chosen_target_object(ability: &ResolvedAbility, skip: usize) -> Option<Object
 }
 
 /// CR 614.9: Resolve a redirection recipient to a concrete `TargetRef` against
-/// the live game state, at damage-apply time. `Controller` → the replacement
-/// source's controller; `SourceObject` → the source object itself;
-/// `ChosenTarget` → `chosen` (a declared destination or implicit player), captured at resolution
-/// time into the shield's `redirect_target` field (the shield host does not
-/// retain the creating ability's targets, so the applier reads them back from
-/// there);
-/// `AttachedToSource` → the permanent the source is attached to.
+/// the live game state at damage time. `Controller`, `SourceObject` and
+/// `AttachedToSource` are relative to the replacement host. `ChosenTarget`
+/// reads the shield's captured destination, including the creating ability's
+/// controller or a source distinct from the host.
 ///
 /// Used by `replacement::damage_done_applier` to rewrite the damage event's
 /// recipient. Returns `None` when no concrete recipient can be resolved.
@@ -519,6 +565,7 @@ pub(crate) fn resolve_redirect_recipient(
     recipient: DamageRedirectTarget,
     replacement_host_id: ObjectId,
     prospective_damage_source_id: ObjectId,
+    source_incarnation: Option<u64>,
     chosen: Option<TargetRef>,
 ) -> Option<TargetRef> {
     match recipient {
@@ -526,13 +573,23 @@ pub(crate) fn resolve_redirect_recipient(
             .objects
             .get(&replacement_host_id)
             .map(|obj| TargetRef::Player(obj.controller)),
-        // CR 614.9: this authority follows the source of the prospective damage,
-        // not the object carrying the replacement effect. CR 609.7a/b retain
-        // the selected source identity and recheck its live properties.
+        // CR 113.7a + CR 400.7 + CR 608.2h: read the prospective damage
+        // source (including a spell on the stack) while it remains current.
+        // After a zone change, only that incarnation's exit information applies.
         DamageRedirectTarget::DamageSourceController => state
             .objects
             .get(&prospective_damage_source_id)
-            .map(|obj| TargetRef::Player(obj.controller)),
+            .filter(|obj| source_incarnation.is_none_or(|pin| obj.incarnation == pin))
+            .map(|obj| obj.controller)
+            .or_else(|| {
+                crate::game::filter::exit_lki_for_incarnation(
+                    state,
+                    prospective_damage_source_id,
+                    source_incarnation?,
+                )
+                .map(|lki| lki.controller)
+            })
+            .map(TargetRef::Player),
         DamageRedirectTarget::SourceObject => Some(TargetRef::Object(replacement_host_id)),
         // CR 614.9: the latched object or player; `redirect_recipient_is_legal`
         // rechecks it live on every damage event.
@@ -588,6 +645,7 @@ pub(crate) fn redirect_recipient_is_legal(state: &GameState, recipient: &TargetR
 mod tests {
     use super::*;
     use crate::game::effects::deal_damage;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         DamageModification, DamageTargetFilter, DamageTargetPlayerScope, RedirectionLifetime,
@@ -610,6 +668,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let replacement_host = create_creature(&mut state, PlayerId(0), "Replacement Host");
         let damage_source = create_creature(&mut state, PlayerId(1), "Damage Source");
+        let incarnation = Some(state.objects[&damage_source].incarnation);
 
         assert_eq!(
             resolve_redirect_recipient(
@@ -617,6 +676,7 @@ mod tests {
                 DamageRedirectTarget::DamageSourceController,
                 replacement_host,
                 damage_source,
+                incarnation,
                 None,
             ),
             Some(TargetRef::Player(PlayerId(1))),
@@ -628,6 +688,7 @@ mod tests {
                 DamageRedirectTarget::Controller,
                 replacement_host,
                 damage_source,
+                incarnation,
                 None,
             ),
             Some(TargetRef::Player(PlayerId(0))),
@@ -645,6 +706,7 @@ mod tests {
                     recipient,
                     replacement_host,
                     damage_source,
+                    incarnation,
                     None,
                 ),
                 Some(TargetRef::Player(expected)),
@@ -809,7 +871,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects[&victim].damage_marked, 0,
+            state.objects[&victim].damage_marked(Reader::Outside),
+            0,
             "CR 614.9: the damage is still redirected after the pass"
         );
         assert_eq!(state.players[0].life, 16);
@@ -931,7 +994,7 @@ mod tests {
             state.players[0].life, 18,
             "the second event is NOT redirected"
         );
-        assert_eq!(state.objects[&victim].damage_marked, 2);
+        assert_eq!(state.objects[&victim].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 614.9: A redirection one-shot redirects the recipient (here to the
@@ -989,7 +1052,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "redirected damage must not land on the original creature"
         );
@@ -1091,12 +1158,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&en_kor).unwrap().damage_marked,
+            state
+                .objects
+                .get(&en_kor)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             2,
             "only one damage is redirected away from the en-Kor creature"
         );
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             1,
             "the chosen creature receives exactly the redirected damage"
         );
@@ -1203,7 +1278,14 @@ mod tests {
             state.players[0].life, life_before,
             "damage to the controller must move, not land"
         );
-        assert_eq!(state.objects.get(&chosen).unwrap().damage_marked, 3);
+        assert_eq!(
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            3
+        );
 
         // Event 2: damage aimed at ANOTHER creature you control. This is the
         // conjunct's permanent leg AND the second use of a shield that a
@@ -1219,12 +1301,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&bystander).unwrap().damage_marked,
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "the \"creatures you control\" victim leg must be protected too"
         );
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             7,
             "a CR 611.2a continuous redirection re-fires for every event in its window"
         );
@@ -1244,9 +1334,20 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects.get(&enemy).unwrap().damage_marked, 5);
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&enemy)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            5
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             7,
             "an opponent's creature must not be redirected onto the chosen creature"
         );
@@ -1265,7 +1366,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             9,
             "self-directed damage is marked exactly once — not 11 (re-entry), not 7 (deleted)"
         );
@@ -1376,9 +1481,8 @@ mod tests {
         );
     }
 
-    /// CR 614.9: When the redirect recipient is an object no longer on the
-    /// battlefield (illegal), the redirection does nothing — damage stays on the
-    /// original recipient — but the spent one-shot is still consumed.
+    /// CR 614.9 + CR 609.7b: an absent recipient leaves the original
+    /// damage in place and the one-shot shield unused.
     #[test]
     fn redirect_oneshot_illegal_object_recipient_falls_through() {
         let mut state = GameState::new_two_player(42);
@@ -1428,18 +1532,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             5,
             "illegal recipient → damage stays on the original victim"
         );
         assert!(
-            state.objects.get(&source).unwrap().replacement_definitions[0].is_consumed,
-            "the one-shot opportunity is spent even when redirection does nothing"
+            !state.objects.get(&source).unwrap().replacement_definitions[0].is_consumed,
+            "a shield that replaced no damage is not used up"
         );
     }
 
-    /// CR 614.9: An amount-capped redirection with an illegal destination does
-    /// nothing to the original event; the capped amount must not disappear.
+    /// CR 201.5 + CR 400.7 + CR 614.9: two activations with a blink between
+    /// resolutions both name the original source, even on another creature's shield.
+    #[test]
+    fn recipient_hosted_redirect_keeps_source_incarnation_across_resolution() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_creature(&mut state, PlayerId(0), "Daughter of Autumn");
+        let protected = create_creature(&mut state, PlayerId(0), "Protected");
+        state.objects.get_mut(&protected).unwrap().color =
+            vec![crate::types::mana::ManaColor::White];
+        let attacker = create_creature(&mut state, PlayerId(1), "Attacker");
+        let original = ObjectIncarnationRef::from_object(&state.objects[&source]);
+        let parsed = crate::parser::parse_oracle_text(
+            "{W}: The next 1 damage that would be dealt to target white creature this turn is dealt to Daughter of Autumn instead.",
+            "Daughter of Autumn",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let mut ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            &parsed.abilities[0],
+            source,
+            PlayerId(0),
+            vec![TargetRef::Object(protected)],
+        );
+        ability.set_source_incarnation_recursive(Some(original.incarnation));
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        state.objects.get_mut(&source).unwrap().bump_incarnation();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        let shields = &state.objects[&protected].replacement_definitions;
+        assert_eq!(shields.len(), 2);
+        for shield in shields.as_slice() {
+            assert!(matches!(
+                shield.shield_kind,
+                ShieldKind::Redirection {
+                    recipient: DamageRedirectTarget::ChosenTarget,
+                    ..
+                }
+            ));
+            assert_eq!(
+                shield.redirect_target,
+                Some(TargetFilter::SpecificObject { id: source })
+            );
+            assert_eq!(shield.redirect_destination, Some(original));
+        }
+        let ctx = deal_damage::DamageContext::from_source(&state, attacker).unwrap();
+        deal_damage::apply_damage_to_target(
+            &mut state,
+            &ctx,
+            TargetRef::Object(protected),
+            2,
+            false,
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(state.objects[&protected].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
+    }
+
+    /// CR 614.9 + CR 609.7b: an illegal destination leaves both the
+    /// original damage and the finite shield's capacity intact.
     #[test]
     fn amount_capped_redirection_illegal_recipient_keeps_original_damage() {
         let mut state = GameState::new_two_player(42);
@@ -1467,6 +1635,10 @@ mod tests {
         );
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
+        assert!(crate::game::replacement::damage_may_split(&state));
+        assert!(!crate::game::replacement::damage_may_require_allocation(
+            &state
+        ));
         state.objects.get_mut(&chosen).unwrap().zone = Zone::Graveyard;
 
         let ctx = deal_damage::DamageContext::from_source(&state, attacker).unwrap();
@@ -1482,14 +1654,23 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            state.objects.get(&en_kor).unwrap().damage_marked,
+            state
+                .objects
+                .get(&en_kor)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "illegal redirect target means no damage is redirected or lost"
         );
-        assert!(
-            state.objects.get(&en_kor).unwrap().replacement_definitions[0].is_consumed,
-            "the one-shot opportunity is still spent"
-        );
+        let shield = &state.objects[&en_kor].replacement_definitions[0];
+        assert!(!shield.is_consumed);
+        assert!(matches!(
+            shield.shield_kind,
+            ShieldKind::Redirection {
+                amount: PreventionAmount::Next(1),
+                ..
+            }
+        ));
     }
 
     /// Discriminating contrast: a continuous static `damage_modification`
@@ -1629,7 +1810,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "chosen-source damage must be redirected away from the victim"
         );
@@ -1718,7 +1903,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "non-chosen-source damage must NOT be redirected"
         );
@@ -1781,7 +1970,11 @@ mod tests {
             "opponent must not take the redirected combat damage"
         );
         assert_eq!(
-            state.objects.get(&redirect_dest).unwrap().damage_marked,
+            state
+                .objects
+                .get(&redirect_dest)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "redirected combat damage must land on the chosen creature"
         );
@@ -1909,7 +2102,14 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects.get(&victim).unwrap().damage_marked, 0);
+        assert_eq!(
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(state.players[0].life, 17);
     }
 
@@ -2001,7 +2201,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&bystander).unwrap().damage_marked,
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             2,
             "damage to a non-targeted creature must NOT be redirected"
         );
@@ -2023,7 +2227,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&protected).unwrap().damage_marked,
+            state
+                .objects
+                .get(&protected)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "damage to the targeted creature must be redirected away"
         );
@@ -2129,7 +2337,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.players[0].life, 17);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 0);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            0
+        );
 
         // Negative: damage to the redirect creature itself stays on it.
         deal_damage::apply_damage_to_target(
@@ -2141,7 +2352,10 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 1);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            1
+        );
         assert!(
             !state.pending_damage_replacements[0].is_consumed,
             "neither negative event may spend the one-shot"
@@ -2161,7 +2375,10 @@ mod tests {
             state.players[1].life, 19,
             "CR 614.9: the chosen player's damage is redirected"
         );
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 3);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            3
+        );
     }
 
     /// CR 614.9 (`TargetRef::Object` original recipient): with targets
@@ -2207,8 +2424,11 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&bystander].damage_marked, 2);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 0);
+        assert_eq!(state.objects[&bystander].damage_marked(Reader::Outside), 2);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            0
+        );
 
         deal_damage::apply_damage_to_target(
             &mut state,
@@ -2219,7 +2439,10 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&protected].damage_marked, 1);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 2);
+        assert_eq!(state.objects[&protected].damage_marked(Reader::Outside), 1);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            2
+        );
     }
 }

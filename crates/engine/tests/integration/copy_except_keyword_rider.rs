@@ -3,6 +3,7 @@
 //! words are never creature types.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::game_state::WaitingFor;
@@ -59,7 +60,13 @@ fn assert_excepted_copy(
 ) {
     let object = &runner.state().objects[&token];
     assert_eq!(object.name, "Grizzly Bears");
-    assert_eq!((object.power, object.toughness), (Some(pt.0), Some(pt.1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(pt.0), Some(pt.1))
+    );
     assert_eq!(object.color, vec![color]);
     assert_eq!(object.card_types.subtypes, vec![subtype.to_string()]);
     assert!(
@@ -147,7 +154,13 @@ fn kaya_creates_a_white_spirit_with_flying() {
     assert_eq!(tokens.len(), 1, "one token copy");
     let token = &runner.state().objects[&tokens[0]];
     assert_eq!(token.name, "Grizzly Bears");
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(token.color, vec![ManaColor::White]);
     let mut subtypes = token.card_types.subtypes.clone();
     subtypes.sort();
@@ -187,7 +200,13 @@ fn will_of_the_temur_creates_a_dragon_with_flying() {
     assert_eq!(tokens.len(), 1, "one token copy");
     let token = &runner.state().objects[&tokens[0]];
     assert_eq!(token.name, "Grizzly Bears");
-    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert_eq!(token.color, vec![ManaColor::Green]);
     let mut subtypes = token.card_types.subtypes.clone();
     subtypes.sort();

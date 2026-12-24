@@ -7,6 +7,7 @@
 //! (CR 616.1). A token that left the battlefield before the instruction reads
 //! the referent is a new object and is not included (CR 400.7, CR 609.3).
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -778,7 +779,7 @@ fn count_warriors_created() -> QuantityExpr {
 /// The +1/+1 counters on `id`.
 fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -940,7 +941,9 @@ fn paused_fan_out_emblem_static_reads_every_seats_tokens() {
     let warriors = all_tokens(state, "Warrior");
     assert_eq!(warriors.len(), 7);
     assert!(
-        warriors.iter().all(|id| state.objects[id].power == Some(2)),
+        warriors
+            .iter()
+            .all(|id| state.objects[id].power(Reader::Outside) == Some(2)),
         "every seat's Warrior gets +1/+0"
     );
 }
@@ -969,7 +972,7 @@ fn sync_fan_out_emblem_static_reads_every_seats_tokens() {
     let state = runner.state();
     assert!(all_tokens(state, "Warrior")
         .iter()
-        .all(|id| state.objects[id].power == Some(2)));
+        .all(|id| state.objects[id].power(Reader::Outside) == Some(2)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,7 +1229,7 @@ fn p0_fractal_power_and_grants(cast: &mut UnionCast) -> (Option<i32>, usize) {
                 .contains(&ContinuousModification::AddPower { value: 1 })
         })
         .count();
-    (state.objects[&fractal[0]].power, grants)
+    (state.objects[&fractal[0]].power(Reader::Outside), grants)
 }
 
 /// PR-2 — a fixed grant gated by "the number of those tokens is prime": the

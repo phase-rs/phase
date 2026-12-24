@@ -14,6 +14,7 @@
 
 use super::support::shared_card_db;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -206,7 +207,10 @@ fn stolen_esper_origins_returns_under_its_owners_control() {
     assert!(maduin.transformed);
     assert_eq!(maduin.owner, P0);
     assert_eq!(maduin.controller, P0);
-    assert_eq!(maduin.counters.get(&CounterType::Finality), Some(&1));
+    assert_eq!(
+        maduin.counters(Reader::Outside).get(&CounterType::Finality),
+        Some(&1)
+    );
     assert_eq!(runner.life(P0), 20);
     assert_eq!(runner.life(P1), 22);
 
@@ -220,7 +224,10 @@ fn stolen_esper_origins_returns_under_its_owners_control() {
     ));
     assert_eq!(chapter.source_id, origins);
     assert_eq!(chapter.controller, P0);
-    assert_eq!(maduin.counters.get(&CounterType::Lore), Some(&1));
+    assert_eq!(
+        maduin.counters(Reader::Outside).get(&CounterType::Lore),
+        Some(&1)
+    );
     assert_eq!(runner.state().players[0].library[0], owner_top);
 
     runner.resolve_top();

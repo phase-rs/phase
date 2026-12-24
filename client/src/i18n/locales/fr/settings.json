@@ -33,7 +33,7 @@
     "commandZone": "Zone de commandement",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Passer les fenêtres de priorité peu utilisées (expérimental)",
-    "skipLowUsePriorityWindowsDescription": "Passe automatiquement tes propres fenêtres de priorité avec une pile vide pendant l'entretien, l'étape de pioche et l'étape de fin. Les arrêts de phase et le Contrôle total continuent de mettre le jeu en pause.",
+    "skipLowUsePriorityWindowsDescription": "Passe l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même si tu pouvais lancer un éphémère ou utiliser une capacité. Les arrêts de phase et le Contrôle total mettent toujours en pause.",
     "priorityAlerts": "Alertes de priorité",
     "priorityAlertVisual": "Lueur",
     "priorityAlertSound": "Son",
@@ -478,6 +478,15 @@
       "coreVisuals": "Dos de carte et symboles de mana",
       "nativeEngine": "Moteur natif"
     },
+    "nativeEngineFailures": {
+      "download": "Le téléchargement ne s’est pas terminé. Vérifiez votre connexion, puis relancez la préparation.",
+      "manifest": "Aucun serveur n’a été trouvé pour cette version, ou ses informations n’ont pas pu être lues.",
+      "verification": "Les fichiers du serveur n’ont pas pu être vérifiés et n’ont pas été utilisés.",
+      "storage": "Les fichiers n’ont pas pu être enregistrés. Vérifiez l’espace disque et les autorisations.",
+      "spawn": "Le serveur local n’a pas pu être démarré.",
+      "health": "Le serveur local n’a pas répondu, ou une autre version est encore en cours d’exécution. Redémarrez l’application, puis relancez la préparation.",
+      "other": "Le moteur natif n’a pas pu être préparé."
+    },
     "capabilityStates": {
       "ready": "Prêt",
       "not-ready": "Non prêt",
@@ -564,6 +573,48 @@
       "timedOut": "Le point de terminaison n'a pas répondu à temps.",
       "unreachable": "Impossible de joindre le point de terminaison. Vérifiez l'URL et que le fournisseur autorise les requêtes depuis le navigateur.",
       "oversized": "Le point de terminaison a renvoyé bien plus de données qu'une réponse de chat."
+    }
+  },
+  "deckBuilder": {
+    "saveFailed": "Impossible d’enregistrer la disposition.",
+    "title": "Constructeur de deck",
+    "wideLayout": "Disposition ordinateur et tablette",
+    "phoneLayout": "Disposition téléphone",
+    "layouts": {
+      "rail": {
+        "label": "Deck en colonne",
+        "description": "Le pool occupe l'écran ; le deck est une colonne étroite à droite."
+      },
+      "boards": {
+        "label": "Plateaux",
+        "description": "Le deck occupe toute la largeur au-dessus d'un pool plus petit et repliable."
+      },
+      "columns": {
+        "label": "Colonnes",
+        "description": "Le pool est une rangée de cartes défilante au-dessus du deck en pleine largeur."
+      },
+      "stacks": {
+        "label": "Piles",
+        "description": "Piles par valeur de mana de créatures et autres sorts, terrains dans un volet, pool dans un plateau."
+      },
+      "list": {
+        "label": "Liste",
+        "description": "Le pool occupe l'écran ; le deck est une liste de texte à droite."
+      },
+      "inspector": {
+        "label": "Inspecteur",
+        "description": "Filtres à gauche, pool au centre, carte survolée et deck à droite."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Onglets",
+        "description": "Basculer entre les listes du pool et du deck."
+      },
+      "drawer": {
+        "label": "Tiroir",
+        "description": "Le pool en grille de cartes, le deck dans un tiroir en bas."
+      }
     }
   }
 }

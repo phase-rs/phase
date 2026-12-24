@@ -19,6 +19,7 @@
 //! Fishing Gear (an `ExileTop` parent) and Jace, the Living Guildpact (a `Dig`
 //! parent) cover the #8798 class outside Tainted Pact.
 
+use engine::game::object_reads::Reader;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -592,7 +593,7 @@ fn tainted_pact_draw_puts_no_trigger_on_the_stack() {
     );
     assert_eq!(
         outcome.state().objects[&haunt]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         None,
@@ -1364,9 +1365,16 @@ fn jace_plus_one_on_an_empty_library_moves_nothing() {
         "\"one of them\" must not re-bind to Jace"
     );
     let jace_obj = &outcome.state().objects[&jace];
-    assert_eq!(jace_obj.loyalty, Some(6), "the +1 cost is paid");
     assert_eq!(
-        jace_obj.counters.get(&CounterType::Loyalty).copied(),
+        jace_obj.loyalty(Reader::Outside),
+        Some(6),
+        "the +1 cost is paid"
+    );
+    assert_eq!(
+        jace_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(6)
     );
     assert!(

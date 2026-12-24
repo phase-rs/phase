@@ -4,6 +4,7 @@ import {
   useDraggableWidget,
   type DraggableTarget,
   type WidgetOffsetBounds,
+  type WidgetReleaseLimits,
 } from "../../hooks/useDraggableWidget.ts";
 import { type FlexScaleKey } from "../../stores/preferencesStore.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -21,12 +22,16 @@ interface DraggableWidgetProps {
   /** If set, the widget shows a corner resize grip in edit mode that scales
    *  `scales[scaleKey]`. */
   scaleKey?: FlexScaleKey;
+  /** The largest the box may be drawn, whatever the saved scale says. */
+  maxScale?: number;
   /** Corner the resize grip sits at (default bottom-right). */
   resizeCorner?: "br" | "bl";
   /** A temporary home position, without overwriting the saved expanded offset. */
   offsetMode?: "saved" | "home";
   /** Optional board-relative translation bounds; saved preferences stay intact. */
   offsetBounds?: WidgetOffsetBounds;
+  /** Optional sideways limits for where a drag lands and for a saved offset. */
+  releaseLimits?: WidgetReleaseLimits;
   children: React.ReactNode;
 }
 
@@ -43,9 +48,11 @@ export function DraggableWidget({
   className,
   style,
   scaleKey,
+  maxScale,
   resizeCorner,
   offsetMode = "saved",
   offsetBounds,
+  releaseLimits,
   children,
 }: DraggableWidgetProps) {
   const {
@@ -62,7 +69,7 @@ export function DraggableWidget({
     x,
     y,
     scale,
-  } = useDraggableWidget(target, offsetBounds);
+  } = useDraggableWidget(target, offsetBounds, maxScale, releaseLimits);
   // A temporary home request takes effect only after the pointer releases.
   const useHomeOffset = offsetMode === "home" && !dragging;
   const dragEnabled = !useHomeOffset && drag;
@@ -76,6 +83,7 @@ export function DraggableWidget({
     <motion.div
       ref={ref}
       data-flex-zone={flexZone}
+      data-widget-dragging={dragEnabled && dragging ? "" : undefined}
       drag={dragEnabled}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
@@ -89,6 +97,8 @@ export function DraggableWidget({
       style={{
         ...style,
         ...motionStyle,
+        // A mark that keeps one size inside the widget divides by this.
+        ...(scale !== 1 ? { "--widget-scale": scale } : {}),
         ...(useHomeOffset ? { x: 0, y: 0 } : {}),
         pointerEvents: dragEnabled ? "auto" : undefined,
       }}

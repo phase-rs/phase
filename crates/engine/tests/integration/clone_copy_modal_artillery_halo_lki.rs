@@ -30,6 +30,7 @@
 //! (18,20) when that read is given `None`; the unprotected control (Halo
 //! naming "Grizzly Bears") takes the redirected 2.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -251,7 +252,7 @@ fn run_clone_marath_modal_redirect(halo_name: &str) -> (i32, i32) {
         .objects
         .get_mut(&clone)
         .expect("the Clone-copy must exist")
-        .counters
+        .counters_mut(Reader::Outside)
         .entry(CounterType::Plus1Plus1)
         .or_insert(0) += 2;
     // Reach-guard: the copy carries 6 counters — 4 from Clone-as-Marath's own
@@ -260,7 +261,7 @@ fn run_clone_marath_modal_redirect(halo_name: &str) -> (i32, i32) {
     // this pins the deterministic counter state before activation.
     assert_eq!(
         runner.state().objects[&clone]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&6),
         "the Clone-copy must carry 4 ETB counters plus the 2 provisioned"
@@ -552,7 +553,7 @@ fn run_clone_marath_modal_redirect(halo_name: &str) -> (i32, i32) {
         "the Bears must survive: the Monolith redirected the hit away"
     );
     assert_eq!(
-        runner.state().objects[&bears].damage_marked,
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
         0,
         "the Bears must take no damage: the full X=2 rerouted to P0"
     );

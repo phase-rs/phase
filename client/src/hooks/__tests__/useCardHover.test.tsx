@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useCardHover } from "../useCardHover.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { useUiStore, type PreviewSource } from "../../stores/uiStore.ts";
 
 const OBJECT_ID = 7;
 
-function CardHoverHarness() {
-  const { handlers } = useCardHover(OBJECT_ID);
+function CardHoverHarness({ source }: { source?: PreviewSource }) {
+  const { handlers } = useCardHover(OBJECT_ID, source);
   return <div data-testid="card" {...handlers} />;
 }
 
@@ -41,6 +41,14 @@ describe("useCardHover", () => {
     });
   }
 
+  it("tags real mouse hover on a narrow tablet as passive, not a modal inspection", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    render(<CardHoverHarness />);
+    fireEvent.pointerEnter(screen.getByTestId("card"), { pointerType: "mouse" });
+    expect(useUiStore.getState().inspectedObjectId).toBe(OBJECT_ID);
+    expect(useUiStore.getState().previewSource).toBe("pointerHover");
+  });
+
   it("closes the preview when a mouse pointer leaves", () => {
     render(<CardHoverHarness />);
     const card = screen.getByTestId("card");
@@ -54,7 +62,18 @@ describe("useCardHover", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
-  it("ignores a touch-synthesized enter but still previews on long press", () => {
+  it("keeps a drawer card's touch inspection when the mouse leaves into the preview", () => {
+    render(<><CardHoverHarness source="playerHand" /><div data-card-preview><button>Flip</button></div></>);
+    const card = screen.getByTestId("card");
+    fireEvent.pointerDown(card, { pointerId: 1, pointerType: "touch", button: 0, isPrimary: true });
+    act(() => vi.advanceTimersByTime(500));
+    fireEvent.pointerUp(card, { pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerLeave(card, { pointerType: "mouse", relatedTarget: screen.getByRole("button") });
+    act(() => vi.advanceTimersByTime(60));
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: OBJECT_ID, previewInput: "touch" });
+  });
+
+  it.each(["touch", "mouse"])("records the %s input of a sticky long press", (pointerType) => {
     render(<CardHoverHarness />);
     const card = screen.getByTestId("card");
 
@@ -67,12 +86,41 @@ describe("useCardHover", () => {
       clientY: 10,
       isPrimary: true,
       pointerId: 1,
-      pointerType: "touch",
+      pointerType,
     });
     act(() => vi.advanceTimersByTime(500));
 
     expect(useUiStore.getState().inspectedObjectId).toBe(OBJECT_ID);
     expect(useUiStore.getState().previewSticky).toBe(true);
+    expect(useUiStore.getState().previewInput).toBe(pointerType === "touch" ? "touch" : "other");
+  });
+
+  it("retains a long press's preview source when hover is suppressed by a refusal", () => {
+    render(<CardHoverHarness source="playerHand" />);
+    const card = screen.getByTestId("card");
+    const { suppressCardReturnPreview, releaseCardReturnPreview } = useUiStore.getState();
+    act(() => suppressCardReturnPreview("return"));
+    try {
+      fireEvent.pointerEnter(card, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      fireEvent.pointerDown(card, {
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+        isPrimary: true,
+        pointerId: 1,
+        pointerType: "touch",
+      });
+      act(() => vi.advanceTimersByTime(500));
+    } finally {
+      act(() => releaseCardReturnPreview("return"));
+    }
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: OBJECT_ID,
+      previewPlacement: "cursor",
+      previewSource: "playerHand",
+      previewSticky: true,
+    });
   });
 
   it("still cancels the long-press timer through the merged pointer-leave handler", () => {

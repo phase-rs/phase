@@ -8,18 +8,24 @@
 //! Oracle text is verbatim from Scryfall (Mizzix's Mastery, Frost Breath,
 //! Volcanic Offering, Baron Helmut Zemo).
 
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, EffectKind, QuantityExpr, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, CopyRetargetPermission,
+    Effect, EffectKind, QuantityExpr, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, CopyChoiceMode, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const DEATH_FRENZY: &str = "All creatures get -2/-2 until end of turn. Whenever a creature dies this turn, you gain 1 life.";
 const KAMBAL: &str =
@@ -100,7 +106,7 @@ fn a_persistent_delayed_observer_triggers_once_across_sbas_and_exile_returns() {
     r.act(GameAction::SelectCards { cards: vec![spike] })
         .expect("cast the Lava Spike copy");
     assert!(
-        matches!(r.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+        matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }),
         "reach: the copy announcement, got {:?}",
         r.state().waiting_for
     );
@@ -162,30 +168,75 @@ fn pass_to_choice(r: &mut GameRunner) {
     panic!("no choice opened");
 }
 
-/// Cast Mizzix's Mastery at `source` (an instant/sorcery in P0's graveyard),
-/// choose to cast its copy, and return the copy's stack id at its first
-/// announcement prompt.
-fn mastery_copy(mut scenario: GameScenario, source: ObjectId) -> (GameRunner, ObjectId, ObjectId) {
-    let mastery = scenario
-        .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
+/// Build a spell that exiles target instant/sorcery from P0's graveyard, copies
+/// it via `CopySpell { TrackedSet }`, casts the stack copy during resolution via
+/// `CastFromZone { ParentTarget, DuringResolution }` (entering
+/// `WaitingFor::CopyRetarget { mode: Some(Announce) }`), and exiles itself.
+fn add_copy_cast_carrier(scenario: &mut GameScenario) -> ObjectId {
+    let mut exile_gy = engine::parser::oracle::parse_oracle_text(
+        "Exile target instant or sorcery card from your graveyard.",
+        "Copy Carrier",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    )
+    .abilities
+    .remove(0);
+    let self_exile = engine::parser::oracle::parse_oracle_text(
+        "Exile Copy Carrier.",
+        "Copy Carrier",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    )
+    .abilities
+    .remove(0);
+    let mut cast_copy = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::CastFromZone {
+            target: TargetFilter::ParentTarget,
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        },
+    );
+    cast_copy.sub_ability = Some(Box::new(self_exile));
+    let mut copy_exiled = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::CopySpell {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: Vec::new(),
+            starting_loyalty_from_casualty_sacrifice: false,
+        },
+    );
+    copy_exiled.sub_ability = Some(Box::new(cast_copy));
+    exile_gy.sub_ability = Some(Box::new(copy_exiled));
+    scenario
+        .add_spell_to_hand(P0, "Copy Carrier", false)
+        .with_ability_definition(exile_gy)
         .with_mana_cost(ManaCost::zero())
-        .id();
+        .id()
+}
+
+/// Cast the `CopySpell` + `CastFromZone` carrier at `source` (an instant/sorcery
+/// in P0's graveyard) and return the copy's stack id at its first
+/// `CopyRetarget(Announce)` prompt.
+fn mastery_copy(mut scenario: GameScenario, source: ObjectId) -> (GameRunner, ObjectId, ObjectId) {
+    let mastery = add_copy_cast_carrier(&mut scenario);
     let mut r = scenario.build();
     r.cast(mastery).target_object(source).commit();
     pass_to_choice(&mut r);
-    assert!(
-        matches!(
-            r.state().waiting_for,
-            WaitingFor::ChooseFromZoneChoice { .. }
-        ),
-        "reach: Mizzix offers the copy, got {:?}",
-        r.state().waiting_for
-    );
-    r.act(GameAction::SelectCards {
-        cards: vec![source],
-    })
-    .expect("cast the copy");
     let WaitingFor::CopyRetarget { copy_id, mode, .. } = r.state().waiting_for else {
         panic!(
             "expected the copy's announcement, got {:?}",
@@ -257,10 +308,8 @@ fn frost_breath(copy: bool, first: bool) {
     let a = s.add_creature(P1, "Creature A", 2, 9).id();
     let b = s.add_creature(P1, "Creature B", 2, 9).id();
     let (mut r, mastery, entry) = if copy {
-        let frost = s
-            .add_spell_to_graveyard(P0, "Frost Breath", true)
-            .from_oracle_text(FROST_BREATH)
-            .id();
+        let db = shared_card_db().expect("the integration card fixture");
+        let frost = s.add_real_card(P0, "Frost Breath", Zone::Graveyard, db);
         let (r, mastery, copy_id) = mastery_copy(s, frost);
         (r, Some(mastery), copy_id)
     } else {
@@ -291,8 +340,18 @@ fn frost_breath(copy: bool, first: bool) {
             );
         }
     }
+    if copy {
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(r.state(), Some(P0)))
+            .expect("client view serializes");
+        assert_eq!(
+            wire["state"]["waiting_for"]["data"]["target_slots"][usize::from(first)]["can_decline"],
+            serde_json::json!(true),
+            "CR 707.12 + CR 601.2c: the copy may finish announcing with the targets chosen so far"
+        );
+        assert!(wire["derived"].get("copy_retarget_keep_controls").is_none());
+    }
     r.act(GameAction::ChooseTarget { target: None })
-        .expect("CR 115.6: declining the optional slot is accepted");
+        .expect("CR 601.2c: the chosen target count is accepted");
     assert!(
         !matches!(
             r.state().waiting_for,
@@ -401,7 +460,7 @@ fn volcanic_offering(copy: bool) {
     }
     resolve_entry(&mut r, entry);
     assert_eq!(
-        [c1, c2].map(|c| r.state().objects[&c].damage_marked),
+        [c1, c2].map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
     assert!([l1, l2]
@@ -559,18 +618,10 @@ fn volcanic_offering_three_players(copy: bool) {
             .add_spell_to_graveyard(P0, "Volcanic Offering", true)
             .from_oracle_text(VOLCANIC_OFFERING)
             .id();
-        let mastery = s
-            .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-            .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        let mastery = add_copy_cast_carrier(&mut s);
         let mut r = s.build();
         r.cast(mastery).target_object(offering).commit();
         pass_to_choice(&mut r);
-        r.act(GameAction::SelectCards {
-            cards: vec![offering],
-        })
-        .expect("cast the copy");
         let WaitingFor::CopyRetarget { copy_id, .. } = r.state().waiting_for else {
             panic!("expected the copy walk, got {:?}", r.state().waiting_for);
         };
@@ -671,7 +722,7 @@ fn volcanic_offering_three_players(copy: bool) {
         .iter()
         .all(|l| r.state().objects[l].zone == Zone::Graveyard));
     assert_eq!(
-        [creature_p1, creature_p2].map(|c| r.state().objects[&c].damage_marked),
+        [creature_p1, creature_p2].map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
     if let Some(mastery) = mastery {
@@ -704,18 +755,10 @@ fn three_player_copy_at_election() -> (GameRunner, ObjectId, [ObjectId; 2]) {
         .add_spell_to_graveyard(P0, "Volcanic Offering", true)
         .from_oracle_text(VOLCANIC_OFFERING)
         .id();
-    let mastery = s
-        .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let mastery = add_copy_cast_carrier(&mut s);
     let mut r = s.build();
     r.cast(mastery).target_object(offering).commit();
     pass_to_choice(&mut r);
-    r.act(GameAction::SelectCards {
-        cards: vec![offering],
-    })
-    .expect("cast the copy");
     let WaitingFor::CopyRetarget {
         copy_id,
         announcer_election: Some(_),
@@ -756,7 +799,10 @@ fn walk_wire(value: &mut serde_json::Value) -> &mut serde_json::Map<String, serd
                 if map.contains_key("target_slots") && map.contains_key("copy_id") {
                     return Some(map);
                 }
-                map.values_mut().find_map(find)
+                // A legacy journal held no prompt commands, so its copies have no legacy shape.
+                map.iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                    .find_map(|(_, child)| find(child))
             }
             serde_json::Value::Array(values) => values.iter_mut().find_map(find),
             _ => None,
@@ -841,18 +887,10 @@ fn copy_after_elections(
         .add_spell_to_graveyard(P0, "Volcanic Offering", true)
         .from_oracle_text(VOLCANIC_OFFERING)
         .id();
-    let mastery = s
-        .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let mastery = add_copy_cast_carrier(&mut s);
     let mut r = s.build();
     r.cast(mastery).target_object(offering).commit();
     pass_to_choice(&mut r);
-    r.act(GameAction::SelectCards {
-        cards: vec![offering],
-    })
-    .expect("cast the copy");
     let WaitingFor::CopyRetarget { copy_id, .. } = r.state().waiting_for else {
         panic!("expected the copy walk, got {:?}", r.state().waiting_for);
     };
@@ -937,7 +975,7 @@ fn assert_offering_resolved(
         "both announced lands are destroyed"
     );
     assert_eq!(
-        creatures.map(|c| r.state().objects[&c].damage_marked),
+        creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
 }
@@ -1057,18 +1095,10 @@ fn offering_copy_at_election(
         .add_spell_to_graveyard(P0, "Volcanic Offering", true)
         .from_oracle_text(VOLCANIC_OFFERING)
         .id();
-    let mastery = s
-        .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let mastery = add_copy_cast_carrier(&mut s);
     let mut r = s.build();
     r.cast(mastery).target_object(offering).commit();
     pass_to_choice(&mut r);
-    r.act(GameAction::SelectCards {
-        cards: vec![offering],
-    })
-    .expect("cast the copy");
     let WaitingFor::CopyRetarget {
         copy_id,
         announcer_election: Some(_),
@@ -1150,7 +1180,7 @@ fn a_prefix_pick_owned_by_the_departed_announcer_is_re_asked() {
             "{label}: the announced lands are destroyed"
         );
         assert_eq!(
-            creatures.map(|c| r.state().objects[&c].damage_marked),
+            creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
             [7, 7],
             "{label}"
         );
@@ -1232,18 +1262,10 @@ fn an_unannounceable_copy_after_a_departure_ceases_to_exist() {
         .add_spell_to_graveyard(P0, "Volcanic Offering", true)
         .from_oracle_text(VOLCANIC_OFFERING)
         .id();
-    let mastery = s
-        .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-        .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let mastery = add_copy_cast_carrier(&mut s);
     let mut r = s.build();
     r.cast(mastery).target_object(offering).commit();
     pass_to_choice(&mut r);
-    r.act(GameAction::SelectCards {
-        cards: vec![offering],
-    })
-    .expect("cast the copy");
     let WaitingFor::CopyRetarget { copy_id: copy, .. } = r.state().waiting_for else {
         panic!("expected the copy walk, got {:?}", r.state().waiting_for);
     };
@@ -1275,7 +1297,7 @@ fn an_unannounceable_copy_after_a_departure_ceases_to_exist() {
         "Mastery resolves"
     );
     assert_eq!(
-        creatures.map(|c| r.state().objects[&c].damage_marked),
+        creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [0, 0]
     );
 }
@@ -1299,7 +1321,7 @@ fn elementals(r: &GameRunner) -> usize {
 }
 
 /// P0's cast history: (spells cast this turn, P0's turn records, P0's game count).
-fn cast_history(r: &GameRunner) -> (u8, usize, u32) {
+fn cast_history(r: &GameRunner) -> (u32, usize, u32) {
     let s = r.state();
     (
         s.spells_cast_this_turn,
@@ -1345,22 +1367,14 @@ fn an_aborted_copy_is_never_cast() {
             .add_spell_to_graveyard(P0, "Volcanic Offering", true)
             .from_oracle_text(VOLCANIC_OFFERING)
             .id();
-        let mastery = s
-            .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-            .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        let mastery = add_copy_cast_carrier(&mut s);
         let mut r = s.build();
         r.cast(mastery).target_object(offering).commit();
-        // Resolve Mastery's Pyromancer trigger, then reach the copy offer.
+        // Resolve Mastery's Pyromancer trigger, then reach the copy announcement.
         pass_to_choice(&mut r);
         assert_eq!(elementals(&r), 1, "{label}: reach: Mastery's Elemental");
         let baseline = cast_history(&r);
         assert_eq!(baseline.1, 1, "{label}: reach: Mastery is P0's one cast");
-        r.act(GameAction::SelectCards {
-            cards: vec![offering],
-        })
-        .expect("cast the copy");
         let WaitingFor::CopyRetarget { copy_id: copy, .. } = r.state().waiting_for else {
             panic!(
                 "{label}: expected the copy walk, got {:?}",
@@ -1413,7 +1427,7 @@ fn an_aborted_copy_is_never_cast() {
         assert_eq!(
             cast_history(&r),
             (
-                baseline.0 + casts,
+                baseline.0 + u32::from(casts),
                 baseline.1 + usize::from(casts),
                 baseline.2 + u32::from(casts)
             ),
@@ -1435,7 +1449,7 @@ fn an_aborted_copy_is_never_cast() {
         );
         assert_eq!(
             r.state().objects[&entity]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1520,10 +1534,7 @@ fn storm_counts_only_spells_cast_before_the_copy_announced_it() {
             .expect("cast both copies");
         for _ in 0..64 {
             match r.state().waiting_for.clone() {
-                WaitingFor::CopyRetarget {
-                    mode: Some(CopyChoiceMode::Announce),
-                    ..
-                } => {
+                WaitingFor::TargetSelection { .. } => {
                     r.act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Player(P1)),
                     })
@@ -1614,12 +1625,13 @@ fn a_resolution_s_parked_observers_join_the_copy_cast_batch() {
         cards: vec![grapeshot],
     })
     .expect("cast the Grapeshot copy");
-    let WaitingFor::CopyRetarget { copy_id: copy, .. } = r.state().waiting_for else {
+    let WaitingFor::TargetSelection { pending_cast, .. } = &r.state().waiting_for else {
         panic!(
             "expected the copy announcement, got {:?}",
             r.state().waiting_for
         );
     };
+    let copy = pending_cast.object_id;
     let parked_teval = r.state().deferred_triggers.len();
     assert!(
         parked_teval >= 1,
@@ -1698,7 +1710,7 @@ fn an_sba_delayed_observer_joins_the_copy_cast_batch() {
     })
     .expect("cast the Grapeshot copy");
     assert!(
-        matches!(r.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+        matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }),
         "reach: the copy announcement, got {:?}",
         r.state().waiting_for
     );

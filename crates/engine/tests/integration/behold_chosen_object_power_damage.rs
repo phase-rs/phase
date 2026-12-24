@@ -18,6 +18,7 @@
 //! 6-toughness target and 5-power chosen creature are distinct so the wrong
 //! reading (target power) and the right reading (chosen power) cannot coincide.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -116,7 +117,7 @@ fn monstrous_emergence_deals_chosen_power_to_target() {
         cast_behold_damage_spell(MONSTROUS_EMERGENCE_ORACLE, "Monstrous Emergence");
 
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         5,
         "Monstrous Emergence must deal damage equal to the CHOSEN creature's power (5), \
          not 0 (dropped referent) and not the target's own power (2)"
@@ -131,7 +132,7 @@ fn close_encounter_choose_leg_deals_chosen_power_to_target() {
         cast_behold_damage_spell(CLOSE_ENCOUNTER_CHOOSE_ONLY_ORACLE, "Close Encounter");
 
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         5,
         "Close Encounter (choose leg) must deal damage equal to the CHOSEN creature's power (5)"
     );

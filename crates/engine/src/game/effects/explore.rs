@@ -1,7 +1,5 @@
-use std::collections::HashSet;
-
 use crate::game::filter;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::priority;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
@@ -11,80 +9,171 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{BatchCompletion, GameState, WaitingFor};
+use crate::types::game_state::{
+    BatchCompletion, ExploreCompletion, ExploreCounterTail, GameState, PendingCounterPostAction,
+    WaitingFor,
+};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
+use crate::types::proposed_event::{CounterCause, ProposedEvent};
+use crate::types::triggers::ExploredCard;
 
 use super::resolve_ability_chain;
 
-/// Add a +1/+1 counter to the exploring creature via the replacement pipeline.
+/// CR 701.44c + CR 400.7: the exploring incarnation is departed once it is no
+/// longer that exact object on the battlefield; a later object at the same id
+/// is a new object. The single "departed" test shared by `publish_explored`,
+/// the explore replacement readers and the replay guard.
+pub(crate) fn explorer_departed(state: &GameState, explorer: ObjectIncarnationRef) -> bool {
+    let on_battlefield = state
+        .objects
+        .get(&explorer.object_id)
+        .is_some_and(|live| live.zone == crate::types::zones::Zone::Battlefield);
+    !(on_battlefield && explorer.is_current(state))
+}
+
+/// CR 702.26b + CR 702.26d: the exploring incarnation is still that exact
+/// object on the battlefield (phasing changes neither its zone nor its
+/// incarnation, so it has not departed and CR 701.44c does not apply) but is
+/// phased out: it is treated as though it does not exist and is not under its
+/// controller's control. The single "phased-out explorer" test the explore
+/// trigger matcher reads; `explorer_departed` remains the departed test.
+pub(crate) fn explorer_phased_out(state: &GameState, explorer: ObjectIncarnationRef) -> bool {
+    explorer.is_current(state)
+        && state
+            .objects
+            .get(&explorer.object_id)
+            .is_some_and(GameObject::is_phased_out_permanent)
+}
+
+/// CR 701.44a + CR 616.1: put the explore's +1/+1 counter on the exploring
+/// creature through the pause-aware counter pipeline
+/// (`counters::add_object_counters_then` → `place_counter_addition`), then do
+/// what the explore still owes (`tail`, through
+/// `PendingCounterPostAction::ContinueExploreAfterCounter`). When two or more
+/// replacements modify the counter, the CR 616.1 order choice opens first and
+/// `tail` runs only once it is answered, so neither the revealed card's
+/// disposition nor the explore's publication (CR 701.44b) can precede it.
 ///
 /// CR 701.44a + CR 701.44c + CR 400.7: the counter lands only on the exploring
-/// incarnation while it is on the battlefield. A carried pin names that
-/// incarnation (current pin plus battlefield zone); without a pin the live
-/// explorer must be on the battlefield - a departed self-explorer (or a
-/// replacement-nested departed explorer, whose stamped targets give identity
-/// but no pin) gets no counter, while a blinked-and-back self keeps today's
-/// counter. Mirrors `super::connive::add_connive_counters`.
+/// incarnation while it is on the battlefield; a departed explorer, including
+/// one whose card returned as a new object, gets none. Mirrors
+/// `super::connive::add_connive_counters`.
 ///
 /// CR 702.26b + CR 702.26d: a phased-out explorer is still on the battlefield
-/// (phasing preserves zone and incarnation, so a carried pin stays current)
-/// but is treated as though it does not exist and cannot be affected — the
-/// phase conjunct sits alongside the pin check on both arms, never inside it,
-/// while the reveal still proceeds per CR 701.44a + CR 701.44b.
-fn add_explore_counter(
+/// (phasing preserves zone and incarnation, so the bound incarnation stays
+/// current) but is treated as though it does not exist and cannot be affected —
+/// the phase conjunct sits alongside the incarnation check, never inside it,
+/// while the reveal still proceeds per CR 701.44a + CR 701.44b. With no
+/// recipient, `tail` runs at once.
+fn add_explore_counter_then(
     state: &mut GameState,
-    explorer_id: ObjectId,
-    explorer_pin: Option<ObjectIncarnationRef>,
+    explorer: ObjectIncarnationRef,
+    controller: PlayerId,
+    source_id: ObjectId,
+    tail: ExploreCounterTail,
     events: &mut Vec<GameEvent>,
 ) {
-    let live = state.objects.get(&explorer_id);
-    let current = match (live, explorer_pin) {
-        (Some(object), Some(pin)) => object.is_phased_in_permanent() && pin.is_current(state),
-        (Some(object), None) => object.is_phased_in_permanent(),
-        (None, _) => false,
+    let explorer_id = explorer.object_id;
+    let recipient = state
+        .objects
+        .get(&explorer_id)
+        .filter(|object| explorer.is_current(state) && object.is_phased_in_permanent())
+        .map(|object| object.controller);
+    let (actor, recipients) = match recipient {
+        Some(actor) => (actor, vec![explorer_id]),
+        None => (controller, Vec::new()),
     };
-    if !current {
-        return;
-    }
-    let proposed = ProposedEvent::AddCounter {
-        placement: CounterPlacement::Object {
-            actor: state
-                .objects
-                .get(&explorer_id)
-                .map(|obj| obj.controller)
-                .unwrap_or(PlayerId(0)),
-            object_id: explorer_id,
-            counter_type: CounterType::Plus1Plus1,
-            // CR 614.16: explore's counter is placed by a resolving ability.
-            cause: CounterCause::ResolvingEffect,
-        },
-        count: 1,
-        applied: HashSet::new(),
-    };
+    // The returned `false` (a replacement order choice or the disposition
+    // prompt is open) needs no handling here: each owns its own resumption.
+    super::counters::add_object_counters_then(
+        state,
+        actor,
+        &recipients,
+        &CounterType::Plus1Plus1,
+        1,
+        // CR 614.16: explore's counter is placed by a resolving ability.
+        CounterCause::ResolvingEffect,
+        EffectKind::Explore,
+        source_id,
+        PendingCounterPostAction::ContinueExploreAfterCounter { tail },
+        events,
+    );
+}
 
-    if let ReplacementResult::Execute(ProposedEvent::AddCounter {
-        placement:
-            CounterPlacement::Object {
-                actor,
-                object_id,
-                counter_type,
-                ..
-            },
-        count,
-        ..
-    }) = replacement::replace_event(state, proposed, events)
-    {
-        super::counters::apply_counter_addition(
-            state,
-            actor,
-            object_id,
-            counter_type,
-            count,
-            events,
-        );
+/// CR 701.44a + CR 701.44b: the single owner of what an explore does once its
+/// +1/+1 counter placement has settled. Returns `false` when the revealed
+/// card's disposition prompt is open (it owns its own resumption).
+pub(crate) fn finish_explore_after_counter(
+    state: &mut GameState,
+    tail: ExploreCounterTail,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match tail {
+        // CR 701.44a + CR 701.44b: the permanent explored even though nothing
+        // was revealed, so no revealed-card qualifier is satisfied.
+        ExploreCounterTail::Publish(explored) => {
+            publish_explored(state, explored, events);
+            true
+        }
+        ExploreCounterTail::NonlandDisposition {
+            explored,
+            revealed_card,
+            chooser,
+            source_id,
+        } => {
+            offer_nonland_disposition(state, explored, revealed_card, chooser, source_id);
+            false
+        }
     }
+}
+
+/// CR 701.44a: the player may put the revealed nonland card back on top of
+/// their library, or put it into their graveyard. Model with DigChoice
+/// keep_count=1, up_to=true so the player may keep 0 or 1:
+///   - keep 1 -> kept_destination (top of library, "put it back")
+///   - keep 0 -> rest_destination (graveyard)
+///
+/// The card must NEVER go to hand for a nonland explore.
+fn offer_nonland_disposition(
+    state: &mut GameState,
+    explored: ExploreCompletion,
+    revealed_card: ObjectId,
+    chooser: PlayerId,
+    source_id: ObjectId,
+) {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
+        player: chooser,
+        library_owner: chooser,
+        selectable_cards: vec![revealed_card],
+        cards: vec![revealed_card],
+        keep_count: 1,
+        // CR 701.44a + CR 701.20a: the explored card is revealed to all
+        // players and at most one is kept, so the count is already public.
+        public_keep_count: Some(1),
+        up_to: true,
+        kept_destination: Some(crate::types::zones::Zone::Library),
+        rest_destination: Some(crate::types::zones::Zone::Graveyard),
+        // CR 701.44a: the printed instruction names both dispositions, so
+        // this is a routed remainder, not a silent one.
+        rest_remainder: crate::types::ability::DigRestRemainder::Route,
+        // CR 701.44a: explore reveals exactly ONE card (the top card of the
+        // library) and sends it to one place — hand, graveyard, or left on
+        // top. A single card has no remainder to split.
+        rest_split_top_count: None,
+        rest_order: crate::types::ability::DigRestOrder::Preserve,
+        source_id: Some(source_id),
+        enter_tapped: false,
+        enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
+        constraint: None,
+        // CR 701.44b: the permanent explores only once this disposition
+        // completes; the `DigChoice` reducer publishes `explored` then.
+        explore_completion: Some(explored),
+    });
 }
 
 fn next_explore_chooser(
@@ -155,9 +244,7 @@ fn continuation_for_remaining(
         return None;
     }
 
-    let tracked_set_id = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
-    state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(tracked_set_id, remaining);
+    let tracked_set_id = super::publish_new_tracked_set(state, remaining, None);
 
     Some(
         ResolvedAbility::new(
@@ -222,13 +309,13 @@ fn advance_explore_all(
         return resolve_single_explorer(state, ability, chosen, remaining, events);
     }
 
-    state.waiting_for = WaitingFor::ExploreChoice {
+    state.set_waiting_for(WaitingFor::ExploreChoice {
         player,
         source_id: ability.source_id,
         choosable,
         remaining,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -245,7 +332,8 @@ fn advance_explore_all(
 ///
 /// The exploring creature is the ability's first targeted object; else the
 /// departed event subject named by a carried incarnation pin (CR 701.44c);
-/// else the ability's source (self-explore).
+/// else the ability's source (self-explore). Its exact incarnation is bound
+/// once, by `bind_explorer_identity`, before the replacement proposal.
 ///
 /// Bare self-explore heads (Jadelight Ranger, Merfolk Branchwalker, Francisco,
 /// Fowl Marauder - `ChangesZone`-SelfRef and `DamageDoneOnceByController`
@@ -253,35 +341,33 @@ fn advance_explore_all(
 /// `effect_parent_ref_slots` surfaces no slot for `Effect::Explore`, so
 /// seeding writes none, and `extract_event_context_filter` yields no
 /// event-filter parent for the carry, so selection always falls through to the
-/// source for them.
+/// source for them. When that source moved (left, and possibly returned as a
+/// new object), they bind its stamped source incarnation through the
+/// departed-source rung; otherwise they bind the live source.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    // Determine the exploring creature: a targeted object first, else a carried
-    // departed-subject pin's object (CR 701.44c - the parent-to-child hand-off
-    // carries exactly one such pin onto an otherwise empty Explore child, see
-    // `super::carry_departed_event_explorer_pin`), else the ability source.
-    let targeted = ability.targets.iter().find_map(|t| {
-        if let TargetRef::Object(id) = t {
-            Some(*id)
-        } else {
-            None
-        }
-    });
-    let explorer_pin = if targeted.is_none() {
-        ability
-            .target_incarnations
-            .iter()
-            .find(|pin| pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION)
-            .copied()
-    } else {
-        None
+    let Some(explorer) = bind_explorer_identity(state, ability) else {
+        // CR 701.44c: an explore whose exploring object has no identity — no
+        // pin, not on the battlefield, and not the ability's own source — has
+        // no last known information to decide which object explored or who
+        // controlled it. No printed producer route reaches this arm; a route
+        // that did would hide a performed explore from its observers (CR
+        // 701.44c), so it must bind an identity instead of relying on this
+        // arm. A replacement chain's explore always carries a keyed pin
+        // (`replacement::stamp_explore_chain`); a save from a writer that
+        // predates those pins, whose parked explore names an explorer that
+        // left, is refused at restore
+        // (`PersistedRestoreError::LegacyExploreIdentityNotRestorable`, via
+        // `chain_has_unbindable_replacement_explore`), so no persisted form
+        // reaches this arm either. A bare self-explore binds its stamped
+        // source incarnation, and a stack-declared explore target that left
+        // is illegal, so that ability does not explore (CR 608.2b). Propose,
+        // reveal and publish nothing.
+        return Ok(());
     };
-    let explorer_id = targeted
-        .or_else(|| explorer_pin.map(|pin| pin.object_id))
-        .unwrap_or(ability.source_id);
 
     // CR 701.44a + CR 614.1a + CR 614.5: Consult explore replacements (Twists and
     // Turns, Topography Tracker, …) before the reveal/counter/land logic runs.
@@ -290,12 +376,16 @@ pub fn resolve(
     // replacement that produced it (no self-invocation) while remaining open to
     // other doublers (CR 616.1f). Empty for a first-time explore.
     let proposed = ProposedEvent::Explore {
-        object_id: explorer_id,
+        explorer,
         applied: ability.replacement_applied.clone(),
     };
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(_) => {}
         ReplacementResult::Prevented => {
+            // CR 603.2g: a replaced explore emits no `GameEvent::Explored` (it
+            // never reaches `publish_explored`), so it triggers nothing; the
+            // replacement's own explores publish theirs. This instruction
+            // bookkeeping is not a completion.
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -304,66 +394,246 @@ pub fn resolve(
             return Ok(());
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
 
-    resolve_explore_effect(state, ability, explorer_id, explorer_pin, events)
+    resolve_explore_effect(state, ability, explorer, events)
+}
+
+/// CR 701.44c + CR 400.7: bind the exploring incarnation once, before the
+/// replacement proposal, so the proposal and every explore a replacement chain
+/// spawns from it carry the same identity.
+///
+/// The explorer id is the first targeted object; else the first non-legacy
+/// `target_incarnations` pin's object (a carried departed-subject pin, see
+/// `super::carry_departed_event_explorer_pin`); else the ability source. Its
+/// incarnation comes from, in order:
+/// - a non-legacy keyed pin naming the explorer id — the carried pin, the
+///   explorer pin `replacement::stamp_explore_chain` writes onto a replacement
+///   chain's explore links, or a CR 400.7j arrival re-pin;
+/// - the ability's own stamped source incarnation, when the explorer is the
+///   source and `~` can no longer find it (`self_ref_binding` is `None`): a
+///   self-explorer that left, even one whose card returned as a new object;
+/// - the live object, while it is on the battlefield;
+/// - the ability's own source incarnation, when the explorer is the source
+///   (`source_incarnation` is stamped on every triggered/activated ability at
+///   stack push), so a departed self-explorer still explores through its LKI.
+///
+/// `None` otherwise: nothing names which object explored.
+fn bind_explorer_identity(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    let is_keyed_pin = |pin: &&ObjectIncarnationRef| {
+        pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+    };
+    let targeted = ability.targets.iter().find_map(|t| match t {
+        TargetRef::Object(id) => Some(*id),
+        TargetRef::Player(_) => None,
+    });
+    let explorer_id = targeted
+        .or_else(|| {
+            ability
+                .target_incarnations
+                .iter()
+                .find(is_keyed_pin)
+                .map(|pin| pin.object_id)
+        })
+        .unwrap_or(ability.source_id);
+
+    if let Some(pin) = ability
+        .target_incarnations
+        .iter()
+        .filter(is_keyed_pin)
+        .find(|pin| pin.object_id == explorer_id)
+        .copied()
+    {
+        return Some(pin);
+    }
+    // CR 701.44c + CR 400.7 + CR 113.7a: a self-explore whose source "~" can no
+    // longer find (it left, and may have returned as a new object) explores as
+    // the incarnation stamped at stack push: its LKI names which object
+    // explored and who controlled it. Mirrors connive's departed source
+    // (CR 701.50b).
+    if let Some(departed) = (explorer_id == ability.source_id
+        && ability.self_ref_binding(state).is_none())
+    .then_some(ability.source_incarnation)
+    .flatten()
+    .map(|incarnation| ObjectIncarnationRef::of(explorer_id, incarnation))
+    {
+        return Some(departed);
+    }
+    if let Some(live) = state
+        .objects
+        .get(&explorer_id)
+        .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
+    {
+        return Some(ObjectIncarnationRef::from_object(live));
+    }
+    (explorer_id == ability.source_id)
+        .then_some(ability.source_incarnation)
+        .flatten()
+        .map(|incarnation| ObjectIncarnationRef::of(explorer_id, incarnation))
+}
+
+/// CR 701.44c + CR 400.7: whether `ability`, or a link of its chain, is a
+/// replacement chain's explore (it carries the replacement in its applied set
+/// and declared no stack target) that names no identity this build can prove.
+/// Only a writer predating keyed explore pins
+/// (`replacement::stamp_explore_chain`) leaves one, and restore refuses it:
+/// - nothing binds (no keyed pin, not its own source, nothing of it on the
+///   battlefield): `resolve` could not tell which object explores and would
+///   perform nothing;
+/// - only the live battlefield object at the id binds, but an earlier
+///   battlefield incarnation of that id left the battlefield this turn
+///   (`explorer_left_battlefield_this_turn`): the live object may be a new
+///   object (CR 400.7) that returned after the explore was set up, and the
+///   save does not say which incarnation the replacement saw, so binding it
+///   could put the explore's counter on the wrong object. Unless the resolving
+///   stack entry names that live incarnation
+///   (`resolving_entry_names_explorer`): then the returned object is the one
+///   whose ability set the explore up, and the live binding stands.
+pub(crate) fn chain_has_unbindable_replacement_explore(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let unbindable = matches!(ability.effect, Effect::Explore)
+        && !ability.replacement_applied.is_empty()
+        && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        && bind_explorer_identity(state, ability).is_none_or(|bound| {
+            binds_only_live_object(state, ability, bound)
+                && explorer_left_battlefield_this_turn(state, bound.object_id)
+                && !resolving_entry_names_explorer(state, bound)
+        });
+    unbindable
+        || ability
+            .child_links()
+            .any(|(_, child)| chain_has_unbindable_replacement_explore(state, child))
+}
+
+/// Whether `bound` came only from `bind_explorer_identity`'s live rung: no
+/// keyed pin names it, and it is the live battlefield object at its id.
+fn binds_only_live_object(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    bound: ObjectIncarnationRef,
+) -> bool {
+    let pinned = ability.target_incarnations.iter().any(|pin| {
+        pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+            && pin.object_id == bound.object_id
+    });
+    !pinned
+        && state.objects.get(&bound.object_id).is_some_and(|live| {
+            live.zone == crate::types::zones::Zone::Battlefield
+                && ObjectIncarnationRef::from_object(live) == bound
+        })
+}
+
+/// CR 400.7 + CR 500.2: whether an incarnation of `object_id` left the
+/// battlefield this turn (`zone_changes_this_turn`, which records each move's
+/// origin zone). An explore is set up and resolved within one step, since a
+/// step ends only with the stack empty (CR 500.2), so a flicker between the
+/// two is always in this turn's ledger. Last known information cannot tell
+/// this apart: it is also written when the creature spell leaves the stack.
+fn explorer_left_battlefield_this_turn(state: &GameState, object_id: ObjectId) -> bool {
+    state.zone_changes_this_turn.iter().any(|change| {
+        change.object_id == object_id
+            && change.from_zone == Some(crate::types::zones::Zone::Battlefield)
+    })
+}
+
+/// CR 400.7 + CR 701.44c: whether the resolving stack entry, the ability whose
+/// resolution set the explore up, names `bound` exactly: as its own source at
+/// the incarnation stamped when it went on the stack (a self-explore trigger
+/// such as Merfolk Branchwalker's, put there by the returned object itself), or
+/// through a keyed `target_incarnations` pin. A legacy parked explore is saved
+/// mid-resolution, with no priority in between, so the explorer cannot have
+/// moved since the replacement saw it; an object that left and returned after
+/// the entry went on the stack is a new object with a newer incarnation and
+/// matches neither.
+fn resolving_entry_names_explorer(state: &GameState, bound: ObjectIncarnationRef) -> bool {
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .is_some_and(|resolving| {
+            (resolving.source_id == bound.object_id
+                && resolving.source_incarnation == Some(bound.incarnation))
+                || resolving.target_incarnations.iter().any(|pin| {
+                    pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+                        && *pin == bound
+                })
+        })
+}
+
+/// CR 701.44b + CR 701.44c: publish one performed explore — the single
+/// authority for `GameEvent::Explored` and its paired completion bookkeeping
+/// `EffectResolved { kind: Explore }`.
+///
+/// The snapshot is the exploring incarnation's: captured live while that exact
+/// incarnation is on the battlefield, else its last known information (CR
+/// 701.44c: LKI decides which object explored and who controlled it). Without
+/// either there is nothing to publish, and neither event is pushed.
+pub(crate) fn publish_explored(
+    state: &GameState,
+    completion: ExploreCompletion,
+    events: &mut Vec<GameEvent>,
+) {
+    let explorer = completion.explorer;
+    let snapshot = if !explorer_departed(state, explorer) {
+        state.capture_event_object_snapshot(explorer.object_id)
+    } else {
+        state.capture_departed_event_object_snapshot(explorer)
+    };
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    events.push(GameEvent::Explored {
+        explorer: Some(Box::new(snapshot)),
+        revealed: completion.revealed,
+    });
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::Explore,
+        source_id: explorer.object_id,
+        subject: None,
+    });
 }
 
 /// CR 701.44a: Run the explore reveal/counter/land pipeline without consulting
 /// replacement effects. Used when a replacement effect's "instead" chain
 /// already resolved the replacement (nested explores must not re-enter).
 ///
-/// `explorer_pin` is the carried departed-subject pin `resolve` selected the
-/// explorer from, if any - by construction it always names `explorer_id`.
+/// `explorer` is the incarnation `bind_explorer_identity` bound; the reveal,
+/// the counter and the completion all key on it.
 pub(crate) fn resolve_explore_effect(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    explorer_id: ObjectId,
-    explorer_pin: Option<ObjectIncarnationRef>,
+    explorer: ObjectIncarnationRef,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    // CR 701.44a + CR 701.44c: whose library the explore reveals from. A
-    // carried pin names the exact exploring incarnation, so its
-    // incarnation-keyed controller (live while current, else the departure
-    // record) answers first. Without a pin, a live battlefield explorer uses
-    // its current controller; a departed SELF (bare `Explore` heads take no
-    // pins) uses its source incarnation's LKI - `source_incarnation` is
-    // stamped on every triggered/activated ability at stack push; otherwise
-    // the ability controller (replacement-nested departs inherit this rung's
-    // stolen-controller gap: their stamped targets give identity but no pin).
-    // Live-first ordering keeps blinked-and-back selves on today's behavior;
-    // the LKI rung only answers departed explorers.
-    let live_battlefield_controller = state
-        .objects
-        .get(&explorer_id)
-        .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
-        .map(|object| object.controller);
-    let controller = match explorer_pin {
-        Some(pin) => crate::game::ability_utils::incarnation_controller(
-            state,
-            pin.object_id,
-            pin.incarnation,
-        )
-        .or(live_battlefield_controller)
-        .unwrap_or(ability.controller),
-        None => live_battlefield_controller
-            .or_else(|| {
-                (explorer_id == ability.source_id)
-                    .then_some(ability.source_incarnation)
-                    .flatten()
-                    .and_then(|incarnation| {
-                        crate::game::ability_utils::incarnation_controller(
-                            state,
-                            ability.source_id,
-                            incarnation,
-                        )
-                    })
-            })
-            .unwrap_or(ability.controller),
-    };
+    let explorer_id = explorer.object_id;
+    // CR 701.44a + CR 701.44c: whose library the explore reveals from. The
+    // bound incarnation (`bind_explorer_identity`: keyed pin, else a moved
+    // self's stamped source incarnation, else the live battlefield object)
+    // answers through its incarnation-keyed controller: live while current, else its
+    // last known information. A live battlefield object at the id, then the
+    // ability controller, answer only when no record of that incarnation
+    // remains.
+    let controller = crate::game::ability_utils::incarnation_controller(
+        state,
+        explorer_id,
+        explorer.incarnation,
+    )
+    .or_else(|| {
+        state
+            .objects
+            .get(&explorer_id)
+            .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
+            .map(|object| object.controller)
+    })
+    .unwrap_or(ability.controller);
 
     // Find the controller's library
     let player = state
@@ -375,13 +645,19 @@ pub(crate) fn resolve_explore_effect(
     let library = state.library_of(player.id);
     if library.is_empty() {
         // CR 701.44a: Explore with empty library — just put a +1/+1 counter.
-        add_explore_counter(state, explorer_id, explorer_pin, events);
-
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: explorer_id,
-            subject: None,
-        });
+        // CR 616.1 + CR 701.44b: the explore is published only once that
+        // counter's placement settles, after any replacement order choice.
+        add_explore_counter_then(
+            state,
+            explorer,
+            controller,
+            ability.source_id,
+            ExploreCounterTail::Publish(ExploreCompletion {
+                explorer,
+                revealed: None,
+            }),
+            events,
+        );
         return Ok(());
     }
 
@@ -399,98 +675,74 @@ pub(crate) fn resolve_explore_effect(
         card_names: vec![revealed_name],
     });
 
-    // Check if it's a land
-    let is_land = state
+    // CR 701.44a: the revealed card's branch is fixed at reveal; what later
+    // happens to the card does not change which branch the explore took.
+    let revealed = if state
         .objects
         .get(&top_card_id)
-        .map(|obj| obj.card_types.core_types.contains(&CoreType::Land))
-        .unwrap_or(false);
-
-    if is_land {
-        // CR 701.44a + CR 614.1 + CR 616.1: The revealed land's Library→Hand
-        // instruction is a replaceable zone-change event. Keep Explore's
-        // completion event on the typed batch tail so a replacement-ordering
-        // choice settles the move before "whenever [a creature] explores"
-        // triggers or a chained continuation can run.
-        let result = zone_pipeline::move_objects_simultaneously_then(
-            state,
-            vec![ZoneMoveRequest::effect(
-                top_card_id,
-                crate::types::zones::Zone::Hand,
-                ability.source_id,
-            )
-            .actors(crate::game::zone_pipeline::MoveActors::performer_and_owner(
-                controller,
-            ))],
-            Some(BatchCompletion::ExploreLandDeliveryComplete { explorer_id }),
-            events,
-        );
-        if matches!(result, BatchMoveResult::NeedsChoice) {
-            return Ok(());
-        }
+        .is_some_and(|obj| obj.card_types.core_types.contains(&CoreType::Land))
+    {
+        ExploredCard::Land
     } else {
-        // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
-        // then player chooses to put the card back on top or into graveyard.
-        add_explore_counter(state, explorer_id, explorer_pin, events);
+        ExploredCard::Nonland
+    };
 
-        // CR 701.44a: the player may put the revealed nonland card back on top
-        // of their library, or put it into their graveyard. Model with
-        // DigChoice keep_count=1, up_to=true so the player may keep 0 or 1:
-        //   - keep 1 -> kept_destination (top of library, "put it back")
-        //   - keep 0 -> rest_destination (graveyard)
-        // The card must NEVER go to hand for a nonland explore.
-        state.waiting_for = WaitingFor::DigChoice {
-            player: controller,
-            library_owner: controller,
-            selectable_cards: vec![top_card_id],
-            cards: vec![top_card_id],
-            keep_count: 1,
-            // CR 701.44a + CR 701.20a: the explored card is revealed to all
-            // players and at most one is kept, so the count is already public.
-            public_keep_count: Some(1),
-            up_to: true,
-            kept_destination: Some(crate::types::zones::Zone::Library),
-            rest_destination: Some(crate::types::zones::Zone::Graveyard),
-            // CR 701.44a: the printed instruction names both dispositions, so
-            // this is a routed remainder, not a silent one.
-            rest_remainder: crate::types::ability::DigRestRemainder::Route,
-            // CR 701.44a: explore reveals exactly ONE card (the top card of the
-            // library) and sends it to one place — hand, graveyard, or left on
-            // top. A single card has no remainder to split.
-            rest_split_top_count: None,
-            rest_order: crate::types::ability::DigRestOrder::Preserve,
-            source_id: Some(ability.source_id),
-            enter_tapped: false,
-            enters_attacking: false,
-            enter_with_counters: vec![],
-            second_keep: None,
-            prior_kept: vec![],
-        };
-
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: explorer_id,
-            subject: None,
-        });
+    match revealed {
+        ExploredCard::Land => {
+            // CR 701.44a + CR 614.1 + CR 616.1: The revealed land's Library→Hand
+            // instruction is a replaceable zone-change event. Keep Explore's
+            // completion event on the typed batch tail so a replacement-ordering
+            // choice settles the move before "whenever [a creature] explores"
+            // triggers or a chained continuation can run.
+            let result = zone_pipeline::move_objects_simultaneously_then(
+                state,
+                vec![ZoneMoveRequest::effect(
+                    top_card_id,
+                    crate::types::zones::Zone::Hand,
+                    ability.source_id,
+                )
+                .actors(
+                    crate::game::zone_pipeline::MoveActors::performer_and_owner(controller),
+                )],
+                Some(BatchCompletion::ExploreSettled {
+                    explored: ExploreCompletion {
+                        explorer,
+                        revealed: Some(ExploredCard::Land),
+                    },
+                    then: None,
+                }),
+                events,
+            );
+            if matches!(result, BatchMoveResult::NeedsChoice) {
+                return Ok(());
+            }
+        }
+        ExploredCard::Nonland => {
+            // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
+            // then the player chooses to put the card back on top or into the
+            // graveyard. CR 616.1: the disposition prompt opens only once the
+            // counter's placement settles, after any replacement order choice;
+            // CR 701.44b: the explore is published after that disposition.
+            add_explore_counter_then(
+                state,
+                explorer,
+                controller,
+                ability.source_id,
+                ExploreCounterTail::NonlandDisposition {
+                    explored: ExploreCompletion {
+                        explorer,
+                        revealed: Some(ExploredCard::Nonland),
+                    },
+                    revealed_card: top_card_id,
+                    chooser: controller,
+                    source_id: ability.source_id,
+                },
+                events,
+            );
+        }
     }
 
     Ok(())
-}
-
-/// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: A revealed land's proposed
-/// hand delivery has settled. The permanent explored even when a replacement
-/// redirected the land elsewhere, so emit its completion event exactly once;
-/// the replacement-resume boundary then drains any already-parked continuation.
-pub(crate) fn complete_land_delivery(
-    explorer_id: ObjectId,
-    events: &mut Vec<GameEvent>,
-) -> BatchMoveResult {
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::Explore,
-        source_id: explorer_id,
-        subject: None,
-    });
-    BatchMoveResult::Done
 }
 
 /// CR 701.44d: If multiple permanents explore simultaneously, controllers choose
@@ -530,9 +782,9 @@ pub fn handle_choice(
     // internal neutral sentinel here, not a mid-resolution priority grant; the
     // resolving ability grants the active player priority only after it finishes.
     priority::reset_priority(state);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
 
     let remaining: Vec<ObjectId> = remaining
         .iter()
@@ -551,6 +803,7 @@ pub fn handle_choice(
 mod tests {
     use super::*;
     use crate::game::engine;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, ReplacementDefinition,
@@ -689,7 +942,7 @@ mod tests {
         // DigChoice, with the second explore stashed as a continuation.
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -716,7 +969,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -746,7 +999,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -862,13 +1115,15 @@ mod tests {
         // C1's first explore paused on its DigChoice; C1 has one counter, C2 none.
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None
         );
 
@@ -878,14 +1133,16 @@ mod tests {
 
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "C1's two explores must be consecutive — C2 must not interleave between them"
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None,
             "C2 must not have explored until C1's doubled explore fully completes"
         );
@@ -896,7 +1153,7 @@ mod tests {
         engine::apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).unwrap();
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -904,7 +1161,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&c2]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -998,7 +1255,7 @@ mod tests {
         }
         assert!(
             !state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "the explore must not run until the scry choice resolves"
         );
@@ -1018,7 +1275,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1042,8 +1299,12 @@ mod tests {
             "Jadelight Ranger".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&explorer).unwrap().power = Some(2);
-        state.objects.get_mut(&explorer).unwrap().toughness = Some(1);
+        state.objects.get_mut(&explorer).unwrap().set_power(Some(2));
+        state
+            .objects
+            .get_mut(&explorer)
+            .unwrap()
+            .set_toughness(Some(1));
         state
             .objects
             .get_mut(&explorer)
@@ -1075,7 +1336,7 @@ mod tests {
 
         // CR 701.44a: Land revealed — no counter on explorer
         assert!(!state.objects[&explorer]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
         // Land moved to hand
         assert!(state.players[0].hand.contains(&land_id));
@@ -1124,7 +1385,7 @@ mod tests {
 
         // CR 701.44a: Nonland revealed — explorer gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
 
@@ -1289,7 +1550,7 @@ mod tests {
 
         // With empty library, explorer still gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
     }
@@ -1344,25 +1605,42 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
+        // CR 701.44b: the explore is not complete until the revealed nonland
+        // card's disposition, so the reveal publishes neither half of the pair.
         assert!(
-            events.iter().any(|event| matches!(
+            !events.iter().any(|event| matches!(
                 event,
-                GameEvent::EffectResolved {
-                    kind: EffectKind::Explore,
-                    source_id
-                , ..} if *source_id == target
+                GameEvent::Explored { .. }
+                    | GameEvent::EffectResolved {
+                        kind: EffectKind::Explore,
+                        ..
+                    }
             )),
-            "explore completion event should identify the exploring permanent"
+            "the reveal must not publish the explore completion, events: {events:?}"
         );
         assert_eq!(
-            state.objects[&target].counters[&CounterType::Plus1Plus1],
+            state.objects[&target].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1,
             "targeted explore should put the counter on the chosen creature"
         );
         match &state.waiting_for {
-            WaitingFor::DigChoice { player, cards, .. } => {
+            WaitingFor::DigChoice {
+                player,
+                cards,
+                explore_completion,
+                ..
+            } => {
                 assert_eq!(*player, PlayerId(1));
                 assert_eq!(cards.as_slice(), &[opponent_top]);
+                // The prompt carries the exploring permanent's identity for the
+                // disposition to publish.
+                assert_eq!(
+                    *explore_completion,
+                    Some(ExploreCompletion {
+                        explorer: ObjectIncarnationRef::from_object(&state.objects[&target]),
+                        revealed: Some(ExploredCard::Nonland),
+                    })
+                );
             }
             other => panic!("expected DigChoice from opponent library, got {other:?}"),
         }
@@ -1540,7 +1818,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1560,11 +1838,143 @@ mod tests {
 
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "second explore should add another +1/+1 counter after DigChoice resolves"
         );
+    }
+
+    /// CR 701.44c + CR 400.7: the restore predicate names exactly a
+    /// replacement chain's explore whose explorer this build cannot bind — no
+    /// keyed pin, not its source, nothing on the battlefield — including one
+    /// nested behind another link (Twists and Turns' scry). A keyed pin or an
+    /// explore no replacement produced is never named.
+    #[test]
+    fn unbindable_replacement_explore_predicate_spares_pinned_and_non_replacement_links() {
+        use crate::types::proposed_event::AppliedReplacementKey;
+        use std::collections::HashSet;
+
+        let mut state = GameState::new_two_player(42);
+        let twists = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Twists and Turns".to_string(),
+            Zone::Battlefield,
+        );
+        let explorer = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Hand,
+        );
+        let incarnation = state.objects[&explorer].incarnation;
+        let link = |applied: bool, pins: Vec<ObjectIncarnationRef>| {
+            let mut ability = ResolvedAbility::new(
+                Effect::Explore,
+                vec![TargetRef::Object(explorer)],
+                twists,
+                PlayerId(0),
+            );
+            if applied {
+                ability.replacement_applied = HashSet::from([AppliedReplacementKey::Object {
+                    source: twists,
+                    index: 0,
+                }]);
+            }
+            ability.target_incarnations = pins;
+            ability
+        };
+
+        // (a) a legacy replacement link naming a departed explorer by id only.
+        assert!(chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        // (b) the same link with the keyed pin this build writes.
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![ObjectIncarnationRef::of(explorer, incarnation)])
+        ));
+        // (c) an explore no replacement produced.
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(false, vec![])
+        ));
+        // (d) the unbindable link behind a scry (the chain walk, ruling R5).
+        let scry = ResolvedAbility::new(
+            Effect::Scry {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            twists,
+            PlayerId(0),
+        )
+        .sub_ability(link(true, vec![]));
+        assert!(chain_has_unbindable_replacement_explore(&state, &scry));
+        // Paired positive for (a): on the battlefield the live object binds.
+        state.objects.get_mut(&explorer).unwrap().zone = Zone::Battlefield;
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        // (e) CR 400.7: the explorer was exiled and returned this turn, so the
+        // live object at the id is a new object the legacy link cannot be
+        // proven to name: refused. The keyed pin this build writes still binds.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, explorer, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, explorer, Zone::Battlefield, &mut events);
+        let returned = &state.objects[&explorer];
+        assert_eq!(returned.zone, Zone::Battlefield, "reach: returned");
+        assert_ne!(returned.incarnation, incarnation, "reach: a new object");
+        let returned = ObjectIncarnationRef::from_object(returned);
+        assert!(chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![returned])
+        ));
+        // (f) CR 400.7: the resolving entry names the returned incarnation (its
+        // own source stamp, or a keyed pin), so the returned object set the
+        // explore up and the live binding stands. A stamp or pin naming the
+        // departed incarnation is still refused.
+        let resolving = |source_incarnation: u64, pins: Vec<ObjectIncarnationRef>| {
+            let mut ability = ResolvedAbility::new(Effect::Explore, vec![], explorer, PlayerId(0));
+            ability.source_incarnation = Some(source_incarnation);
+            ability.target_incarnations = pins;
+            crate::types::game_state::StackEntry {
+                id: ObjectId(900),
+                source_id: explorer,
+                controller: PlayerId(0),
+                kind: crate::types::game_state::StackEntryKind::ActivatedAbility {
+                    source_id: explorer,
+                    ability: Box::new(ability),
+                },
+            }
+        };
+        state.resolving_stack_entry = Some(resolving(returned.incarnation, vec![]));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        state.resolving_stack_entry = Some(resolving(incarnation, vec![returned]));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        state.resolving_stack_entry = Some(resolving(
+            incarnation,
+            vec![ObjectIncarnationRef::of(explorer, incarnation)],
+        ));
+        assert!(chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
     }
 }

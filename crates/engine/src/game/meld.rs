@@ -100,10 +100,10 @@ pub fn perform_meld(
         [] => emit_resolved(state, ability.source_id, events),
         [only] => begin_selected_meld(state, only.clone(), events),
         _ => {
-            state.waiting_for = WaitingFor::MeldPairChoice {
+            state.set_waiting_for(WaitingFor::MeldPairChoice {
                 player: controller,
                 choices,
-            };
+            });
         }
     }
     Ok(())
@@ -455,11 +455,11 @@ pub(crate) fn finish_deferred_meld_entry(
 
     if targets.len() > 1 {
         park_meld_entry_event(state, context.source_id, events);
-        state.waiting_for = WaitingFor::MeldAttackTargetChoice {
+        state.set_waiting_for(WaitingFor::MeldAttackTargetChoice {
             player: controller,
             context,
             valid_targets: targets,
-        };
+        });
         return;
     }
 
@@ -648,28 +648,29 @@ fn refresh_meld_entry_records(
             }
         }
     }
-    if let Some(record) = state
+    let zone_change = state
         .zone_changes_this_turn
-        .iter_mut()
-        .rev()
-        .find(|record| record.object_id == source_id && record.to_zone == Zone::Battlefield)
-    {
-        refresh(record);
-    }
-    if let Some(record) = state
+        .iter()
+        .rposition(|record| record.object_id == source_id && record.to_zone == Zone::Battlefield)
+        .and_then(|index| {
+            crate::game::zones::row_rewrite(&state.zone_changes_this_turn, index, refresh)
+        });
+    let battlefield_entry = state
         .battlefield_entries_this_turn
-        .iter_mut()
-        .rev()
-        .find(|record| record.object_id == source_id)
-    {
-        record.name = object.name.clone();
-        record.core_types = object.card_types.core_types.clone();
-        record.subtypes = object.card_types.subtypes.clone();
-        record.supertypes = object.card_types.supertypes.clone();
-        record.colors = object.color.clone();
-        record.keywords = object.keywords.clone();
-        record.controller = object.controller;
-    }
+        .iter()
+        .rposition(|record| record.object_id == source_id)
+        .and_then(|index| {
+            crate::game::zones::row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+                record.name = object.name.clone();
+                record.core_types = object.card_types.core_types.clone();
+                record.subtypes = object.card_types.subtypes.clone();
+                record.supertypes = object.card_types.supertypes.clone();
+                record.colors = object.color.clone();
+                record.keywords = object.keywords.clone();
+                record.controller = object.controller;
+            })
+        });
+    crate::game::zones::rewrite_zone_rows(state, zone_change, battlefield_entry);
 }
 
 pub(crate) fn finish_deferred_meld_resolution(

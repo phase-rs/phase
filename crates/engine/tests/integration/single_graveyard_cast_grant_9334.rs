@@ -19,6 +19,7 @@ use engine::game::casting::{can_cast_object_now, spell_objects_available_to_cast
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, AdditionalCost};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -948,7 +949,7 @@ fn used_tomb_grant_retirement_replays() {
     let outcome = runner.cast(growth).target_object(corpse).resolve();
     let state = outcome.state();
     assert_eq!(
-        state.objects[&corpse].power,
+        state.objects[&corpse].power(Reader::Outside),
         Some(5),
         "the later Giant Growth installed and applied"
     );

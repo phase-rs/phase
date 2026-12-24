@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
 import { useCardArtReload } from "../../../hooks/useLegacyCardImage";
 import { loadScryfallData, resolveOracleIdSync } from "../../../services/scryfall";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture";
 import { encodeCandidateKey } from "../../../services/visualPacks/candidateKeys";
 import { visualPackRepository } from "../../../services/visualPacks/repository";
 import { assetKey, catalogRoot, packId } from "../../../services/visualPacks/types";
@@ -13,7 +14,7 @@ import { PreferencesModal } from "../../settings/PreferencesModal";
 import { PackDisplay } from "../PackDisplay";
 import { SealedPackOpening } from "../SealedPackOpening";
 import { CardPoolBoard } from "../workspace/CardPoolBoard";
-import { createDraftWorkspaceState } from "../workspace/workspacePlacement";
+import { createDraftWorkspaceState, NO_DECK_ONLY_IDS } from "../workspace/workspacePlacement";
 
 vi.mock("../../../services/backup", () => ({
   downloadBackup: vi.fn(),
@@ -137,10 +138,11 @@ beforeEach(() => {
         [delverOracle]: delverCard, [delver.name.toLowerCase()]: delverCard,
       });
     }
-    if (path.endsWith("/scryfall-printings.json")) return Response.json({
+    const printings = printingsFixtureResponse({
       [cryptOracle]: [printing(crypt, cryptId, "Dominaria Remastered", "2023-01-13", [cryptImage])],
       [delverOracle]: [printing(delver, delverId, "Innistrad", "2011-09-30", [delverFront, delverBack])],
-    });
+    }, input);
+    if (printings) return printings;
     if (path.endsWith("/scryfall-printings-singletons.json")) return Response.json({
       [agrarianOracle]: printing(agrarian, agrarianId, "Edge of Eternities", "2025-08-01", [cardUrl(agrarianId)]),
     });
@@ -291,8 +293,8 @@ it("paints the physical pool copy and preserves the deck-side presentation", asy
     <>
       {(["sideboard", "deck"] as const).map((zone) => (
         <div key={zone} data-zone={zone}>
-          <CardPoolBoard zone={zone} pool={pool} poolGroups={view(pool).pool_groups}
-            workspace={workspace} preferences={{ sort: "cmc", columnCount: 3, rows: "one", showHeaders: true }}
+          <CardPoolBoard deckOnlyIds={NO_DECK_ONLY_IDS} zone={zone} pool={pool} poolGroups={view(pool).pool_groups}
+            workspace={workspace} preferences={{ sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true }}
             cardPreviewMode="none" cardPreviewHoverDelayMs={0}
             onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()}
           />

@@ -17,6 +17,7 @@
 //! CR numbers verified against docs/MagicCompRules.txt (pinned edition
 //! September 25, 2026): 107.3a, 111.3, 119.3, 120.3a, 603.2, 606.3, 608.2c.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCost, Effect};
@@ -168,7 +169,10 @@ fn minus_two_creates_named_cat_soldier_token() {
     outcome.assert_zone(&[token], Zone::Battlefield);
     let object = &runner.state().objects[&token];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "Pridemate is 2/2"
     );
@@ -192,7 +196,7 @@ fn minus_two_creates_named_cat_soldier_token() {
     assert_eq!(object.controller, P0, "the controller creates the token");
     // The [-2] spends two loyalty (CR 606.4-class payment at activation).
     assert_eq!(
-        runner.state().objects[&ajani].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
         Some(3),
         "[-2] pays from 5 to 3"
     );
@@ -382,7 +386,7 @@ fn zero_at_exactly_fifteen_above_starting_exiles_ajani_and_opponent_artifacts_cr
     let zero = loyalty_index(&runner, ajani, 0);
     // The [0] costs no loyalty: Ajani holds its full 5 before activation.
     assert_eq!(
-        runner.state().objects[&ajani].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
         Some(5),
         "Ajani starts at 5 loyalty"
     );
@@ -498,7 +502,7 @@ fn plus_one_gains_creatures_plus_planeswalkers_controlled() {
     // creatures add nothing.
     outcome.assert_life_delta(P0, 4);
     assert_eq!(
-        runner.state().objects[&ajani].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
         Some(6),
         "[+1] adds one loyalty"
     );

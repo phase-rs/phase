@@ -19,6 +19,7 @@ import {
   resolveOracleIdSync,
   resolvePrintingImageUrl,
 } from "../services/scryfall.ts";
+import { ownTokenArt } from "../services/ownTokenArt.ts";
 import type { ImageSize, PrintingEntry, TokenSearchFilters } from "../services/scryfall.ts";
 import type { CardImageAsset } from "../services/scryfall.ts";
 import { applyChain } from "../services/artSelection.ts";
@@ -466,78 +467,60 @@ registerStrategyCacheClearFn(() => {
 });
 
 /**
- * Locales whose card-art map is currently being fetched. Same anti-spin-loop
- * discipline as `strategyInflight`: without it, every render before the map
- * lands would start another fetch.
- *
- * A failed fetch cannot loop either — `loadLocaleArt` swallows errors and
- * resolves an empty map, which still installs, so `isLocaleArtReady` flips true
- * and every card simply keeps its English art.
+ * (language, oracle) pairs whose locale art is being read. Same anti-spin-loop
+ * discipline as `strategyInflight`: without it, every render before the shard
+ * lands would start another read. A failed read cannot loop either: nothing is
+ * dispatched unless the oracle's art became ready, so a failure leaves the
+ * request key pending without a re-render, and the card's next request asks
+ * again.
  */
 const localeArtInflight = new Set<string>();
 
 /**
- * Fetch the active locale's card-art map, then invalidate every mounted tile.
+ * Read the active language's art for one oracle, then send that oracle's
+ * art-cache event, the per-card invalidation a printings fetch sends.
+ * `oracleId` is the hook's resolved oracle id as given. An unresolved card
+ * (`""`) still moves the service's language latch but dispatches nothing,
+ * because the subscription treats an empty detail as a global invalidation.
  *
- * The dispatch deliberately carries no `detail`: unlike a printings fetch (which
- * concerns one oracleId), a language change re-resolves the URL of every card on
- * screen, and the listener treats a detail-less event as a global invalidation.
+ * A pair already in flight still calls `loadLocaleArt`, for its synchronous
+ * language latch: after de → fr → de with the de read still in flight, the
+ * latch must move back to de now, or the shared read is discarded as
+ * superseded and fr art renders under a de UI. That call joins the shared read
+ * (single-flight per shard) and chains nothing; the in-flight request's
+ * completion sends the oracle's event.
  */
-function loadLocaleArtInBackground(lang: string): void {
-  if (isLocaleArtReady(lang) || localeArtInflight.has(lang)) return;
-  localeArtInflight.add(lang);
-  loadLocaleArt(lang)
+function loadLocaleArtInBackground(lang: string, oracleId: string): void {
+  if (isLocaleArtReady(lang, oracleId)) return;
+  const key = JSON.stringify([lang, oracleId]);
+  if (localeArtInflight.has(key)) {
+    void loadLocaleArt(lang, oracleId);
+    return;
+  }
+  localeArtInflight.add(key);
+  loadLocaleArt(lang, oracleId)
     .then(() => {
-      localeArtInflight.delete(lang);
-      dispatchArtCacheEvent();
+      localeArtInflight.delete(key);
+      if (oracleId && isLocaleArtReady(lang, oracleId)) dispatchArtCacheEvent(oracleId);
     })
     .catch(() => {
-      localeArtInflight.delete(lang);
+      localeArtInflight.delete(key);
     });
 }
 
 /**
- * Cache-key component for a resolved image URL. It encodes the *art vocabulary*
- * the URL was produced with, not merely the language: before the locale map
- * arrives every card legitimately resolves to English art, and caching that
- * under a bare `"de"` key would pin it there forever — the background load
- * dispatches an invalidation, but the request key would be unchanged, so the
- * resolution effect would never re-run. Distinguishing pending from ready makes
- * the map's arrival a genuine key change.
+ * Request-key component for a resolved image URL: whether the oracle's art in
+ * `lang` was resident when the URL was produced. Before the oracle's shard
+ * arrives the card legitimately resolves without its art (English on the
+ * synchronous paths), and caching that under a ready key would let a later
+ * request reuse it. It belongs to the request key only: the presentation key
+ * carries the language, so the shard's arrival (which also bumps the oracle's
+ * invalidation generation through its art-cache event) moves the request key
+ * but never the presentation, and the surface keeps its last good art while it
+ * re-resolves.
  */
-function localeArtCacheKey(lang: string): string {
-  return isLocaleArtReady(lang) ? lang : `${lang}:pending`;
-}
-
-/**
- * Load the active language's card-art map and re-render the caller when it
- * lands, returning the art-locale key its URLs were resolved with.
- *
- * For components that resolve art through `resolvePrintingImageUrl` directly
- * instead of through `useCardImage` — they otherwise render whatever vocabulary
- * happened to be installed at mount and never hear about the map arriving.
- *
- * `useCardImage` deliberately does NOT call this: it already owns an
- * `artCacheEvents` subscription filtered by oracleId, and an unfiltered second
- * one per tile would resurrect the unscoped re-render storm that filter exists
- * to prevent (see the subscription comment in the hook body). Callers of this
- * hook subscribe once per component, not once per rendered card.
- */
-export function useLocaleArt(): string {
-  const language = usePreferencesStore((s) => s.language);
-  const [, setLocaleArtTick] = useState(0);
-
-  useEffect(() => {
-    const handler = () => setLocaleArtTick((t) => t + 1);
-    artCacheEvents.addEventListener("update", handler);
-    return () => artCacheEvents.removeEventListener("update", handler);
-  }, []);
-
-  useEffect(() => {
-    loadLocaleArtInBackground(language);
-  }, [language]);
-
-  return localeArtCacheKey(language);
+function localeArtCacheKey(lang: string, oracleId: string): string {
+  return isLocaleArtReady(lang, oracleId) ? lang : `${lang}:pending`;
 }
 
 /**
@@ -635,7 +618,7 @@ function resolveOverrideUrl(
   const cached = printingsCacheMap.get(oracleId);
   if (cached) {
     const entry = findPrintingById(cached, scryfallId);
-    return entry ? resolvePrintingImageUrl(entry, faceIndex, size) : null;
+    return entry ? resolvePrintingImageUrl(entry, faceIndex, size, oracleId) : null;
   }
   if (printingsNegativeCache.has(oracleId)) return null;
 
@@ -661,7 +644,7 @@ function resolveSourcePrintingUrl(
   if (cached) {
     const setLower = source.setCode.toLowerCase();
     const entry = cached.find((p) => p.set === setLower && p.collector_number === source.collectorNumber);
-    return entry ? resolvePrintingImageUrl(entry, faceIndex, size) : null;
+    return entry ? resolvePrintingImageUrl(entry, faceIndex, size, oracleId) : null;
   }
 
   loadPrintingsInBackground(oracleId);
@@ -685,12 +668,11 @@ function imagePresentationKey(
   resolvedOracleId: string,
   resolvedFaceIndex: number,
   // `imageRequestCache` stores the FINAL resolved URL, which differs per
-  // language once localized art is applied — so the art locale belongs in the
+  // language once localized art is applied — so the language belongs in the
   // key. The printing-selection caches (`strategyCacheMap`, `printingsCacheMap`)
   // stay language-neutral on purpose: which printing wins is a function of the
   // user's art preferences, not of their language.
-  artLocaleKey: string,
-  repositoryRevision: string,
+  language: string,
   sourcePrinting: SourcePrinting | undefined,
   explicitPrintingId: string,
   artChainKey: string,
@@ -711,8 +693,7 @@ function imagePresentationKey(
     String(filterHasAbilities),
     filterKeywords,
     tokenImageRefKey,
-    artLocaleKey,
-    repositoryRevision,
+    language,
     sourcePrinting ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber}` : "",
     explicitPrintingId,
     artChainKey,
@@ -736,12 +717,13 @@ function imageRequestKey(
   faceName: string,
   resolvedOracleId: string,
   resolvedFaceIndex: number,
-  artLocaleKey: string,
+  language: string,
   repositoryRevision: string,
   sourcePrinting: SourcePrinting | undefined,
   explicitPrintingId: string,
   artChainKey: string,
   effectiveOffline: boolean,
+  artLocaleKey: string,
   invalidationGeneration: string,
 ): string {
   return `${imagePresentationKey(
@@ -760,13 +742,12 @@ function imageRequestKey(
     faceName,
     resolvedOracleId,
     resolvedFaceIndex,
-    artLocaleKey,
-    repositoryRevision,
+    language,
     sourcePrinting,
     explicitPrintingId,
     artChainKey,
     effectiveOffline,
-  )}|${invalidationGeneration}`;
+  )}|${repositoryRevision}|${artLocaleKey}|${invalidationGeneration}`;
 }
 
 function releaseCachedImageSrc(key: string): void {
@@ -832,6 +813,10 @@ async function acquireCachedImageSrc(
         keywords: filterKeywords
           ? decodeTokenFilterKeywords(filterKeywords)
           : undefined,
+      }).catch((error: unknown) => {
+        const own = ownTokenArt(cardName, filterPower, filterHasAbilities);
+        if (!own) throw error;
+        return own;
       });
       asset = remoteAsset(
         remoteSrc,
@@ -854,7 +839,7 @@ async function acquireCachedImageSrc(
       const source = printings.find((printing) =>
         printing.set === sourcePrinting.setCode.toLowerCase()
         && printing.collector_number === sourcePrinting.collectorNumber);
-      const sourceUrl = source && resolvePrintingImageUrl(source, asset.semantic.faceIndex, size);
+      const sourceUrl = source && resolvePrintingImageUrl(source, asset.semantic.faceIndex, size, asset.semantic.oracleId);
       if (sourceUrl) {
         asset = remoteAsset(sourceUrl, size, {
           ...asset.semantic,
@@ -940,7 +925,6 @@ export function useCardImage(
   // only its image is swapped for the same printing in their language. Cards
   // with no localized sibling keep their English art.
   const language = usePreferencesStore((s) => s.language);
-  const artLocaleKey = localeArtCacheKey(language);
 
   const [src, setSrc] = useState<string | null>(null);
   const [isRotated, setIsRotated] = useState(false);
@@ -965,6 +949,7 @@ export function useCardImage(
   });
 
   const resolvedOracleId = oracleId || resolveOracleIdSync(cardName) || "";
+  const artLocaleKey = localeArtCacheKey(language, resolvedOracleId);
 
   // Scope the cache subscription to this hook's oracleId so a background
   // printings fetch for card A doesn't force re-renders on every other deck
@@ -1038,8 +1023,7 @@ export function useCardImage(
     faceName,
     resolvedOracleId,
     resolvedFaceIndex,
-    artLocaleKey,
-    repositoryRevision,
+    language,
     stableSourcePrinting,
     explicitPrintingId,
     artChainKey,
@@ -1062,12 +1046,13 @@ export function useCardImage(
     faceName,
     resolvedOracleId,
     resolvedFaceIndex,
-    artLocaleKey,
+    language,
     repositoryRevision,
     stableSourcePrinting,
     explicitPrintingId,
     artChainKey,
     effectiveOffline,
+    artLocaleKey,
     currentArtInvalidationGeneration,
   );
   const previousPresentationKeyRef = useRef(presentationKey);
@@ -1097,11 +1082,12 @@ export function useCardImage(
       setIsFlip(cachedPresentation.isFlip);
       setIsLoading(cachedPresentation.isLoading);
     } else {
-      setSrc(stablePresentationCache.get(presentationKey) ?? null);
+      const seed = stablePresentationCache.get(presentationKey) ?? null;
+      setSrc(seed);
       setSources([]);
       setSourceIndex(0);
-      setIsRotated(false);
-      setIsFlip(false);
+      setIsRotated(seed !== null && isCardImageRotatedSync(resolvedOracleId, cardName, resolvedFaceIndex));
+      setIsFlip(seed !== null && isCardImageFlipLayoutSync(resolvedOracleId, cardName));
       setIsLoading(true);
     }
 
@@ -1126,6 +1112,7 @@ export function useCardImage(
       setIsRotated(nextIsRotated);
       setIsFlip(nextIsFlip);
       setIsLoading(!settled);
+      if (settled && nextSrc === null) stablePresentationCache.delete(presentationKey);
       cacheStablePresentation(presentationKey, nextSrc);
       cacheResolvedPresentation(requestKey, {
         invalidationScope: resolvedOracleId,
@@ -1169,7 +1156,7 @@ export function useCardImage(
           if (printings) {
             const winner = applyChain(artChain, printings, stableSourcePrinting);
             if (winner) {
-              overrideUrl = resolvePrintingImageUrl(winner, resolvedFaceIndex, size);
+              overrideUrl = resolvePrintingImageUrl(winner, resolvedFaceIndex, size, resolvedOracleId);
               overridePrintingId = winner.id;
             }
           } else {
@@ -1178,7 +1165,7 @@ export function useCardImage(
         } else {
           const cached = strategyCacheMap.get(resolvedOracleId);
           if (cached) {
-            overrideUrl = resolvePrintingImageUrl(cached, resolvedFaceIndex, size);
+            overrideUrl = resolvePrintingImageUrl(cached, resolvedFaceIndex, size, resolvedOracleId);
             overridePrintingId = cached.id;
           } else {
             resolveStrategyInBackground(resolvedOracleId, artChain);
@@ -1214,7 +1201,7 @@ export function useCardImage(
           continuation.settled = true;
           return;
         }
-        loadLocaleArtInBackground(language);
+        loadLocaleArtInBackground(language, resolvedOracleId);
         try {
           let imageAsset = selectedRemoteOverride();
           if (!isToken) {
@@ -1306,6 +1293,13 @@ export function useCardImage(
       ));
       const nextSources = viable.length > 0 ? viable : fallback;
       const installed = nextSources.some((source) => source.kind === "installed");
+      // Offline, no lookup runs, and our own picture ships with the app.
+      const own = !installed && effectiveOffline && isToken ? ownTokenArt(cardName, filterPower, filterHasAbilities) : null;
+      if (own && !failedSources.current.values.has(own)) {
+        const asset = remoteAsset(own, size, { faceIndex: resolvedFaceIndex, alias: cardName.toLowerCase() }, false);
+        publish([asset.source, ...fallback], asset);
+        return;
+      }
       const settled = installed || effectiveOffline || !canResolveRemotely;
       publish(nextSources, undefined, settled);
       if (installed && !isToken && !effectiveOffline) {
@@ -1470,7 +1464,7 @@ export function useCardImage(
   // intentionally keep one mounted component while scrubbing; gate the result
   // by request identity until the new generation's local or remote stage
   // publishes its own source. A new request for the same presentation can only
-  // be an invalidation (the card reloaded, a printings fetch); it falls through
+  // be an invalidation (the card reloaded, a printings fetch, a visual-pack revision); it falls through
   // to that presentation's last good art, so a surface showing art keeps it.
   if (stateRequestKey !== requestKey) {
     if (presentationChanged) {
@@ -1499,7 +1493,9 @@ export function useCardImage(
     }
     const presentationSeed = stablePresentationCache.get(presentationKey) ?? null;
     return {
-      src: presentationSeed, isLoading: true, isRotated: false, isFlip: false,
+      src: presentationSeed, isLoading: true,
+      isRotated: presentationSeed !== null && isCardImageRotatedSync(resolvedOracleId, cardName, resolvedFaceIndex),
+      isFlip: presentationSeed !== null && isCardImageFlipLayoutSync(resolvedOracleId, cardName),
       source: null, advanceFailedSource, reload: offeredReload, cardArtFailed,
     };
   }

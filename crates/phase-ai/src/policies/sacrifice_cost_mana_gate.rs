@@ -428,8 +428,8 @@ mod tests {
         let id = permanent(state, player, "Bear");
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         id
     }
 
@@ -480,8 +480,8 @@ mod tests {
         let id = permanent(state, player, "Mana Dork");
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         Arc::make_mut(&mut obj.abilities).push(renewable_mana_ability());
         id
     }

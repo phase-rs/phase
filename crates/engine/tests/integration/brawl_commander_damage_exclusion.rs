@@ -200,6 +200,7 @@ fn persisted_commander_save_keeps_its_commander_damage_threshold() {
 
 fn replay_header(format_config: FormatConfig, deck_data: Option<DeckList>) -> ReplayHeader {
     ReplayHeader {
+        accepted_registrations: None,
         format_config,
         match_config: MatchConfig::default(),
         player_count: 2,

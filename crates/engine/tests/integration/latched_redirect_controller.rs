@@ -1,6 +1,7 @@
 //! Resolution-created "to you" redirection binds the creating ability's controller.
 //! Full-Oracle activations, response spells, and damage run through real actions.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityKind, DamageRedirectTarget, Effect, PreventionAmount, RedirectionLifetime,
@@ -346,7 +347,10 @@ fn assert_redirected(b: &mut Board) {
     assert_eq!(b.runner.life(P0), lives[0] - 1);
     assert_eq!(b.runner.life(P1), lives[1]);
     assert_eq!(b.runner.life(P2), lives[2]);
-    assert_eq!(b.runner.state().objects[&b.protected].damage_marked, 0);
+    assert_eq!(
+        b.runner.state().objects[&b.protected].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 fn resolve_response(b: &mut Board, spell: ObjectId, target: ObjectId) {
@@ -366,7 +370,10 @@ fn full_oracle_hellkite_deals_unshielded_damage() {
     let events = hellkite_damage(&mut b.runner, b.sources[1], b.protected);
     assert_damage(&events, b.sources[1], TargetRef::Object(b.protected));
     // CR 120.3e: positive fixture control reaches real marked damage without a shield.
-    assert_eq!(b.runner.state().objects[&b.protected].damage_marked, 1);
+    assert_eq!(
+        b.runner.state().objects[&b.protected].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 #[test]
@@ -512,18 +519,30 @@ fn jade_preserves_chosen_source_original_recipient_and_one_opportunity() {
     assert_damage(&events, b.sources[0], TargetRef::Object(b.protected));
     let events = hellkite_damage(&mut b.runner, b.sources[1], b.other);
     assert_damage(&events, b.sources[1], TargetRef::Object(b.other));
-    assert_eq!(b.runner.state().objects[&b.protected].damage_marked, 1);
-    assert_eq!(b.runner.state().objects[&b.other].damage_marked, 1);
+    assert_eq!(
+        b.runner.state().objects[&b.protected].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        b.runner.state().objects[&b.other].damage_marked(Reader::Outside),
+        1
+    );
     installed_shield(&b.runner, b.protected);
     // CR 609.7a + CR 614.9: only the selected source hitting the original creature redirects.
     let events = hellkite_damage(&mut b.runner, b.sources[1], b.protected);
     assert_damage(&events, b.sources[1], TargetRef::Player(P0));
-    assert_eq!(b.runner.state().objects[&b.protected].damage_marked, 1);
+    assert_eq!(
+        b.runner.state().objects[&b.protected].damage_marked(Reader::Outside),
+        1
+    );
     assert!(b.runner.state().objects[&b.protected].replacement_definitions[0].is_consumed);
     // Jade's printed "next time" was spent by the successful matching event.
     let events = hellkite_damage(&mut b.runner, b.sources[1], b.protected);
     assert_damage(&events, b.sources[1], TargetRef::Object(b.protected));
-    assert_eq!(b.runner.state().objects[&b.protected].damage_marked, 2);
+    assert_eq!(
+        b.runner.state().objects[&b.protected].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(b.runner.life(P0), lives[0] - 1);
     assert_eq!(b.runner.life(P1), lives[1]);
     assert_eq!(b.runner.life(P2), lives[2]);
@@ -592,10 +611,16 @@ fn vassals_duty_latches_activator_and_spends_exactly_one_damage() {
     let lives = [runner.life(P0), runner.life(P1)];
     let events = hellkite_damage(&mut runner, source, protected);
     assert_damage(&events, source, TargetRef::Player(P0));
-    assert_eq!(runner.state().objects[&protected].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
+        0
+    );
     let events = hellkite_damage(&mut runner, source, protected);
     assert_damage(&events, source, TargetRef::Object(protected));
-    assert_eq!(runner.state().objects[&protected].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(runner.life(P0), lives[0] - 1);
     assert_eq!(runner.life(P1), lives[1]);
 }

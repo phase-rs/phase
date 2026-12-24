@@ -16,6 +16,7 @@
 
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -122,12 +123,12 @@ fn invisible_woman_reflexive_pumps_and_makes_unblockable() {
 
     // The pump half: +1/+0 for each creature you control (hero + bears = 2).
     assert_eq!(
-        runner.state().objects[&hero].power,
+        runner.state().objects[&hero].power(Reader::Outside),
         Some(5),
         "the hero is pumped by the creature count"
     );
     assert_eq!(
-        runner.state().objects[&hero].toughness,
+        runner.state().objects[&hero].toughness(Reader::Outside),
         Some(3),
         "toughness is unchanged"
     );

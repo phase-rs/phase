@@ -1,6 +1,7 @@
 //! Issue #9096: Black Market's "At the beginning of your first main phase, add {B} for each
 //! charge counter on this enchantment." must put the mana in the controller's pool.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -56,14 +57,14 @@ fn black_market_counters_earned_from_real_deaths_feed_first_main_mana() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
     }
     runner.advance_to_phase(Phase::Draw);
     runner.advance_until_stack_empty();
     // Black Market: "Whenever a creature dies, put a charge counter on this
     // enchantment." Two deaths, two counters.
     let charge = runner.state().objects[&market]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0);

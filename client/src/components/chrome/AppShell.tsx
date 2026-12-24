@@ -46,7 +46,9 @@ export function AppShell() {
   const draftTopRowChrome = phoneDraftChrome
     || draftChromeMode === "tablet-drafting"
     || draftChromeMode === "tablet-deckbuilding";
-  const responsiveDraftChrome = draftChromeMode !== "default";
+  const desktopDeckbuilding = draftChromeMode === "desktop-deckbuilding";
+  const responsiveDraftChrome = draftTopRowChrome;
+  const boundedDraftContent = responsiveDraftChrome || desktopDeckbuilding;
   const shellDraftPhase = draftChromeMode === "phone-deckbuilding" || draftChromeMode === "tablet-deckbuilding"
     ? "deckbuilding"
     : "drafting";
@@ -64,6 +66,18 @@ export function AppShell() {
     changelog.openAndLoad();
   };
 
+  const chromeControls = (
+    <ChromeControls
+      settingsOpen={settingsTab !== null}
+      settingsInitialTab={settingsTab ?? undefined}
+      onSettingsOpenChange={(open) => setSettingsTab(open ? "gameplay" : null)}
+      settingsReturnFocusRef={settingsReturnFocusRef}
+      hideVolume={phoneDraftChrome}
+      hideLanguage={phoneDraftChrome}
+      inDraftTopRow={phoneDraftChrome}
+    />
+  );
+
   return (
     <ShellProvider value={true}>
       <DraftShellChromeProvider value={setDraftChromeConfig}>
@@ -78,7 +92,7 @@ export function AppShell() {
           it — but unlike `overflow-hidden` it does NOT establish a scroll
           container, so the document stays the scroll container and the sticky
           rail/top row below pin correctly. */}
-        <div className={`menu-scene relative flex flex-col overflow-x-clip ${responsiveDraftChrome ? "h-dvh min-h-0 overflow-y-hidden" : "min-h-screen"}`}>
+        <div className={`menu-scene relative flex flex-col overflow-x-clip ${boundedDraftContent ? "h-dvh min-h-0 overflow-y-hidden" : "min-h-screen"}`}>
         <SceneParticles />
         <div className="menu-scene__vignette" />
         <div className="menu-scene__sigil menu-scene__sigil--left" />
@@ -90,7 +104,7 @@ export function AppShell() {
         {/* Rail (≥820px) + body column. Both the rail and the top chrome row
             occupy real layout space (sticky), so page content can never slide
             under them — no ml/pt reserves, no z-index races for in-flow chrome. */}
-        <div className={`relative z-10 flex ${responsiveDraftChrome ? "h-full min-h-0" : "min-h-screen"}`}>
+        <div className={`relative z-10 flex ${desktopDeckbuilding ? "min-h-0 flex-1" : responsiveDraftChrome ? "h-full min-h-0" : "min-h-screen"}`}>
           {!phoneDraftChrome && (
             <Rail
               onSettings={(launcher) => openSettings("gameplay", launcher)}
@@ -99,21 +113,20 @@ export function AppShell() {
             />
           )}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {/* Sticky top chrome row: hosts the social strip and reserves the
-                vertical band the fixed top-right ChromeControls occupy (44px
-                mobile / 56px desktop), so page content clears both. */}
-            <div className={phoneDraftChrome
-              ? "sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] items-center gap-2 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
-              : "sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
+            {/* Phone draft actions and chrome share the sticky row and wrap
+                together. Other modes reserve room for the fixed controls. */}
+            <div data-shell-top-row className={phoneDraftChrome
+              ? "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
+              : "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
             >
-              {draftTopRowChrome && (
+              {(draftTopRowChrome || desktopDeckbuilding) && (
                 <>
-                  {draftChromeMode !== "tablet-drafting" && (
+                  {draftTopRowChrome && draftChromeMode !== "tablet-drafting" && (
                     <Link
                       to="/"
                       aria-label={t("nav.home")}
                       title={t("nav.home")}
-                      className="relative z-10 flex w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px] border border-hairline bg-black/45 px-1 py-1 transition-colors hover:border-white/15 hover:bg-slate-950"
+                      className="pointer-events-auto relative z-10 flex w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px] border border-hairline bg-black/45 px-1 py-1 transition-colors hover:border-white/15 hover:bg-slate-950"
                     >
                       <HomeIcon className="h-6 w-6 opacity-70" />
                       <span className="text-[9px] font-semibold leading-none text-fg-meta">{t("nav.home")}</span>
@@ -125,7 +138,7 @@ export function AppShell() {
                       onClick={phoneAction.onClick}
                       aria-label={phoneAction.label}
                       title={phoneAction.label}
-                      className="relative z-10 flex w-11 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-black/45 py-2.5 transition-colors hover:border-white/15 hover:bg-slate-950"
+                      className="pointer-events-auto relative z-10 flex w-11 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-black/45 py-2.5 transition-colors hover:border-white/15 hover:bg-slate-950"
                     >
                       {phoneAction.icon}
                     </button>
@@ -139,7 +152,7 @@ export function AppShell() {
                       disabled={action.disabled}
                       aria-label={action.label}
                       title={action.label}
-                      className={`relative z-10 flex min-h-11 shrink-0 items-center justify-center rounded-[8px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${action.tone === "danger"
+                      className={`pointer-events-auto relative z-10 flex min-h-11 shrink-0 items-center justify-center rounded-[8px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${desktopDeckbuilding ? "mr-2" : ""} ${action.tone === "danger"
                         ? "border-rose-400/35 bg-rose-950/45 text-rose-200 hover:border-rose-300/55"
                         : action.tone === "emerald"
                           ? "border-emerald-400/35 bg-emerald-950/45 text-emerald-200 hover:border-emerald-300/55"
@@ -150,6 +163,7 @@ export function AppShell() {
                   ))}
                 </>
               )}
+              {phoneDraftChrome && chromeControls}
               {responsiveDraftChrome && showProgress ? (
                 <div
                   data-shell-draft-steps
@@ -163,13 +177,13 @@ export function AppShell() {
                   />
                 </div>
               ) : !responsiveDraftChrome ? (
-                <SocialBar />
+                <div className="pointer-events-auto"><SocialBar /></div>
               ) : null}
             </div>
             <OfflineModeBadge />
             {/* Inner Suspense so a lazy route's load swaps ONLY the content area —
                 the rail/scene persist (true SPA feel). */}
-            <main className={`shell-content min-h-0 min-w-0 flex-1 ${responsiveDraftChrome ? "overflow-hidden" : "max-[820px]:pb-[76px]"}`}>
+            <main className={`shell-content min-h-0 min-w-0 flex-1 ${boundedDraftContent ? "overflow-hidden" : "max-[820px]:pb-[76px]"}`}>
               {/* Above the Suspense boundary, not inside it: a banner mounted
                   inside would be swapped out for the route spinner on every
                   lazy-chunk load and blink away on each navigation. */}
@@ -190,14 +204,7 @@ export function AppShell() {
         </div>
 
         {!phoneDraftChrome && <TabBar onWhatsNew={openWhatsNew} hasUnread={changelog.hasUnread} />}
-        <ChromeControls
-          settingsOpen={settingsTab !== null}
-          settingsInitialTab={settingsTab ?? undefined}
-          onSettingsOpenChange={(open) => setSettingsTab(open ? "gameplay" : null)}
-          settingsReturnFocusRef={settingsReturnFocusRef}
-          hideVolume={phoneDraftChrome}
-          hideLanguage={phoneDraftChrome}
-        />
+        {!phoneDraftChrome && chromeControls}
 
         {whatsNewOpen && (
           <WhatsNewModal

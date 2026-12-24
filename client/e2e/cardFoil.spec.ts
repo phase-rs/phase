@@ -2,10 +2,15 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 
 const contract = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")) as {
   data: { state: Record<string, unknown> };
 };
+
+// The shard prefix width this build declares; the printings route serves the
+// full catalog and every shard of that width from one map.
+const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 
 // Exact Scryfall rows and Oracle text from the local card exports.
 const cards = [
@@ -366,7 +371,10 @@ async function loadBoard(page: Page) {
   }]));
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: names }));
-  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: catalog }));
+  await page.route((url) => /^\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/.test(url.pathname), (route) => {
+    const fileName = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    return route.fulfill({ json: printingsFixtureBody(catalog, fileName, width) ?? {} });
+  });
   await page.route((url) => url.pathname === "/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route((url) => url.pathname === "/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://cards.scryfall.io/**", (route) => {
@@ -644,7 +652,12 @@ test("foil layers align with a centered preview image at a nonzero offset", asyn
   for (const recipe of ["fracture", "surge"] as const) {
     const index = cards.findIndex((card) => card.recipe === recipe);
     const card = cards[index];
-    await boardImage(page, index).hover();
+    // Hover only once the exact art has painted. Until then the board shows
+    // text fallbacks, and the art loading in reflows the cards out from under
+    // a pointer that is already resting there, so the preview never opens.
+    const boardCard = boardImage(page, index);
+    await expectExactImage(boardCard, card);
+    await boardCard.hover();
     const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
     await expectExactImage(image, card);
     const overlay = foilOverlay(image);
@@ -699,8 +712,9 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     [data-card-foil="etched"] > :not(.foil-etched-bloom) { visibility: hidden; }
   ` });
   for (const { recipe, points, limits } of [
-    // At phase .5 the 115deg band crosses the bottom strip left of center.
-    { recipe: "fracture", points: [[.5, .65], [.2, .96]], limits: [[.8, 1.2], [0, .05]] },
+    // At phase .5 the 115deg band crosses the bottom strip left of center. The strip sample stays a few pixels inside the card:
+    // its frame has a fixed width, so on a small card a point at .96 is on the frame, where the bloom is not drawn.
+    { recipe: "fracture", points: [[.5, .65], [.2, .95]], limits: [[.8, 1.2], [0, .05]] },
     // The etched texture allows full light on the frame and attenuates the art
     // and text box to 10% and 30% respectively.
     { recipe: "etched", points: [[.05, .75], [.5, .4], [.5, .75]], limits: [[.8, 1.2], [0, .25], [.12, .5]] },
@@ -708,6 +722,13 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     const index = cards.findIndex((card) => card.recipe === recipe);
     const image = boardImage(page, index);
     await expectExactImage(image, cards[index]);
+    // The sample points sit near edges of the etched texture: put the card on whole pixels, so they read the same texels wherever the
+    // row's layout places it.
+    await image.evaluate((node) => {
+      const frame = node.parentElement!;
+      const { x, y } = frame.getBoundingClientRect();
+      frame.style.translate = `${Math.round(x) - x}px ${Math.round(y) - y}px`;
+    });
     const bloom = foilOverlay(image).locator(`.foil-${recipe}-bloom`);
     await expect(bloom).toBeVisible();
     const masked = await samplePixels(image, points);

@@ -1,37 +1,42 @@
 use crate::database::card_db::CardDbHandle;
 use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::database::CardDatabase;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityDefinition, ChoiceType, ConjureSource, CopiableValues, Effect, PtValue, QuantityExpr,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
-    StaticDefinition, TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
+    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
+    ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition, TargetFilter,
+    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
 // import would be an `unused_imports` error.
 #[cfg(test)]
 use crate::types::ability::CounterSourceRider;
-#[cfg(test)]
-use crate::types::ability_visit::visit_effect;
 use crate::types::ability_visit::{
-    visit_ability_def, visit_replacement, visit_static, visit_trigger,
+    visit_ability_def, visit_continuous_mod, visit_effect, visit_replacement, visit_static,
+    visit_trigger,
 };
 use crate::types::card::{CardFace, CardLayout, LayoutKind, PrintedCardRef, PrintedLoyalty};
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
-use crate::types::game_state::{GameState, MeldPairRecord, OutsideGameFaces, StackEntryKind};
+use crate::types::game_state::{
+    GameState, MeldPairRecord, OutsideGameFaces, PendingCastOwner, StackEntryKind,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use super::game_object::{BackFaceData, GameObject};
+use super::effects::spellbook::recover_spellbook_lists;
+use super::game_object::{BackFaceData, CaseState, GameObject};
+use super::layers::{filter_names_single_object, transient_effect_is_live};
 use super::morph::apply_face_down_creature_characteristics;
 use super::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
@@ -99,6 +104,36 @@ pub fn printed_ref_from_face(card_face: &CardFace) -> Option<PrintedCardRef> {
         })
 }
 
+/// The faces `db` holds for the printed card `identity` names: the named face,
+/// then the card's other face when it has one.
+pub(crate) fn printed_ref_faces<'a>(
+    db: &'a CardDatabase,
+    identity: &PrintedCardRef,
+) -> impl Iterator<Item = &'a CardFace> + 'a {
+    db.get_face_by_printed_ref(identity)
+        .into_iter()
+        .chain(db.get_other_face_by_printed_ref(identity))
+}
+
+/// CR 400.11b: effects can bring cards into the game from outside it; the
+/// saved face is what was recorded, the database holds the current parse, and
+/// either can be what the game runs. Yields `saved` first, then, with a
+/// database, the current faces of the same card: by its printed identity when
+/// the saved face has one, otherwise by its name.
+pub(crate) fn outside_card_faces<'a>(
+    saved: &'a CardFace,
+    db: Option<&'a CardDatabase>,
+) -> impl Iterator<Item = &'a CardFace> + 'a {
+    let current = db.map(|db| match printed_ref_from_face(saved) {
+        Some(identity) => printed_ref_faces(db, &identity).collect(),
+        None => db
+            .get_by_name(&saved.name)
+            .map(|rules| crate::database::synthesis::layout_faces(&rules.layout))
+            .unwrap_or_default(),
+    });
+    std::iter::once(saved).chain(current.into_iter().flatten())
+}
+
 fn printed_colors_from_face(card_face: &CardFace) -> Vec<ManaColor> {
     if let Some(colors) = &card_face.color_override {
         return colors.clone();
@@ -118,6 +153,8 @@ fn printed_colors_from_face(card_face: &CardFace) -> Vec<ManaColor> {
 }
 
 pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
+    // A deck entry can carry a face that was not read from the card data.
+    let card_face = &*crate::database::card_db::with_spellbook_lists(card_face);
     // CR 400.7 + CR 614.3: refreshing printed characteristics does not move
     // this object to a new zone, so preserve its installed resolution
     // replacements with their duration and consumption state intact.
@@ -140,18 +177,18 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     let color = printed_colors_from_face(card_face);
 
     obj.name = card_face.name.clone();
-    obj.power = power;
-    obj.toughness = toughness;
+    obj.set_power(power);
+    obj.set_toughness(toughness);
     // CR 306.5b: `obj.loyalty` here is the face's printed loyalty, stored as
     // base data. The live loyalty-counter map is seeded only when the object
     // enters the battlefield, through the CR 614.1c intrinsic replacement
     // channel (`enter_with_counters` on the ZoneChange ProposedEvent).
-    obj.loyalty = loyalty;
+    obj.set_loyalty(loyalty);
     obj.printed_loyalty = printed_loyalty;
     // CR 310.4a: `obj.defense` is the face's printed defense, stored as base
     // data. Defense counters are seeded through the CR 614.1c intrinsic
     // replacement when the battle enters the battlefield.
-    obj.defense = defense;
+    obj.set_defense(defense);
     obj.card_types = card_face.card_type.clone();
     if card_face
         .card_type
@@ -183,10 +220,10 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // casting flow can swap it in when the spell is cast for its cleave cost.
     obj.cleave_variant = card_face.cleave_variant.clone();
     obj.color = color.clone();
-    obj.base_power = power;
-    obj.base_toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    obj.set_copiable_base_power(power);
+    obj.set_copiable_base_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
     obj.base_name = card_face.name.clone();
     obj.base_loyalty = loyalty;
     obj.base_printed_loyalty = printed_loyalty;
@@ -199,10 +236,15 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     if !was_initialized {
         obj.base_trigger_definitions = trigger_definitions;
         obj.materialize_base_trigger_definitions();
-    } else if obj.base_trigger_definitions.as_ref() == card_face.triggers.as_slice() {
+    } else if super::effects::spellbook::same_triggers_except_books(
+        &obj.base_trigger_definitions,
+        &card_face.triggers,
+    ) {
         // Rehydrating the same face must preserve the recorded base-set
         // generation; payload equality here is only an intentional-face
         // restoration discriminator, never a live trigger identity decision.
+        // An older save has no spellbook lists, so take the face's definitions.
+        obj.base_trigger_definitions = trigger_definitions;
         obj.materialize_base_trigger_definitions();
     } else {
         obj.install_trigger_base_definitions(trigger_definitions)
@@ -263,23 +305,26 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // battlefield, while off-battlefield loyalty/defense intentionally remains
     // the printed value per CR 306.5a / CR 310.4a.
     if was_initialized && obj.zone == Zone::Battlefield {
-        if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-            obj.loyalty = Some(loyalty_counters);
+        if let Some(&loyalty_counters) =
+            obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+        {
+            obj.set_loyalty(Some(loyalty_counters));
         }
-        if let Some(&defense_counters) = obj.counters.get(&CounterType::Defense) {
-            obj.defense = Some(defense_counters);
+        if let Some(&defense_counters) =
+            obj.counters(Reader::Bookkeeping).get(&CounterType::Defense)
+        {
+            obj.set_defense(Some(defense_counters));
         }
     }
 
-    // CR 719.1: Initialize Case solve state from the card face.
-    if card_face.card_type.subtypes.iter().any(|s| s == "Case") {
-        if let Some(ref sc) = card_face.solve_condition {
-            obj.case_state = Some(super::game_object::CaseState {
-                is_solved: false,
-                solve_condition: sc.clone(),
-            });
-        }
-    }
+    // CR 719.3b: refreshing the face replaces the condition, not the designation.
+    obj.case_state = case_state_with_condition(
+        obj,
+        card_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
+    );
     if card_face.card_type.subtypes.iter().any(|s| s == "Room") {
         obj.room_unlocks.get_or_insert_with(Default::default);
     }
@@ -342,11 +387,11 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     // still-live resolution effects across the characteristic rebaseline.
     let carried_live_replacements = obj.replacement_definitions.clone();
     obj.name = back_face.name.clone();
-    obj.power = back_face.power;
-    obj.toughness = back_face.toughness;
-    obj.loyalty = back_face.loyalty;
+    obj.set_power(back_face.power);
+    obj.set_toughness(back_face.toughness);
+    obj.set_loyalty(back_face.loyalty);
     obj.printed_loyalty = back_face.printed_loyalty;
-    obj.defense = back_face.defense;
+    obj.set_defense(back_face.defense);
     obj.card_types = back_face.card_types.clone();
     obj.mana_cost = back_face.mana_cost.clone();
     obj.replace_keywords(back_face.keywords.clone());
@@ -354,10 +399,10 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.static_definitions = back_face.static_definitions.clone();
     obj.static_grant_timestamps.clear();
     obj.color = back_face.color.clone();
-    obj.base_power = back_face.power;
-    obj.base_toughness = back_face.toughness;
-    obj.layer_base_power = back_face.power;
-    obj.layer_base_toughness = back_face.toughness;
+    obj.set_copiable_base_power(back_face.power);
+    obj.set_copiable_base_toughness(back_face.toughness);
+    obj.set_layer_base_power(back_face.power);
+    obj.set_layer_base_toughness(back_face.toughness);
     obj.base_name = back_face.name.clone();
     obj.base_loyalty = back_face.loyalty;
     obj.base_printed_loyalty = back_face.printed_loyalty;
@@ -529,6 +574,9 @@ pub fn intrinsic_entry_counters_for_face(
     counters
 }
 
+/// CR 306.5b + CR 310.4b + CR 702.156a: the counters a permanent enters with
+/// from its intrinsic replacement effects (printed loyalty, printed defense,
+/// Ravenous X).
 pub fn intrinsic_etb_counters(
     obj: &GameObject,
     resolving_spell_x: Option<u32>,
@@ -536,8 +584,8 @@ pub fn intrinsic_etb_counters(
     let loyalty = obj
         .printed_loyalty
         .map(|value| value.entry_counter_count(resolving_spell_x))
-        .or(obj.loyalty);
-    let mut counters = intrinsic_face_counters(loyalty, obj.defense);
+        .or(obj.loyalty(Reader::Rule));
+    let mut counters = intrinsic_face_counters(loyalty, obj.defense(Reader::Rule));
     // CR 702.156a + CR 107.3m: Ravenous is an intrinsic ETB replacement
     // effect. The paid X is stamped on the object when the spell leaves the
     // stack, before the ZoneChange replacement pipeline applies counters.
@@ -673,8 +721,8 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
         mana_cost: obj.base_mana_cost.clone(),
         color: obj.base_color.clone(),
         card_types: obj.base_card_types.clone(),
-        power: obj.base_power,
-        toughness: obj.base_toughness,
+        power: obj.copiable_base_power(Reader::Bookkeeping),
+        toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         keywords: obj.base_keywords.clone(),
@@ -697,6 +745,10 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
             .any(|s| s == "Room")
             .then(|| crate::game::room::own_room_halves(obj)),
         prepare_face: copiable_prepare_face(obj),
+        // CR 708.2: the face-down profile has no "To solve" ability.
+        solve_condition: (!obj.face_down)
+            .then(|| obj.case_state.as_ref()?.solve_condition.clone())
+            .flatten(),
         // CR 707.9b exceptions are folded in by `compute_current_copiable_values`,
         // never by the printed form.
         name_origin: Default::default(),
@@ -740,6 +792,31 @@ pub(crate) fn effective_prepare_face(obj: &GameObject) -> Option<&BackFaceData> 
         return obj.copied_prepare_face.as_deref();
     }
     stored_alternative_face(obj).filter(|face| is_prepare_spell_face(face))
+}
+
+fn case_state_with_condition(
+    obj: &GameObject,
+    solve_condition: Option<Arc<SolveCondition>>,
+) -> Option<CaseState> {
+    let is_solved = obj.case_state.as_ref().is_some_and(|case| case.is_solved);
+    (is_solved || solve_condition.is_some()).then_some(CaseState {
+        is_solved,
+        solve_condition,
+    })
+}
+
+/// CR 707.2a + CR 719.3b: a copy replaces the condition, not the designation.
+pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
+    let condition = if obj.face_down {
+        None
+    } else if obj.layer1_copy_effect.is_some() {
+        obj.copied_solve_condition.clone()
+    } else {
+        obj.case_state
+            .as_ref()
+            .and_then(|case| case.solve_condition.clone())
+    };
+    case_state_with_condition(obj, condition)
 }
 
 /// CR 722.2b: the prepare spell a database card face's printed card carries —
@@ -893,6 +970,10 @@ pub(crate) fn copiable_values_from_face(
         // draw via `printed_prepare_face`; a meld result is not a preparation
         // card and passes `None`).
         prepare_face,
+        solve_condition: result_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
         name_origin: Default::default(),
         static_definitions: Arc::new(result_face.static_abilities.clone()),
     }
@@ -934,13 +1015,13 @@ pub fn apply_copiable_values(
     obj.mana_cost = values.mana_cost.clone();
     obj.color = values.color.clone();
     obj.card_types = values.card_types.clone();
-    obj.power = values.power;
-    obj.toughness = values.toughness;
+    obj.set_power(values.power);
+    obj.set_toughness(values.toughness);
     // CR 613.1a + CR 613.4b: a copy replaces the copiable baseline seen by
     // subsequent layer-7b/base-power reads until the next layer reset.
-    obj.layer_base_power = values.power;
-    obj.layer_base_toughness = values.toughness;
-    obj.loyalty = values.loyalty;
+    obj.set_layer_base_power(values.power);
+    obj.set_layer_base_toughness(values.toughness);
+    obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
     // All four ability sets are Arc-shared — refcount bumps, no deep copy.
@@ -991,6 +1072,8 @@ pub fn apply_copiable_values(
     // loses it). Layer-derived, not written into the stored `back_face`;
     // `effective_prepare_face` selects between the two.
     obj.copied_prepare_face = values.prepare_face.clone();
+    obj.copied_solve_condition
+        .clone_from(&values.solve_condition);
     // CR 707.9b + CR 707.3 + CR 613.1a: EVERY applied copy assigns the name
     // origin — a later ordinary copy therefore resets an earlier exception,
     // and a chained copy of an exception-named copy keeps the folded
@@ -1007,9 +1090,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.mana_cost = values.mana_cost.clone();
     obj.color = values.color.clone();
     obj.card_types = values.card_types.clone();
-    obj.power = values.power;
-    obj.toughness = values.toughness;
-    obj.loyalty = values.loyalty;
+    obj.set_power(values.power);
+    obj.set_toughness(values.toughness);
+    obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
     obj.abilities = Arc::clone(&values.abilities);
@@ -1021,10 +1104,10 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_mana_cost = values.mana_cost.clone();
     obj.base_color = values.color.clone();
     obj.base_card_types = values.card_types.clone();
-    obj.base_power = values.power;
-    obj.base_toughness = values.toughness;
-    obj.layer_base_power = values.power;
-    obj.layer_base_toughness = values.toughness;
+    obj.set_copiable_base_power(values.power);
+    obj.set_copiable_base_toughness(values.toughness);
+    obj.set_layer_base_power(values.power);
+    obj.set_layer_base_toughness(values.toughness);
     obj.base_loyalty = values.loyalty;
     obj.base_printed_loyalty = values.printed_loyalty;
     obj.base_keywords = values.keywords.clone();
@@ -1066,6 +1149,11 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     if values.prepare_face.is_some() {
         obj.back_face = stored_alternative_of_values(values);
     }
+    // CR 707.2a + CR 719.3b: materialize the abilities, not the donor's designation.
+    obj.case_state = values.solve_condition.as_ref().map(|condition| CaseState {
+        is_solved: false,
+        solve_condition: Some(Arc::clone(condition)),
+    });
     // CR 707.9b: a folded name EXCEPTION is part of the materialized base —
     // the Step-1 seed restores the runtime marker from this every pass.
     obj.base_name_origin = (values.name_origin
@@ -1099,11 +1187,11 @@ pub(crate) fn stored_alternative_face(obj: &GameObject) -> Option<&BackFaceData>
 pub fn snapshot_object_face(obj: &GameObject) -> BackFaceData {
     BackFaceData {
         name: obj.name.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
-        loyalty: obj.loyalty,
+        power: obj.power(Reader::Bookkeeping),
+        toughness: obj.toughness(Reader::Bookkeeping),
+        loyalty: obj.loyalty(Reader::Bookkeeping),
         printed_loyalty: obj.printed_loyalty,
-        defense: obj.defense,
+        defense: obj.defense(Reader::Bookkeeping),
         card_types: obj.card_types.clone(),
         mana_cost: obj.mana_cost.clone(),
         keywords: obj.keywords.clone(),
@@ -1222,8 +1310,8 @@ pub fn snapshot_object_face(obj: &GameObject) -> BackFaceData {
 pub fn snapshot_object_base_face(obj: &GameObject) -> BackFaceData {
     BackFaceData {
         name: obj.base_name.clone(),
-        power: obj.base_power,
-        toughness: obj.base_toughness,
+        power: obj.copiable_base_power(Reader::Bookkeeping),
+        toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         defense: obj.base_defense,
@@ -1380,6 +1468,9 @@ fn collect_conjure_names(effect: &Effect, out: &mut OutsideGameSeeds) {
         // objects the resolver finds by printed identity — they need no registry
         // seeding.
         Effect::Meld { result, .. } => out.paper.push(result.clone()),
+        Effect::DraftFromSpellbook {
+            book: Some(book), ..
+        } => out.digital.extend(book.iter().cloned()),
         _ => {}
     }
 }
@@ -1412,7 +1503,16 @@ fn walk_static(static_def: &StaticDefinition, out: &mut OutsideGameSeeds) {
     });
 }
 
-#[cfg(test)]
+fn walk_resolved(ability: &ResolvedAbility, out: &mut OutsideGameSeeds) {
+    walk_effect(&ability.effect, out);
+    for mode in &ability.mode_abilities {
+        walk_ability_def(mode, out);
+    }
+    for (_, child) in ability.child_links() {
+        walk_resolved(child, out);
+    }
+}
+
 fn walk_effect(effect: &Effect, out: &mut OutsideGameSeeds) {
     let _ = visit_effect(effect, &mut |e| {
         collect_conjure_names(e, out);
@@ -1423,19 +1523,48 @@ fn walk_effect(effect: &Effect, out: &mut OutsideGameSeeds) {
 /// Collect every outside-the-game name seeded by the faces present in the game:
 /// each object's printed face (resolved via the database) plus every deck-pool
 /// face (carried inline as `DeckEntry.card`).
-///
-/// Boundary: only printed faces are seeds. A sourceless object (a token or
-/// emblem with no `printed_ref`) whose granted ability conjures would not seed
-/// its target. No current card hits this; revisit if a printed-faceless
-/// conjure source is ever added.
+/// An object's own abilities, copy effects and waiting abilities seed too: a token or a
+/// departed source can leave no other face with the same instruction.
 fn collect_seed_conjure_names(state: &GameState, db: &CardDatabase) -> OutsideGameSeeds {
     let mut names = OutsideGameSeeds::default();
 
     for object in state.objects.values() {
+        for ability in object.base_abilities.iter() {
+            walk_ability_def(ability, &mut names);
+        }
+        for trigger in object.base_trigger_definitions.iter() {
+            walk_trigger(trigger, &mut names);
+        }
+        for static_def in object.base_static_definitions.iter() {
+            walk_static(static_def, &mut names);
+        }
+        for replacement in object.base_replacement_definitions.iter() {
+            walk_replacement(replacement, &mut names);
+        }
         if let Some(printed_ref) = &object.printed_ref {
             if let Some(face) = db.get_face_by_printed_ref(printed_ref) {
                 collect_conjure_names_from_face(face, &mut names);
             }
+        }
+    }
+
+    for modification in state
+        .transient_continuous_effects
+        .iter()
+        .flat_map(|effect| &effect.modifications)
+    {
+        let _ = visit_continuous_mod(modification, &mut |effect| {
+            collect_conjure_names(effect, &mut names);
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    state.for_each_loop_ability_carrier(&mut |_, ability| walk_resolved(ability, &mut names));
+    for ability in state.resolution_stack.paused_abilities() {
+        walk_resolved(ability, &mut names);
+    }
+    for owner in PendingCastOwner::ALL {
+        if let Some(pending) = state.pending_cast_at(owner) {
+            walk_resolved(&pending.ability, &mut names);
         }
     }
 
@@ -1815,6 +1944,9 @@ pub fn rehydrate_game_from_card_db_with_finalization(
     db: &CardDatabase,
     finalization: CardDbRehydrationFinalization,
 ) {
+    restore_legacy_copy_solve_conditions(state, db);
+    // A recovered trigger can be the only seed for its draft choices.
+    recover_spellbook_lists(state, db);
     rehydrate_card_db_metadata(state, db);
     rehydrate_printed_faces(state, db, finalization);
     rehydrate_recovery_checkpoint_faces(state, db);
@@ -1841,6 +1973,51 @@ fn rehydrate_printed_faces(
     }
 }
 
+/// The display face is a candidate, not proof: restore only the condition of an
+/// ability stored in the copy.
+fn restore_legacy_copy_solve_conditions(state: &mut GameState, db: &CardDatabase) {
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for modification in effect.modifications.iter_mut() {
+            let ContinuousModification::CopyValues { values, display } = modification else {
+                continue;
+            };
+            if values.solve_condition.is_some() {
+                continue;
+            }
+            let Some(reference) = &display.printed_ref else {
+                continue;
+            };
+            let Some(face) = db.get_face_by_printed_ref(reference) else {
+                continue;
+            };
+            let origins = &values.trigger_printed_origins;
+            let matching_trigger =
+                |saved: &TriggerDefinition, printed: &TriggerDefinition, index: usize| {
+                    saved == printed
+                        && origins
+                            .get(index)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|origin| origin.printed_ref == *reference)
+                };
+            if face.solve_condition.is_some()
+                && face.triggers.iter().any(|printed| {
+                    matches!(printed.condition, Some(TriggerCondition::SolveConditionMet))
+                        && values
+                            .trigger_definitions
+                            .iter()
+                            .enumerate()
+                            .any(|(index, saved)| matching_trigger(saved, printed, index))
+                })
+            {
+                values.solve_condition = face
+                    .solve_condition
+                    .as_ref()
+                    .map(|condition| Arc::new(condition.clone()));
+            }
+        }
+    }
+}
+
 /// A staged payment's recovery checkpoint is a second executable board: its
 /// prompt is answered on it and settlement installs it as the game. It takes
 /// the same printed-face restore as the board that carries it, so settling the
@@ -1855,6 +2032,8 @@ fn rehydrate_recovery_checkpoint_faces(state: &mut GameState, db: &CardDatabase)
     else {
         return;
     };
+    restore_legacy_copy_solve_conditions(&mut checkpoint.state, db);
+    recover_spellbook_lists(&mut checkpoint.state, db);
     rehydrate_printed_faces(
         &mut checkpoint.state,
         db,
@@ -1896,7 +2075,7 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
     // "choose a land card name") leaves the AI with zero legal candidates after a
     // game is restored from a persisted snapshot, deadlocking the session.
     if state.all_card_names.is_empty() {
-        state.all_card_names = db.card_names().into();
+        state.all_card_names = db.card_names();
     }
 
     // CR 400.11 + CR 400.11b: stock the sealed-booster shelf for a game that can
@@ -2029,29 +2208,119 @@ fn collect_meld_effects_from_ability<'a>(
     }
 }
 
-/// Re-apply printed faces from `db` to every object that carries a `printed_ref`.
+fn restore_missing_back_face_layout(
+    back_face: &mut BackFaceData,
+    db: &CardDatabase,
+    card_face: &CardFace,
+) {
+    if back_face.layout_kind.is_some() {
+        return;
+    }
+    back_face.layout_kind = db
+        .get_by_name(&card_face.name)
+        .and_then(|rules| match &rules.layout {
+            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
+            CardLayout::Transform(..) => Some(LayoutKind::Transform),
+            CardLayout::Modal(..) => Some(LayoutKind::Modal),
+            CardLayout::Meld(..) => Some(LayoutKind::Meld),
+            CardLayout::Omen(..) => Some(LayoutKind::Omen),
+            // CR 710.1b: restore the flip tag to keep the stored alternative
+            // half out of the double-faced paths.
+            CardLayout::Flip(..) => Some(LayoutKind::Flip),
+            // CR 722.2b + CR 722.2c: the prepare spell is a copiable alternative
+            // of one card. Its tag keeps it out of the double-faced paths.
+            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
+            _ => None,
+        })
+        .or_else(|| {
+            // Export-loaded databases have no CardRules.
+            card_face
+                .scryfall_oracle_id
+                .as_deref()
+                .and_then(|id| db.get_layout_kind(id))
+        });
+}
+
+fn populate_specialize_faces(obj: &mut GameObject, db: &CardDatabase, card_face: &CardFace) {
+    if obj.specialize_faces.is_none() {
+        if let Some(CardLayout::Specialize(_, variants)) =
+            db.get_by_name(&card_face.name).map(|rules| &rules.layout)
+        {
+            obj.specialize_faces =
+                Some(super::specialize::specialize_faces_from_variants(variants));
+        }
+    }
+}
+
+/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
 /// Does not finalize public state or flush layers.
 fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
     let object_ids: Vec<_> = state.objects.keys().copied().collect();
     let mut refreshed_ids = Vec::new();
     let mut changed_any = false;
     let mut changed_battlefield = false;
+    let copied_ids: HashSet<_> = state
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(modification, ContinuousModification::CopyValues { .. })
+            }) && transient_effect_is_live(state, effect)
+        })
+        .filter_map(|effect| filter_names_single_object(&effect.affected, effect.source_id))
+        .collect();
 
     for object_id in object_ids {
-        let Some(printed_ref) = state
-            .objects
-            .get(&object_id)
-            .and_then(|obj| obj.printed_ref.clone())
-        else {
+        let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-
-        let Some(card_face) = db.get_face_by_printed_ref(&printed_ref).cloned() else {
-            continue;
-        };
-
-        let object = &state.objects[&object_id];
         let zone = object.zone;
+        // Equal printed refs use the normal refresh; there is no different face to protect.
+        // CR 613.2a: otherwise live effects restore copy and merge overlays.
+        // CR 702.26f: an expired copy can stay frozen in the live fields until phase-in.
+        if (object.base_printed_ref.is_none() || object.printed_ref != object.base_printed_ref)
+            && (copied_ids.contains(&object_id)
+                || (object.base_printed_ref.is_some() && object.is_phased_out_permanent()))
+        {
+            changed_battlefield |= zone == Zone::Battlefield;
+            // CR 111.3: token art does not identify the token's stored faces.
+            if !object.component_is_represented_by_a_card() {
+                continue;
+            }
+            let Some(card_face) = object
+                .base_printed_ref
+                .as_ref()
+                .and_then(|identity| db.get_face_by_printed_ref(identity))
+            else {
+                continue;
+            };
+            let obj = state
+                .objects
+                .get_mut(&object_id)
+                .expect("id from live keys");
+            if let Some(back_face) = obj.back_face.as_mut() {
+                restore_missing_back_face_layout(back_face, db, card_face);
+            } else if !obj.is_face_down_component() {
+                // CR 701.27a + CR 708.2a: recover the other face, not a face-down stash.
+                obj.back_face = back_face_for_card_face_with_printed_ref(
+                    db,
+                    card_face,
+                    obj.base_printed_ref.as_ref(),
+                );
+            }
+            populate_specialize_faces(obj, db, card_face);
+            changed_any = true;
+            continue;
+        }
+
+        let Some(printed_ref) = object.printed_ref.as_ref() else {
+            continue;
+        };
+
+        let Some(card_face) = db.get_face_by_printed_ref(printed_ref).cloned() else {
+            continue;
+        };
+
         let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
         // actual spell, including its parked resolving carrier, until Stack exit.
@@ -2137,30 +2406,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // reference names whatever the token copies (Encouraging Aviator under
                 // Mirrorweave), so inferring from it would make a double-faced token
                 // single-faced.
-                if !obj.is_token && back_face.layout_kind.is_none() {
-                    back_face.layout_kind = db
-                        .get_by_name(&card_face.name)
-                        .and_then(|rules| match &rules.layout {
-                            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
-                            CardLayout::Transform(..) => Some(LayoutKind::Transform),
-                            CardLayout::Modal(..) => Some(LayoutKind::Modal),
-                            CardLayout::Meld(..) => Some(LayoutKind::Meld),
-                            CardLayout::Omen(..) => Some(LayoutKind::Omen),
-                            // CR 710.1b: restore the flip tag so a reloaded
-                            // flip permanent's stashed alternative face stays
-                            // excluded from the double-faced paths.
-                            CardLayout::Flip(..) => Some(LayoutKind::Flip),
-                            // CR 722.2b + CR 722.2c: a preparation card's prepare spell is a stored alternative of one card, so its face keeps the `Prepare` tag (a single-faced alternative, not a double face).
-                            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
-                            _ => None,
-                        })
-                        .or_else(|| {
-                            // Fallback for export-loaded databases where `cards` is empty.
-                            card_face
-                                .scryfall_oracle_id
-                                .as_deref()
-                                .and_then(|id| db.get_layout_kind(id))
-                        });
+                if !obj.is_token {
+                    restore_missing_back_face_layout(back_face, db, &card_face);
                 }
             }
 
@@ -2189,15 +2436,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 continue;
             }
 
-            // Digital-only Specialize: load all specialized faces for runtime choice.
-            if obj.specialize_faces.is_none() {
-                if let Some(rules) = db.get_by_name(&card_face.name) {
-                    if let CardLayout::Specialize(_, variants) = &rules.layout {
-                        obj.specialize_faces =
-                            Some(super::specialize::specialize_faces_from_variants(variants));
-                    }
-                }
-            }
+            populate_specialize_faces(obj, db, &card_face);
 
             populate_back_face_if_dfc(obj, db, &card_face);
             if let Some(prohibition) = cast_prohibition {
@@ -3016,7 +3255,7 @@ mod tests {
                 state
                     .format_config
                     .validate_for_player_count(state.players.len() as u8)?;
-                state.all_card_names = db.card_names().into();
+                state.all_card_names = db.card_names();
                 rehydrate_game_from_card_db_with_finalization(
                     state,
                     &db,
@@ -3096,10 +3335,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.base_characteristics_initialized = true;
             obj.base_replacement_definitions = Arc::new(vec![printed_def()]);
             obj.replacement_definitions = vec![printed_def()].into();
@@ -3194,10 +3433,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_color = vec![ManaColor::Black];
             obj.base_characteristics_initialized = true;
             let mut back = snapshot_object_base_face(obj);
@@ -3247,13 +3486,14 @@ mod tests {
         {
             let obj = state.objects.get_mut(&fixture).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             let mut back = snapshot_object_face(obj);
             back.name = "Unseeded Back".to_string();
             obj.back_face = Some(back);
             assert!(
-                !obj.base_characteristics_initialized && obj.base_power.is_none(),
+                !obj.base_characteristics_initialized
+                    && obj.copiable_base_power(Reader::Outside).is_none(),
                 "reach-guard: the fixture's base is unseeded"
             );
         }
@@ -4110,7 +4350,7 @@ mod tests {
         source.base_printed_loyalty = Some(PrintedLoyalty::X);
         source.printed_loyalty = Some(PrintedLoyalty::X);
         source.base_loyalty = Some(0);
-        source.loyalty = Some(0);
+        source.set_loyalty(Some(0));
 
         let values = intrinsic_copiable_values(&source);
         assert_eq!(values.printed_loyalty, Some(PrintedLoyalty::X));
@@ -4741,8 +4981,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert!(obj.keywords.is_empty());
         assert!(obj.abilities.is_empty());
 
@@ -4803,7 +5043,7 @@ mod tests {
             let object = state.objects.get_mut(id).unwrap();
             object.prototype_form = Some(form.clone());
             object.name = "stale display".to_string();
-            object.power = Some(77);
+            object.set_power(Some(77));
         }
         // CR 718.3b: the ordinary positive is a permanent inside the form's
         // lifetime; `expired` stays in the library, outside it (CR 718.4).
@@ -4813,8 +5053,8 @@ mod tests {
             object.is_token = true;
             object.zone = Zone::Battlefield;
             object.base_printed_ref = None;
-            object.power = Some(6);
-            object.toughness = Some(8);
+            object.set_power(Some(6));
+            object.set_toughness(Some(8));
         }
         {
             let object = state.objects.get_mut(face_down).unwrap();
@@ -4843,14 +5083,17 @@ mod tests {
         assert_eq!(state.objects[ordinary].name, "Form isolation");
         assert_eq!(
             (
-                state.objects[ordinary].power,
-                state.objects[ordinary].toughness
+                state.objects[ordinary].power(Reader::Outside),
+                state.objects[ordinary].toughness(Reader::Outside)
             ),
             (Some(2), Some(1))
         );
         assert_eq!(state.objects[ordinary].mana_cost, form.mana_cost);
         assert_eq!(state.objects[ordinary].color, form.colors);
-        assert_eq!(state.objects[ordinary].base_power, Some(4));
+        assert_eq!(
+            state.objects[ordinary].copiable_base_power(Reader::Outside),
+            Some(4)
+        );
         assert_eq!(state.objects[ordinary].prototype_form, Some(form.clone()));
         // CR 718.4: outside the stack and battlefield the refreshed card keeps
         // only its normal characteristics, and the expired form is dropped.
@@ -4860,8 +5103,8 @@ mod tests {
         );
         assert_eq!(
             (
-                state.objects[expired].power,
-                state.objects[expired].toughness
+                state.objects[expired].power(Reader::Outside),
+                state.objects[expired].toughness(Reader::Outside)
             ),
             (Some(4), Some(3))
         );
@@ -4875,7 +5118,10 @@ mod tests {
         assert!(state.objects[expired].color.is_empty());
         assert_eq!(state.objects[expired].prototype_form, None);
         assert_eq!(
-            (state.objects[token].power, state.objects[token].toughness),
+            (
+                state.objects[token].power(Reader::Outside),
+                state.objects[token].toughness(Reader::Outside)
+            ),
             (Some(6), Some(8))
         );
         assert_eq!(state.objects[token].name, "stale display");
@@ -4889,8 +5135,8 @@ mod tests {
         );
         assert_eq!(
             (
-                state.objects[face_down].power,
-                state.objects[face_down].toughness
+                state.objects[face_down].power(Reader::Outside),
+                state.objects[face_down].toughness(Reader::Outside)
             ),
             (Some(2), Some(2))
         );
@@ -4901,7 +5147,7 @@ mod tests {
         );
         for id in [missing_ref, missing_face] {
             assert_eq!(state.objects[id].name, "stale display");
-            assert_eq!(state.objects[id].power, Some(77));
+            assert_eq!(state.objects[id].power(Reader::Outside), Some(77));
         }
     }
 
@@ -5074,8 +5320,9 @@ mod tests {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             obj.base_loyalty = Some(3);
-            obj.loyalty = Some(1);
-            obj.counters.insert(CounterType::Loyalty, 1);
+            obj.set_loyalty(Some(1));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 1);
             obj.base_characteristics_initialized = true;
             obj.printed_ref = printed_ref_from_face(&face);
             obj.base_printed_ref = obj.printed_ref.clone();
@@ -5084,7 +5331,7 @@ mod tests {
         rehydrate_game_from_card_db(&mut state, &db);
 
         assert_eq!(
-            state.objects.get(&pw_id).unwrap().loyalty,
+            state.objects.get(&pw_id).unwrap().loyalty(Reader::Outside),
             Some(1),
             "rehydration must not reset loyalty to printed base when counters differ"
         );
@@ -5093,7 +5340,7 @@ mod tests {
                 .objects
                 .get(&pw_id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&1)
         );
@@ -5128,8 +5375,9 @@ mod tests {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
             obj.base_defense = Some(5);
-            obj.defense = Some(2);
-            obj.counters.insert(CounterType::Defense, 2);
+            obj.set_defense(Some(2));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 2);
             obj.base_characteristics_initialized = true;
             obj.printed_ref = printed_ref_from_face(&face);
             obj.base_printed_ref = obj.printed_ref.clone();
@@ -5138,7 +5386,11 @@ mod tests {
         rehydrate_game_from_card_db(&mut state, &db);
 
         assert_eq!(
-            state.objects.get(&battle_id).unwrap().defense,
+            state
+                .objects
+                .get(&battle_id)
+                .unwrap()
+                .defense(Reader::Outside),
             Some(2),
             "rehydration must not reset defense to printed base when counters differ"
         );
@@ -5147,7 +5399,7 @@ mod tests {
                 .objects
                 .get(&battle_id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense),
             Some(&2)
         );
@@ -5232,6 +5484,10 @@ mod tests {
             .collect();
         assert!(!scenario.state.meld_pair_registry.is_empty());
         assert_eq!(scenario.state.all_card_names.len(), db.card_names().len());
+        assert!(
+            std::sync::Arc::ptr_eq(&scenario.state.all_card_names, &db.card_names()),
+            "the game shares the database's card-name allocation"
+        );
         assert_eq!(
             db.face_index.typed_face_count(),
             game_faces + meld_faces.len()
@@ -5837,6 +6093,7 @@ mod tests {
             }),
         });
         def.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {
@@ -5869,6 +6126,9 @@ mod tests {
 
         let piles = Effect::SeparateIntoPiles {
             partition_subject: VoterScope::EachOpponent,
+            separator: None,
+            pile_chooser: None,
+            pile_faces: None,
             object_filter: TargetFilter::Any,
             chooser: PlayerScope::Controller,
             chosen_pile_effect: Box::new(conjure_ability("piles", Zone::Hand)),
@@ -5902,6 +6162,7 @@ mod tests {
             (
                 crate::types::ability::CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 "flips_win",
                 "flips_lose",
@@ -5969,7 +6230,7 @@ mod tests {
         )));
         let add_target_repl = Effect::AddTargetReplacement {
             replacement: Box::new(atr_replacement),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         };
         walk_effect(&add_target_repl, &mut names);
 
@@ -6044,6 +6305,7 @@ mod tests {
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger.execute = Some(Box::new(conjure_ability("trigger", Zone::Hand)));
         trigger.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {

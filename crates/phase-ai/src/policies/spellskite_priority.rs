@@ -173,7 +173,7 @@ mod tests {
         let id = create_object(state, CardId(2), AI, "Bear".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.toughness = Some(2);
+        obj.set_toughness(Some(2));
         id
     }
 

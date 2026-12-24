@@ -11,10 +11,10 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { CASTABLE_AFFORDANCE_IDLE } from "../../viewmodel/castableAffordance.ts";
+import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../viewmodel/boardAffordance.ts";
 import {
   isPlayOrCastAction,
   resolveSingleActionDispatch,
@@ -37,6 +37,12 @@ interface LibraryPileProps {
    * to its standalone click-to-play behavior.
    */
   onView?: (launcher: HTMLButtonElement) => void;
+  /**
+   * Draw the 44px phone tap area around the pile's face. Only the viewer's own
+   * pile takes it: in a split seat pane the neighbouring Exile pile sits 4px
+   * away, so the area would take Exile's taps.
+   */
+  phoneHitArea?: boolean;
 }
 
 function VisibleTopCard({ object }: { object: GameObject }) {
@@ -78,7 +84,7 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   );
 }
 
-export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
+export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: LibraryPileProps) {
   const { t } = useTranslation("game");
   const myId = usePlayerId();
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
@@ -95,7 +101,7 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
   // A card flight is presenting the top card itself, so the pile shows a back
   // in its place.
   const topInFlight = useAnimationStore(
-    (s) => topObjectId != null && s.flightVeiledObjectIds.has(topObjectId),
+    (s) => topObjectId != null && flightVeilCovers(s, topObjectId, "Library"),
   );
   const isRevealed = useGameStore((s) => {
     if (topObjectId == null) return false;
@@ -209,9 +215,9 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
         data-library-top-cast={canPlay ? "true" : "false"}
         data-grouped-ids={isPeeking && topObjectId != null ? String(topObjectId) : undefined}
         {...topHoverProps}
-        className={`relative block h-full w-full overflow-hidden rounded-lg border shadow-md ${
+        className={`${phoneHitArea ? "phone-hit touch-phone:overflow-visible " : ""}relative block h-full w-full overflow-hidden rounded-lg border ${TARGET_MARK_GLIDE} ${canPlay ? LIBRARY_TOP_PLAYABLE : LIBRARY_TOP_REST} ${
           canPlay
-            ? `border-amber-400 ${CASTABLE_AFFORDANCE_IDLE} cursor-pointer`
+            ? "cursor-pointer"
             : isRevealed
               ? `border-amber-500 ${canView ? "cursor-pointer" : "cursor-default"}`
               : isPeeking
@@ -232,7 +238,7 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
       <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />
 
       {/* Count badge */}
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
+      <div data-pile-count className="game-scaled-chrome pointer-events-none absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
         {count}
       </div>
     </div>

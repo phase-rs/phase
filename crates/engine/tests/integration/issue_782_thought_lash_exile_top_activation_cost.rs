@@ -5,6 +5,7 @@
 //! cost being paid. CR 602.2b + CR 601.2h: activating an ability pays its total
 //! cost, and an ability whose cost can't be paid can't be activated.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -295,8 +296,8 @@ fn phyrexian_devourer_counts_the_exiled_cards_mana_value() {
     );
     assert_eq!(
         (
-            runner.state().objects[&devourer].power,
-            runner.state().objects[&devourer].toughness
+            runner.state().objects[&devourer].power(Reader::Outside),
+            runner.state().objects[&devourer].toughness(Reader::Outside)
         ),
         (Some(4), Some(4)),
         "CR 608.2k: X must equal the exiled card's mana value (3), leaving a 4/4"
@@ -394,7 +395,7 @@ fn a_direct_activation_affects_the_card_its_own_cost_exiled() {
     );
     assert_eq!(
         runner.state().objects[&top]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -520,7 +521,7 @@ fn a_targetful_activation_affects_the_card_its_own_cost_exiled() {
     );
     assert_eq!(
         runner.state().objects[&top]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),

@@ -15,6 +15,7 @@
 //! corpus (the MAR set is released and ungated; see `set_gating.rs`).
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
@@ -65,8 +66,8 @@ fn attach_equipment(
     obj.card_types.core_types = vec![CoreType::Artifact];
     obj.card_types.subtypes = vec!["Equipment".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
     obj.mana_cost = ManaCost::Cost {
         shards: vec![],
         generic: mv,
@@ -344,7 +345,7 @@ fn throw_resolves_as_activated_ability_not_spell() {
 
     // CR 120.1: the wall took damage equal to the Equipment's mana value (3).
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         3,
         "wall must take 3 damage (the unattached Equipment's mana value)"
     );
@@ -396,7 +397,7 @@ fn chosen_equipment_mana_value_drives_damage() {
             .expect("distribute");
         runner.advance_until_stack_empty();
         assert_eq!(
-            runner.state().objects[&wall].damage_marked,
+            runner.state().objects[&wall].damage_marked(Reader::Outside),
             expected,
             "wall must take exactly the chosen Equipment's mana value"
         );
@@ -430,7 +431,7 @@ fn unpayable_when_mana_value_below_target_count() {
         );
         let obj = runner.state_mut().objects.get_mut(&w).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
-        obj.toughness = Some(20);
+        obj.set_toughness(Some(20));
         w
     };
     let idx = throw_index(&runner, cap);
@@ -524,7 +525,7 @@ fn throw_unpayable_with_insufficient_mana() {
         "no ability on the stack when the mana leg is unpayable"
     );
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         0,
         "the wall takes no damage when Throw's mana leg is unpayable"
     );
@@ -696,7 +697,7 @@ fn unattach_cost_pays_with_one_of_two_attachments() {
     );
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         3,
         "wall takes the paid Equipment's mana value"
     );
@@ -806,8 +807,8 @@ fn catch_setup(active: engine::types::player::PlayerId) -> (GameRunner, ObjectId
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec!["Equipment".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
     }
     engine::game::layers::mark_layers_full(runner.state_mut());
     engine::game::layers::flush_layers(runner.state_mut());

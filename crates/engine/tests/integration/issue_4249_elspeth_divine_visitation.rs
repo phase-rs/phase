@@ -6,6 +6,7 @@
 //! substitute characteristics, or substitute then double — same 4/4 Angels).
 //! The engine must auto-resolve without a degenerate ordering prompt.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::planeswalker;
@@ -80,10 +81,11 @@ fn wire_elspeth(
     let obj = state.objects.get_mut(&elspeth).expect("elspeth");
     obj.card_types.core_types = vec![CoreType::Planeswalker];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.loyalty = Some(5);
-    obj.counters.insert(CounterType::Loyalty, 5);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_loyalty(Some(5));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 5);
     obj.abilities = Arc::new(parsed.abilities.clone());
     obj.base_abilities = Arc::new(parsed.abilities.clone());
     let reps = parsed.replacements.clone();
@@ -157,11 +159,23 @@ fn elspeth_plus_one_with_divine_visitation_auto_resolves_replacements() {
         "double + substitute must create two tokens; got {:?}",
         tokens
             .iter()
-            .map(|t| (&t.name, t.power, t.toughness))
+            .map(|t| (
+                &t.name,
+                t.power(Reader::Outside),
+                t.toughness(Reader::Outside)
+            ))
             .collect::<Vec<_>>()
     );
     for token in &tokens {
-        assert_eq!(token.power, Some(4), "substituted token is 4/4");
-        assert_eq!(token.toughness, Some(4), "substituted token is 4/4");
+        assert_eq!(
+            token.power(Reader::Outside),
+            Some(4),
+            "substituted token is 4/4"
+        );
+        assert_eq!(
+            token.toughness(Reader::Outside),
+            Some(4),
+            "substituted token is 4/4"
+        );
     }
 }

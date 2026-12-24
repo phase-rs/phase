@@ -1,4 +1,5 @@
 use crate::game::effects::choose_damage_source;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{prevention_shield_is_refused, ReplacementDurationExpiry};
 use crate::types::ability::{
@@ -105,10 +106,14 @@ pub(crate) fn resolve_source_filter(
             }
         }
         TargetFilter::Typed(tf) => {
-            let has_chosen_ref = tf
-                .properties
-                .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor));
+            let has_chosen_ref = tf.properties.iter().any(|p| {
+                matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if !has_chosen_ref {
                 return filter.clone();
             }
@@ -122,9 +127,14 @@ pub(crate) fn resolve_source_filter(
                 .get(&source_id)
                 .and_then(|obj| obj.current_chosen_color());
             let mut resolved = tf.clone();
-            resolved
-                .properties
-                .retain(|p| !matches!(p, FilterProp::IsChosenColor));
+            resolved.properties.retain(|p| {
+                !matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if let Some(color) = chosen_color {
                 resolved.properties.push(FilterProp::HasColor { color });
             }
@@ -283,6 +293,80 @@ fn typed_recipient_valid_card_filter(target: &TargetFilter) -> Option<TargetFilt
     }
 }
 
+/// CR 615.5 + CR 614.16 + CR 700.1: simultaneous counters of one kind on
+/// one bound permanent form one placement for “one or more” replacements.
+/// Keep the amount dynamic so each prevention application supplies its own count.
+fn combine_simultaneous_counter_placement(rider: &mut ResolvedAbility) {
+    use crate::types::ability::{QuantityExpr, QuantityRef, RepeatForTiming};
+
+    if rider.repeat_timing != RepeatForTiming::SimultaneousInstances
+        || rider.child_links().next().is_some()
+        || rider.condition.is_some()
+        || rider.optional
+        || rider.optional_targeting
+        || rider.optional_for.is_some()
+        || rider.optional_player.is_some()
+        || rider.unless_pay.is_some()
+        || rider.modal.is_some()
+        || rider.repeat_until.is_some()
+        || rider.player_scope.is_some()
+        || rider.multi_target.is_some()
+        || rider.distribute.is_some()
+        || rider.distribution.is_some()
+    {
+        return;
+    }
+    let ([TargetRef::Object(id)], [pin]) = (
+        rider.targets.as_slice(),
+        rider.target_incarnations.as_slice(),
+    ) else {
+        return;
+    };
+    let Effect::PutCounter {
+        target: TargetFilter::ParentTarget,
+        count,
+        ..
+    } = &mut rider.effect
+    else {
+        return;
+    };
+    if pin.object_id != *id || !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+        return;
+    }
+    if let Some(amount) = rider.repeat_for.take_if(|expr| {
+        matches!(
+            expr,
+            QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount
+            }
+        )
+    }) {
+        *count = amount;
+    }
+}
+
+/// CR 616.1 + CR 615.5: shields of equal size on one host can have different riders.
+/// CR 400.2 + CR 400.7: capture the face-up resolving spell's name at installation,
+/// before its storage id can refer to a different object or a hidden card.
+fn prevention_shield_description(state: &GameState, ability: &ResolvedAbility) -> String {
+    ability
+        .source_ref(state)
+        .filter(|source| {
+            state.resolving_stack_object == Some(*source)
+                && source.is_current(state)
+                && crate::game::stack::resolving_spell_is_still_on_the_stack(
+                    state,
+                    source.object_id,
+                )
+        })
+        .and_then(|source| state.objects.get(&source.object_id))
+        .filter(|spell| !spell.face_down && !spell.name.is_empty())
+        .map_or_else(
+            || "Prevent damage".to_string(),
+            |spell| format!("Prevent damage with {}", spell.name),
+        )
+}
+
 /// CR 615 + CR 611.2a: Prevent damage — creates a prevention shield.
 ///
 /// The shield is a `ReplacementDefinition` with `ShieldKind::Prevention` (or
@@ -430,12 +514,11 @@ pub fn resolve(
         None => amount,
     };
 
-    // Build the prevention shield replacement definition.
     // Note: valid_card is NOT set here — targeted shields scope via placement on the target
     // object, and global shields (pending_damage_replacements) must match any damage event.
     let mut shield = ReplacementDefinition::new(ReplacementEvent::DamageDone)
         .prevention_shield(amount)
-        .description("Prevent damage".to_string());
+        .description(prevention_shield_description(state, ability));
 
     // CR 615.1a + CR 615.3 + CR 614.1a: A one-shot "the next time [target
     // creature] would deal damage this turn, prevent that damage" shield (Awe
@@ -552,11 +635,11 @@ pub fn resolve(
                         Box::new(ability.clone()),
                         state,
                     ));
-                    state.waiting_for = WaitingFor::DamageSourceChoice {
+                    state.set_waiting_for(WaitingFor::DamageSourceChoice {
                         player: ability.controller,
                         source_filter: prompt_filter,
                         options,
-                    };
+                    });
                     events.push(GameEvent::EffectResolved {
                         kind: EffectKind::PreventDamage,
                         source_id: ability.source_id,
@@ -674,9 +757,7 @@ pub fn resolve(
     // payload in `GameState::replacement_continuations`. The
     // applier resolves `EventContextAmount` in the rider against
     // `last_effect_count` (stamped with the prevented amount at apply time), so
-    // no parse-time template reconstruction is needed; the whole sub-ability is
-    // cloned verbatim, preserving every field the canonical
-    // `build_resolved_from_def` converter round-trips.
+    // no parse-time template reconstruction is needed.
     if let Some(sub_ability) = &ability.sub_ability {
         if sub_ability.sub_link == SubAbilityLink::ContinuationStep {
             let mut rider = sub_ability.as_ref().clone();
@@ -688,6 +769,7 @@ pub fn resolve(
             // to a concrete object when the shield is created so the shield does not depend on
             // a live SOURCE — the same independence, applied here to the parent's referent).
             crate::game::effects::bind_detached_continuation_to_parent(state, ability, &mut rider);
+            combine_simultaneous_counter_placement(&mut rider);
             // CR 615.5: install once, before any hosting branch, so every hosted clone of the
             // shield names the same continuation; a path that hosts nothing leaves the entry
             // unnamed.
@@ -847,7 +929,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::game::object_reads::Reader;
     use crate::game::{effects::deal_damage, zones::create_object};
     use crate::types::ability::{
         PreventionAmount, PtValue, QuantityExpr, QuantityRef, ShieldKind, TypedFilter,
@@ -885,6 +967,50 @@ mod tests {
             source,
             PlayerId(0),
         )
+    }
+
+    #[test]
+    fn shield_description_only_names_the_public_resolving_spell() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let spell = scenario.add_spell_to_hand_from_oracle(P0, "New Way Forward", true,
+            "The next time a source of your choice would deal damage to you this turn, prevent that damage. When damage is prevented this way, New Way Forward deals that much damage to that source's controller and you draw that many cards.").id();
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::DamageSourceChoice { player: P0, .. }
+        ));
+        let ability = state
+            .resolving_stack_entry
+            .as_ref()
+            .unwrap()
+            .ability()
+            .unwrap();
+        assert_eq!(
+            prevention_shield_description(state, ability),
+            "Prevent damage with New Way Forward"
+        );
+
+        // CR 400.2 + CR 400.7: neither a hidden face nor a later incarnation
+        // can supply the name, even with the same storage id and zone.
+        let mut hidden = state.clone();
+        hidden.objects.get_mut(&spell).unwrap().face_down = true;
+        assert_eq!(
+            prevention_shield_description(&hidden, ability),
+            "Prevent damage"
+        );
+        let mut later = state.clone();
+        later.objects.get_mut(&spell).unwrap().bump_incarnation();
+        assert_eq!(
+            prevention_shield_description(&later, ability),
+            "Prevent damage"
+        );
     }
 
     /// CR 113.7a + CR 611.2a (issue #8485): an UNTARGETED (source-scoped)
@@ -1896,8 +2022,8 @@ mod tests {
         for id in [gideon, bystander] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
         }
 
         let ability = ResolvedAbility::new(
@@ -2082,7 +2208,14 @@ mod tests {
             creature_result,
             deal_damage::DamageResult::Applied(2)
         ));
-        assert_eq!(state.objects.get(&creature).unwrap().damage_marked, 2);
+        assert_eq!(
+            state
+                .objects
+                .get(&creature)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            2
+        );
     }
 
     #[test]
@@ -2218,7 +2351,14 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(bear_result, deal_damage::DamageResult::Applied(2)));
-        assert_eq!(state.objects.get(&bear).unwrap().damage_marked, 2);
+        assert_eq!(
+            state
+                .objects
+                .get(&bear)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            2
+        );
     }
 
     /// CR 608.2c + CR 611.2c + CR 615.11 (issue #6682): A `TrackedSet(0)`
@@ -2385,7 +2525,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&countered).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let uncountered = create_object(
             &mut state,
@@ -2440,13 +2581,13 @@ mod tests {
             .objects
             .get_mut(&uncountered)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&countered)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .remove(&CounterType::Plus1Plus1);
 
         let attacker = create_object(
@@ -2742,7 +2883,11 @@ mod tests {
         // Shield must still exist and still be unconsumed — every fire was
         // absorbed without depleting the host's replacement_definitions.
         let host = state.objects.get(&target_creature).unwrap();
-        assert_eq!(host.damage_marked, 0, "no damage should have been marked");
+        assert_eq!(
+            host.damage_marked(Reader::Outside),
+            0,
+            "no damage should have been marked"
+        );
         assert_eq!(
             host.replacement_definitions.len(),
             1,
@@ -4301,8 +4446,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&host).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let source = create_object(
             &mut state,
@@ -4399,7 +4544,8 @@ mod tests {
         .expect("submit the CR 616.1 replacement choice");
 
         assert_eq!(
-            state.objects[&host].damage_marked, 0,
+            state.objects[&host].damage_marked(Reader::Outside),
+            0,
             "the damage is prevented"
         );
         // CR 614.5: exactly ONE of the two shields absorbs the event — compared by
@@ -4463,8 +4609,8 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&host).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
             }
             let shield_source = create_object(
                 &mut state,

@@ -101,10 +101,12 @@ impl PriorityTapPaymentAnnouncements {
 
 /// Enumerates the tap-payment families that have a possible non-source payer.
 /// The normal reducers remain authoritative for chosen payer legality and for
-/// payment, including all threshold validation.
+/// payment, including all threshold validation. `split_second_active` is this
+/// window's `keywords::stack_has_split_second`.
 pub(in crate::game) fn priority_tap_payment_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> PriorityTapPaymentAnnouncements {
     let controller = principal.semantic_holder();
     let can_tap_creature = |object_id: ObjectId| {
@@ -133,6 +135,21 @@ pub(in crate::game) fn priority_tap_payment_announcements(
             .copied()
             .any(|candidate_id| candidate_id != object_id && can_tap_creature(candidate_id));
         if !has_other_tappable {
+            continue;
+        }
+        // CR 602.5 + CR 702.61a + CR 702.122a + CR 702.171a + CR 702.184a: Crew,
+        // Saddle, and Station are non-mana activated abilities; omit announcements
+        // when split second or a `CantActivateDuring` static prohibits activating
+        // abilities of this permanent so `preflight_priority_window` never hits
+        // `ReducerRejected`.
+        if super::casting::non_mana_keyword_activation_block_reason(
+            state,
+            controller,
+            object_id,
+            split_second_active,
+        )
+        .is_some()
+        {
             continue;
         }
         if object
@@ -252,7 +269,7 @@ pub struct PreparedContributionSnapshot {
 impl PreparedContributionSnapshot {
     /// Total captured power across all payers (pre-mutation values).
     pub fn total_contribution(&self) -> i32 {
-        self.contributions.iter().map(|(_, p)| *p).sum()
+        crate::game::arithmetic::sum_saturating_i32(self.contributions.iter().map(|(_, p)| *p))
     }
 
     /// CR 702.122a: whether the captured total meets the required power. Reads only
@@ -303,7 +320,12 @@ mod tests {
 
         // Mutate live power AFTER the snapshot. A snapshot that (incorrectly)
         // re-read live state would now report 8; the stored value must stay 3.
-        runner.state_mut().objects.get_mut(&payer).unwrap().power = Some(8);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&payer)
+            .unwrap()
+            .set_power(Some(8));
         assert_eq!(
             snapshot.total_contribution(),
             3,

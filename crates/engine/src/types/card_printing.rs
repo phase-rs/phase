@@ -195,6 +195,7 @@ impl FinishResolutionInput {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "display finish preference")]
 fn fallback_finish(available: impl Iterator<Item = CardFinish>) -> CardFinish {
     available
         .min_by_key(|finish| match finish {

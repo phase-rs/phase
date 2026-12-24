@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -94,7 +95,7 @@ fn assert_done(r: &GameRunner) {
 fn assert_counters(r: &GameRunner, id: ObjectId, expected: u32) {
     assert_eq!(
         r.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

@@ -313,6 +313,7 @@ fn free_mind_spring(scenario: GameScenario) -> (GameRunner, ObjectId) {
         .get_mut(&spell)
         .expect("spell exists")
         .casting_permissions = vec![CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
         duration: Duration::Permanent,
         granted_to: P0,
@@ -320,6 +321,7 @@ fn free_mind_spring(scenario: GameScenario) -> (GameRunner, ObjectId) {
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
@@ -329,6 +331,7 @@ fn free_mind_spring(scenario: GameScenario) -> (GameRunner, ObjectId) {
         alt_ability_cost: None,
         without_paying_mana_cost: true,
         land_enter_tapped: EtbTapState::Unspecified,
+        play_window: None,
     }];
     (runner, spell)
 }

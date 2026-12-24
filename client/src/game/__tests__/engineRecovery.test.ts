@@ -14,6 +14,7 @@ import {
   type LocalResumeInstall,
   type RestoredGameStateResult,
 } from "../../adapter/types";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { canUndo, getLocalGameBinding, requestLocalMutationPublication, retireLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
@@ -26,7 +27,7 @@ import {
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
-import { dispatchInteraction, restoreGameState } from "../dispatch";
+import { dispatchAction, dispatchInteraction, restoreGameState } from "../dispatch";
 
 const idb = vi.hoisted(() => ({ records: new Map<string, unknown>() }));
 
@@ -65,6 +66,13 @@ function checkpoints(gameId: string, states: GameState[]) {
 /** A viewer projection of the board: what the screen holds, never a save. */
 function projection(turn: number): GameState {
   return buildGameState({ waiting_for: PRIORITY, turn_number: turn });
+}
+
+function refuseFirstRead() {
+  const locks = new FifoWebLocks();
+  const request = vi.spyOn(locks, "request").mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+  vi.stubGlobal("navigator", { locks });
+  return request;
 }
 
 describe("engine recovery from the trusted save", () => {
@@ -110,6 +118,39 @@ describe("engine recovery from the trusted save", () => {
 
     await expect(attemptStateRehydrate()).resolves.toBe(false);
     expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("restores the turn checkpoint when the game lock is refused once", async () => {
+    const gameId = "legacy-lock";
+    const checkpoint = projection(4);
+    checkpoints(gameId, [checkpoint]);
+    const adapter = buildEngineAdapterMock(checkpoint);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: null, gameId, gameSessionGeneration: 1 });
+    const request = refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate()).toBe(true);
+      expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
+      expect(useGameStore.getState().gameState?.turn_number).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries the current save before falling back to a previous turn", async () => {
+    const gameId = "legacy-current";
+    const current = projection(6);
+    save(gameId, current);
+    checkpoints(gameId, [projection(4)]);
+    const adapter = buildEngineAdapterMock(current);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: null, gameId, gameSessionGeneration: 1 });
+    refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate()).toBe(true);
+      expect(adapter.restoreState).toHaveBeenCalledWith(current);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("migrates a pre-v42 checkpoint before the real restore path", async () => {
@@ -282,7 +323,7 @@ describe("recovery gate", () => {
 
     // A click on the board that is about to be replaced never reaches the
     // engine: its commit would be dropped with the old session.
-    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).resolves.toEqual([]);
+    await expect(dispatchAction({ type: "PassPriority" })).resolves.toBeUndefined();
     expect(adapter.submitAction).not.toHaveBeenCalled();
 
     restoring.resolve();
@@ -369,7 +410,7 @@ describe("recovery gate", () => {
       gameSessionGeneration: 2,
     });
 
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" });
     expect(newAdapter.submitAction).toHaveBeenCalledOnce();
 
     restoring.resolve();
@@ -456,13 +497,13 @@ describe("recovery gate", () => {
     expect(useGameStore.getState().gameState?.turn_number).toBe(5);
   });
 
-  it("resumes the saved game's automation even when a live choice freezes preferences", async () => {
+  it("installs preferences and resumes the saved game's automation while a shortcut offer is open", async () => {
     const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
     save("frozen", trusted);
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
     const frozenLegal = {
       ...LEGAL,
-      viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen: true } },
+      viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" } },
     } as unknown as LegalActionsResult;
     const resume = vi.fn(async () => ({
       snapshot: { state: trusted, legalResult: frozenLegal, seq: nextSnapshotSeq() },
@@ -476,8 +517,10 @@ describe("recovery gate", () => {
 
     await expect(attemptStateRehydrate()).resolves.toBe(true);
 
-    // No preference action is sent into a frozen prompt, but the resume runs.
-    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(adapter.submitAction).toHaveBeenCalledWith(
+      { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } },
+      expect.anything(),
+    );
     expect(resume).toHaveBeenCalledOnce();
   });
 
@@ -810,7 +853,7 @@ describe("engine recovery session fencing", () => {
       pair: { kind: "read", snapshot: advanced },
       checkpoint: { state: { state: a.state }, scope: before.scope! },
       outcome: { status: "applied", result: {
-        events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: 21 } }],
+        events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: { total: 21 } } }],
         log_entries: [oldLog],
       } },
     };
@@ -892,7 +935,7 @@ describe("engine recovery session fencing", () => {
         pair: { kind: "read", snapshot: newest },
         checkpoint: { state: { state: next.state }, scope: next.localPosition!.scope! },
         outcome: { status: "applied", result: {
-          events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }],
+          events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 } } }],
           log_entries: [{
             ...oldLog, turn: newest.state.turn_number, segments: [{ type: "Text", value: "Verified successor" }],
           }],
@@ -907,12 +950,14 @@ describe("engine recovery session fencing", () => {
         kind: "captured", context: newest.localPosition!, state: { state: newest.state },
       });
       vi.mocked(idbSet).mockImplementationOnce(async (key, value) => { idb.records.set(String(key), value); });
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      const playing = dispatchAction({ type: "PassPriority" });
+      await vi.runOnlyPendingTimersAsync();
+      await playing;
       await vi.advanceTimersByTimeAsync(0);
       const live = useGameStore.getState();
       expect(live.localPosition).toBe(newest.localPosition);
       expect(live.stateHistory).toHaveLength(1);
-      expect(live.eventHistory).toEqual([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }]);
+      expect(live.eventHistory).toEqual([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 } } }]);
       expect(live.logHistory[0].segments).toEqual([{ type: "Text", value: "Verified successor" }]);
       expect(idb.records.get(gameKey)).toEqual({ state: newest.state });
       if (receipt.outcome.status !== "applied") throw new Error("Expected old sidecars");
@@ -946,6 +991,46 @@ describe("engine recovery session fencing", () => {
     expect(useGameStore.getState().gameState).toBe(a.state);
     expect(getLocalGameBinding()).toBeUndefined();
     expect(vi.mocked(idbSet)).toHaveBeenCalledTimes(saves);
+  });
+
+  it("recovers the matching game from the ring after one lock refusal", async () => {
+    const { binding, resume } = await setup();
+    binding.trusted = undefined;
+    const restored = pair(2, "ring-recovery");
+    const gameId = "owned-game";
+    // This case exercises confirmed primary absence after the retry.
+    idb.records.delete(GAME_KEY_PREFIX + gameId);
+    const ring = [restored.state, { ...restored.state, game_number: binding.lastVerifiedGameNumber + 1 }];
+    checkpoints(gameId, ring);
+    resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(restored, false));
+    const request = refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate(binding)).toMatchObject({ kind: "installed" });
+      expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
+      expect(resume.mock.calls[2][0]).toEqual(restored.state);
+      expect(useGameStore.getState().gameState).toBe(restored.state);
+    } finally {
+      vi.unstubAllGlobals();
+      idb.records.delete(GAME_CHECKPOINTS_PREFIX + gameId);
+    }
+  });
+
+  it("retries the owned save instead of installing an older ring entry", async () => {
+    const { binding, resume } = await setup();
+    binding.trusted = undefined;
+    const current = pair(3, "current-recovery");
+    save("owned-game", current.state);
+    checkpoints("owned-game", [pair(2, "older").state]);
+    resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(current, false));
+    refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate(binding)).toMatchObject({ kind: "installed" });
+      expect(resume.mock.calls[2][0]).toEqual(current.state);
+    } finally {
+      vi.unstubAllGlobals();
+      idb.records.delete(GAME_KEY_PREFIX + "owned-game");
+      idb.records.delete(GAME_CHECKPOINTS_PREFIX + "owned-game");
+    }
   });
 
   it("uses already bound trusted bytes and reports an exact ordinary retry position only after installation", async () => {

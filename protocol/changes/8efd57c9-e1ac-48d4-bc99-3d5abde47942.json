@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PendingPlayerScopeTail gains the optional arrival_counts channel: a paused player-scope ChangeZoneAll clause carries each seat's arrival count to its detached 'that many' tail. An older peer would drop the channel and resolve the tail against only the last leg's count."
+}

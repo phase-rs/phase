@@ -17,6 +17,7 @@
 
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
@@ -115,7 +116,7 @@ fn elf_warrior_token_count(runner: &GameRunner) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -246,6 +247,23 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
 
     runner.cast(spell).choose_option("Elf").resolve();
 
+    // CR 616.1 + CR 614.12: both matched Elves enter simultaneously with riot,
+    // so staged approval asks P0 which Elf's replacement decision to make first
+    // before either Elf enters the battlefield.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementDecisionOrder {
+            player: P0,
+            objects: vec![hit_one, hit_two],
+        },
+        "both matched Elves hold a simultaneous riot decision"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![hit_one],
+        })
+        .expect("choose the first matched Elf's riot decision first");
+
     // Reach guard: the first matched Elf's entry pauses on its riot choice.
     assert!(
         matches!(
@@ -258,10 +276,15 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("choose riot's +1/+1 counter for the first Elf");
-    assert_zone(&runner, hit_one, Zone::Battlefield, "the first matched Elf");
+    assert_zone(
+        &runner,
+        hit_one,
+        Zone::Library,
+        "staged approval holds the first Elf in library until every replacement is decided",
+    );
 
-    // Discriminating assertion: the second matched Elf was parked on the same
-    // batch, so its own riot choice surfaces now.
+    // Discriminating assertion: the second matched Elf rides the same staged
+    // batch, so its own riot choice surfaces now before delivery begins.
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -280,6 +303,7 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
     runner.advance_until_stack_empty();
     assert_stack_empty_priority(&runner);
 
+    assert_zone(&runner, hit_one, Zone::Battlefield, "the first matched Elf");
     assert_zone(
         &runner,
         hit_two,
@@ -811,7 +835,10 @@ fn destroy_the_evidence_mills_the_whole_revealed_pile_as_one_event() {
     // Discriminating assertion: one event, one trigger (+1/+1, not +2/+2).
     let devourer_obj = &runner.state().objects[&devourer];
     assert_eq!(
-        (devourer_obj.power, devourer_obj.toughness),
+        (
+            devourer_obj.power(Reader::Outside),
+            devourer_obj.toughness(Reader::Outside)
+        ),
         (Some(3), Some(4)),
         "Devourer of Memory must trigger exactly once for the one milled pile"
     );

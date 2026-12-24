@@ -1,5 +1,6 @@
 //! Public combat regressions; Oracle verified against MTGJSON AtomicCards.
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -182,11 +183,16 @@ fn bare_blocks_once_for_two_assignments() {
     let object = &runner.state().objects[&sources[0]];
     eprintln!(
         "MEASURED bare Sustainer triggers={observed}, resolved P/T={:?}/{:?}",
-        object.power, object.toughness
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside)
     );
     // CR 509.3a: bare blocks triggers once even when blocking multiple creatures.
     assert_eq!(
-        (observed, object.power, object.toughness),
+        (
+            observed,
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (1, Some(2), Some(5))
     );
 }
@@ -204,7 +210,7 @@ fn qualified_blocks_once_per_attacker() {
         .filter(|entry| entry.source_id == sources[0])
         .map(|entry| match &entry.kind {
             StackEntryKind::TriggeredAbility {
-                trigger_event: Some(GameEvent::BlockersDeclared { assignments }),
+                trigger_event: Some(GameEvent::BlockersDeclared { assignments, .. }),
                 ..
             } => {
                 assert_eq!(assignments.len(), 1);
@@ -235,7 +241,10 @@ fn qualified_blocks_only_matching_attacker() {
     eprintln!("MEASURED High-Rise Sawjack triggers={observed}");
     // CR 509.3b: only the flying attacker matches this qualified trigger.
     assert_eq!(observed, 1);
-    assert_eq!(runner.state().objects[&sources[0]].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&sources[0]].power(Reader::Outside),
+        Some(4)
+    );
 }
 
 #[test]
@@ -326,11 +335,16 @@ fn bare_becomes_blocked_preserves_single_trigger_for_two_blockers() {
     let object = &runner.state().objects[&source];
     eprintln!(
         "MEASURED Karn attacker-side triggers={observed}, resolved P/T={:?}/{:?}",
-        object.power, object.toughness
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside)
     );
     // CR 509.3c: bare becomes blocked triggers once despite multiple blockers.
     assert_eq!(
-        (observed, object.power, object.toughness),
+        (
+            observed,
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (1, Some(0), Some(8))
     );
 }
@@ -380,7 +394,10 @@ fn qualified_blocks_no_matching_attacker() {
         .stack
         .iter()
         .all(|entry| entry.source_id != sources[0]));
-    assert_eq!(runner.state().objects[&sources[0]].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&sources[0]].power(Reader::Outside),
+        Some(2)
+    );
     // Paired positive fixture proves the qualifier, not the source parse, rejects.
     qualified_blocks_only_matching_attacker();
 }
@@ -436,7 +453,10 @@ fn bare_separate_trigger_definitions_each_fire_once() {
     declare(&mut runner, &attackers, &sources);
     assert_eq!(count(&runner, sources[0]), 2);
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&sources[0]].toughness, Some(7));
+    assert_eq!(
+        runner.state().objects[&sources[0]].toughness(Reader::Outside),
+        Some(7)
+    );
 }
 
 #[test]
@@ -586,12 +606,17 @@ fn rashka_count_qualified_case(black: &[bool], expected: usize) {
     let object = &runner.state().objects[&source];
     eprintln!(
         "MEASURED Rashka black={black:?}, triggers={observed}, resolved P/T={:?}/{:?}",
-        object.power, object.toughness
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside)
     );
     // CR 603.1 + CR 603.2: the printed trigger requires at least one black blocked creature.
     // CR 509.3e: the matching count is evaluated for this block declaration.
     assert_eq!(
-        (observed, object.power, object.toughness),
+        (
+            observed,
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (
             expected,
             Some(4 + expected as i32),
@@ -701,7 +726,10 @@ fn rashka_same_name_sources_case(second_black: bool) {
         .iter()
         .map(|source| {
             let object = &runner.state().objects[source];
-            (object.power, object.toughness)
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside),
+            )
         })
         .collect();
     eprintln!("MEASURED same-name Rashkas triggers={observed:?}, P/T={stats:?}");
@@ -841,7 +869,13 @@ fn public_count_qualified_removal_case(initial_attackers: usize, oracle: &str, n
     ));
     if name == "Rashka the Slayer" {
         let object = &cast.state().objects[&source];
-        assert_eq!((object.power, object.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(4))
+        );
     }
     eprintln!("MEASURED {name} {initial_attackers}→{} public Unsummon: unresolved source triggers={after_removal}", initial_attackers - 1);
     // CR 603.3: removal preserves the already-triggered stack object.
@@ -853,7 +887,13 @@ fn public_count_qualified_removal_case(initial_attackers: usize, oracle: &str, n
     // CR 603.1 + CR 603.3: the event qualification is not an intervening-if recheck.
     if name == "Rashka the Slayer" {
         let object = &outcome.state().objects[&source];
-        assert_eq!((object.power, object.toughness), (Some(5), Some(6)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(5), Some(6))
+        );
     } else {
         assert!(engine::game::keywords::has_keyword(
             &outcome.state().objects[&source],
@@ -1033,6 +1073,12 @@ fn count_qualified_rashka_unassigned_black_attacker_does_not_count() {
     assert_eq!(actual_source_stack_count(&runner, source), 0);
     runner.advance_until_stack_empty();
     let object = &runner.state().objects[&source];
-    assert_eq!((object.power, object.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     rashka_count_qualified_case(&[false, true], 1);
 }

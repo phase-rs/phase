@@ -15,6 +15,7 @@
 //! the per-test comment below, which is constructed to take the incremental
 //! path.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -61,7 +62,10 @@ fn sylvan_advocate_condition_counts_a_saproling_that_life_and_limb_turns_into_a_
 
     let advocate = &runner.state().objects[&advocate_id];
     assert_eq!(
-        (advocate.power, advocate.toughness),
+        (
+            advocate.power(Reader::Outside),
+            advocate.toughness(Reader::Outside)
+        ),
         (Some(4), Some(5)),
         "the entering Saproling is a Forest land post-layer, lands reach six, \
          and the Advocate's own +2/+2 applies to itself"

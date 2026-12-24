@@ -3,8 +3,8 @@
 //! `ManaSourceOption` describes a single activatable mana path, annotated
 //! with a single typed `ManaSourcePenalty` that captures the full penalty
 //! axis (damage on resolution, pay-life on activation, sacrifice) plus its
-//! amount where known. Every consumer (auto-tap sort, `max_x_value`
-//! free-producer gating, `UntapLandForMana` undoability) reads the penalty
+//! amount where known. Every consumer (auto-tap sort, penalty-free
+//! shard reservation, `UntapLandForMana` undoability) reads the penalty
 //! via the enum's methods — no consumer re-inspects the underlying
 //! `AbilityDefinition`, eliminating the drift class where independent bool
 //! flags could diverge between construction and consumption.
@@ -14,21 +14,27 @@
 //! life loss, sacrifice) disqualifies a source from UI-level undo.
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{cost_has_component, ManaSpendRestriction};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TargetFilter, TriggerDefinition, TriggerDefinitionRef, TypedFilter,
+    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
+    TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
-use crate::types::game_state::{GameState, ManaAbilityResume, ProductionOverride, WaitingFor};
+use crate::types::game_state::{
+    CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
+    WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
+use crate::types::keywords::Keyword;
 use crate::types::mana::{
-    ManaColor, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput, ManaSourceQuantity,
-    ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
+    ManaColor, ManaCost, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput,
+    ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -85,6 +91,7 @@ pub struct LiveManaOutputUnit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PriorityManaRoute {
     LandTap,
+    // Uses ActivateManaSource, including land abilities that need an explicit choice.
     NonlandActivation,
 }
 
@@ -108,7 +115,7 @@ impl PriorityLandManaAnnouncement {
     }
 }
 
-/// An engine-authored nonland-mana announcement for the Priority preflight.
+/// An engine-authored explicit mana activation for the Priority preflight.
 /// Its frozen selection can cross into the reducer facade only through the
 /// engine-only conversion capability.
 pub(in crate::game) struct PriorityNonlandManaAnnouncement {
@@ -167,14 +174,26 @@ impl PriorityManaAnnouncements {
     }
 }
 
-/// Classifies a source using its current characteristics, matching the
-/// reducer's Priority mana-action partition.
+/// Classifies a selection using the source's current characteristics and
+/// the selected ability, matching the reducer's mana-action partition.
 pub(crate) fn priority_mana_route(
     state: &GameState,
     selection: &ManaSourceSelection,
 ) -> Option<PriorityManaRoute> {
     let object = state.objects.get(&selection.source.object_id)?;
-    if object.card_types.core_types.contains(&CoreType::Land) {
+    // CR 205.1b + CR 305.7 + CR 305.6: An additive type change can retain
+    // the permanent's types and printed abilities while granting the intrinsic
+    // mana ability of a gained basic land type. Recipient choices and deferred
+    // colors require explicit activation. Land taps validate concrete rows.
+    let chooses_recipient = selection
+        .ability_index
+        .and_then(|index| object.abilities.get(index))
+        .and_then(crate::types::ability::chosen_player_mana_production)
+        .is_some();
+    if object.card_types.core_types.contains(&CoreType::Land)
+        && !chooses_recipient
+        && matches!(selection.output, ManaSourceOutput::Concrete(_))
+    {
         Some(PriorityManaRoute::LandTap)
     } else {
         Some(PriorityManaRoute::NonlandActivation)
@@ -306,8 +325,7 @@ impl ManaSourcePenalty {
         matches!(self, Self::None)
     }
 
-    /// Convenience for `max_x_value` / free-producer counting: the source
-    /// imposes no irreversible cost on activation.
+    /// True when the source imposes no irreversible cost on activation.
     pub fn is_free(self) -> bool {
         matches!(self, Self::None)
     }
@@ -341,11 +359,10 @@ pub struct ManaSourceOption {
     /// True when the source object could produce two or more colors of mana.
     /// Used for `{Z}` cost payment.
     pub source_could_produce_two_or_more_colors: bool,
-    /// CR 605.3b — classification of this activation's penalty axis.
-    /// Single source of truth for auto-tap prioritization, `max_x_value`
-    /// free-producer gating, AI life-cost scoring, and `UntapLandForMana`
-    /// undoability. Constructed by `scan_mana_abilities` via
-    /// `mana_ability_penalty`.
+    /// Engine penalty classification for this activation. Used for auto-tap
+    /// prioritization, penalty-free shard reservation, AI life-cost scoring,
+    /// and `UntapLandForMana` undoability. `scan_mana_abilities` computes it
+    /// with `object_mana_ability_penalty`.
     pub penalty: ManaSourcePenalty,
     /// CR 605.3b + CR 106.1a/b: Complete pre-chosen multi-mana sequence for a
     /// single activation. When `Some`, one activation of this ability produces
@@ -382,6 +399,24 @@ impl ManaSourceOption {
                 },
             )
             .collect()
+    }
+
+    /// CR 608.2d: this row's selections keyed by the occurrence they belong
+    /// to, the tap of this row's own source.
+    pub(super) fn taps_for_mana_occurrence_selections(
+        &self,
+    ) -> impl Iterator<Item = (TapsForManaOccurrence, ProductionOverride)> + '_ {
+        self.taps_for_mana_overrides
+            .iter()
+            .map(|(definition, selection)| {
+                (
+                    TapsForManaOccurrence {
+                        definition: definition.clone(),
+                        tapped_source: self.object_id,
+                    },
+                    selection.clone(),
+                )
+            })
     }
 
     pub fn semantic_selection(&self, state: &GameState) -> Option<ManaSourceSelection> {
@@ -451,7 +486,10 @@ pub fn mana_actions_for_player(
                     handled_indices.insert(ability_index);
                 }
                 if let Some(selection) = option.semantic_selection(state) {
-                    actions.push(GameAction::TapLandForMana { selection });
+                    actions.push(GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: CastPaymentMode::Auto,
+                    });
                 }
             }
         }
@@ -518,7 +556,7 @@ pub(crate) fn untap_would_repeat_mana(
         || source.controller != player
         || source.tapped
         || source
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Stun)
             .is_some_and(|stun| *stun > 0)
     {
@@ -572,7 +610,10 @@ fn activatable_land_mana_actions_for_object(
     )
     .into_iter()
     .filter_map(|option| option.semantic_selection(state))
-    .map(|selection| GameAction::TapLandForMana { selection })
+    .map(|selection| GameAction::TapLandForMana {
+        selection,
+        payment_mode: CastPaymentMode::Auto,
+    })
     .collect()
 }
 
@@ -593,6 +634,20 @@ pub(crate) fn mana_source_selections(
     player: PlayerId,
     purpose: ManaActivationPurpose,
 ) -> Vec<ManaSourceSelection> {
+    mana_source_selections_where(state, player, purpose, |_| true)
+}
+
+/// [`mana_source_selections`] over only the permanents `admits` accepts, for a
+/// caller that can rule a permanent out without enumerating its mana options.
+/// Every row names its own source and rows of different sources never merge, so
+/// the result is the full enumeration's rows for the admitted permanents, in
+/// the same order.
+pub(crate) fn mana_source_selections_where(
+    state: &GameState,
+    player: PlayerId,
+    purpose: ManaActivationPurpose,
+    admits: impl Fn(&crate::game::game_object::GameObject) -> bool,
+) -> Vec<ManaSourceSelection> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let mut selections = Vec::new();
@@ -601,7 +656,7 @@ pub(crate) fn mana_source_selections(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.controller != player {
+        if object.controller != player || !admits(object) {
             continue;
         }
 
@@ -666,7 +721,7 @@ fn current_mana_source_options(
 
         let penalty = object_mana_ability_penalty(state, object_id, ability);
         let source_could_produce_two_or_more_colors =
-            source_could_produce_two_or_more_colors(state, object_id, player);
+            source_could_produce_two_or_more_colors(state, object_id);
         let mut rows = emit_source_rows(
             state,
             player,
@@ -738,8 +793,7 @@ fn manual_selection_for_option(
             ManaProduction::AnyOneColor { count, .. }
             | ManaProduction::AnyCombination { count, .. }
             | ManaProduction::AnyOneColorAmongPermanents { count, .. }
-            | ManaProduction::OpponentLandColors { count }
-            | ManaProduction::AnyTypeProduceableBy { count, .. }
+            | ManaProduction::AnyProduceableBy { count, .. }
             | ManaProduction::AnyCombinationOfObjectColors { count, .. }
             | ManaProduction::AnyInCommandersColorIdentity { count, .. } => Some(count),
             ManaProduction::ChoiceAmongExiledColors { .. } => {
@@ -931,7 +985,7 @@ pub fn produced_mana_for_action(
     action: &GameAction,
 ) -> Option<Vec<LiveManaOutputUnit>> {
     let (selection, resolve) = match action {
-        GameAction::TapLandForMana { selection } => (
+        GameAction::TapLandForMana { selection, .. } => (
             selection,
             live_land_mana_option_for_selection as SelectionResolver,
         ),
@@ -960,7 +1014,7 @@ fn live_base_mana_output(
     // CR 106.3 + CR 106.7: the activated ability's source is the object,
     // not a canonical row widened with another producer's Aura output.
     let source_could_produce_two_or_more_colors =
-        source_could_produce_two_or_more_colors(state, option.object_id, player);
+        source_could_produce_two_or_more_colors(state, option.object_id);
     let Some(ability_index) = option.ability_index else {
         return vec![LiveManaOutputUnit {
             mana_type: option.mana_type,
@@ -1078,7 +1132,14 @@ fn sizing_resolutions(
     object_id: ObjectId,
     controller: PlayerId,
 ) -> Vec<ResolvedAbility> {
-    let resolved = super::ability_utils::build_resolved_from_def(ability, object_id, controller);
+    // CR 605.3a + CR 608.2d: The activator can choose themself. Size that
+    // production for manual payment without selecting a recipient in play.
+    let production = crate::types::ability::chosen_player_mana_production(ability);
+    let resolved = super::ability_utils::build_resolved_from_def(
+        production.unwrap_or(ability),
+        object_id,
+        controller,
+    );
     let Some(candidates) =
         mana_abilities::cost_paid_object_candidates(state, controller, object_id, ability)
     else {
@@ -1089,10 +1150,12 @@ fn sizing_resolutions(
         .filter_map(|id| state.objects.get(id))
         .map(|obj| {
             let mut bound = resolved.clone();
-            bound.set_cost_paid_object_recursive(CostPaidObjectSnapshot::capture(
-                obj,
-                obj.snapshot_for_mana_spent(),
-            ));
+            // CR 608.2h + CR 106.7: cost-paid candidates (including an untap
+            // cost's selected land) carry the produceable mana types the
+            // activation will snapshot, so planning and manual activation read
+            // the same CR 106.7 option set.
+            let lki = snapshot_with_produceable_mana_types(state, obj);
+            bound.set_cost_paid_object_recursive(CostPaidObjectSnapshot::capture(obj, lki));
             bound
         })
         .collect()
@@ -1103,6 +1166,7 @@ fn sizing_resolutions(
 /// The sizing resolution that adds the most mana, with that amount. An
 /// any-one-color amount that reads the color chosen for it is sized by its
 /// best color (`planned_gross_mana`).
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn largest_sizing_resolution(
     state: &GameState,
     ability: &AbilityDefinition,
@@ -1223,7 +1287,7 @@ pub(crate) fn preflight_tap_land_action(
     if turn_control::authorized_submitter_for_player(state, waiting_player) != authenticated_actor {
         return Err(EngineError::WrongPlayer);
     }
-    let GameAction::TapLandForMana { selection } = action else {
+    let GameAction::TapLandForMana { selection, .. } = action else {
         unreachable!("guarded by the TapLandForMana match above");
     };
     let matches = activatable_land_mana_actions_for_object(
@@ -1234,7 +1298,12 @@ pub(crate) fn preflight_tap_land_action(
         &mana_abilities::ManaActivationGates::compute_for(state, ManaActivationPurpose::Explicit),
     )
     .into_iter()
-    .filter(|candidate| candidate == action)
+    // CR 601.2g via CR 602.2b: the payment mode is the player's declaration of
+    // how they will pay, not part of the engine-authored mana-source
+    // capability, so the live match compares the selection alone.
+    .filter(|candidate| {
+        matches!(candidate, GameAction::TapLandForMana { selection: live, .. } if live == selection)
+    })
     .count();
     match matches {
         1 => Ok(()),
@@ -1259,6 +1328,7 @@ pub(crate) fn activate_mana_source_option(
     option: &ManaSourceOption,
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     activate_mana_source_option_with_output(
         state,
@@ -1267,6 +1337,7 @@ pub(crate) fn activate_mana_source_option(
         ManaSourceOutput::Concrete(option.mana_type),
         events,
         resume,
+        payment_mode,
     )
 }
 
@@ -1280,7 +1351,9 @@ pub(crate) fn activate_mana_source_option_with_output(
     output: ManaSourceOutput,
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
+    let start = events.len();
     let waiting_for = if let Some(ability_index) = option.ability_index {
         let ability = state
             .objects
@@ -1314,11 +1387,14 @@ pub(crate) fn activate_mana_source_option_with_output(
             resume,
             production_override,
             option.selected_taps_for_mana(),
+            payment_mode,
         )?
     } else {
+        // CR 305.6: a basic land type's intrinsic "{T}: Add [mana symbol]" has
+        // no mana in its cost, so the payment mode has nothing to direct.
         state
             .pending_taps_for_mana_overrides
-            .extend(option.taps_for_mana_overrides.iter().cloned());
+            .extend(option.taps_for_mana_occurrence_selections());
         let tapped = super::object_state::resolve_and_apply_object_edit(
             state,
             option.object_id,
@@ -1381,6 +1457,17 @@ pub(crate) fn activate_mana_source_option_with_output(
     if option.penalty.is_undoable() {
         record_undoable_mana_tap(state, player, option.object_id, events);
     }
+    // CR 605.4a + CR 608.2d: the fallback tap has no mana-ability frame whose
+    // completion settles its range, so it is the last owner of the selections
+    // it wrote for its own tap. Its coupled triggered mana abilities that only
+    // add mana resolve here, using those selections, and what none of them
+    // took is released. One that does more (Overabundance's damage) is left
+    // to the caller's fixed point; this row produces one type, so that
+    // occurrence owes no choice and needs no selection.
+    if option.ability_index.is_none() {
+        super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
+        super::triggers::release_tap_selections(state, &events[start..]);
+    }
     Ok(waiting_for)
 }
 
@@ -1395,8 +1482,17 @@ pub(crate) fn activate_mana_source_option_with_output_and_settle(
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
     let start = events.len();
-    let waiting =
-        activate_mana_source_option_with_output(state, player, option, output, events, resume)?;
+    // The automatic planner settles its own activations: there is no player
+    // payment to direct.
+    let waiting = activate_mana_source_option_with_output(
+        state,
+        player,
+        option,
+        output,
+        events,
+        resume,
+        CastPaymentMode::Auto,
+    )?;
     super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
     Ok(waiting)
 }
@@ -1499,6 +1595,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// a tap made after an observed one is not undoable either. A tap whose
 /// triggered mana abilities are still suspended on a choice is not recorded:
 /// their observers are collected only once the choice is answered.
+/// CR 605.4a: nor is a tap recorded when a triggered mana ability it sets off
+/// does more than add mana (Overabundance's damage, Winter's Night's "doesn't
+/// untap" effect); that ability resolves with the tap, and undo reverses only
+/// the mana and the tap ([`tap_sets_off_non_mana_triggered_mana`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
@@ -1526,6 +1626,7 @@ pub(crate) fn record_undoable_mana_tap(
             .deferred_triggers
             .iter()
             .any(|context| context.observes_mana_production())
+        || tap_sets_off_non_mana_triggered_mana(state, player, source_id, events)
     {
         return;
     }
@@ -1534,6 +1635,41 @@ pub(crate) fn record_undoable_mana_tap(
         .entry(player)
         .or_default()
         .push(source_id);
+}
+
+/// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
+/// tap of `source_id` sets off does more than add mana. It resolves with the
+/// tap (CR 605.4a): after this record on the `ability_index: None` fallback
+/// route, before it on the printed-ability and `ActivateAbility` routes.
+/// Either way an undo returns only the mana and the tap, never the ability's
+/// damage or "doesn't untap" effect. The abilities asked about come from the
+/// inline pass's own coupling builder, its condition gate included, so the
+/// record and the resolution agree on which abilities fire.
+fn tap_sets_off_non_mana_triggered_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    events: &[GameEvent],
+) -> bool {
+    super::layers::flush_layers(state);
+    super::trigger_index::ensure_ready(state);
+    let state = &*state;
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::TappedForMana { player_id, source_id: tapped, .. }
+                    | GameEvent::ManaAbilityProduced { player_id, source_id: tapped, .. }
+                    if *player_id == player && *tapped == source_id
+            )
+        })
+        .any(|event| {
+            let candidates = super::trigger_index::candidates_for_event(state, event);
+            super::triggers::inline_tap_mana_trigger_abilities(state, event, candidates)
+                .iter()
+                .any(|(_, ability)| !mana_abilities::chain_is_all_mana(ability))
+        })
 }
 
 /// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id` once
@@ -1560,6 +1696,8 @@ pub(crate) fn activate_mana_source_selection(
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
     let option = live_mana_source_option_for_selection(state, player, selection)?;
+    // `ActivateManaSource` carries no payment mode: the engine-authored
+    // selection is activated automatically.
     activate_mana_source_option_with_output(
         state,
         player,
@@ -1567,6 +1705,7 @@ pub(crate) fn activate_mana_source_selection(
         selection.output,
         events,
         resume,
+        CastPaymentMode::Auto,
     )
 }
 
@@ -1771,7 +1910,16 @@ pub(crate) fn player_mana_ability_reach(state: &GameState, player: PlayerId) -> 
         let other_objects = if cost_consumes_other_object(&ability.cost) {
             OtherObjectUse::Consumes
         } else if cost_has_component(&ability.cost, |c| {
-            matches!(c, AbilityCost::TapCreatures { .. })
+            // CR 701.26b: only a Tap-direction set cost consumes a tapped
+            // resource for holding objects; an Untap cost untaps tapped
+            // permanents instead.
+            matches!(
+                c,
+                AbilityCost::TapCreatures {
+                    direction: TapStateChange::Tap,
+                    ..
+                }
+            )
         }) {
             OtherObjectUse::Taps
         } else {
@@ -2012,7 +2160,11 @@ pub(crate) fn mana_ability_penalty(ability: &AbilityDefinition) -> ManaSourcePen
     if let Some(fixed_amount) = chain_harms_controller_amount(ability) {
         return ManaSourcePenalty::DealsDamageOnResolution { fixed_amount };
     }
-    if chain_has_non_mana_effect(ability) {
+    // CR 106.4: A recipient choice can deposit mana in another player's
+    // pool, which the activator's single-pool undo cannot refund.
+    if chain_has_non_mana_effect(ability)
+        || crate::types::ability::chosen_player_mana_production(ability).is_some()
+    {
         return ManaSourcePenalty::HasIrreversibleContinuation;
     }
     ManaSourcePenalty::None
@@ -2225,14 +2377,17 @@ pub(crate) fn trigger_chain_benefits_controller(trigger: &TriggerDefinition) -> 
 /// ability — mode `TapsForMana`, `ManaAbilityProduced`, or `ManaAdded` whose `execute` chain contains
 /// any effect other than mana production.
 ///
-/// Such a trigger FAILS CR 605.1b's mana-ability criteria (it does not "add mana
-/// to a player's mana pool when it resolves"), so it goes on the stack and uses
-/// a priority window (CR 603.3) — unlike a pure-mana tap trigger, which is a
-/// mana ability that resolves inline without the stack (CR 605.4a). That stack
-/// use is exactly why a beneficial one is worth holding for. A whole-`Effect::Mana`
-/// chain (the aura mana-fixing case: Utopia Sprawl, Fertile Ground) is excluded —
-/// mirrors `chain_has_non_mana_effect`, but here the top-level `execute.effect`
-/// is also inspected (it carries the trigger's own effect, not mana production).
+/// When no link of that chain adds mana, the trigger fails CR 605.1b and goes on
+/// the stack, using a priority window (CR 605.5a, CR 603.3); that stack use is why
+/// a beneficial one is worth holding for. When the chain also adds mana
+/// (Overabundance, Barbflare Gremlin, Winter's Night) it is a triggered mana
+/// ability that resolves immediately without the stack (CR 605.1, CR 605.4a), and
+/// this predicate over-approximates it; no such printed chain passes
+/// [`trigger_chain_benefits_controller`], so no hold decision reads the
+/// over-approximation. A whole-`Effect::Mana` chain (the aura mana-fixing case:
+/// Utopia Sprawl, Fertile Ground) is excluded — mirrors
+/// `chain_has_non_mana_effect`, but here the top-level `execute.effect` is also
+/// inspected (it carries the trigger's own effect, not mana production).
 pub(crate) fn is_non_mana_tap_trigger(trigger: &TriggerDefinition) -> bool {
     matches!(
         trigger.mode,
@@ -2454,29 +2609,22 @@ pub fn display_land_mana_pips(
                     }
                 }
             }
-            // CR 106.7: Dynamically computed from opponent lands.
-            ManaProduction::OpponentLandColors { .. } => {
-                let colors: Vec<ManaColor> = could_produce::census(
+            // CR 106.7 + CR 106.1b / CR 105.1: surface the clause's option set
+            // (Reflecting Pool class: the full type union, Colorless included;
+            // Exotic Orchard / Gond Gate class: colors only) as a per-unit
+            // choice. The colored options emit one `OneOfColors` pip; a
+            // Colorless option emits a separate `Colorless` pip so the frame
+            // faithfully shows the full option set. A cost-referent form ("the
+            // sacrificed land") has no referent until activation, so it shows
+            // no pips.
+            ManaProduction::AnyProduceableBy {
+                measure,
+                land_filter,
+                ..
+            } => {
+                let types = could_produce::options_for_clause(
                     state,
-                    could_produce::CouldProducePopulation::OpponentLands { controller },
-                    could_produce::CouldProduceMeasure::Colors,
-                )
-                .into_iter()
-                .filter_map(mana_type_to_color)
-                .collect();
-                if !colors.is_empty() {
-                    push(&mut pips, ManaPip::OneOfColors(colors));
-                }
-            }
-            // CR 106.7 + CR 106.1b: Reflecting Pool class — surface the full
-            // type union (including Colorless) as a per-unit choice. Each
-            // colored type emits a `Color` pip; a Colorless contribution emits
-            // a separate `Colorless` pip so the frame faithfully shows the
-            // full option set. A cost-referent form ("the sacrificed land") has
-            // no referent until activation, so it shows no pips.
-            ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-                let types = could_produce::types_for_clause(
-                    state,
+                    *measure,
                     land_filter,
                     controller,
                     object_id,
@@ -2701,16 +2849,18 @@ pub(crate) fn auto_tap_mana_options_gated(
     with_taps_for_mana_echo_options(state, controller, options, &sources)
 }
 
-/// CR 107.1b + CR 601.2f: Maximum *net* mana a single battlefield object can
-/// contribute to a cast — the largest net output of any one of its activatable
-/// `{T}` mana abilities (only one can be activated per tap), where net output
-/// is gross production minus the mana paid to activate.
+/// CR 605.1a + CR 605.3 + CR 602.2b + CR 118.3a: Maximum *net* mana a
+/// single battlefield object can contribute through one eligible tap-cost
+/// (CR 107.5) or unambiguous self-sacrifice mana ability. The estimate
+/// subtracts the activation's mana cost from gross production, floors the
+/// result at zero, and then adds any aura bonus (CR 605.1b + CR 106.12a).
 ///
-/// Lets `max_x_value` count multi-mana producers (Sol Ring, Ravnica bounce
-/// lands, `{T}: Add {C} for each ~`) at their full output instead of a flat
-/// one-mana-per-producer, which capped the X chooser below what the caster
-/// could actually pay. Netting the activation cost keeps cost-bearing sources
-/// (filter lands' `{1}, {T}: Add two mana`) from overstating affordable X.
+/// Counts multi-mana producers (Sol Ring, Ravnica bounce lands, `{T}: Add {C}
+/// for each ~`) at their full output instead of a flat one-mana-per-producer
+/// (`effect_payment_mana_capacity` and `phase-llm`'s board renderer read this
+/// bound; `max_x_value` now uses `x_ceiling_mana_abilities`). Netting the
+/// activation cost keeps cost-bearing sources (filter lands' `{1}, {T}: Add two
+/// mana`) from overstating net available mana.
 pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: PlayerId) -> u32 {
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
@@ -2724,6 +2874,7 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
         return 0;
     }
 
+    #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
     let explicit_max = obj
         .abilities
         .iter()
@@ -2743,8 +2894,9 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
             Effect::Mana { .. } => {
                 let gross = largest_sizing_resolution(state, ability, object_id, controller)
                     .map_or(0, |(_, gross)| gross);
-                // CR 605.3b: Net the mana paid to activate this ability —
-                // gross output overstates what a filter land actually adds.
+                // Engine net-yield accounting: subtract the mana activation cost
+                // paid (CR 602.2b + CR 118.3a) so cost-bearing sources such as
+                // filter lands do not overstate net mana added.
                 let activation_cost = mana_abilities::mana_sub_cost_of(&ability.cost)
                     .map_or(0, |cost| cost.mana_value());
                 Some(gross.saturating_sub(activation_cost))
@@ -2757,8 +2909,10 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
 
     match explicit_max {
         Some(amount) => amount + aura_bonus,
-        // CR 305.1: Subtype-only basic lands carry no explicit mana ability;
-        // `land_mana_options` synthesizes a single one-mana option for them.
+        // Fallback when an explicit mana ability exists in `activatable_mana_options`
+        // without a sized `Effect::Mana` upper bound (note: `activatable_mana_options`
+        // calls `scan_mana_abilities` and does not synthesize `CR 305.6` subtype-only
+        // basic-land mana the way `land_mana_options` does).
         None if !activatable_mana_options(state, object_id, controller).is_empty() => {
             1 + aura_bonus
         }
@@ -2767,7 +2921,7 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
 }
 
 /// CR 605.1b + CR 106.12a: add aura TapsForMana bonus to a land's yield
-/// so X-value choosers and castability gates account for Wild Growth etc.
+/// so `max_mana_yield` and `effect_payment_mana_capacity` account for Wild Growth etc.
 /// Each outer element of `taps_for_mana_aura_bonus` is one aura that adds
 /// exactly one mana unit; the inner vec holds the color alternatives (1 for
 /// Fixed, N for AnyOneColor) — only the count of auras matters here.
@@ -2791,7 +2945,7 @@ fn land_tap_aura_bonus(
 ///
 /// Colour-dependent sources (Nyx Lotus) are covered because
 /// [`CapacityUse::Castability`] does not exclude them; they are sized at their
-/// best colour, unlike [`x_ceiling_mana_capacity`]. Mana-multiplying
+/// best colour, unlike [`x_ceiling_mana_abilities`]. Mana-multiplying
 /// replacement effects are NOT included, same as the previous X-based bound.
 /// This is the floor of `casting::effect_payment_ceiling` (which raises it with
 /// the simulated production) and the input that sizes its probe.
@@ -2801,7 +2955,7 @@ fn land_tap_aura_bonus(
 /// The result is the larger of the feasible-capacity branch (adds non-tap
 /// sources such as Treasure / KCI and colour-dependent sources, with the aura
 /// bonus gated on the land's own usable capacity) and [`max_mana_yield`]
-/// (covers subtype-only basics that carry no explicit mana ability).
+/// (includes its `activatable_mana_options` fallback and aura bonus).
 pub(crate) fn effect_payment_mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -2879,16 +3033,26 @@ pub(crate) enum CapacityUse {
     XCeiling,
 }
 
-/// CR 107.3 + CR 601.2f: One permanent's mana capacity toward the largest {X}
-/// the controller can announce (see [`CapacityUse::XCeiling`]).
-pub(crate) fn x_ceiling_mana_capacity(
+/// Whether an estimate counts all the mana a player could make. If it may leave
+/// some out, its "no" proves nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ManaCoverage {
+    Complete,
+    MayFallShort,
+}
+
+/// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
+/// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]): each
+/// mana ability they can activate now, by index, with the mana it nets. The X estimate
+/// counts one activation per source, so it uses one of these, never their sum.
+pub(crate) fn x_ceiling_mana_abilities(
     state: &GameState,
     object_id: ObjectId,
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
-) -> u32 {
-    mana_capacity(
+) -> Vec<(usize, u32)> {
+    mana_ability_capacities(
         state,
         object_id,
         controller,
@@ -2946,6 +3110,9 @@ pub(crate) fn cast_mana_capacity(
     )
 }
 
+/// The most one permanent adds through one of its mana abilities.
+/// [`reserved_offer_coverage`] says when that is all it can add.
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -2954,11 +3121,41 @@ fn mana_capacity(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
+    mana_ability_capacities(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        capacity_use,
+        casting_spell,
+    )
+    .into_iter()
+    .map(|(_, mana)| mana)
+    .max()
+    .unwrap_or(0)
+}
+
+/// The mana abilities of one source that can be activated now and pay for this, by index,
+/// each with the mana it is good for under `capacity_use`.
+fn mana_ability_capacities(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    capacity_use: CapacityUse,
+    casting_spell: Option<ObjectId>,
+) -> Vec<(usize, u32)> {
     let Some(obj) = state.objects.get(&object_id) else {
-        return 0;
+        return Vec::new();
     };
-    if obj.zone != Zone::Battlefield || obj.controller != controller {
-        return 0;
+    // CR 605.3a: only the {X} ceiling sizes a card in hand (Simian Spirit Guide).
+    let sized_zone = match obj.zone {
+        Zone::Battlefield => true,
+        Zone::Hand => capacity_use == CapacityUse::XCeiling,
+        _ => false,
+    };
+    if !sized_zone || obj.controller_or_owner() != controller {
+        return Vec::new();
     }
 
     obj.abilities
@@ -2975,7 +3172,7 @@ fn mana_capacity(
                     payment_context,
                 )
         })
-        .filter_map(|(_, ability)| {
+        .filter_map(|(idx, ability)| {
             let net = usable_mana_ability_net(
                 state,
                 object_id,
@@ -2984,51 +3181,194 @@ fn mana_capacity(
                 capacity_use,
                 casting_spell,
             )?;
-            Some(if capacity_use == CapacityUse::ReservedOffer {
-                net.saturating_mul(repeatable_consuming_activations(
-                    state, object_id, controller, ability,
-                ))
+            let mana = if capacity_use == CapacityUse::ReservedOffer {
+                net.saturating_mul(payment_activations(state, object_id, controller, ability).times)
             } else {
                 net
-            })
+            };
+            Some((idx, mana))
         })
-        .max()
-        .unwrap_or(0)
+        .collect()
 }
 
-/// CR 601.2g + CR 605.3a: how many times a repeatable consuming mana ability
-/// (Ashnod's Altar's "Sacrifice a creature: Add {C}{C}.") can be activated
-/// during one payment: its eligible fuel, through the shared sacrifice gate,
-/// divided by the count each activation sacrifices. An ability with a tap or
-/// untap cost, an activation restriction, any other cost component, or an
-/// amount that reads the game counts once.
-fn repeatable_consuming_activations(
+/// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`] counts all the
+/// mana `player` could make for `spell`'s `cost` while `held` pays its other costs.
+/// Usable now or not, a source it can't count answers no: the payment can make
+/// it usable (a sacrificed Blood Pet is a card for Titans' Nest to exile).
+pub(super) fn reserved_offer_coverage(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    cost: &ManaCost,
+    held: &[(ObjectId, super::casting::ReservedUse)],
+) -> ManaCoverage {
+    if has_uncounted_mana_effect(state) {
+        return ManaCoverage::MayFallShort;
+    }
+    let mut sources = super::casting::witness_mana_ability_candidates(state, player);
+    // A tapped permanent's {T} ability adds nothing more: no counted ability
+    // untaps anything.
+    sources.retain(|(id, _, ability)| {
+        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    // CR 702.51a + CR 702.126a + CR 702.66a + CR 702.132a: convoke, improvise,
+    // delve and assist are counted in full on their own, and for a generic cost
+    // beside sources like an Island. Skirk Prospector makes {R} and is then a
+    // card for delve to exile.
+    let has_help = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
+        || super::casting::effective_spell_keywords(state, player, spell)
+            .contains(&Keyword::Assist);
+    if has_help && !held.is_empty() {
+        return ManaCoverage::MayFallShort;
+    }
+    let symbols = match cost {
+        ManaCost::Cost { shards, .. } => shards.len(),
+        _ => 0,
+    };
+    let complete = sources.iter().all(|(id, _, ability)| {
+        // `mana_capacity` counts one ability per permanent, and not always the
+        // larger one (Crystal Vein). A creature can also tap for mana and then
+        // be sacrificed for more. Two basic land types make one mana either way.
+        let taps_for_one_mana = matches!(&ability.cost, Some(AbilityCost::Tap))
+            && matches!(
+                &*ability.effect,
+                Effect::Mana { produced: ManaProduction::Fixed { colors, .. }, .. }
+                    if colors.len() == 1
+            );
+        let activations = payment_activations(state, *id, player, ability);
+        // It counts no cards in other zones (Simian Spirit Guide).
+        state.objects[id].zone == Zone::Battlefield
+            && activations.coverage == ManaCoverage::Complete
+            // Colored symbols are planned with one activation of each ability, so
+            // Phyrexian Altar pays {B} but not {B}{B}.
+            && (symbols < 2 || activations.times == 1)
+            && (taps_for_one_mana
+                || (!has_help && sources.iter().filter(|(other, ..)| other == id).count() == 1))
+            && (!has_help || symbols == 0)
+            && !can_sacrifice_static_ability(state, player, *id, ability, held)
+    });
+    if complete {
+        ManaCoverage::Complete
+    } else {
+        ManaCoverage::MayFallShort
+    }
+}
+
+/// Mana that no count of a permanent's own abilities includes: triggered mana
+/// (CR 605.4a) and changed production (CR 106.12b).
+fn has_uncounted_mana_effect(state: &GameState) -> bool {
+    use crate::types::ability::DelayedTriggerCondition;
+    use crate::types::triggers::trigger_mode_observes_mana_event;
+
+    super::replacement::produced_mana_may_be_replaced(state)
+        || state
+            .battlefield
+            .iter()
+            .chain(state.command_zone.iter())
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.trigger_definitions.iter_all())
+            .any(|entry| trigger_mode_observes_mana_event(&entry.definition.mode))
+        || state.delayed_triggers.iter().any(|delayed| {
+            matches!(
+                &delayed.condition,
+                DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                    if trigger_mode_observes_mana_event(&trigger.mode)
+            )
+        })
+}
+
+/// CR 604.1: sacrificing a permanent can end or start its static ability and so
+/// free another source (Anger gives Llanowar Elves haste). CR 118.10: one held
+/// for the spell can't also be sacrificed for mana.
+fn can_sacrifice_static_ability(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    ability: &AbilityDefinition,
+    held: &[(ObjectId, super::casting::ReservedUse)],
+) -> bool {
+    let mut found = false;
+    if let Some(cost) = &ability.cost {
+        cost.for_each_cost_node(&mut |node| {
+            if let AbilityCost::Sacrifice(sacrifice) = node {
+                found |= super::casting::find_eligible_sacrifice_targets(
+                    state,
+                    player,
+                    source,
+                    None,
+                    &sacrifice.target,
+                )
+                .iter()
+                .filter(|&fuel| held.iter().all(|(id, _)| id != fuel))
+                .any(|fuel| {
+                    state.objects[fuel]
+                        .static_definitions
+                        .iter_all()
+                        .next()
+                        .is_some()
+                });
+            }
+        });
+    }
+    found
+}
+
+/// How often one payment activates a mana ability.
+struct PaymentActivations {
+    times: u32,
+    /// Whether those activations are all the mana the ability can add.
+    coverage: ManaCoverage,
+}
+
+/// CR 601.2g + CR 605.3a: how many times one payment can activate a mana
+/// ability. A repeatable consuming one (Ashnod's Altar's "Sacrifice a creature:
+/// Add {C}{C}.") counts once for each payment its eligible fuel allows, through
+/// the shared sacrifice gate. Every other ability counts once. That is all of
+/// them for {T}, alone or with sacrifices, and for Blood Pet's "Sacrifice this
+/// creature". For any other cost, an activation restriction, a follow-up effect
+/// or an amount that reads the game, it may not be.
+fn payment_activations(
     state: &GameState,
     object_id: ObjectId,
     controller: PlayerId,
     ability: &AbilityDefinition,
-) -> u32 {
+) -> PaymentActivations {
+    let production = match &*ability.effect {
+        Effect::Mana { produced, .. } => Some(produced),
+        _ => None,
+    };
+    let adds_only_fixed_mana = ability.sub_ability.is_none()
+        && ability.activation_restrictions.is_empty()
+        && production.is_some_and(adds_fixed_amount);
+    let counted = |times, counted_cost: bool| PaymentActivations {
+        times,
+        coverage: if counted_cost && adds_only_fixed_mana {
+            ManaCoverage::Complete
+        } else {
+            ManaCoverage::MayFallShort
+        },
+    };
+    let components = match &ability.cost {
+        Some(AbilityCost::Composite { costs }) => costs.as_slice(),
+        Some(leaf) => std::slice::from_ref(leaf),
+        None => return counted(1, false),
+    };
     if has_tap_component(&ability.cost)
         || has_untap_component(&ability.cost)
         || !ability.activation_restrictions.is_empty()
     {
-        return 1;
+        let taps_and_sacrifices = components
+            .iter()
+            .all(|cost| matches!(cost, AbilityCost::Tap | AbilityCost::Sacrifice(_)));
+        return counted(1, taps_and_sacrifices);
     }
-    let components = match &ability.cost {
-        Some(AbilityCost::Composite { costs }) => costs.as_slice(),
-        Some(leaf) => std::slice::from_ref(leaf),
-        None => return 1,
-    };
     let mut sacrifice = None;
+    let mut pays_mana = false;
     for component in components {
         match component {
-            AbilityCost::Sacrifice(cost)
-                if cost.target != TargetFilter::SelfRef && sacrifice.is_none() =>
-            {
-                sacrifice = Some(cost)
-            }
-            AbilityCost::Mana { .. } => {}
-            _ => return 1,
+            AbilityCost::Sacrifice(cost) if sacrifice.is_none() => sacrifice = Some(cost),
+            AbilityCost::Mana { .. } => pays_mana = true,
+            _ => return counted(1, false),
         }
     }
     let Some((sacrifice, count)) = sacrifice.and_then(|cost| {
@@ -3037,17 +3377,19 @@ fn repeatable_consuming_activations(
             .filter(|&count| count > 0)
             .map(|count| (cost, count))
     }) else {
-        return 1;
+        return counted(1, false);
     };
-    let Effect::Mana { produced, .. } = &*ability.effect else {
-        return 1;
-    };
-    let mut fixed = true;
-    produced.for_each_quantity_expr(&mut |quantity| {
-        fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
-    });
+    if sacrifice.target == TargetFilter::SelfRef {
+        return counted(1, !pays_mana);
+    }
+    let mut fixed = production.is_some();
+    if let Some(produced) = production {
+        produced.for_each_quantity_expr(&mut |quantity| {
+            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
+        });
+    }
     if !fixed {
-        return 1;
+        return counted(1, false);
     }
     let fuel = super::casting::find_eligible_sacrifice_targets(
         state,
@@ -3057,10 +3399,41 @@ fn repeatable_consuming_activations(
         &sacrifice.target,
     )
     .len();
-    u32::try_from(fuel)
+    let times = u32::try_from(fuel)
         .unwrap_or(u32::MAX)
         .div_euclid(count)
-        .max(1)
+        .max(1);
+    counted(times, !pays_mana)
+}
+
+/// Whether a production adds the same amount whatever the game looks like.
+/// Gaea's Cradle, Reflecting Pool and Corrupted Grafstone don't.
+fn adds_fixed_amount(produced: &ManaProduction) -> bool {
+    matches!(
+        produced,
+        ManaProduction::Fixed { .. }
+            | ManaProduction::Mixed { .. }
+            | ManaProduction::ChoiceAmongCombinations { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            }
+            | ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { .. },
+                ..
+            }
+            | ManaProduction::AnyCombination {
+                count: QuantityExpr::Fixed { .. },
+                ..
+            }
+            | ManaProduction::ChosenColor {
+                count: QuantityExpr::Fixed { .. },
+                ..
+            }
+            | ManaProduction::AnyInCommandersColorIdentity {
+                count: QuantityExpr::Fixed { .. },
+                ..
+            }
+    )
 }
 
 /// CR 605.1a: An activated mana ability.
@@ -3109,7 +3482,8 @@ fn payment_production_restrictions(ability: &AbilityDefinition) -> Option<&[Mana
         Effect::Mana { .. } => ability,
         _ => match reveal_then_mana_shape(ability) {
             Some(shape) => return Some(shape.restrictions),
-            None => crate::types::ability::inline_mana_preamble(ability)?,
+            None => crate::types::ability::inline_mana_preamble(ability)
+                .or_else(|| crate::types::ability::chosen_player_mana_production(ability))?,
         },
     };
     match &*production.effect {
@@ -3306,7 +3680,8 @@ fn usable_mana_ability_net(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> Option<u32> {
-    let Effect::Mana { produced, .. } = &*ability.effect else {
+    let production = crate::types::ability::chosen_player_mana_production(ability);
+    let Effect::Mana { produced, .. } = &*production.unwrap_or(ability).effect else {
         // CR 601.2g + CR 605.3b + CR 608.2c: mana that follows an inline
         // preamble is sized as it will be once the preamble has resolved
         // (Empowered Autogenerator's own counter counts), through the same
@@ -3322,6 +3697,7 @@ fn usable_mana_ability_net(
                 mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
             let repeated_type_bonus =
                 taps_for_mana_repeated_type_bonus(state, object_id, controller);
+            #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
             return mana_abilities::inline_preamble_outcomes(state, object_id, controller, ability)
                 .iter()
                 .filter_map(|after| {
@@ -3357,8 +3733,9 @@ fn usable_mana_ability_net(
     // produce mana, and nothing otherwise (CR 106.5). The resolver
     // alone would answer zero, because the referent is bound only
     // when the cost is paid.
-    let gross = if let ManaProduction::AnyTypeProduceableBy {
+    let gross = if let ManaProduction::AnyProduceableBy {
         count,
+        measure,
         land_filter: TargetFilter::CostPaidObject,
     } = produced
     {
@@ -3369,7 +3746,7 @@ fn usable_mana_ability_net(
                 source: object_id,
                 ability,
             },
-            could_produce::CouldProduceMeasure::Types,
+            *measure,
         );
         if options.is_empty() {
             0
@@ -3413,17 +3790,30 @@ fn usable_mana_ability_net(
     Some(gross.saturating_sub(activation_cost))
 }
 
+/// Which of the mana abilities auto-tap cannot activate a payment query counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualManaAbilityScope {
+    /// Every one: a non-tap cost, a tap cost that chooses an object, or a
+    /// payer-decided resolution (reveal-then-mana, inline preamble).
+    AnyManual,
+    /// CR 107.1c + CR 701.20a: only a reveal-then-mana ability (Metalworker),
+    /// which reads hand cards without moving them.
+    HandReveal,
+}
+
 /// CR 117.1d + CR 601.2g: True when cost payment can involve a currently
 /// activatable mana ability that auto-tap cannot activate for the player: a
 /// non-tap ability (Treasure/Spawn/KCI-style sacrifice mana, unrestricted
 /// discard mana, pay-life mana abilities, etc.), or a `{T}` ability whose cost
 /// asks the player to choose an object (Phyrexian Tower's sacrifice, Holdout
-/// Settlement's tapped creature).
+/// Settlement's tapped creature). `scope` narrows the set to reveal-then-mana
+/// abilities (CR 107.1c), which read hand cards without moving them.
 pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     state: &GameState,
     controller: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
+    scope: ManualManaAbilityScope,
 ) -> bool {
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
@@ -3439,25 +3829,32 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
             if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
                 return false;
             }
-            // Choice-free tap-cost and unambiguous self-sacrifice abilities
-            // (Sol Ring, Gold, Treasure) are already covered by
-            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost that
-            // chooses an object (CR 605.3a) belongs here with the ambiguous
-            // non-tap costs (KCI's "Sacrifice an artifact", discard, pay-life).
-            // A reveal-then-mana ability (Metalworker) is never auto-tapped: its
-            // reveal is the payer's choice at resolution (CR 107.1c), so it stays
-            // here even though its cost is a plain {T}. An inline-preamble ability
-            // (Empowered Autogenerator) likewise resolves its counter and colour
-            // choice live, which auto-tap does not drive.
-            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                || crate::types::ability::inline_mana_preamble(ability).is_some();
-            if !payer_chooses_at_resolution
-                && ((has_tap_component(&ability.cost)
-                    && !mana_abilities::cost_requires_object_choice(
-                        state, controller, object_id, ability,
-                    ))
-                    || has_unambiguous_self_sacrifice_component(&ability.cost))
-            {
+            let in_scope = match scope {
+                ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
+                ManualManaAbilityScope::AnyManual => {
+                    // Choice-free tap-cost and unambiguous self-sacrifice abilities
+                    // (Sol Ring, Gold, Treasure) are already covered by
+                    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+                    // that chooses an object (CR 605.3a) belongs here with the
+                    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+                    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+                    // never auto-tapped: its reveal is the payer's choice at
+                    // resolution (CR 107.1c), so it stays here even though its cost
+                    // is a plain {T}. An inline-preamble ability (Empowered
+                    // Autogenerator) likewise resolves its counter and colour choice
+                    // live, which auto-tap does not drive.
+                    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+                        || crate::types::ability::inline_mana_preamble(ability).is_some()
+                        || crate::types::ability::chosen_player_mana_production(ability).is_some();
+                    payer_chooses_at_resolution
+                        || !((has_tap_component(&ability.cost)
+                            && !mana_abilities::cost_requires_object_choice(
+                                state, controller, object_id, ability,
+                            ))
+                            || has_unambiguous_self_sacrifice_component(&ability.cost))
+                }
+            };
+            if !in_scope {
                 return false;
             }
             if !mana_abilities::can_activate_mana_ability_now(
@@ -3585,8 +3982,7 @@ pub(crate) fn single_color_production_count(produced: &ManaProduction) -> Option
     match produced {
         ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
-        | ManaProduction::OpponentLandColors { count }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. } => Some(count),
         ManaProduction::Fixed { .. }
         | ManaProduction::Colorless { .. }
@@ -3711,8 +4107,9 @@ fn profile_kind_from_production(
         // the cost's legal choices (KCI precedent: the estimator, not the gate,
         // is cost-aware). The count is read from the expression because the
         // resolver yields no types for an unbound referent.
-        ManaProduction::AnyTypeProduceableBy {
+        ManaProduction::AnyProduceableBy {
             count,
+            measure,
             land_filter: TargetFilter::CostPaidObject,
         } => {
             let options = could_produce::census(
@@ -3722,7 +4119,7 @@ fn profile_kind_from_production(
                     source: object_id,
                     ability,
                 },
-                could_produce::CouldProduceMeasure::Types,
+                *measure,
             );
             if options.is_empty() {
                 return None;
@@ -3733,8 +4130,7 @@ fn profile_kind_from_production(
                 options,
             ))
         }
-        ManaProduction::OpponentLandColors { .. }
-        | ManaProduction::AnyTypeProduceableBy { .. }
+        ManaProduction::AnyProduceableBy { .. }
         | ManaProduction::ChoiceAmongExiledColors { .. }
         | ManaProduction::AnyInCommandersColorIdentity { .. }
         | ManaProduction::AnyOneColorAmongPermanents { .. } => {
@@ -3818,7 +4214,8 @@ fn activatable_mana_profiles_for_object(
         ) {
             continue;
         }
-        let Effect::Mana { .. } = &*ability.effect else {
+        let production = crate::types::ability::chosen_player_mana_production(ability);
+        let Effect::Mana { .. } = &*production.unwrap_or(ability).effect else {
             // CR 605.3a + CR 107.1c: a reveal-then-mana ability's production
             // follows its reveal, so it joins the shard profiles through the
             // same sizing as its capacity — else a colourless shard ({C}) is
@@ -4369,7 +4766,7 @@ fn land_mana_options(
                     ability_index: None,
                     mana_type,
                     source_could_produce_two_or_more_colors:
-                        source_could_produce_two_or_more_colors(state, object_id, controller),
+                        source_could_produce_two_or_more_colors(state, object_id),
                     penalty: ManaSourcePenalty::None,
                     atomic_combination: None,
                     restrictions: Vec::new(),
@@ -4638,7 +5035,10 @@ fn is_active_tap_mana_ability(
     payability_mode: ManaPayabilityMode,
     gates: Option<&mana_abilities::ManaActivationGates>,
 ) -> bool {
-    if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
+    if ability.kind != AbilityKind::Activated
+        || !mana_abilities::is_mana_ability(ability)
+        || crate::types::ability::chosen_player_mana_production(ability).is_some()
+    {
         return false;
     }
     if !has_tap_component(&ability.cost) && !has_unambiguous_self_sacrifice_component(&ability.cost)
@@ -4720,7 +5120,7 @@ fn scan_mana_abilities(
 
         let penalty = object_mana_ability_penalty(state, object_id, ability);
         let source_could_produce_two_or_more_colors =
-            source_could_produce_two_or_more_colors(state, object_id, controller);
+            source_could_produce_two_or_more_colors(state, object_id);
         for row in emit_source_rows(
             state,
             controller,
@@ -4935,7 +5335,11 @@ pub(crate) fn chosen_color_mana_type_options(
     options
 }
 
-pub(crate) fn mana_options_from_production(
+/// CR 106.1b: The live mana-type option set `produced` offers when `controller`
+/// activates `object_id`'s mana ability in `state`, as auto-payment and
+/// mana-source enumeration see it, including state-dependent producers (chosen
+/// color, "could produce", commander identity).
+pub fn mana_options_from_production(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
@@ -4976,21 +5380,25 @@ pub(crate) fn mana_options_from_production(
                 .into_iter()
                 .collect()
         }
-        // CR 106.7 + CR 105.1: the colors opponent-controlled lands could
-        // produce (Exotic Orchard class — never colorless).
-        ManaProduction::OpponentLandColors { .. } => could_produce::census(
+        // CR 106.7 + CR 106.1b / CR 105.1: what lands matching `land_filter`
+        // could produce, projected by the clause's measure — the full type set
+        // incl. Colorless (Reflecting Pool class), or the colors only (Exotic
+        // Orchard / Gond Gate class). This enumeration has no resolving
+        // ability, so a cost-referent form ("the sacrificed land") has no
+        // pre-activation option set and contributes nothing, like
+        // `AnyCombinationOfObjectColors` below.
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => could_produce::options_for_clause(
             state,
-            could_produce::CouldProducePopulation::OpponentLands { controller },
-            could_produce::CouldProduceMeasure::Colors,
+            *measure,
+            land_filter,
+            controller,
+            object_id,
+            None,
         ),
-        // CR 106.7 + CR 106.1b: the full type set (incl. Colorless) lands
-        // matching `land_filter` could produce (Reflecting Pool class). This
-        // enumeration has no resolving ability, so a cost-referent form ("the
-        // sacrificed land") has no pre-activation option set and contributes
-        // nothing, like `AnyCombinationOfObjectColors` below.
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-            could_produce::types_for_clause(state, land_filter, controller, object_id, None)
-        }
         // CR 605.1a + CR 406.1 + CR 610.3: Compute colors dynamically from cards
         // exiled-with this source via `state.exile_links` (Pit of Offerings).
         ManaProduction::ChoiceAmongExiledColors { source } => {
@@ -5080,43 +5488,17 @@ pub(crate) fn source_is_snow(state: &GameState, source_id: ObjectId) -> bool {
         .is_some_and(|obj| obj.card_types.supertypes.contains(&Supertype::Snow))
 }
 
+/// CR 106.7: Count distinct colors after applicable replacements, even if
+/// the source's abilities cannot currently be activated.
 pub(crate) fn source_could_produce_two_or_more_colors(
     state: &GameState,
     object_id: ObjectId,
-    controller: PlayerId,
 ) -> bool {
-    let Some(obj) = state.objects.get(&object_id) else {
-        return false;
-    };
-
-    let mut colors = Vec::new();
-    for ability in obj.abilities.iter() {
-        if ability.kind != AbilityKind::Activated
-            || !super::mana_abilities::is_mana_ability(ability)
-        {
-            continue;
-        }
-        let Effect::Mana { produced, .. } = &*ability.effect else {
-            continue;
-        };
-        collect_production_colors(state, controller, object_id, produced, &mut colors);
-        if colors.len() >= 2 {
-            return true;
-        }
-    }
-
-    for subtype in &obj.card_types.subtypes {
-        if let Some(mana_type) = mana_payment::land_subtype_to_mana_type(subtype) {
-            if mana_type != ManaType::Colorless && !colors.contains(&mana_type) {
-                colors.push(mana_type);
-            }
-            if colors.len() >= 2 {
-                return true;
-            }
-        }
-    }
-
-    false
+    super::could_produce::could_produce(state, object_id)
+        .into_iter()
+        .filter(|&mana_type| mana_type != ManaType::Colorless)
+        .nth(1)
+        .is_some()
 }
 
 pub(crate) fn mana_production_could_produce_two_or_more_colors(
@@ -5194,16 +5576,16 @@ pub(crate) fn taps_for_mana_trigger_sources(state: &GameState) -> Vec<ObjectId> 
 /// when `tapped_id` is tapped for mana by `controller`, through the card and
 /// player matcher authorities the trigger resolver uses, so planning and firing
 /// cannot drift.
-fn firing_taps_for_mana_triggers<'a>(
+pub(super) fn firing_taps_for_mana_triggers<'a>(
     state: &'a GameState,
     obj: &'a crate::game::game_object::GameObject,
     tapped_id: ObjectId,
     controller: PlayerId,
-) -> Vec<(TriggerDefinitionRef, &'a TriggerDefinition)> {
+) -> impl Iterator<Item = (TriggerDefinitionRef, &'a TriggerDefinition)> {
     let source_context = trigger_source_context_for_latch(state, obj);
     super::functioning_abilities::active_trigger_definitions(state, obj)
         .filter(|active| active.definition.mode == TriggerMode::TapsForMana)
-        .filter(|active| {
+        .filter(move |active| {
             super::trigger_matchers::taps_for_mana_card_matches(
                 active.definition,
                 state,
@@ -5217,7 +5599,6 @@ fn firing_taps_for_mana_triggers<'a>(
             )
         })
         .map(|active| (active.definition_ref, active.definition))
-        .collect()
 }
 
 fn is_repeated_type_mana_trigger(trigger: &TriggerDefinition) -> bool {
@@ -5414,6 +5795,7 @@ mod tests {
         QuantityExpr, SacrificeCost,
     };
     use crate::types::identifiers::CardId;
+    use crate::types::mana::CouldProduceMeasure;
 
     /// CR 106.12a + CR 608.2d: fail at the actual expansion site before an
     /// obsolete ordered-choice product can allocate millions of source rows.
@@ -5609,9 +5991,9 @@ mod tests {
         max_mana_yield(&state, id, PlayerId(0))
     }
 
-    /// CR 107.1b: `max_mana_yield` reports a producer's full mana output, not a
-    /// flat 1 — so the `max_x_value` X-chooser bound reflects multi-mana
-    /// sources (Sol Ring, bounce lands) instead of capping below affordability.
+    /// `max_mana_yield` reports a producer's full mana output, not a flat 1,
+    /// so reported capacity reflects multi-mana sources (Sol Ring, bounce
+    /// lands) instead of capping at one per permanent.
     #[test]
     fn max_mana_yield_counts_full_output_of_multi_mana_producers() {
         // Basic-land shape: one colored mana.
@@ -5639,9 +6021,10 @@ mod tests {
         );
     }
 
-    /// CR 605.3a: A single `{T}` pays for only one mana ability — an object
-    /// with several mana abilities yields the largest, never their sum. A
-    /// tapped object can activate none of them.
+    /// CR 107.5: A single `{T}` pays for only one mana ability because an
+    /// already-tapped permanent cannot be tapped again — an object with several
+    /// mana abilities yields the largest, never their sum, and a tapped object
+    /// can activate none of them.
     #[test]
     fn max_mana_yield_takes_best_ability_and_respects_tapped() {
         let mut state = GameState::new_two_player(42);
@@ -5680,8 +6063,9 @@ mod tests {
         assert_eq!(max_mana_yield(&state, id, PlayerId(0)), 0);
     }
 
-    /// CR 605.3b: A filter land (`{1}, {T}: Add two mana`) nets one mana — its
-    /// gross output of two must not overstate the X a caster can afford.
+    /// A filter land (`{1}, {T}: Add two mana`) nets one mana after paying its
+    /// activation cost (CR 602.2b + CR 118.3a) — its gross output of two must not
+    /// overstate net available mana.
     #[test]
     fn max_mana_yield_nets_out_activation_cost() {
         use crate::types::mana::{ManaCost, ManaUnit};
@@ -5837,11 +6221,15 @@ mod tests {
         });
         assert_eq!(command_tower, vec![ManaPip::AnyInCommandersIdentity]);
 
-        // CR 106.7: OpponentLandColors with no opponent lands contributes
-        // nothing; the variant is covered (no panic) and yields an empty pip
-        // list.
-        let exotic_orchard = pips_for_production(ManaProduction::OpponentLandColors {
+        // CR 106.7: Exotic Orchard's colors clause with no opponent lands
+        // contributes nothing; the variant is covered (no panic) and yields an
+        // empty pip list.
+        let exotic_orchard = pips_for_production(ManaProduction::AnyProduceableBy {
             count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::land().controller(ControllerRef::Opponent),
+            ),
         });
         assert!(exotic_orchard.is_empty());
 
@@ -5864,10 +6252,14 @@ mod tests {
         let opponent_land_colors = |state: &GameState| {
             could_produce::census(
                 state,
-                could_produce::CouldProducePopulation::OpponentLands {
+                could_produce::CouldProducePopulation::Matching {
+                    land_filter: &TargetFilter::Typed(
+                        TypedFilter::land().controller(ControllerRef::Opponent),
+                    ),
                     controller: PlayerId(0),
+                    source: ObjectId(9999),
                 },
-                could_produce::CouldProduceMeasure::Colors,
+                CouldProduceMeasure::Colors,
             )
         };
 
@@ -5983,11 +6375,7 @@ mod tests {
             chosen_color_mana_type_options(&state, gate, Some(ManaColor::Black)),
             vec![ManaType::Black, ManaType::Red]
         );
-        assert!(source_could_produce_two_or_more_colors(
-            &state,
-            gate,
-            PlayerId(0)
-        ));
+        assert!(source_could_produce_two_or_more_colors(&state, gate));
     }
 
     #[test]
@@ -7563,8 +7951,8 @@ mod tests {
         );
     }
 
-    /// Issue #4265: `max_mana_yield` counts the aura bonus so X-value
-    /// choosers know the enchanted land produces 2, not 1.
+    /// Issue #4265: `max_mana_yield` counts the `TapsForMana` aura bonus so capacity
+    /// callers know the enchanted land produces 2, not 1.
     ///
     /// `max_mana_yield` uses `activatable_mana_options` for its subtype-only
     /// fallback, which does NOT include the basic-subtype synthesised option
@@ -7846,7 +8234,7 @@ mod tests {
             Some(crate::game::game_object::AttachTarget::Object(second))
         );
         let action = activatable_mana_actions_for_player(runner.state(), P0).into_iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { selection }
+            .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == first
                 && selection.taps_for_mana.iter().any(|selected|
                     selected.production_override == ProductionOverride::SingleColor(ManaType::Green))))
@@ -7937,7 +8325,7 @@ mod tests {
             .find(|action| {
                 matches!(
                     action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.taps_for_mana.iter().any(|trigger| {
                             trigger.production_override
                                 == ProductionOverride::SingleColor(ManaType::Red)
@@ -8395,7 +8783,7 @@ mod tests {
 #[cfg(test)]
 mod paid_object_label_tests {
     use super::*;
-    use crate::game::scenario::{GameRunner, GameScenario, P0};
+    use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::ChosenAttribute;
     use crate::types::mana::ManaCost;
@@ -8558,5 +8946,117 @@ mod paid_object_label_tests {
         let labels = labels("Food Chain", &["Grizzly Bears"]);
         assert_eq!(labels.len(), 5, "{labels:?}");
         assert!(labels.iter().all(|label| label.len() == 3), "{labels:?}");
+    }
+
+    const BENTHIC_ORACLE: &str =
+        "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+    const SPRINGLEAF_DRUM_ORACLE: &str =
+        "{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    fn benthic_board(opponent_tapped: bool) -> (GameRunner, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let benthic = scenario
+            .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+            .id();
+        let opp_land = scenario.add_basic_land(P1, ManaColor::Green);
+        let mut runner = scenario.build();
+        if opponent_tapped {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&opp_land)
+                .unwrap()
+                .tapped = true;
+        }
+        (runner, benthic)
+    }
+
+    /// CR 701.26b: an untap-direction TapCreatures mana cost does not consume a
+    /// tapped resource for holding; a Tap-direction cost (Springleaf Drum)
+    /// still reports `OtherObjectUse::Taps`.
+    #[test]
+    fn player_mana_ability_reach_ignores_untap_direction() {
+        let (runner, _benthic) = benthic_board(true);
+        let reach = player_mana_ability_reach(runner.state(), P0);
+        assert_eq!(
+            reach.other_objects,
+            OtherObjectUse::None,
+            "Benthic's Untap cost is not tap-resource consumption"
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_artifact_from_oracle(P0, "Springleaf Drum", SPRINGLEAF_DRUM_ORACLE);
+        let runner = scenario.build();
+        let reach = player_mana_ability_reach(runner.state(), P0);
+        assert_eq!(
+            reach.other_objects,
+            OtherObjectUse::Taps,
+            "paired positive: Springleaf Drum's Tap-direction cost taps another object"
+        );
+    }
+
+    /// CR 608.2h + CR 106.7: `sizing_resolutions` captures produceable mana
+    /// types for untap-cost candidates, so capacity and gross-mana planning see
+    /// Benthic's one mana only when an eligible opponent tapped land exists.
+    #[test]
+    fn sizing_resolutions_capture_produceable_types_for_untap_candidates() {
+        let (runner, benthic) = benthic_board(true);
+        let ability = runner.state().objects[&benthic].abilities[0].clone();
+        let resolutions = sizing_resolutions(runner.state(), &ability, benthic, P0);
+        assert_eq!(resolutions.len(), 1);
+        let snapshot = resolutions[0]
+            .cost_paid_object
+            .as_ref()
+            .expect("untap candidate binds a cost-paid snapshot");
+        assert_eq!(
+            snapshot.lki.produceable_mana_types,
+            vec![ManaType::Green],
+            "CR 106.7: sizing snapshot carries the selected land's types"
+        );
+        assert_eq!(
+            largest_sizing_resolution(runner.state(), &ability, benthic, P0)
+                .map(|(_, gross)| gross),
+            Some(1)
+        );
+        assert_eq!(feasible_mana_capacity(runner.state(), benthic, P0, None), 1);
+
+        let (runner, benthic) = benthic_board(false);
+        let ability = runner.state().objects[&benthic].abilities[0].clone();
+        assert!(
+            sizing_resolutions(runner.state(), &ability, benthic, P0).is_empty(),
+            "no eligible opponent tapped land => no bound candidate resolution"
+        );
+        assert!(largest_sizing_resolution(runner.state(), &ability, benthic, P0).is_none());
+        assert_eq!(feasible_mana_capacity(runner.state(), benthic, P0, None), 0);
+    }
+
+    /// CR 106.7 + CR 106.5 + CR 608.2k: `could_produce` discovers Benthic's
+    /// could-produce union through the shared cost-candidate authority, and
+    /// capacity/cover estimators credit one green mana only with an eligible
+    /// opponent tapped land.
+    #[test]
+    fn untap_referent_could_produce_and_capacity() {
+        let (runner, benthic) = benthic_board(true);
+        let state = runner.state();
+        assert_eq!(
+            crate::game::could_produce::could_produce(state, benthic),
+            vec![ManaType::Green]
+        );
+        assert_eq!(feasible_mana_capacity(state, benthic, P0, None), 1);
+        assert_eq!(
+            can_cover_shards_with_activatable_mana(state, P0, None, None, &[ManaCostShard::Green]),
+            (true, 1)
+        );
+
+        let (runner, benthic) = benthic_board(false);
+        let state = runner.state();
+        assert!(crate::game::could_produce::could_produce(state, benthic).is_empty());
+        assert_eq!(feasible_mana_capacity(state, benthic, P0, None), 0);
+        assert_eq!(
+            can_cover_shards_with_activatable_mana(state, P0, None, None, &[ManaCostShard::Green]),
+            (false, 0)
+        );
     }
 }

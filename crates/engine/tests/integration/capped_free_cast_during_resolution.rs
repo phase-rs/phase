@@ -3,6 +3,7 @@
 //! ability resolves, so the instructions after it see whether it was cast.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -41,7 +42,10 @@ fn ryan_attacks(hit: &str, shrink: bool) -> Option<(GameRunner, ObjectId, Object
     assert_eq!(library(&runner), vec![miss, hit, unreached]);
     if let Some(shrink) = shrink {
         runner.cast(shrink).target_objects(&[ryan]).resolve();
-        assert_eq!(runner.state().objects[&ryan].power, Some(-3));
+        assert_eq!(
+            runner.state().objects[&ryan].power(Reader::Outside),
+            Some(-3)
+        );
     }
     runner.advance_to_combat();
     runner

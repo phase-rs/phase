@@ -6,6 +6,7 @@
 //! would see the counterless returned creature instead of the departure record.
 
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
 use engine::game::zones::move_to_zone;
@@ -204,7 +205,7 @@ fn felisa_counts_departure_counters_after_goryos_reanimates_the_victim() {
     let returned = &runner.state().objects[&victim];
     assert_eq!(returned.zone, Zone::Battlefield);
     assert!(
-        returned.counters.is_empty(),
+        returned.counters(Reader::Outside).is_empty(),
         "the re-entered creature is a new, counterless incarnation"
     );
     assert_eq!(
@@ -233,8 +234,8 @@ fn felisa_counts_departure_counters_after_goryos_reanimates_the_victim() {
     );
     for inkling in inklings {
         assert!(inkling.tapped);
-        assert_eq!(inkling.power, Some(2));
-        assert_eq!(inkling.toughness, Some(1));
+        assert_eq!(inkling.power(Reader::Outside), Some(2));
+        assert_eq!(inkling.toughness(Reader::Outside), Some(1));
         assert!(inkling.card_types.core_types.contains(&CoreType::Creature));
         assert!(inkling.card_types.subtypes.iter().any(|ty| ty == "Inkling"));
         assert!(inkling
@@ -248,7 +249,7 @@ fn felisa_counts_departure_counters_after_goryos_reanimates_the_victim() {
 
     assert_eq!(
         runner.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         None,
         "the token count came from the departure record, not the returned object"

@@ -10,12 +10,16 @@ interface BoardInteractionState {
   blockableAttackerIds: Set<number>;
   boardChoiceObjectIds: Set<number>;
   committedAttackerIds: Set<number>;
+  /** Engine-published blocking creatures, including blockers whose attackers left. */
+  committedBlockerIds: Set<number>;
   /** Per-permanent count of attackers targeting it (Planeswalker / Battle
    *  attack targets). Computed once in GameBoard; each card reads O(1). */
   incomingAttackerCounts: ReadonlyMap<number, number>;
   manaTappableObjectIds: Set<number>;
   selectableSacrificeObjectIds: Set<number>;
   selectableManaCostCreatureIds: Set<number>;
+  /** Shared priority-pause decoration only; legal actions stay available. */
+  showActivationRings: boolean;
   undoableTapObjectIds: Set<number>;
   validAttackerIds: Set<number>;
   validTargetObjectIds: Set<number>;
@@ -29,10 +33,12 @@ const EMPTY_STATE: BoardInteractionState = {
   blockableAttackerIds: EMPTY_SET,
   boardChoiceObjectIds: EMPTY_SET,
   committedAttackerIds: EMPTY_SET,
+  committedBlockerIds: EMPTY_SET,
   incomingAttackerCounts: EMPTY_MAP,
   manaTappableObjectIds: EMPTY_SET,
   selectableSacrificeObjectIds: EMPTY_SET,
   selectableManaCostCreatureIds: EMPTY_SET,
+  showActivationRings: true,
   undoableTapObjectIds: EMPTY_SET,
   validAttackerIds: EMPTY_SET,
   validTargetObjectIds: EMPTY_SET,
@@ -40,6 +46,9 @@ const EMPTY_STATE: BoardInteractionState = {
 
 export const BoardInteractionContext =
   createContext<BoardInteractionState>(EMPTY_STATE);
+
+// GamePage's existing input gate, also available to controls that render portals.
+export const BoardInputGatedContext = createContext(false);
 
 export function useBoardInteractionState(): BoardInteractionState {
   return useContext(BoardInteractionContext);

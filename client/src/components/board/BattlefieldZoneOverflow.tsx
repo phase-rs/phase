@@ -6,8 +6,10 @@ import { useTranslation } from "react-i18next";
 import type { GameObject, ManaColor, ObjectId } from "../../adapter/types.ts";
 import { manaPipToDisplayColors } from "../card/cardFrame.ts";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ZoneCollapseMode } from "../../stores/preferencesStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -18,6 +20,7 @@ import { SelectField } from "../ui/SelectField.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
 import { ResizeHandle } from "../flexlayout/ResizeHandle.tsx";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 type OverflowZone = "lands" | "support" | "creatures";
 type DrawerSide = "left" | "right";
@@ -39,9 +42,9 @@ interface BattlefieldZoneOverflowProps {
   /** Only inline cards receive row clearance/fitting, not summary chrome or
    * cards in the independently sized portaled drawer. */
   renderInlineRow?: (row: ReactNode) => ReactNode;
-  /** An opponent's row: marked `data-opponent-cards` (inline or as the crowded
-   *  creature grid) so the action rail's first-run hint never covers a card in it. */
+  /** Mark inline opponent cards so the action rail's hint keeps clear of them. */
   opponentCards?: boolean;
+  multiplayerOpponent?: boolean;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -86,7 +89,9 @@ export function BattlefieldZoneOverflow({
   splitOverview = false,
   renderInlineRow,
   opponentCards = false,
+  multiplayerOpponent = false,
 }: BattlefieldZoneOverflowProps) {
+  const { t } = useTranslation("game");
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const isMobile = useIsMobile();
@@ -111,12 +116,11 @@ export function BattlefieldZoneOverflow({
   const collapseSupport = usePreferencesStore((s) => s.collapseSupport);
   const collapseMode: ZoneCollapseMode =
     zone === "lands" ? collapseLands : zone === "support" ? collapseSupport : "auto";
-  const collapsed =
-    collapseMode === "on"
-      ? true
-      : collapseMode === "off"
-        ? false
-        : collapseMetric > threshold;
+  // Creatures never vanish behind a button alone: a multiplayer opponent seat,
+  // or a crowded row, fits its cards and falls back to the pile.
+  const crowded = collapseMetric > threshold;
+  const fitted = isCreatures && (multiplayerOpponent || crowded);
+  const collapsed = !isCreatures && (collapseMode === "on" || (collapseMode === "auto" && crowded));
 
   useEffect(() => {
     if (!open) return;
@@ -143,42 +147,33 @@ export function BattlefieldZoneOverflow({
     panelRef.current?.focus();
   }, [open]);
 
-  if (!collapsed) {
-    const row = (
-      <BattlefieldRow
-        groups={groups}
-        rowType={zone}
-        dividerBeforeIndex={dividerBeforeIndex}
-        className={className}
-        splitOverview={splitOverview}
-        opponentCards={opponentCards}
-      />
-    );
-    return renderInlineRow ? renderInlineRow(row) : row;
-  }
+  const launcher = isCreatures ? (
+    <button type="button" data-creature-pile-launcher="" data-grouped-ids={objectIds.join(" ")}
+      style={KEEP_TAP_SIZE}
+      className="shrink-0 whitespace-nowrap rounded border border-white/30 bg-slate-950 px-1 text-xs text-white [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+      aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
+      onClick={() => setOpen(true)}>
+      {t("battlefieldOverflow.creatures.label")} · {objectIds.length}
+    </button>
+  ) : (
+    <ZoneSummaryTile groups={groups} objectIds={objectIds} zone={zone}
+      showCollapseControl={showCollapseControl} splitOverview={splitOverview}
+      onOpen={() => setOpen(true)} />
+  );
+  const row = <BattlefieldRow groups={groups} rowType={zone}
+    dividerBeforeIndex={dividerBeforeIndex} className={className}
+    splitOverview={splitOverview} opponentCards={opponentCards}
+    fitted={fitted} overflow={launcher} reserveBlock={!renderInlineRow}
+    // Your own creatures never go behind a pile: you pick them one by one to attack and block, so they stay and scroll.
+    scrollFallback={isCreatures && !opponentCards
+      ? <CreatureOverview groups={groups} objectIds={objectIds} onOpen={() => setOpen(true)} />
+      : undefined} />;
 
   return (
     <>
-      {isCreatures ? (
-        // Creatures fill the whole band: a scrollable grid of readable cards
-        // (full P/T, keywords, counters, tapped state) rather than a summary
-        // pill — combat-selected creatures float to the top for priority sight.
-        <CreatureOverview
-          groups={groups}
-          objectIds={objectIds}
-          onOpen={() => setOpen(true)}
-          opponentCards={opponentCards}
-        />
-      ) : (
-        <ZoneSummaryTile
-          groups={groups}
-          objectIds={objectIds}
-          zone={zone}
-          showCollapseControl={showCollapseControl}
-          splitOverview={splitOverview}
-          onOpen={() => setOpen(true)}
-        />
-      )}
+      {/* A resize can change the inline fit while the drawer is open: the drawer is kept beside the row either way, so its portal
+          (and close button) lives exactly as long as its body lock. */}
+      {collapsed ? launcher : renderInlineRow ? renderInlineRow(row) : row}
       {open && createPortal(
         <BattlefieldZoneDrawer
           panelRef={panelRef}
@@ -204,12 +199,12 @@ export function BattlefieldZoneOverflow({
 // values are a floor — card content (mana/type chips) still expands the tile.
 // Support runs wider and taller than lands because it carries type-count chips.
 const LANDS_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.07)",
-  minHeight: "calc(var(--card-base) * 0.46)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.07)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.46)",
 };
 const SUPPORT_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.32)",
-  minHeight: "calc(var(--card-base) * 0.54)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.32)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.54)",
 };
 
 // Fixed, readable card size for the scrollable creature grid. Big enough to
@@ -225,11 +220,10 @@ interface CreatureOverviewProps {
   groups: GroupedPermanent[];
   objectIds: ObjectId[];
   onOpen: () => void;
-  opponentCards: boolean;
 }
 
 /**
- * Crowded-creature view: a scrollable grid of full, readable cards (real board
+ * Your own creatures when they cannot fit their row: a scrollable grid of full, readable cards (real board
  * cards via BattlefieldRow, so attack/block/activate/inspect all work inline).
  * Two affordances the design calls for:
  *  - Combat-selected creatures (chosen attackers, committed attackers, assigned
@@ -237,21 +231,14 @@ interface CreatureOverviewProps {
  *  - Scrollability is made obvious with top/bottom fades, a bouncing chevron,
  *    and a header hint whenever there's more below the fold.
  */
-function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: CreatureOverviewProps) {
+function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) {
   const { t } = useTranslation("game");
-  const gameState = useGameStore((s) => s.gameState);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const { committedAttackerIds, incomingAttackerCounts } = useBoardInteractionState();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ top: false, bottom: false });
-
-  const objects = useMemo(
-    () => objectIds
-      .map((id) => gameState?.objects[id])
-      .filter((obj): obj is GameObject => obj != null),
-    [gameState?.objects, objectIds],
-  );
+  const isPhone = useIsPhoneScreen();
 
   // Float every combat participant to the front for priority visibility: chosen
   // and committed attackers, assigned blockers, and creatures with incoming
@@ -291,7 +278,12 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
   }, [updateEdges, sortedGroups]);
 
   return (
-    <div className="flex h-full w-full flex-col gap-1" data-opponent-cards={opponentCards ? "" : undefined}>
+    // data-creature-overview scopes the collapsed row's own "Open creatures
+    // drawer" launcher to the one visible creature card it overlays, so a
+    // layout test can tell that intentional overlap apart from the launcher
+    // reaching an unrelated card elsewhere in the same seat (Astra round 5
+    // R5-F6, 2026-12-14).
+    <div className="flex h-full w-full flex-col gap-1" data-creature-overview="">
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-2 pt-0.5">
         <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200" data-board-surface="">
           {t("battlefieldOverflow.creatures.label")}
@@ -299,7 +291,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-black tabular-nums text-white" data-board-surface="">
           {objectIds.length}
         </span>
-        <CreatureSummary objects={objects} />
+        <CreatureSummary groups={groups} inHeader />
         {edges.bottom && (
           <span data-board-surface="" className="inline-flex items-center gap-1 rounded-full bg-cyan-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-200 ring-1 ring-cyan-300/40">
             <span aria-hidden className="animate-bounce">↓</span>
@@ -309,6 +301,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
         <button
           type="button"
           onClick={onOpen}
+          style={KEEP_TAP_SIZE}
           aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
           className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-200 transition hover:bg-white/20 hover:text-white"
         >
@@ -317,8 +310,11 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
       </div>
       {/* Floor the scroll region at one full card row (+ the pb-1 padding) so a
           cramped half-row never clips the first row of creatures; flex-1 still
-          lets it grow to fill the available space. */}
-      <div className="relative min-h-[calc(var(--card-h)_+_0.25rem)] flex-1" style={CREATURE_GRID_VARS}>
+          lets it grow to fill the available space. A phone's band can be shorter
+          than header + card, where the floor would push into the lands below:
+          there a cut first row is reached by scrolling. */}
+      {/* While something is tapped the row inside pads its top for the tilt; the region takes the header's gap back for it. */}
+      <div className={`relative flex-1 ${isPhone ? "min-h-0" : "min-h-[calc(var(--card-h)_+_0.25rem)] has-[[data-tap-angle]]:-mt-1"}`} style={CREATURE_GRID_VARS}>
         <div
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}
@@ -368,12 +364,8 @@ function ZoneSummaryTile({
   // corridor rather than off-screen: lands hug the left, support the right.
   const summaryScale = usePreferencesStore((s) => s.flexLayout.scales?.summaryTile) ?? 1;
   const flexEditMode = useUiStore((s) => s.flexEditMode);
-  // The collapsed pill's min footprint scales with `--card-base` (see the
-  // *_TILE_MIN consts above) instead of a fixed desktop width, so it shrinks
-  // continuously on smaller screens rather than snapping at one breakpoint. Only
-  // padding stays in the class here. Split panes keep their capped Tailwind
-  // sizing so the pip row wraps into a squarish block (~2 pips per line) instead
-  // of one long strip eating the pane width.
+  // Ordinary split summaries retain their intrinsic width; dense lanes fit
+  // the scaled tile to their track through data-split-summary.
   const splitSizeClass = "min-h-[3.25rem] min-w-[6.5rem] max-w-[9rem] px-2 py-1.5";
   const sizeClass = splitOverview
     ? splitSizeClass
@@ -396,6 +388,7 @@ function ZoneSummaryTile({
     incomingAttackerCounts,
     manaTappableObjectIds,
     selectableSacrificeObjectIds,
+    showActivationRings,
     validAttackerIds,
     validTargetObjectIds,
   } = useBoardInteractionState();
@@ -419,10 +412,10 @@ function ZoneSummaryTile({
     let validTargets = 0;
 
     for (const id of objectIds) {
-      if (activatableObjectIds.has(id)) activatable++;
+      if (showActivationRings && activatableObjectIds.has(id)) activatable++;
       if (committedAttackerIds.has(id)) attacking++;
       incoming += incomingAttackerCounts.get(id) ?? 0;
-      if (manaTappableObjectIds.has(id)) mana++;
+      if (showActivationRings && manaTappableObjectIds.has(id)) mana++;
       if (boardChoiceObjectIds.has(id)) boardChoice++;
       if (selectableSacrificeObjectIds.has(id)) sacrifice++;
       if (validAttackerIds.has(id)) validAttackers++;
@@ -458,6 +451,7 @@ function ZoneSummaryTile({
     objectIds,
     selectableSacrificeObjectIds,
     selectedAttackers,
+    showActivationRings,
     selectedCardIds,
     validAttackerIds,
     validTargetObjectIds,
@@ -512,7 +506,9 @@ function ZoneSummaryTile({
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
       data-board-surface=""
-      className={`relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
+      data-zone-summary=""
+      data-split-summary={splitOverview ? "" : undefined}
+      className={`game-scaled-chrome relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1
           ? {
@@ -523,13 +519,15 @@ function ZoneSummaryTile({
       }
     >
       {showCollapseControl && (zone === "lands" || zone === "support") && (
-        <ZoneCollapseControl zone={zone} />
+        <div style={KEEP_TAP_SIZE}>
+          <ZoneCollapseControl zone={zone} />
+        </div>
       )}
       <button
         type="button"
         onClick={onOpen}
         data-grouped-ids={objectIds.join(" ")}
-        style={tileMinStyle}
+        style={{ ...tileMinStyle, ...KEEP_TAP_SIZE }}
         className={`relative flex ${sizeClass} max-w-full flex-col justify-center rounded-lg border text-left shadow-[0_10px_24px_rgba(0,0,0,0.28)] backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/80 ${
           hasInteraction
             ? "border-cyan-300/60 bg-cyan-950/45 ring-1 ring-cyan-300/40"
@@ -755,30 +753,6 @@ function supportTypeCounts(objects: GameObject[]): SupportTypeCounts {
   return counts;
 }
 
-/** Aggregate power/toughness across the collapsed creatures, so the tile still
- *  conveys board presence at a glance. Null P/T (e.g. unset characteristic-
- *  defining values) counts as 0. */
-function CreatureSummary({ objects }: { objects: GameObject[] }) {
-  const { t } = useTranslation("game");
-  const { power, toughness } = objects.reduce(
-    (totals, object) => ({
-      power: totals.power + (object.power ?? 0),
-      toughness: totals.toughness + (object.toughness ?? 0),
-    }),
-    { power: 0, toughness: 0 },
-  );
-
-  return (
-    <span data-board-surface="" className="group relative inline-flex h-5 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-black tabular-nums text-slate-100 ring-1 ring-white/12">
-      <span aria-hidden>⚔</span>
-      <span>{`${power}/${toughness}`}</span>
-      <GameplayTooltip className="left-0 right-auto w-52" touch="toggle">
-        {t("battlefieldOverflow.creatures.totalPower", { power, toughness })}
-      </GameplayTooltip>
-    </span>
-  );
-}
-
 function SupportCounts({ counts }: { counts: SupportTypeCounts }) {
   const { t } = useTranslation("game");
   const entries = [
@@ -840,6 +814,28 @@ function SupportCounts({ counts }: { counts: SupportTypeCounts }) {
   );
 }
 
+/** The drawer retains the aggregate board presence alongside its readable cards. */
+function CreatureSummary({ groups, inHeader = false }: { groups: GroupedPermanent[]; inHeader?: boolean }) {
+  const { t } = useTranslation("game");
+  const objects = useGameStore(s => s.gameState?.objects);
+  let power = 0;
+  let toughness = 0;
+  for (const group of groups) for (const id of group.ids) {
+    power += objects?.[id]?.power ?? 0;
+    toughness += objects?.[id]?.toughness ?? 0;
+  }
+  return (
+    // The crowded row's header keeps main's small chip: a 44px one would push the cards under it out of a phone's row.
+    <span data-board-surface="" className={`group relative inline-flex h-5 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-black tabular-nums text-slate-100 ring-1 ring-white/12 ${inHeader ? "" : "[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"}`}>
+      <span aria-hidden>⚔</span>
+      <span>{`${power}/${toughness}`}</span>
+      <GameplayTooltip className="left-0 right-auto w-52" touch="toggle">
+        {t("battlefieldOverflow.creatures.totalPower", { power, toughness })}
+      </GameplayTooltip>
+    </span>
+  );
+}
+
 interface BattlefieldZoneDrawerProps {
   groups: GroupedPermanent[];
   zone: OverflowZone;
@@ -869,14 +865,16 @@ function BattlefieldZoneDrawer({
         aria-label={t("battlefieldOverflow.close")}
         className="absolute inset-0 bg-black/45"
         onClick={onClose}
+        onKeyDown={keepActivationKeysLocal}
       />
       <div
         ref={panelRef}
+        data-battlefield-drawer={side}
         role="dialog"
         aria-modal="true"
         aria-label={t(`battlefieldOverflow.${zone}.title`, { count: objectCount })}
         tabIndex={-1}
-        className={`absolute top-0 flex h-full w-[min(22rem,85vw)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
+        className={`absolute top-0 flex h-full w-[var(--battlefield-drawer-width)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
           side === "left" ? "left-0 border-r" : "right-0 border-l"
         }`}
       >
@@ -888,11 +886,12 @@ function BattlefieldZoneDrawer({
             <p className="text-[11px] text-slate-400">
               {t("battlefieldOverflow.groupCount", { count: groups.length })}
             </p>
+            {zone === "creatures" && <CreatureSummary groups={groups} />}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md px-2 py-1 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white"
+            className="rounded-md px-2 py-1 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
           >
             {t("battlefieldOverflow.close")}
           </button>
@@ -910,8 +909,10 @@ function BattlefieldZoneDrawer({
           <BattlefieldRow
             groups={groups}
             rowType={zone}
+            fixedSize={zone === "creatures"}
+            showExpandedPileCount={zone === "creatures"}
             dividerBeforeIndex={dividerBeforeIndex}
-            className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "justify-center" : "justify-end"} ${className ?? ""}`}
+            className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
           />
         </div>
       </div>

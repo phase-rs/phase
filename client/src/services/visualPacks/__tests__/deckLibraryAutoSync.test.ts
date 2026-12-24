@@ -58,6 +58,7 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../scryfall.ts")>(),
   loadScryfallData: vi.fn(async () => planning.cards),
   loadPrintingsData: vi.fn(async () => planning.printings),
+  warmPrintingsShards: vi.fn(async () => "warmed" as const),
   resolveOracleIdSync: vi.fn((name: string) => planning.oracleIds.get(name) ?? null),
 }));
 vi.mock("../../deckCatalog.ts", () => ({ buildDeckCatalog: vi.fn(async () => planning.catalog) }));

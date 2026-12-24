@@ -1,6 +1,7 @@
 //! Crow Storm's token name must flow from Oracle parsing through the normal
 //! cast and Storm-copy pipelines.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
@@ -91,7 +92,13 @@ fn crow_storm_creates_correctly_named_tokens_for_original_and_storm_copy() {
         let token = &runner.state().objects[token_id];
         assert_eq!(token.controller, P0);
         assert_eq!(token.name, "Storm Crow");
-        assert_eq!((token.power, token.toughness), (Some(1), Some(2)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(2))
+        );
         assert_eq!(token.color, vec![ManaColor::Blue]);
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(
@@ -143,7 +150,13 @@ fn comma_bearing_token_name_survives_the_cast_pipeline_with_its_keyword_suffix()
     let token = &runner.state().objects[&token_ids[0]];
     assert_eq!(token.name, "Osgood, Operation Double");
     assert_eq!(token.color, vec![ManaColor::Blue]);
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
         ["Human", "Alien", "Shapeshifter"]

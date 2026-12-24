@@ -5,6 +5,7 @@ import type { GameObject } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -44,12 +45,17 @@ beforeAll(async () => {
     faces: [{ normal: "/canonical.jpg" }], colors: [], color_identity: [], keywords: [] };
   const main = Object.fromEntries([ORACLE, "alpha", "elf warrior", "elvish mystic", "pest"]
     .map((name) => [name, entry]));
-  const gate = new Promise<Response>((resolve) => {
-    admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
+  const gate = new Promise<void>((resolve) => {
+    admitCatalog = () => resolve();
   });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? gate : new Response(JSON.stringify(main))));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const printings = printingsFixtureResponse(catalog, String(input));
+    if (printings) {
+      await gate;
+      return printings;
+    }
+    return new Response(JSON.stringify(main));
+  }));
   for (const id of [A, B, V]) {
     for (const rung of ["small", "normal"] as const) {
       installed.set(encodeCandidateKey("english_printing", [id, 0, "full_card", rung]), [{

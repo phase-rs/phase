@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Carry physical pawprint block and row identities and bind named card-type answers to their consuming instructions"
+}

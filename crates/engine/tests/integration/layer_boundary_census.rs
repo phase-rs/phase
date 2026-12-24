@@ -14,9 +14,9 @@
 //!   so a second carrier type would escape it. Item macros (such as `declare_game_state!`, which
 //!   declares `GameState`'s fields) are scanned by token: one whose tokens name `EpicEffectId` is
 //!   a hit.
-//! * **Clause 4d.** As 4b, for `ReplacementContinuationId`: it is a field type only of
-//!   `ReplacementDefinition::runtime_execute`, the one serialized shape the decode check
-//!   recognizes.
+//! * **Clause 4d.** As 4b, for `ReplacementContinuationId`. Only replacement definitions
+//!   and the live and parked prevention tallies hold it. The decode check recognizes
+//!   their shared `runtime_execute` key.
 
 use std::path::{Path, PathBuf};
 
@@ -396,19 +396,31 @@ fn epic_effect_handle_is_a_field_only_of_effect_epic_copy() {
 }
 
 #[test]
-fn replacement_continuation_handle_is_a_field_only_of_replacement_definition() {
+fn replacement_continuation_handles_are_confined_to_definitions_and_prevention_tallies() {
     assert_handle_held_only_by(
         "ReplacementContinuationId",
-        &[(
-            "types/ability.rs",
-            "ReplacementDefinition",
-            None,
-            "runtime_execute",
-        )],
-        "`ReplacementContinuationId` must be a field type only of \
-         `ReplacementDefinition::runtime_execute`: the decode check \
-         (`collect_serialized_state_handles`) recognizes only the `runtime_execute` key, so a \
-         handle held anywhere else would escape the dangling-handle refusal",
+        &[
+            (
+                "types/ability.rs",
+                "ReplacementDefinition",
+                None,
+                "runtime_execute",
+            ),
+            (
+                "types/game_state.rs",
+                "PreventedDamage",
+                None,
+                "runtime_execute",
+            ),
+            (
+                "types/game_state.rs",
+                "PreventedDamageEntry",
+                None,
+                "runtime_execute",
+            ),
+        ],
+        "Only replacement definitions and prevention tallies may hold a continuation. \
+         `collect_serialized_state_handles` checks the `runtime_execute` key for dangling handles",
     );
 }
 

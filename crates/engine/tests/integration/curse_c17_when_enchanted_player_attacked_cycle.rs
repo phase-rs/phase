@@ -7,14 +7,16 @@
 //!   - **Curse of Verbosity** (2U) — draw a card
 //!   - **Curse of Vitality** (2W) — you gain 2 life
 //!
-//! Each also has "Each opponent attacking that player does the same." Per
-//! CR 508.6 a player is "attacking [a player]" iff it controls a creature
-//! attacking that player, so the rider fans out only to the curse controller's
-//! opponents who, when the trigger resolves, control a creature attacking the
-//! ENCHANTED player itself (not its planeswalker or battle) — never the
-//! enchanted defending player themselves, and never a non-attacking opponent.
-//! In a two-player game the controller's only opponent IS the enchanted
-//! defending player, who cannot attack themselves, so the rider is a no-op.
+//! Four of them add "Each opponent attacking that player does the same."; Curse
+//! of Bounty prints its own verb phrase instead: "Each opponent attacking that
+//! player untaps all nonland permanents they control." Per CR 508.6 a player is
+//! "attacking [a player]" iff it controls a creature attacking that player, so
+//! the rider fans out only to the curse controller's opponents who, when the
+//! trigger resolves, control a creature attacking the ENCHANTED player itself
+//! (not its planeswalker or battle) — never the enchanted defending player
+//! themselves, and never a non-attacking opponent. In a two-player game the
+//! controller's only opponent IS the enchanted defending player, who cannot
+//! attack themselves, so the rider is a no-op.
 //!
 //! CR references:
 //!   - CR 508.3b: "Whenever [a player] is attacked" triggers when one or more
@@ -32,27 +34,33 @@ use engine::game::effects::attach::attach_to_player;
 use engine::game::effects::remove_from_combat::remove_object_from_combat;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, ContinuousModification, Effect, FilterProp, ManaProduction,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AbilityKind, ContinuousModification, Effect, EffectScope, FilterProp,
+    ManaProduction, PlayerFilter, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    TypedFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, LayersDirty, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{
     ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedRulesCommand,
 };
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use super::rules::AttackTarget;
+use super::support::shared_card_db;
 
 /// Convenience constants for the third+ players (the scenario module only
 /// exports `P0`/`P1`).
@@ -77,22 +85,15 @@ const CURSE_OF_OPULENCE_ORACLE: &str = "Enchant player\n\
      (A Gold token is an artifact with \"Sacrifice this token: Add one mana of any color.\")";
 
 const CURSE_OF_VERBOSITY_ORACLE: &str = "Enchant player\n\
-     Whenever enchanted player is attacked, draw a card. \
-     Each opponent attacking that player draws a card.";
+     Whenever enchanted player is attacked, you draw a card. \
+     Each opponent attacking that player does the same.";
 
 const CURSE_OF_VITALITY_ORACLE: &str = "Enchant player\n\
      Whenever enchanted player is attacked, you gain 2 life. \
-     Each opponent attacking that player gains 2 life.";
+     Each opponent attacking that player does the same.";
 
 /// Verbatim Oracle text (Scryfall), same constant as `derived_target_carriers.rs`.
 const ACT_OF_AGGRESSION_ORACLE: &str = "({R/P} can be paid with either {R} or 2 life.)\nGain control of target creature an opponent controls until end of turn. Untap that creature. It gains haste until end of turn.";
-
-/// The genuine "does the same" phrasing (Curse of Vitality's printed rider) —
-/// exercises the `try_parse_scoped_does_the_same` fan-out path this PR fixes,
-/// as opposed to the explicit-verb `CURSE_OF_VITALITY_ORACLE` above.
-const CURSE_OF_VITALITY_DOES_THE_SAME_ORACLE: &str = "Enchant player\n\
-     Whenever enchanted player is attacked, you gain 2 life. \
-     Each opponent attacking that player does the same.";
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -153,24 +154,22 @@ fn curse_of_vitality_fires_and_gains_life() {
     let (mut runner, curse_id, attacker) =
         setup_curse(CURSE_OF_VITALITY_ORACLE, "Curse of Vitality");
 
-    let life_before = runner.life(P0);
+    let (p0_before, p1_before) = (runner.life(P0), runner.life(P1));
     attack_enchanted_player(&mut runner, attacker);
 
-    assert!(
-        stack_triggers_from(&runner, curse_id) >= 1,
-        "Curse of Vitality must trigger when enchanted player is attacked"
+    assert_eq!(
+        stack_triggers_from(&runner, curse_id),
+        1,
+        "Curse of Vitality must trigger once when enchanted player is attacked"
     );
 
     runner.advance_until_stack_empty();
 
-    // In a 2-player game, P0 is both the curse controller ("you gain 2 life")
-    // and the only opponent attacking that player ("each opponent attacking that
-    // player gains 2 life"), so P0 gains 2 + 2 = 4 life total.
-    let life_after = runner.life(P0);
-    assert!(
-        life_after > life_before,
-        "Curse of Vitality: P0 must gain life (before={life_before}, after={life_after})"
-    );
+    // In a 2-player game P0 controls the curse and gains 2 life from the first
+    // sentence. The rider affects nobody: P0's only opponent is the enchanted
+    // player P1, who is not attacking themselves (CR 508.6).
+    assert_eq!(runner.life(P0), p0_before + 2, "P0 gains exactly 2 life");
+    assert_eq!(runner.life(P1), p1_before, "P1's life is unchanged");
 }
 
 /// CR 508.3b: Trigger does NOT fire when a non-enchanted player is attacked.
@@ -229,7 +228,7 @@ fn curse_of_vitality_does_not_fire_when_non_enchanted_player_attacked() {
 #[test]
 fn curse_of_vitality_does_the_same_rider_is_noop_for_two_player_defender() {
     let (mut runner, curse_id, attacker) =
-        setup_curse(CURSE_OF_VITALITY_DOES_THE_SAME_ORACLE, "Curse of Vitality");
+        setup_curse(CURSE_OF_VITALITY_ORACLE, "Curse of Vitality");
 
     let p0_before = runner.life(P0);
     let p1_before = runner.life(P1);
@@ -269,20 +268,25 @@ fn curse_of_verbosity_fires_and_draws_card() {
     let (mut runner, curse_id, attacker) =
         setup_curse(CURSE_OF_VERBOSITY_ORACLE, "Curse of Verbosity");
 
-    let hand_before = runner.state().players[P0.0 as usize].hand.len();
+    let hands = |runner: &GameRunner| {
+        [P0, P1].map(|player| runner.state().players[player.0 as usize].hand.len())
+    };
+    let [p0_before, p1_before] = hands(&runner);
     attack_enchanted_player(&mut runner, attacker);
 
-    assert!(
-        stack_triggers_from(&runner, curse_id) >= 1,
-        "Curse of Verbosity must trigger when enchanted player is attacked"
+    assert_eq!(
+        stack_triggers_from(&runner, curse_id),
+        1,
+        "Curse of Verbosity must trigger once when enchanted player is attacked"
     );
 
     runner.advance_until_stack_empty();
 
-    let hand_after = runner.state().players[P0.0 as usize].hand.len();
-    assert!(
-        hand_after > hand_before,
-        "Curse of Verbosity: P0 must draw cards (before={hand_before}, after={hand_after})"
+    // P1 is the enchanted player, not one attacking that player (CR 508.6).
+    assert_eq!(
+        hands(&runner),
+        [p0_before + 1, p1_before],
+        "P0 draws exactly one card and P1 draws none (hand sizes, by player)"
     );
 }
 
@@ -314,8 +318,8 @@ fn curse_of_disturbance_fires_and_creates_zombie_token() {
                 obj.zone == Zone::Battlefield
                     && obj.controller == P0
                     && obj.is_token
-                    && obj.power == Some(2)
-                    && obj.toughness == Some(2)
+                    && obj.power(Reader::Outside) == Some(2)
+                    && obj.toughness(Reader::Outside) == Some(2)
                     && obj.card_types.subtypes.iter().any(|s| s == "Zombie")
                     && obj.color.contains(&ManaColor::Black)
             })
@@ -405,7 +409,7 @@ fn opulence_table(
     creatures: &[PlayerId],
 ) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let (scenario, curse_id, creature_ids) = opulence_scenario(n, creatures);
-    let runner = finish_opulence(scenario, curse_id, enchanted);
+    let runner = finish_curse(scenario, curse_id, enchanted);
     (runner, curse_id, creature_ids)
 }
 
@@ -413,14 +417,25 @@ fn opulence_table(
 /// attached), the creatures and library padding, so a caller can still add
 /// cards before building.
 fn opulence_scenario(n: u8, creatures: &[PlayerId]) -> (GameScenario, ObjectId, Vec<ObjectId>) {
+    curse_scenario("Curse of Opulence", CURSE_OF_OPULENCE_ORACLE, n, creatures)
+}
+
+/// An unbuilt `n`-player scenario with the curse `name` controlled by P0 (not yet
+/// attached), one creature for each entry of `creatures`, and library padding.
+fn curse_scenario(
+    name: &str,
+    oracle: &str,
+    n: u8,
+    creatures: &[PlayerId],
+) -> (GameScenario, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new_n_player(n, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
     let curse_id = {
-        let mut builder = scenario.add_creature(P0, "Curse of Opulence", 0, 0);
+        let mut builder = scenario.add_creature(P0, name, 0, 0);
         builder.as_enchantment();
         builder.with_subtypes(vec!["Aura", "Curse"]);
-        builder.from_oracle_text(CURSE_OF_OPULENCE_ORACLE);
+        builder.from_oracle_text(oracle);
         builder.id()
     };
 
@@ -438,9 +453,9 @@ fn opulence_scenario(n: u8, creatures: &[PlayerId]) -> (GameScenario, ObjectId, 
     (scenario, curse_id, creature_ids)
 }
 
-/// The built half of [`opulence_table`]: build, attach the curse to
-/// `enchanted` (CR 303.4b) and index its trigger.
-fn finish_opulence(scenario: GameScenario, curse_id: ObjectId, enchanted: PlayerId) -> GameRunner {
+/// The built half of [`opulence_table`] and [`bounty_table`]: build, attach the
+/// curse to `enchanted` (CR 303.4b) and index its trigger.
+fn finish_curse(scenario: GameScenario, curse_id: ObjectId, enchanted: PlayerId) -> GameRunner {
     let mut runner = scenario.build();
     attach_to_player(runner.state_mut(), curse_id, enchanted);
     evaluate_layers(runner.state_mut());
@@ -697,10 +712,9 @@ fn curse_of_opulence_self_enchanted_controller_and_attacker_each_get_gold() {
     );
 }
 
-/// CR 608.2h + CR 303.4b: if the curse leaves the battlefield before its
-/// trigger resolves, "that player" is still the player it enchanted (last
-/// known information), so the controller and the attacking opponent still get
-/// Gold.
+/// CR 608.2c + CR 508.3b: if the curse leaves the battlefield before its trigger
+/// resolves, "that player" is still the player latched when the ability
+/// triggered, so the controller and the attacking opponent still get Gold.
 #[test]
 fn curse_of_opulence_resolves_after_curse_leaves_battlefield() {
     let (mut runner, curse_id, creatures) = opulence_table(4, P1, &[P2]);
@@ -724,10 +738,9 @@ fn curse_of_opulence_resolves_after_curse_leaves_battlefield() {
     let mut events = Vec::new();
     move_to_zone(runner.state_mut(), curse_id, Zone::Graveyard, &mut events);
 
-    // The live attachment is severed on leaving the battlefield, so "that
-    // player" can only come from last known information: the zone-change
-    // record keeps the enchanted player, and that record is the anchor the
-    // resolution reads (`zone_changes_this_turn`).
+    // The live attachment is severed on leaving the battlefield, so the
+    // resolution cannot take "that player" from it. The player latched when the
+    // ability triggered is still P1.
     let curse = &runner.state().objects[&curse_id];
     assert_eq!(curse.zone, Zone::Graveyard);
     assert!(
@@ -742,18 +755,6 @@ fn curse_of_opulence_resolves_after_curse_leaves_battlefield() {
                     && record.attached_to == Some(AttachTarget::Player(P1))
         )),
         "the curse's zone-change event records the enchanted player P1"
-    );
-    assert_eq!(
-        runner
-            .state()
-            .zone_changes_this_turn
-            .iter()
-            .rev()
-            .find(|record| record.object_id == curse_id
-                && record.from_zone == Some(Zone::Battlefield))
-            .and_then(|record| record.attached_to),
-        Some(AttachTarget::Player(P1)),
-        "the last-known-information record names the enchanted player P1"
     );
 
     runner.advance_until_stack_empty();
@@ -791,7 +792,7 @@ fn opulence_table_with_act(
         .add_spell_to_hand_from_oracle(P3, "Act of Aggression", true, ACT_OF_AGGRESSION_ORACLE)
         .with_mana_cost(ManaCost::zero())
         .id();
-    let runner = finish_opulence(scenario, curse_id, P1);
+    let runner = finish_curse(scenario, curse_id, P1);
     (runner, curse_id, creature_ids, act)
 }
 
@@ -1165,12 +1166,12 @@ fn opulence_table_with_ace_and_act(
         )
         .with_mana_cost(ManaCost::zero())
         .id();
-    let runner = finish_opulence(scenario, curse_id, P1);
+    let runner = finish_curse(scenario, curse_id, P1);
     (runner, curse_id, creature_ids, ace, act)
 }
 
 fn power_of(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn has_deathtouch(runner: &GameRunner, id: ObjectId) -> bool {
@@ -1366,8 +1367,14 @@ fn intrepid_ace_stays_a_blocker_when_its_attacker_is_stolen() {
         !damage_sources.contains(&ace),
         "CR 510.1d: a blocking creature blocking no creature assigns no combat damage"
     );
-    assert_eq!(runner.state().objects[&ace].damage_marked, 0);
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 506.4 + CR 509.1h: the paired case — P3 steals Intrepid Ace itself while
@@ -1477,49 +1484,579 @@ fn intrepid_ace_unaffected_when_the_other_attacker_is_stolen() {
 
 // ─── Curse of Bounty ─────────────────────────────────────────────────────────
 
-/// CR 508.3b: Trigger fires when enchanted player is attacked; curse controller's
-/// tapped nonland permanents become untapped.
+/// An `n`-player table with Curse of Bounty, built by [`bounty_table`].
+struct BountyTable {
+    runner: GameRunner,
+    curse: ObjectId,
+    /// One creature for each requested controller, in that order.
+    creatures: Vec<ObjectId>,
+    /// Each player's Sol Ring, indexed by seat.
+    artifacts: Vec<ObjectId>,
+    /// Each player's Forest, indexed by seat.
+    lands: Vec<ObjectId>,
+}
+
+/// Build an `n`-player table with Curse of Bounty controlled by P0 and
+/// enchanting `enchanted`, one creature for each entry of `creatures`, and an
+/// untapped Sol Ring and Forest for every player.
+///
+/// Asserts that the rider on the curse's own trigger parsed, so a permanent that
+/// stays tapped in a test is excluded by the rider's scope and not left alone by
+/// an unsupported rider.
+fn bounty_table(n: u8, enchanted: PlayerId, creatures: &[PlayerId]) -> BountyTable {
+    let (mut scenario, curse, creatures) =
+        curse_scenario("Curse of Bounty", CURSE_OF_BOUNTY_ORACLE, n, creatures);
+    let artifacts = (0..n)
+        .map(|seat| {
+            scenario
+                .add_artifact_from_oracle(PlayerId(seat), "Sol Ring", "{T}: Add {C}{C}.")
+                .id()
+        })
+        .collect();
+    let lands = (0..n)
+        .map(|seat| scenario.add_basic_land(PlayerId(seat), ManaColor::Green))
+        .collect();
+    let runner = finish_curse(scenario, curse, enchanted);
+    assert_bounty_rider_parsed(&runner, curse);
+
+    BountyTable {
+        runner,
+        curse,
+        creatures,
+        artifacts,
+        lands,
+    }
+}
+
+/// The trigger of the Curse of Bounty `curse` carries its rider as a mass untap
+/// for the opponents attacking the enchanted player.
+fn assert_bounty_rider_parsed(runner: &GameRunner, curse: ObjectId) {
+    let rider = runner.state().objects[&curse]
+        .trigger_definitions
+        .iter_unchecked()
+        .find(|entry| entry.definition.mode == TriggerMode::Attacks)
+        .and_then(|entry| entry.definition.execute.as_deref())
+        .and_then(|execute| execute.sub_ability.as_deref())
+        .expect("Curse of Bounty's trigger must carry the rider as a sub-ability");
+    assert!(
+        matches!(
+            &*rider.effect,
+            Effect::SetTapState {
+                scope: EffectScope::All,
+                state: TapStateChange::Untap,
+                ..
+            }
+        ),
+        "the rider must be a mass untap, got {:#?}",
+        rider.effect
+    );
+    assert_eq!(
+        rider.player_scope,
+        Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+        "the rider must be scoped to the opponents attacking the enchanted player"
+    );
+}
+
+/// Tap `ids`, once attackers are declared, so nothing but the curse's trigger
+/// can untap them before the assertions.
+fn tap_all(runner: &mut GameRunner, ids: &[ObjectId]) {
+    for id in ids {
+        runner.state_mut().objects.get_mut(id).unwrap().tapped = true;
+    }
+}
+
+/// The tapped state of each of `ids`, in order.
+fn tapped(runner: &GameRunner, ids: &[ObjectId]) -> Vec<bool> {
+    ids.iter()
+        .map(|id| runner.state().objects[id].tapped)
+        .collect()
+}
+
+/// CR 508.3b + CR 508.6: the trigger untaps the curse controller's nonland
+/// permanents. In a two-player game the rider affects nobody: P0's only opponent
+/// is the enchanted player P1, who is not attacking themselves.
 #[test]
 fn curse_of_bounty_fires_and_untaps_nonland_permanents() {
-    let (mut runner, curse_id, attacker) = setup_curse(CURSE_OF_BOUNTY_ORACLE, "Curse of Bounty");
+    let mut table = bounty_table(2, P1, &[P0]);
+    let runner = &mut table.runner;
 
-    // Create a tapped nonland permanent under P0's control.
-    let tapped_artifact = {
-        let state = runner.state_mut();
-        let card_id = engine::types::identifiers::CardId(state.next_object_id);
-        let id = engine::game::zones::create_object(
-            state,
-            card_id,
-            P0,
-            "Sol Ring".to_string(),
-            Zone::Battlefield,
-        );
-        let obj = state.objects.get_mut(&id).unwrap();
-        obj.card_types
-            .core_types
-            .push(engine::types::card_type::CoreType::Artifact);
-        obj.base_card_types = obj.card_types.clone();
-        obj.tapped = true;
-        id
-    };
-
-    assert!(
-        runner.state().objects[&tapped_artifact].tapped,
-        "precondition: artifact must be tapped"
-    );
-
-    attack_enchanted_player(&mut runner, attacker);
-
-    assert!(
-        stack_triggers_from(&runner, curse_id) >= 1,
+    attack_enchanted_player(runner, table.creatures[0]);
+    tap_all(runner, &table.artifacts);
+    assert_eq!(
+        stack_triggers_from(runner, table.curse),
+        1,
         "Curse of Bounty must trigger when enchanted player is attacked"
     );
 
     runner.advance_until_stack_empty();
 
+    assert_eq!(
+        tapped(runner, &table.artifacts),
+        [false, true],
+        "P0 untaps; the enchanted player P1 is not attacking themselves and \
+         untaps nothing (tapped, by player)"
+    );
+}
+
+/// CR 508.6 + CR 701.26b: the controller and each opponent attacking the
+/// enchanted player untap their own nonland permanents. The enchanted player, an
+/// idle opponent and an opponent attacking another player untap nothing, and
+/// lands stay tapped.
+///
+/// Ruling: "Untapping an attacking creature doesn't remove it from combat."
+/// (CR 506.4b).
+#[test]
+fn curse_of_bounty_untaps_controller_and_each_attacking_opponent() {
+    let mut table = bounty_table(6, P1, &[P2, P3, P4, P5]);
+    let (p2_attacker, p3_attacker, p5_attacker) =
+        (table.creatures[0], table.creatures[1], table.creatures[3]);
+    let runner = &mut table.runner;
+
+    hand_turn_to(runner, P2);
+    runner
+        .declare_attackers(&[(p2_attacker, AttackTarget::Player(P1))])
+        .expect("P2 declares an attacker against the enchanted player P1");
+    // Further attacking controllers: only the active player declares, so the
+    // creatures of P3 (attacking P1) and P5 (attacking P4) are placed in combat
+    // directly.
+    runner
+        .state_mut()
+        .combat
+        .as_mut()
+        .expect("combat is active after declaring attackers")
+        .attackers
+        .extend([
+            AttackerInfo::attacking_player(p3_attacker, P1),
+            AttackerInfo::attacking_player(p5_attacker, P4),
+        ]);
+
+    tap_all(runner, &table.artifacts);
+    tap_all(runner, &table.lands);
+    assert_eq!(
+        tapped(runner, &[p2_attacker]),
+        [true],
+        "precondition: declaring P2's creature as an attacker tapped it"
+    );
+    assert_eq!(
+        stack_triggers_from(runner, table.curse),
+        1,
+        "curse must trigger when the enchanted player P1 is attacked"
+    );
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        attack_target_of(runner, p5_attacker),
+        Some(AttackTarget::Player(P4)),
+        "reach guard: P5 is attacking, but not the enchanted player"
+    );
+    assert_eq!(
+        tapped(runner, &table.artifacts),
+        [false, true, false, false, true, true],
+        "controller P0 and P2 and P3, who attack P1, untap; enchanted P1, idle P4 \
+         and P5, who attacks P4, do not (tapped, by player)"
+    );
+    assert_eq!(
+        tapped(runner, &table.lands),
+        [true; 6],
+        "lands stay tapped for every player"
+    );
+    assert_eq!(
+        tapped(runner, &[p2_attacker]),
+        [false],
+        "P2's attacking creature is a nonland permanent P2 controls and untaps"
+    );
+    assert_eq!(
+        attack_target_of(runner, p2_attacker),
+        Some(AttackTarget::Player(P1)),
+        "the untapped creature is still attacking P1"
+    );
+}
+
+/// CR 508.6 + CR 506.4: P2's attacker is removed from combat before the trigger
+/// resolves, so P2 is no longer attacking the enchanted player. Ruling: "If no
+/// creatures are attacking the enchanted player as a Curse's ability resolves
+/// [...], only the Curse's controller performs its actions."
+#[test]
+fn curse_of_bounty_removed_attacker_untaps_only_controller() {
+    let mut table = bounty_table(4, P1, &[P2]);
+    let p2_attacker = table.creatures[0];
+    let runner = &mut table.runner;
+
+    hand_turn_to(runner, P2);
+    runner
+        .declare_attackers(&[(p2_attacker, AttackTarget::Player(P1))])
+        .expect("P2 declares an attacker against the enchanted player P1");
+    tap_all(runner, &table.artifacts);
+    assert_eq!(
+        stack_triggers_from(runner, table.curse),
+        1,
+        "curse must trigger when the enchanted player P1 is attacked"
+    );
+
+    remove_object_from_combat(runner.state_mut(), p2_attacker);
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        tapped(runner, &table.artifacts),
+        [false, true, true, true],
+        "only the controller P0 untaps (tapped, by player)"
+    );
+}
+
+/// Ruling: "If you enchant yourself with one of these Curses, you'll get its
+/// effects whenever another player attacks you." P0 enchants P0 and P1 attacks
+/// P0: P0 and the attacking opponent P1 untap, the idle opponent P2 does not.
+#[test]
+fn curse_of_bounty_self_enchanted_controller_and_attacker_untap() {
+    let mut table = bounty_table(3, P0, &[P1]);
+    let runner = &mut table.runner;
+
+    hand_turn_to(runner, P1);
+    runner
+        .declare_attackers(&[(table.creatures[0], AttackTarget::Player(P0))])
+        .expect("P1 declares an attacker against the enchanted player P0");
+    tap_all(runner, &table.artifacts);
+    assert_eq!(
+        stack_triggers_from(runner, table.curse),
+        1,
+        "curse must trigger when the enchanted player P0 is attacked"
+    );
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        tapped(runner, &table.artifacts),
+        [false, false, true],
+        "P0 and the attacking opponent P1 untap, P2 does not (tapped, by player)"
+    );
+}
+
+/// CR 608.2c: the rider is its own instruction. The controller has nothing to
+/// untap, and the attacking opponent still untaps.
+#[test]
+fn curse_of_bounty_rider_resolves_when_controller_has_nothing_tapped() {
+    let mut table = bounty_table(3, P1, &[P2]);
+    let runner = &mut table.runner;
+
+    hand_turn_to(runner, P2);
+    runner
+        .declare_attackers(&[(table.creatures[0], AttackTarget::Player(P1))])
+        .expect("P2 declares an attacker against the enchanted player P1");
+    tap_all(runner, &table.artifacts[2..]);
     assert!(
-        !runner.state().objects[&tapped_artifact].tapped,
-        "Curse of Bounty: P0's tapped nonland permanent must be untapped after trigger resolves"
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|obj| obj.controller != P0 || !obj.tapped),
+        "precondition: the controller P0 has no tapped permanent"
+    );
+    assert_eq!(
+        stack_triggers_from(runner, table.curse),
+        1,
+        "curse must trigger when the enchanted player P1 is attacked"
+    );
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        tapped(runner, &table.artifacts),
+        [false; 3],
+        "the attacking opponent P2 untaps although P0 had nothing to untap"
+    );
+}
+
+/// CR 113.7a + CR 400.7 + CR 608.2c: "that player" is the player enchanted when
+/// the ability triggered. P0 casts Curse of Bounty on P1 and P2 attacks
+/// P1; in response to the trigger P0 casts Flicker of Fate on the Curse and
+/// returns it attached to P3. The returned Curse is a new object, so P2, who is
+/// attacking P1, still untaps, and P3 does not.
+///
+/// Every card is the printed definition from the card fixture.
+///
+/// Revert-failing: reading the returned Curse's attachment makes "that player"
+/// P3, whom nobody attacks, and P2 stays tapped.
+#[test]
+fn curse_of_bounty_blinked_onto_another_player_keeps_its_enchanted_player() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let curse = scenario.add_real_card(P0, "Curse of Bounty", Zone::Hand, db);
+    let flicker = scenario.add_real_card(P0, "Flicker of Fate", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let artifacts = [P0, P1, P2, P3]
+        .map(|player| scenario.add_real_card(player, "Sol Ring", Zone::Battlefield, db));
+    let p2_attacker = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Colorless]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(curse).target_player(P1).resolve();
+    assert_eq!(
+        runner.state().objects[&curse].attached_to,
+        Some(AttachTarget::Player(P1)),
+        "reach guard: the Curse resolved enchanting P1"
+    );
+    assert_bounty_rider_parsed(&runner, curse);
+    let original_incarnation = runner.state().objects[&curse].incarnation;
+
+    hand_turn_to(&mut runner, P2);
+    runner
+        .declare_attackers(&[(p2_attacker, AttackTarget::Player(P1))])
+        .expect("P2 declares an attacker against the enchanted player P1");
+    tap_all(&mut runner, &artifacts);
+    assert_eq!(
+        stack_triggers_from(&runner, curse),
+        1,
+        "curse must trigger when the enchanted player P1 is attacked"
+    );
+
+    pass_priority_to(&mut runner, P0);
+    runner.cast(flicker).target_object(curse).commit();
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve Flicker of Fate");
+    }
+    let WaitingFor::ReturnAsAuraTarget {
+        player,
+        returned_id,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "P0 must choose what the returning Curse enchants, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *returned_id), (P0, curse));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P3)),
+        })
+        .expect("P3 is a legal player for the returning Curse to enchant");
+
+    let returned = &runner.state().objects[&curse];
+    assert_eq!(
+        (returned.zone, returned.attached_to),
+        (Zone::Battlefield, Some(AttachTarget::Player(P3))),
+        "reach guard: the Curse returned enchanting P3"
+    );
+    assert!(
+        returned.incarnation > original_incarnation,
+        "reach guard: the returned Curse is a new object"
+    );
+    assert_eq!(
+        stack_triggers_from(&runner, curse),
+        1,
+        "reach guard: the original Curse's trigger is still on the stack"
+    );
+    assert_eq!(
+        attack_target_of(&runner, p2_attacker),
+        Some(AttackTarget::Player(P1)),
+        "reach guard: P2 is still attacking P1"
+    );
+    assert_eq!(
+        tapped(&runner, &artifacts),
+        [true; 4],
+        "reach guard: nothing untapped before the trigger resolves"
+    );
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        tapped(&runner, &artifacts),
+        [false, true, false, true],
+        "P0 and P2, who attacks the originally enchanted P1, untap; P1 and the \
+         newly enchanted P3 do not (tapped, by player)"
+    );
+}
+
+// ─── The Curse becomes unattached before its trigger resolves (CR 704.5p) ────
+
+/// A 4-player table where the Curse's trigger waits on the stack, built by
+/// [`unattached_curse_table`].
+struct UnattachedCurseTable {
+    runner: GameRunner,
+    curse: ObjectId,
+    /// P2's creature, attacking P1.
+    p2_attacker: ObjectId,
+    /// Each player's Sol Ring, indexed by seat.
+    artifacts: [ObjectId; 4],
+}
+
+/// P0 casts the Curse `name` on P1 for exactly `cost`, P2 attacks P1, and in
+/// response to the trigger P0 casts Song of the Dryads on the Curse (Sigarda's
+/// Aid lets P0 cast it as though it had flash, CR 702.8a + CR 117.1a). The Curse
+/// is then a Forest land and not an Aura, so it becomes unattached and stays on
+/// the battlefield (CR 704.5p). Returns with the trigger still on the stack and
+/// P2 still attacking P1; every Sol Ring and P2's creature are tapped.
+///
+/// Every card is the printed definition from the card fixture.
+fn unattached_curse_table(name: &str, cost: &[ManaType]) -> UnattachedCurseTable {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let curse = scenario.add_real_card(P0, name, Zone::Hand, db);
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db);
+    scenario.add_real_card(P0, "Sigarda's Aid", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let artifacts = [P0, P1, P2, P3]
+        .map(|player| scenario.add_real_card(player, "Sol Ring", Zone::Battlefield, db));
+    let p2_attacker = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        cost.iter()
+            .map(|&color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(curse).target_player(P1).resolve();
+    assert_eq!(
+        runner.state().objects[&curse].attached_to,
+        Some(AttachTarget::Player(P1)),
+        "reach guard: the Curse resolved enchanting P1"
+    );
+
+    hand_turn_to(&mut runner, P2);
+    runner
+        .declare_attackers(&[(p2_attacker, AttackTarget::Player(P1))])
+        .expect("P2 declares an attacker against the enchanted player P1");
+    tap_all(&mut runner, &artifacts);
+    assert_eq!(
+        stack_triggers_from(&runner, curse),
+        1,
+        "the Curse must trigger when the enchanted player P1 is attacked"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.source_id == curse)
+            .and_then(|entry| entry.ability())
+            .and_then(|ability| ability.sub_ability.as_ref())
+            .and_then(|rider| rider.player_scope.clone()),
+        Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+        "reach guard: the waiting trigger carries the rider"
+    );
+
+    pass_priority_to(&mut runner, P0);
+    runner.cast(song).target_object(curse).commit();
+    assert_eq!(
+        stack_triggers_from(&runner, song),
+        1,
+        "reach guard: Song of the Dryads is on the stack"
+    );
+    for _ in 0..8 {
+        if stack_triggers_from(&runner, song) == 0 {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve Song of the Dryads");
+    }
+
+    assert_eq!(
+        runner.state().objects[&song].attached_to,
+        Some(AttachTarget::Object(curse)),
+        "reach guard: Song of the Dryads resolved enchanting the Curse"
+    );
+    let unattached = &runner.state().objects[&curse];
+    assert_eq!(
+        (unattached.zone, unattached.attached_to),
+        (Zone::Battlefield, None),
+        "reach guard: the Curse is unattached and still on the battlefield"
+    );
+    assert_eq!(unattached.card_types.core_types, [CoreType::Land]);
+    assert!(
+        !unattached.card_types.subtypes.iter().any(|s| s == "Aura"),
+        "reach guard: the Curse is no longer an Aura, got {:?}",
+        unattached.card_types.subtypes
+    );
+    assert_eq!(
+        stack_triggers_from(&runner, curse),
+        1,
+        "reach guard: the Curse's trigger is still on the stack"
+    );
+    assert_eq!(
+        attack_target_of(&runner, p2_attacker),
+        Some(AttackTarget::Player(P1)),
+        "reach guard: P2 is still attacking P1"
+    );
+    assert_eq!(
+        (tapped(&runner, &artifacts), tapped(&runner, &[p2_attacker])),
+        (vec![true; 4], vec![true]),
+        "reach guard: nothing untapped before the trigger resolves"
+    );
+
+    UnattachedCurseTable {
+        runner,
+        curse,
+        p2_attacker,
+        artifacts,
+    }
+}
+
+/// CR 608.2c + CR 508.3b: "that player" is the player who was attacked, P1,
+/// although the Curse no longer enchants anyone when its trigger resolves.
+///
+/// Revert-failing: reading the Curse's current attachment finds no enchanted
+/// player, and P2's Sol Ring and creature stay tapped.
+#[test]
+fn curse_of_bounty_unattached_before_resolving_still_untaps_the_attacker() {
+    let mut table =
+        unattached_curse_table("Curse of Bounty", &[ManaType::Green, ManaType::Colorless]);
+    let runner = &mut table.runner;
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        (
+            tapped(runner, &table.artifacts),
+            tapped(runner, &[table.p2_attacker])
+        ),
+        (vec![false, true, false, true], vec![false]),
+        "P0 and P2, who attacks P1, untap their nonland permanents; P1 and the \
+         idle P3 do not (Sol Rings tapped, by player; P2's creature tapped)"
+    );
+    let curse = &runner.state().objects[&table.curse];
+    assert_eq!(
+        (curse.zone, curse.attached_to),
+        (Zone::Battlefield, None),
+        "the Curse stayed on the battlefield, unattached, throughout"
+    );
+}
+
+/// The same for a "does the same" rider: the controller P0 and P2, who attacks
+/// P1, get one Gold each (CR 608.2c + CR 508.3b).
+///
+/// Revert-failing: reading the Curse's current attachment finds no enchanted
+/// player, and P2 gets no Gold.
+#[test]
+fn curse_of_opulence_unattached_before_resolving_still_gives_the_attacker_gold() {
+    let mut table = unattached_curse_table("Curse of Opulence", &[ManaType::Red]);
+    let runner = &mut table.runner;
+
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        [P0, P1, P2, P3].map(|player| gold_tokens(runner, player).len()),
+        [1, 0, 1, 0],
+        "Gold tokens, by player"
     );
 }
 
@@ -1606,7 +2143,7 @@ fn curse_of_vitality_rider_fans_out_only_to_attacking_opponents() {
         let mut builder = scenario.add_creature(P0, "Curse of Vitality", 0, 0);
         builder.as_enchantment();
         builder.with_subtypes(vec!["Aura", "Curse"]);
-        builder.from_oracle_text(CURSE_OF_VITALITY_DOES_THE_SAME_ORACLE);
+        builder.from_oracle_text(CURSE_OF_VITALITY_ORACLE);
         builder.id()
     };
 
@@ -1691,7 +2228,7 @@ fn curse_of_vitality_rider_fans_out_to_all_attacking_opponents() {
         let mut builder = scenario.add_creature(P0, "Curse of Vitality", 0, 0);
         builder.as_enchantment();
         builder.with_subtypes(vec!["Aura", "Curse"]);
-        builder.from_oracle_text(CURSE_OF_VITALITY_DOES_THE_SAME_ORACLE);
+        builder.from_oracle_text(CURSE_OF_VITALITY_ORACLE);
         builder.id()
     };
 

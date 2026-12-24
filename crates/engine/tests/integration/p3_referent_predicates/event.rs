@@ -4,6 +4,7 @@
 
 use super::fixture::*;
 use super::oracle::*;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -493,7 +494,7 @@ fn p3s2a_deekah_tokens_carry_the_triggering_spells_mana_value() {
         .values()
         .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.controller == P0)
         .map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

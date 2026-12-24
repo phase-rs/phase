@@ -10,6 +10,7 @@
 //! setting the objects directly, instead of casting them; every destruction
 //! population is produced by a public cast.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::game_object::AttachTarget;
@@ -1276,7 +1277,7 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
 
 fn void_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("void".to_string()))
         .copied()
         .unwrap_or(0)
@@ -2644,7 +2645,10 @@ fn a_held_entry_payment_is_asked_on_its_present_terms_after_a_departure() {
     finish(&mut runner);
     assert_eq!(runner.life(P0), life_before - 3);
     assert_eq!(zone(&runner, minion), Zone::Battlefield);
-    assert_eq!(runner.state().objects[&minion].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&minion].power(Reader::Outside),
+        Some(3)
+    );
     // CR 704.5f: Nameless Race entered as a 0/0 and was put into its owner's
     // graveyard.
     assert_eq!(zone(&runner, race), Zone::Graveyard);
@@ -3094,18 +3098,35 @@ fn checked_restore_rejects_a_pending_logical_slot_no_staged_member_can_settle() 
 
     let mut orphaned = saved;
     let owner = staged_owner_json(&mut orphaned).expect("a staged owner is saved");
-    let slot = owner["logical_zone_change_group"]["prospective_battlefield_members"]
+    let group = &mut owner["logical_zone_change_group"];
+    let slot = group["prospective_battlefield_members"]
         .as_array()
         .expect("the group lists its members")
         .iter()
         .position(|candidate| candidate["identity"]["object_id"] == serde_json::json!(plain.0))
         .expect("the group announced the plain Bear");
     assert_eq!(
-        owner["logical_zone_change_group"]["terminal_outcomes"][slot]["type"], "pending",
+        group["terminal_outcomes"][slot]["type"], "pending",
         "reach guard: the plain Bear's slot is pending in the saved batch"
     );
-    owner["logical_zone_change_group"]["prospective_battlefield_members"][slot]["identity"]
-        ["incarnation"] = serde_json::json!(99);
+    let identity = &mut group["prospective_battlefield_members"][slot]["identity"];
+    let original_identity = identity.clone();
+    identity["incarnation"] = serde_json::json!(99);
+    let orphaned_identity = identity.clone();
+
+    // Keep the group's departure observation consistent so validation reaches
+    // the missing staged member, whose identity is still the original one.
+    if let Some(snapshot) = group
+        .get_mut("departure_combat")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|snapshots| {
+            snapshots
+                .iter_mut()
+                .find(|snapshot| snapshot["identity"] == original_identity)
+        })
+    {
+        snapshot["identity"] = orphaned_identity;
+    }
     let error = restore_wire(orphaned)
         .err()
         .expect("a pending slot no staged member carries is refused at import");
@@ -3949,7 +3970,7 @@ fn armor_children_share_a_warm_index_and_restore_rebuilds_only_on_demand() {
             assert_eq!(zone(runner, host), Zone::Battlefield);
             assert_eq!(zone(runner, chosen), Zone::Exile);
             assert_eq!(zone(runner, unselected), Zone::Battlefield);
-            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == chosen && *source == wrath)).count(), 1);
+            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == chosen && *source == wrath)).count(), 1);
             assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, .. } if *object_id == chosen)).count(), 1);
             assert!(!branch_events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host)));
         }

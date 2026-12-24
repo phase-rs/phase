@@ -63,21 +63,52 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
   }),
 }));
 
+import type { DraftPodHostConfig, DraftPodHostInstallation } from "../../adapter/draftPodHostAdapter";
+
 type HostInstance = { dispose: ReturnType<typeof vi.fn>; emit: (event: unknown) => void };
-/** The part of a host's initialize config a recovery's handover arrives through. */
-type HostInitializeConfig = { recovery?: { handover?: () => Promise<AbortSignal> } };
+async function driveHostInstallation(
+  config: DraftPodHostConfig,
+  installation: DraftPodHostInstallation,
+): Promise<void> {
+  const release = await installation.enter();
+  try {
+    if (!installation.isPreparingCurrent()) throw new Error("Draft host installation superseded");
+    const prepared = installation.prepare({
+      roomCode: config.preferredRoomCode ?? "HOSTD",
+      status: "lobby",
+      view: null,
+      workspaceState: null,
+    });
+    if (prepared.locator) {
+      await publishDraftHostLocator(prepared.locator);
+    }
+    if (!installation.isPublishedCurrent(prepared.locator)) {
+      if (prepared.locator) await restoreDraftHostLocator(prepared.locator);
+      throw new Error("Draft host installation publication superseded");
+    }
+    prepared.commit()();
+  } finally {
+    release();
+  }
+}
+
 const hosts = vi.hoisted(() => ({
   instances: [] as HostInstance[],
-  nextInitialize: [] as Array<(config: HostInitializeConfig) => Promise<void>>,
+  nextInitialize: [] as Array<(config: DraftPodHostConfig, installation: DraftPodHostInstallation) => Promise<void>>,
   nextDispose: [] as Array<() => Promise<void>>,
   /** The lifecycle's recovery check answers this. */
   preflight: { type: "admitted" } as { type: "admitted" | "incompatible" },
+  /** The lifecycle's recovery check waits for this before it answers. */
+  preflightGate: null as Promise<void> | null,
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
-  preflightDraftPodHostRecovery: async () => hosts.preflight,
+  preflightDraftPodHostRecovery: async () => {
+    await hosts.preflightGate;
+    return hosts.preflight;
+  },
   UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
-    const init = hosts.nextInitialize.shift() ?? (async () => {});
+    const init = hosts.nextInitialize.shift() ?? driveHostInstallation;
     let listener: ((event: unknown) => void) | null = null;
     const instance = {
       onEvent: (l: (event: unknown) => void) => {
@@ -113,7 +144,12 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
 import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { useConnectivityStore } from "../connectivityStore";
-import { inspectActiveDraftPod } from "../../services/draftPersistence";
+import {
+  inspectActiveDraftPod,
+  publishDraftHostLocator,
+  restoreDraftHostLocator,
+  saveActiveDraftPod,
+} from "../../services/draftPersistence";
 
 function joinResult(code: string): JoinResult {
   return {
@@ -187,6 +223,22 @@ function recoveryOf(persistenceId: string, isCurrent: () => boolean = () => true
   } as unknown as Parameters<DraftStore["resumeHostedDraft"]>[0];
 }
 
+/** Leads the stored host locator to a saved pod, as that pod's last progress write left it a minute ago. */
+function storeLocatorOf(persistenceId: string): void {
+  saveActiveDraftPod({
+    id: persistenceId,
+    roomCode: "ABCDE",
+    kind: "Premier",
+    podSize: 8,
+    hostDisplayName: "Host",
+    tournamentFormat: "Swiss",
+    podPolicy: "Competitive",
+    phase: "lobby",
+    pickCount: 0,
+    updatedAt: Date.now() - 60_000,
+  });
+}
+
 const savedSeat = { roomCode: "OLD", displayName: "A", hostPeerId: "phase2-OLD", timestamp: 1 };
 const LEAVE_UNACKNOWLEDGED = "Draft host did not acknowledge leave";
 
@@ -201,6 +253,7 @@ describe("session-open outcome of a superseded attempt", () => {
     hosts.nextInitialize = [];
     hosts.nextDispose = [];
     hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
     net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
       const next = net.plan.shift();
@@ -248,7 +301,7 @@ describe("session-open outcome of a superseded attempt", () => {
       expect(outcome).toEqual({ status: "superseded" });
       const after = useMultiplayerDraftStore.getState();
       expect({ role: after.role, phase: after.phase, error: after.error }).toEqual(snapshot);
-      for (const g of guests.instances) expect(g.dispose).not.toHaveBeenCalled();
+      for (const g of guests.instances) expect(g.dispose).toHaveBeenCalledTimes(newerShape === "kicked" ? 1 : 0);
     } finally {
       stale.release();
     }
@@ -526,6 +579,25 @@ describe("session-open outcome of a superseded attempt", () => {
     }
   });
 
+  it("a retired guest's terminal route cannot clear a newer installed owner", async () => {
+    const route = new AbortController();
+    const store = useMultiplayerDraftStore.getState();
+    await expect(store.joinDraft({
+      kind: "new", roomCode: "FIRST", displayName: "First", signal: route.signal,
+    })).resolves.toEqual({ status: "opened" });
+    guests.instances[0]!.emit({ type: "hostLeft", reason: "Coordinator ended the draft" });
+    expect(useMultiplayerDraftStore.getState()).toMatchObject({ phase: "hostLeft", error: "Coordinator ended the draft" });
+    expect(guests.instances[0]!.dispose).toHaveBeenCalledOnce();
+    await expect(store.resumeDraft()).resolves.toBe("absent");
+
+    await expect(store.joinDraft({
+      kind: "new", roomCode: "NEXTD", displayName: "Next",
+    })).resolves.toEqual({ status: "opened" });
+    route.abort();
+    expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase: "lobby", error: null });
+    expect(guests.instances[1]!.dispose).not.toHaveBeenCalled();
+  });
+
   it("resumeDraft reports failed when its own reconnect fails", async () => {
     const locator = { roomCode: "OLD", displayName: "A", hostPeerId: "phase2-OLD", timestamp: 1 };
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: locator, capture: locator });
@@ -609,16 +681,17 @@ describe("session-open outcome of a superseded attempt", () => {
 
     it("a guest leave waiting for its host's answer settles when a recovered host takes over", async () => {
       const { answer, leave } = await parkGuestLeave();
-      let handovers = 0;
-      hosts.nextInitialize.push(async (config) => {
-        handovers++;
-        await config.recovery!.handover!();
+      let commits = 0;
+      hosts.nextInitialize.push(async (config, installation) => {
+        await driveHostInstallation(config, installation);
+        commits++;
       });
 
+      storeLocatorOf("REC-POD");
       await expect(useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("REC-POD"))).resolves.toBe("resumed");
       await flush();
-      // Reach: the recovery's handover ran once, on the one host built.
-      expect(handovers).toBe(1);
+      // Reach: the recovery's transaction committed once, on the one host built.
+      expect(commits).toBe(1);
       expect(hosts.instances).toHaveLength(1);
       expect(leave.state()).toBe("resolved");
 
@@ -675,34 +748,45 @@ describe("session-open outcome of a superseded attempt", () => {
     });
   });
 
-  it("a host leave waiting for its teardown keeps waiting when the recovered host's restore fails", async () => {
+  it("a host leave waiting for its teardown keeps waiting after a concurrent recovery's restore fails", async () => {
     const teardown = held();
     hosts.nextDispose.push(() => teardown.promise);
+    await expect(useMultiplayerDraftStore.getState().hostDraft({ ...hostConfig, persistenceId: "A-POD" }))
+      .resolves.toEqual({ status: "opened" });
+
     const restore = held();
-    hosts.nextInitialize.push(async (config) => {
-      await config.recovery!.handover!();
-      await restore.promise;
-      throw new Error("Invalid draft snapshot: restore refused");
+    let entered = false;
+    hosts.nextInitialize.push(async (_config, installation) => {
+      const release = await installation.enter();
+      try {
+        entered = true;
+        await restore.promise;
+        throw new Error("Invalid draft snapshot: restore refused");
+      } finally {
+        release();
+      }
     });
     const recovering = useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("R-POD"));
     const recovery = track(recovering);
-    // Reach: the handover committed the recovered host.
-    await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "R-POD" }));
+    // Reach: the recovery entered its installation turn beside host A.
+    await vi.waitFor(() => expect(entered).toBe(true));
 
     const leave = track(useMultiplayerDraftStore.getState().leave(false));
-    restore.resolve();
-    // Reach: the failed restore ended the committed host, not an uncommitted one.
-    await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" }));
     await flush();
-    expect(hosts.instances).toHaveLength(1);
-    expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1);
+    expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+
+    restore.resolve();
+    await vi.waitFor(() => expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(hosts.instances).toHaveLength(2);
+    expect(hosts.instances[1]!.dispose).toHaveBeenCalledTimes(1);
     expect(leave.state()).toBe("pending");
 
     teardown.resolve();
     await flush();
     expect(leave.state()).toBe("resolved");
     expect(recovery.state()).toBe("resolved");
-    await expect(recovering).resolves.toBe("initializationFailure");
+    await expect(recovering).resolves.toBe("superseded");
   });
 
   it.each(["hostDraft", "joinDraft"] as const)(
@@ -719,14 +803,15 @@ describe("session-open outcome of a superseded attempt", () => {
       await vi.waitFor(() => expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1));
 
       const restoreC = held();
-      let handovers = 0;
+      let commits = 0;
       let initializing = false;
-      hosts.nextInitialize.push(async (config) => {
+      hosts.nextInitialize.push(async (config, installation) => {
         initializing = true;
         await restoreC.promise;
-        handovers++;
-        await config.recovery!.handover!();
+        await driveHostInstallation(config, installation);
+        commits++;
       });
+      storeLocatorOf("C-POD");
       const recovering = useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("C-POD"));
       // Reach: C built its provisional host right after its sweep, before A's release.
       await vi.waitFor(() => expect(hosts.instances).toHaveLength(2));
@@ -747,14 +832,14 @@ describe("session-open outcome of a superseded attempt", () => {
       // Reach: the superseded start's own reset was recorded.
       expect(published).toContainEqual({ role: null, phase: "idle" });
       expect(published.filter(({ phase }) => phase === "connecting")).toEqual([]);
-      expect(handovers).toBe(0);
+      expect(commits).toBe(0);
       expect(hosts.instances).toHaveLength(2);
       expect(guests.instances).toHaveLength(0);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
 
       restoreC.resolve();
       await expect(recovering).resolves.toBe("resumed");
-      expect(handovers).toBe(1);
+      expect(commits).toBe(1);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "C-POD" });
     },
   );
@@ -876,9 +961,10 @@ describe("session-open outcome of a superseded attempt", () => {
     localStorage.clear();
     const initialize = held();
     let initializing = false;
-    hosts.nextInitialize.push(async () => {
+    hosts.nextInitialize.push(async (config, installation) => {
       initializing = true;
       await initialize.promise;
+      await driveHostInstallation(config, installation);
     });
     const hosting = useMultiplayerDraftStore.getState().hostDraft({ ...hostConfig, persistenceId: "R-POD" });
     try {
@@ -953,20 +1039,34 @@ describe("session-open outcome of a superseded attempt", () => {
     "a reset while a recovered host restores its saved session ends the recovery when that restore %s",
     async (restoreOutcome) => {
       const restore = held();
-      let committed = false;
-      hosts.nextInitialize.push(async (config) => {
-        await config.recovery!.handover!();
-        committed = true;
-        await restore.promise;
-        if (restoreOutcome === "fails") throw new Error("Invalid draft snapshot: restore refused");
+      let entered = false;
+      hosts.nextInitialize.push(async (config, installation) => {
+        const release = await installation.enter();
+        try {
+          entered = true;
+          await restore.promise;
+          if (restoreOutcome === "fails") throw new Error("Invalid draft snapshot: restore refused");
+          if (!installation.isPreparingCurrent()) throw new Error("Draft host installation superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "HOSTD",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (!installation.isPublishedCurrent(prepared.locator)) {
+            throw new Error("Draft host installation publication superseded");
+          }
+          prepared.commit()();
+        } finally {
+          release();
+        }
       });
       const recovering = useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("R-POD"));
       const recovery = track(recovering);
       let published: ReturnType<typeof useMultiplayerDraftStore.getState>;
       try {
-        // Reach: the handover installed the recovered host, which is still restoring.
-        await vi.waitFor(() => expect(committed).toBe(true));
-        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "R-POD" });
+        // Reach: the recovery entered its installation turn and is restoring.
+        await vi.waitFor(() => expect(entered).toBe(true));
 
         useMultiplayerDraftStore.getState().reset();
         await flush();
@@ -980,10 +1080,388 @@ describe("session-open outcome of a superseded attempt", () => {
 
       await expect(recovering).resolves.toBe("superseded");
       expect(hosts.instances).toHaveLength(1);
-      if (restoreOutcome === "fails") expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1);
+      expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1);
       // Nothing is written over the state the reset published.
       expect(useMultiplayerDraftStore.getState()).toBe(published);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
     },
   );
+});
+
+describe("a route that waits out a host installation", () => {
+  const OFFLINE_ERROR = "offline.startUnavailable";
+  const store = () => useMultiplayerDraftStore.getState();
+  const published = () => {
+    const { role, transport, phase, error } = store();
+    return { role, transport, phase, error };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    net.plan = [];
+    guests.instances = [];
+    guests.nextInitialize = [];
+    guests.nextLeave = [];
+    hosts.instances = [];
+    hosts.nextInitialize = [];
+    hosts.nextDispose = [];
+    hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
+      const next = net.plan.shift();
+      return next ? next(code, signal) : Promise.resolve(joinResult(code));
+    });
+  });
+
+  afterEach(async () => {
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+    await store().leave(true);
+  });
+
+  /** The next host's installation takes its turn and holds it until released; it then fails. */
+  function holdNextInstallation(): { entered: () => boolean; release: () => void } {
+    const gate = held();
+    let entered = false;
+    hosts.nextInitialize.push(async (_config, installation) => {
+      const release = await installation.enter();
+      try {
+        entered = true;
+        await gate.promise;
+        throw new Error("held installation ended");
+      } finally {
+        release();
+      }
+    });
+    return { entered: () => entered, release: () => gate.resolve() };
+  }
+
+  function startRoute(route: "hostDraft" | "joinDraft", signal: AbortSignal) {
+    return route === "hostDraft"
+      ? store().hostDraft({ ...hostConfig, persistenceId: "B-POD", signal })
+      : store().joinDraft({ kind: "new", roomCode: "BJOIN", displayName: "B", signal });
+  }
+
+  /** Ends the waiting route's wait the way a test leg asks, before the held installation is released. */
+  function endWait(how: "cancelled" | "offline", controller: AbortController): void {
+    if (how === "cancelled") controller.abort();
+    else useConnectivityStore.setState({ forcedOffline: true });
+  }
+
+  const legs = [
+    ["hostDraft", "cancelled"],
+    ["hostDraft", "offline"],
+    ["joinDraft", "cancelled"],
+    ["joinDraft", "offline"],
+  ] as const;
+
+  it.each(legs)(
+    "a %s %s while it waits for a held installation leaves no host presentation behind",
+    async (route, how) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      // Reach: the held installation's host is the published session and no owner is installed.
+      expect(published()).toMatchObject({ role: "host", phase: "connecting" });
+
+      const controller = new AbortController();
+      const starting = startRoute(route, controller.signal);
+      const start = track(starting);
+      await flush();
+      // Reach: the route took the session over and waits for the installation's turn.
+      expect(start.state()).toBe("pending");
+      endWait(how, controller);
+      first.release();
+
+      await expect(hosting).resolves.toEqual({ status: "superseded" });
+      await expect(starting).resolves.toEqual(
+        how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+      );
+      expect(published()).toEqual({
+        role: null,
+        transport: null,
+        phase: "idle",
+        error: how === "cancelled" ? null : OFFLINE_ERROR,
+      });
+      expect(hosts.instances).toHaveLength(1);
+      expect(guests.instances).toHaveLength(0);
+    },
+  );
+
+  it.each(legs)(
+    "a %s %s while it waits for a recovery's installation leaves the installed predecessor's session",
+    async (route, how) => {
+      await expect(store().hostDraft({ ...hostConfig, persistenceId: "A-POD" })).resolves.toEqual({ status: "opened" });
+      const second = holdNextInstallation();
+      const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+      await vi.waitFor(() => expect(second.entered()).toBe(true));
+
+      const controller = new AbortController();
+      const starting = startRoute(route, controller.signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+      endWait(how, controller);
+      second.release();
+
+      await expect(recovering).resolves.toBe("superseded");
+      await expect(starting).resolves.toEqual(
+        how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+      );
+      // The predecessor was never detached, so the session on screen is still its own.
+      expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+      expect(store().hostPersistenceId).toBe("A-POD");
+      expect(store().error).toBe(how === "cancelled" ? null : OFFLINE_ERROR);
+      expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a newer route supersedes publishes nothing when its wait ends",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const superseded = startRoute(route, new AbortController().signal);
+      const waiting = track(superseded);
+      await flush();
+      // Reach: the route waits for the held installation before the newer route starts.
+      expect(waiting.state()).toBe("pending");
+      const newer = store().joinDraft({ kind: "new", roomCode: "CJOIN", displayName: "C" });
+      await flush();
+
+      const sessions: Array<{ role: string | null; phase: string }> = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe(({ role, phase }) => {
+        sessions.push({ role, phase });
+      });
+      try {
+        first.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(superseded).resolves.toEqual({ status: "superseded" });
+        await expect(newer).resolves.toEqual({ status: "opened" });
+      } finally {
+        unsubscribe();
+      }
+      // Reach: the newer route's own publications were recorded.
+      expect(sessions).toContainEqual({ role: "guest", phase: "connecting" });
+      expect(sessions.filter(({ role }) => role === null)).toEqual([]);
+      expect(published()).toMatchObject({ role: "guest", phase: "lobby" });
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a reset ended publishes nothing when its wait ends",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const starting = startRoute(route, new AbortController().signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+
+      store().reset();
+      expect(published()).toMatchObject({ role: null, phase: "idle" });
+      const sessions: unknown[] = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe((state) => {
+        sessions.push(state);
+      });
+      try {
+        first.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(starting).resolves.toEqual({ status: "superseded" });
+      } finally {
+        unsubscribe();
+      }
+      expect(sessions).toEqual([]);
+      expect(guests.instances).toHaveLength(0);
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a recovery's start ends while it waits leaves no host presentation",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const starting = startRoute(route, new AbortController().signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+      // The recovery begins to act, which ends the waiting route without moving the epoch;
+      // it fails in its own installation, so it publishes nothing itself.
+      hosts.nextInitialize.push(async () => {
+        throw new Error("recovery installation failed");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+      await flush();
+      first.release();
+
+      await expect(hosting).resolves.toEqual({ status: "superseded" });
+      await expect(recovering).resolves.toBe("initializationFailure");
+      await expect(starting).resolves.toEqual({ status: "superseded" });
+      expect(published()).toMatchObject({ role: null, phase: "idle" });
+    },
+  );
+});
+
+describe("a resume that a reset overtakes", () => {
+  const store = () => useMultiplayerDraftStore.getState();
+  const published = () => {
+    const { role, transport, phase } = store();
+    return { role, transport, phase };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    net.plan = [];
+    guests.instances = [];
+    guests.nextInitialize = [];
+    guests.nextLeave = [];
+    hosts.instances = [];
+    hosts.nextInitialize = [];
+    hosts.nextDispose = [];
+    hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
+      const next = net.plan.shift();
+      return next ? next(code, signal) : Promise.resolve(joinResult(code));
+    });
+  });
+
+  afterEach(async () => {
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+    await store().leave(true);
+  });
+
+  it.each([
+    ["the recovery check", "a reset"],
+    ["the recovery check", "nothing"],
+    ["the wait for an earlier host's teardown", "a reset"],
+    ["the wait for an earlier host's teardown", "nothing"],
+  ] as const)("a host recovery held in %s ends with %s", async (hold, overtaken) => {
+    const gate = held();
+    let recovering: Promise<string>;
+    let starting: Promise<unknown> | null = null;
+    if (hold === "the recovery check") {
+      hosts.preflightGate = gate.promise;
+      storeLocatorOf("R-POD");
+      recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+    } else {
+      hosts.nextDispose.push(() => gate.promise);
+      await expect(store().hostDraft({ ...hostConfig, persistenceId: "R-POD" })).resolves.toEqual({ status: "opened" });
+      starting = store().hostDraft({ ...hostConfig, persistenceId: "B-POD" });
+      // Reach: the earlier host is retired and its teardown is held.
+      await vi.waitFor(() => expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1));
+      storeLocatorOf("R-POD");
+      recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+    }
+    const built = hosts.instances.length;
+    if (overtaken === "a reset") store().reset();
+    gate.resolve();
+    await starting;
+    const outcome = await recovering;
+
+    if (overtaken === "a reset") {
+      expect(outcome).toBe("superseded");
+      expect(hosts.instances).toHaveLength(built);
+      expect(published()).toEqual({ role: null, transport: null, phase: "idle" });
+    } else {
+      // Reach: the same hold, left alone, lets the recovery commit its host.
+      expect(outcome).toBe("resumed");
+      expect(hosts.instances).toHaveLength(built + 1);
+      expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    }
+  });
+
+  it.each(["a reset", "nothing"] as const)("a guest resume reading its saved seat ends with %s", async (overtaken) => {
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: savedSeat, capture: savedSeat });
+    const read = held<{ draftToken: string }>();
+    persist.loadDraftGuestSession.mockImplementationOnce(() => read.promise);
+    const resuming = store().resumeDraft();
+    // Reach: the resume is reading its seat.
+    await vi.waitFor(() => expect(persist.loadDraftGuestSession).toHaveBeenCalledTimes(1));
+    if (overtaken === "a reset") store().reset();
+    read.resolve({ draftToken: "tok" });
+
+    if (overtaken === "a reset") {
+      await expect(resuming).resolves.toBe("superseded");
+      expect(guests.instances).toHaveLength(0);
+      expect(published()).toEqual({ role: null, transport: null, phase: "idle" });
+    } else {
+      await expect(resuming).resolves.toBe("resumed");
+      expect(guests.instances).toHaveLength(1);
+      expect(published()).toMatchObject({ role: "guest", transport: "p2p", phase: "lobby" });
+    }
+  });
+
+  /** A host start that holds before its installation takes its turn, then installs as an ordinary start. */
+  function holdNextHostBeforeTurn(): () => void {
+    const gate = held();
+    hosts.nextInitialize.push(async (config, installation) => {
+      await gate.promise;
+      await driveHostInstallation(config, installation);
+    });
+    return () => gate.resolve();
+  }
+
+  it.each([
+    ["the same persistence id", "resumes", "H-POD"],
+    ["another persistence id", "is refused at its publication", "R-POD"],
+  ] as const)("a host recovery registered during a host start's installation, for %s, %s after that host commits", async (_label, _ending, recoveryId) => {
+    // The host start publishes its own readable locator over none, so the
+    // stored locator leads to that host once it commits.
+    localStorage.clear();
+    const releaseHost = holdNextHostBeforeTurn();
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD", preferredRoomCode: "ABCDE" });
+    await flush();
+    const gate = held();
+    hosts.preflightGate = gate.promise;
+    const recovering = store().resumeHostedDraft(recoveryOf(recoveryId));
+    await flush();
+
+    releaseHost();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    // Reach: the host start has committed before the recovery is released.
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    gate.resolve();
+
+    if (recoveryId === "H-POD") {
+      await expect(recovering).resolves.toBe("resumed");
+    } else {
+      // The stored locator leads to the host that committed after this
+      // recovery was registered, so the recovery writes nothing over it.
+      await expect(recovering).resolves.toBe("initializationFailure");
+      // Reach: the recovery built its own host, which ended at its refused publication.
+      expect(hosts.instances).toHaveLength(2);
+      expect(hosts.instances[1]!.dispose).toHaveBeenCalledTimes(1);
+      expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+      expect(store().hostPersistenceId).toBe("H-POD");
+      expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: "H-POD" } });
+    }
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+  });
+
+  it("a guest resume reading its saved seat during a host start's installation resumes after that host commits", async () => {
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: savedSeat, capture: savedSeat });
+    const releaseHost = holdNextHostBeforeTurn();
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+    await flush();
+    const read = held<{ draftToken: string }>();
+    persist.loadDraftGuestSession.mockImplementationOnce(() => read.promise);
+    const resuming = store().resumeDraft();
+    await vi.waitFor(() => expect(persist.loadDraftGuestSession).toHaveBeenCalledTimes(1));
+
+    releaseHost();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    read.resolve({ draftToken: "tok" });
+
+    await expect(resuming).resolves.toBe("resumed");
+    expect(guests.instances).toHaveLength(1);
+    expect(published()).toMatchObject({ role: "guest", transport: "p2p", phase: "lobby" });
+  });
 });

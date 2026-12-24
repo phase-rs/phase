@@ -11,7 +11,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::zones::apply_resolved_zone_change;
 use engine::types::ability::{
-    DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+    TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{DelayedTrigger, ReplacementChoiceKind, WaitingFor, ZoneDeparture};
@@ -140,6 +141,7 @@ fn install_delayed_watchers_on_owned_bear(board: &mut Board) {
         board.dies_or_exiled_marker,
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
 }
@@ -351,6 +353,7 @@ fn concession_with_a_phased_out_permanent_triggers_nothing_for_it() {
         filtered_leaves_marker,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SpecificObject { id: owned_bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
     runner
@@ -506,6 +509,7 @@ fn losing_to_zero_life_delayed_abilities_read_the_departure_as_leaving_the_game(
         dies_or_exiled,
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
 
@@ -561,6 +565,7 @@ fn concession_journal_records_and_replays_the_departure() {
         .resolved_rules_journal
         .entries_since(journal_start)
         .into_iter()
+        .map(std::sync::Arc::unwrap_or_clone)
         .filter_map(|entry| match entry.command {
             Some(ResolvedRulesCommand::ZoneChange(command)) => Some(*command),
             _ => None,
@@ -807,6 +812,20 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
     assert_eq!(zone(&runner, mercy), Zone::Exile);
     assert_eq!(zone(&runner, borrowed), Zone::Exile);
 
+    // CR 608.2m + CR 800.4g + CR 800.4h: the started resolution finishes. The
+    // next player in turn order elects a substitute for P0's creature-type
+    // choice, and the remaining seats answer before triggers are put on the
+    // stack.
+    let mut answered = 0;
+    while let WaitingFor::NamedChoice { options, .. } = &runner.state().waiting_for {
+        let choice = options[0].clone();
+        runner
+            .act(GameAction::ChooseOption { choice })
+            .expect("answer the owed table choice");
+        answered += 1;
+        assert!(answered <= 8, "the table choices did not finish");
+    }
+    assert!(answered > 0, "the owed table choices are answered");
     drive_trigger_prompts(&mut runner);
     assert_eq!(
         triggers_from(&runner, watcher),

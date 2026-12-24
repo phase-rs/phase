@@ -31,10 +31,10 @@ fn make_creature(state: &mut GameState, player: PlayerId, name: &str) -> ObjectI
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     id
 }
 
@@ -44,6 +44,7 @@ fn zone_changed_event(object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {
         from: Some(from),
         to,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Test Source".to_string(),
             core_types: vec![CoreType::Enchantment],
             subtypes: vec![],
@@ -401,6 +402,7 @@ fn push_first_no_legal_modes_due_to_targets_reports_one_placement_removal() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: crate::types::ability::TargetSelectionMode::Chosen,
@@ -536,6 +538,7 @@ fn random_modal_trigger_resolves_without_prompting() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         // The axis under test: the game selects the mode at random.
@@ -681,6 +684,7 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         constraints: vec![],
         mode_costs: vec![],
         mode_pawprints: vec![],
+        pawprint_block: None,
         entwine_cost: None,
         chooser: PlayerFilter::Controller,
         selection: TargetSelectionMode::Random,

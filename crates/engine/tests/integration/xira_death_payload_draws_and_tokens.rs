@@ -14,11 +14,13 @@
 //! token assertions below.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -44,7 +46,7 @@ fn egg_count(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .and_then(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Generic("egg".to_string()))
                 .copied()
         })
@@ -60,8 +62,8 @@ fn p0_insect_tokens(runner: &GameRunner) -> Vec<ObjectId> {
             o.controller == P0
                 && o.is_token
                 && o.zone == Zone::Battlefield
-                && o.power == Some(1)
-                && o.toughness == Some(1)
+                && o.power(Reader::Outside) == Some(1)
+                && o.toughness(Reader::Outside) == Some(1)
                 && o.card_types.subtypes.iter().any(|s| s == "Insect")
         })
         .map(|o| o.id)
@@ -358,13 +360,16 @@ fn xira_stripped_egg_death_triggers_nothing() {
                     })
                     .expect("pay black for the phyrexian shard");
             }
-            WaitingFor::RemoveCountersChoice { .. } => {
+            WaitingFor::RemoveCountersChoice { available, .. } => {
                 runner
                     .act(GameAction::ChooseCountersToRemove {
-                        selections: vec![engine::types::game_state::CounterRemoveChoice {
-                            counter_type: CounterType::Generic("egg".to_string()),
-                            count: 1,
-                        }],
+                        response: CounterRemovalResponse::Remove(vec![
+                            engine::types::game_state::CounterCostChoice {
+                                object_id: available[0].object_id,
+                                counter_type: CounterType::Generic("egg".to_string()),
+                                count: 1,
+                            },
+                        ]),
                     })
                     .expect("remove the egg counter");
             }

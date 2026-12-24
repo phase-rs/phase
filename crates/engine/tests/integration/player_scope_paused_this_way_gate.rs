@@ -11,9 +11,10 @@
 //!
 //! Every seat below holds a nonland AND a land card, so each is prompted and
 //! the clause pauses after every seat. A tail that read only the answer that
-//! resumed it would see just the last seat's card. SYNTHETIC trigger text: the
-//! printed card with this clause shape (Augusta, Order Returned) uses a "When"
-//! reflexive head that fails closed today, so the "If" form pins the class.
+//! resumed it would see just the last seat's card. SYNTHETIC trigger text: no
+//! printed card has the "If" form of this clause shape. The nearest printed card,
+//! Augusta, Order Returned, uses the "When" reflexive form, which
+//! `zone_change_reflexive_this_way.rs` covers; the "If" form pins the gate alone.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};

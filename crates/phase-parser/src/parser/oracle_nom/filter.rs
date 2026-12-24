@@ -30,6 +30,22 @@ pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
 
+/// CR 105.1 + CR 105.2c: "all colors" means five. The shared color grammar
+/// handles named colors and count adjectives, including zero for "colorless".
+pub(crate) fn parse_color_predicate_atom(input: &str) -> OracleResult<'_, FilterProp> {
+    alt((
+        value(
+            FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            },
+            tag("all colors"),
+        ),
+        parse_color_property,
+    ))
+    .parse(input)
+}
+
 /// CR 608.2c: "not chosen this way" names the objects left out of the
 /// preceding instruction's choice. Callers handle the leading space and what follows.
 pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
@@ -687,11 +703,7 @@ fn parse_with_counter_property(input: &str) -> OracleResult<'_, FilterProp> {
 /// count-phrase recognizer `parse_pre_controller_chosen_filter_suffix`
 /// (`oracle_nom/quantity.rs`), unchanged, until that gap is fixed.
 pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
-    value(
-        FilterProp::IsChosenColor,
-        tag("of the color of your choice"),
-    )
-    .parse(input)
+    value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
 }
 
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
@@ -1666,6 +1678,23 @@ mod tests {
         }
     }
 
+    /// SHAPE — CR 105.1 + CR 105.2c: all five colors or none. The caller owns punctuation.
+    #[test]
+    fn color_predicate_atom_leaves_the_period() {
+        for (text, count) in [("all colors.", 5), ("colorless.", 0)] {
+            assert_eq!(
+                parse_color_predicate_atom(text),
+                Ok((
+                    ".",
+                    FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count
+                    }
+                ))
+            );
+        }
+    }
+
     #[test]
     fn test_parse_color_property() {
         let (rest, p) = parse_color_property("white creature").unwrap();
@@ -1749,14 +1778,14 @@ mod tests {
         // cannot pass vacuously on a combinator that matches nothing at all.
         let (rest, prop) =
             parse_printed_color_choice_qualifier("of the color of your choice").unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, "", "the bare form must be fully consumed, not peeked");
 
         let (rest, prop) = parse_printed_color_choice_qualifier(
             "of the color of your choice to their owners' hands",
         )
         .unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, " to their owners' hands");
 
         for adjacent in [

@@ -8,6 +8,7 @@
 //! Each group asserts the prompt the engine shows (actor and offered cards) before the resolved effect, and ends
 //! with an empty stack and priority. Controls (a third legendary creature, a creature card that does not share the
 //! shape) are there to fail if the clause were parsed wrongly.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -159,7 +160,10 @@ fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 fn power_toughness(r: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &r.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn attack_with(r: &mut GameRunner, attackers: &[ObjectId]) {
@@ -479,12 +483,14 @@ fn beifongs_bounty_hunters_earthbend_x_is_the_dead_creatures_power() {
         "earthbend gives the land haste"
     );
     assert_eq!(
-        land.counters.get(&CounterType::Plus1Plus1).copied(),
+        land.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(4),
         "X = Tyrox's power 4"
     );
     assert_eq!(
-        (land.power, land.toughness),
+        (land.power(Reader::Outside), land.toughness(Reader::Outside)),
         (Some(4), Some(4)),
         "0/0 plus four +1/+1 counters"
     );
@@ -518,7 +524,7 @@ fn beifongs_bounty_hunters_earthbent_land_returns_tapped_when_it_dies() {
     // X is the dead creature's power (Hill Giant 3), not Beifong's own power (4/4).
     assert_eq!(
         runner.state().objects[&forest]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(3),
@@ -541,7 +547,7 @@ fn beifongs_bounty_hunters_earthbent_land_returns_tapped_when_it_dies() {
             .card_types
             .core_types
             .contains(&engine::types::card_type::CoreType::Creature)
-            && mountain_object.counters.is_empty(),
+            && mountain_object.counters(Reader::Outside).is_empty(),
         "the Mountain was not earthbent"
     );
     let forests: Vec<_> = runner

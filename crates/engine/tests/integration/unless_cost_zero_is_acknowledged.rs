@@ -316,7 +316,11 @@ fn run_counter_chain(
         ObjectId(9000),
         P1,
     );
-    ability.unless_pay = Some(UnlessPayModifier { cost, payer });
+    ability.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
+        cost,
+        payer,
+    });
     let mut events = Vec::new();
     resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0)
         .expect("the counter chain resolves");
@@ -668,7 +672,7 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                     .into_iter()
                     .flatten()
                     .find_map(|action| {
-                        if let GameAction::TapLandForMana { selection } = action {
+                        if let GameAction::TapLandForMana { selection, .. } = action {
                             Some(selection.clone())
                         } else {
                             None
@@ -677,7 +681,10 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                     .expect("engine-authored payment-land capability");
                 board
                     .runner
-                    .act(GameAction::TapLandForMana { selection })
+                    .act(GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                    })
                     .expect("payer activates the named payment Forest");
                 assert!(board.runner.state().objects[&board.payment_lands[0]].tapped);
                 assert!(!board.runner.state().objects[&board.spare].tapped);
@@ -1034,6 +1041,7 @@ fn payment_outcome_independent_sibling_follows_counter_or_paid_suppression() {
             P1,
         );
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_cost(),
             payer: TargetFilter::ParentTargetController,
         });
@@ -1093,6 +1101,7 @@ fn paid_suppression_skips_a_dependent_step_to_the_next_independent_instruction()
             P1,
         );
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_cost(),
             payer: TargetFilter::ParentTargetController,
         });
