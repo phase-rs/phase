@@ -203,9 +203,8 @@
 //! card). Separate defects upstream of this seam; #7132 is open on the first and
 //! stays open.
 //!
-//! Ugin, Eye of the Storms' plural "those cards … their mana costs" is a third
-//! such case, and the reason a plural grant is a different FORM rather than a
-//! different anaphor: `driver_free_cast` binds a single object.
+//! Ugin, Eye of the Storms' plural "those cards … their mana costs" grant is not
+//! driven in this module.
 //!
 //! Their parse side is pinned in
 //! `parser::oracle_effect::tests::a_free_cast_grant_with_a_stated_lifetime_is_a_lingering_permission`.
