@@ -24,8 +24,8 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
 use engine::types::ability::{
-    AbilityTag, ControllerRef, QuantityModification, ReplacementCondition, ReplacementDefinition,
-    TargetFilter, TypedFilter,
+    AbilityTag, CoinFlipResult, ControllerRef, QuantityModification, ReplacementCondition,
+    ReplacementDefinition, TargetFilter, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -42,6 +42,25 @@ use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
+
+/// The coins a `CoinFlipKeepChoice` offers, one row per flip; `true` is a won coin.
+pub fn coin_sets(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<bool>> {
+    sets.iter()
+        .map(|coins| {
+            coins
+                .iter()
+                .map(|coin| *coin == CoinFlipResult::Won)
+                .collect()
+        })
+        .collect()
+}
+
+/// The coins of a keep prompt over exactly one flip; `true` is a won coin.
+pub fn only_coin_set(sets: &[Vec<CoinFlipResult>]) -> Vec<bool> {
+    let [coins] = <[Vec<bool>; 1]>::try_from(coin_sets(sets))
+        .unwrap_or_else(|sets| panic!("one flip is on the table, got {sets:?}"));
+    coins
+}
 
 /// Builds the exact object-and-resolution authority used by persisted named
 /// choice fixtures. Test prompts must not retain a raw object id as authority.

@@ -24249,6 +24249,27 @@ pub(crate) fn record_crew_payment(
     state.crew_history_this_turn.extend(pairs);
 }
 
+/// CR 702.171c + CR 400.7: records each creature tapped to pay the Mount's saddle cost at
+/// its current incarnation, at payment, so a countered activation still records its payers.
+pub(crate) fn record_saddle_payment(
+    state: &mut GameState,
+    mount_id: ObjectId,
+    paid_creature_ids: &[ObjectId],
+) {
+    let payers: Vec<_> = paid_creature_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    let Some(mount) = state.objects.get_mut(&mount_id) else {
+        return;
+    };
+    for payer in payers {
+        if !mount.saddled_by.contains(&payer) {
+            mount.saddled_by.push(payer);
+        }
+    }
+}
+
 fn handle_crew_activation(
     state: &mut GameState,
     player: PlayerId,
@@ -24822,6 +24843,7 @@ fn handle_saddle_announcement(
     for &cid in creature_ids {
         crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
     }
+    record_saddle_payment(state, mount_id, creature_ids);
 
     Ok(push_keyword_action(
         state,

@@ -301,6 +301,7 @@
     "inspector": { "rail": "Karta i talia", "stats": "Statystyki", "empty": "Najedź na kartę lub ją zaznacz, aby ją obejrzeć." },
     "phoneLayout": { "tabs": "Karty", "drawer": "Szuflada" },
     "drawer": { "label": "Talia", "view": "Pokaż talię", "done": "Gotowe" },
+    "picks": { "label": "Twoje wybory", "pending": "Odczytywanie twoich wyborów...", "unavailable": "Statystyki twoich wyborów są niedostępne." },
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",
