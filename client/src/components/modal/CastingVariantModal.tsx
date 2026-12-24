@@ -9,6 +9,7 @@ import type {
   TopOfLibraryCastLatch,
   WaitingFor,
 } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
@@ -59,7 +60,7 @@ const VARIANT_KEYS: Partial<Record<CastingVariant["type"], ParseKeys<"game">>> =
 export function CastingVariantModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "CastingVariantChoice") return null;
   if (!canActForWaitingState) return null;

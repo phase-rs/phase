@@ -371,7 +371,7 @@ pub(crate) enum ScanMode {
 
 /// Which part of a trigger or replacement definition a scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DefinitionPart {
+pub(crate) enum DefinitionPart {
     /// Every field.
     Whole,
     /// CR 603.2 + CR 603.4 + CR 614.1: what decides whether it applies (its event, filters and
@@ -10250,6 +10250,7 @@ pub(crate) fn transient_effect_history(
         end_permission: _,
         granting_object: _,
         source_name: _,
+        public_source_name: _, // Display only; no rules reads.
     } = effect;
     let mode = ScanMode::LoopFirewall;
     let mut acc = scan_duration(duration, mode).or(scan_target_filter(
@@ -11915,16 +11916,24 @@ fn controller_speed() -> QuantityRef {
     }
 }
 
-/// CR 603.4: the comparisons a trigger's intervening-if and its effect's conditions read.
+/// The comparisons a trigger reads: under `Gate` the condition that decides whether it fires, an
+/// intervening-if (CR 603.4) or a state trigger's own condition (CR 603.8); under `Whole` also its
+/// effect's conditions, which are read as it resolves (CR 608.2c).
 pub(crate) fn trigger_definition_comparators(
     def: &TriggerDefinition,
+    part: DefinitionPart,
     out: &mut Vec<ComparatorRead>,
 ) {
     if let Some(condition) = &def.condition {
         trigger_condition_comparators(condition, out);
     }
-    if let Some(execute) = &def.execute {
-        ability_definition_comparators(execute, out);
+    match part {
+        DefinitionPart::Whole => {
+            if let Some(execute) = &def.execute {
+                ability_definition_comparators(execute, out);
+            }
+        }
+        DefinitionPart::Gate => {}
     }
 }
 
@@ -18435,7 +18444,7 @@ mod comparator_query_tests {
             .unwrap_or_else(|| panic!("the card database carries {name}"));
         let mut out = Vec::new();
         for def in &face.triggers {
-            trigger_definition_comparators(def, &mut out);
+            trigger_definition_comparators(def, DefinitionPart::Whole, &mut out);
         }
         for def in &face.replacements {
             replacement_definition_comparators(def, &mut out);
@@ -18635,7 +18644,7 @@ mod comparator_query_tests {
             })
             .unwrap_or_else(|| panic!("{:?}", parsed.triggers));
         let mut reads = Vec::new();
-        trigger_definition_comparators(trigger, &mut reads);
+        trigger_definition_comparators(trigger, DefinitionPart::Whole, &mut reads);
         assert_eq!(reads, Vec::new());
     }
     // ------------------------------------------------------------------

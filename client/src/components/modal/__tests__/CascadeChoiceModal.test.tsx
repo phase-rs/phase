@@ -13,7 +13,11 @@ import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/fact
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CascadeChoiceModal } from "../CascadeChoiceModal.tsx";
 
-const dispatchMock = vi.fn();
+const dispatchMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchMock,
+}));
 
 type GraveyardPaidCastOffer = Extract<CastOfferKind, { type: "GraveyardPaidCast" }>;
 
@@ -60,7 +64,6 @@ function setWaitingFor(waitingFor: WaitingFor) {
   useGameStore.setState({
     gameState,
     waitingFor,
-    dispatch: dispatchMock,
   });
 }
 

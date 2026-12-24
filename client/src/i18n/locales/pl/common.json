@@ -74,7 +74,10 @@
     "label": "Wykrywacz combosów (eksperymentalne)",
     "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle, proponuj skróty dla pętli kontrolowanych przez gracza i pokazuj zasoby ∞ (domyślnie wyłączone)",
     "off": "Wył.",
-    "interactive": "Interaktywny"
+    "interactive": "Interaktywny",
+    "tournament": "Turniej",
+    "interactiveTitle": "Obowiązkowe pętle kończą się automatycznie; dla pętli kontrolowanych przez gracza proponowane są skróty.",
+    "tournamentTitle": "Przytrzymaj Ctrl (⌘ na Macu) od pierwszego zagrania swojej pętli, aż rozpatrzy się jej ostatni krok; proponowane są ci tylko pętle, które zagrywasz, trzymając klawisz. Obowiązkowe pętle kończą się automatycznie tylko wtedy, gdy któryś gracz trzyma klawisz. Gracz SI trzyma go przez każdą swoją turę."
   },
   "gameMenu": {
     "sections": {
