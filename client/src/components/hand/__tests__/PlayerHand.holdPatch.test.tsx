@@ -315,7 +315,7 @@ describe("PlayerHand slim hold patch", () => {
     expect(useUiStore.getState().touchHoldObjectId).toBe(HAND_IDS[3]);
     expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND_IDS[3]);
     // A mouse moved over another card since: its preview replaced the held one.
-    act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
+    act(() => useUiStore.getState().inspectObject(HAND_IDS[9], undefined, "immediate"));
     fireEvent.pointerUp(card, finger);
 
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[9]);
@@ -338,7 +338,7 @@ describe("PlayerHand slim hold patch", () => {
     act(() => vi.advanceTimersByTime(1000));
     // Asked for again by hand while the finger is down (a log link, say).
     act(() => useUiStore.getState().inspectObjectSticky(HAND_IDS[3]));
-    if (replaced) act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
+    if (replaced) act(() => useUiStore.getState().inspectObject(HAND_IDS[9], undefined, "immediate"));
     fireEvent.pointerUp(card, finger);
 
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();

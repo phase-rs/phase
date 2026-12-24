@@ -230,17 +230,20 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // (the final entry goes with the panel's exit), and only its own: never another entry's
   // preview, nor one of the same card opened elsewhere (a trigger's source on the battlefield).
   const previewOwner = stackPreviewOwnerKey(entry.id);
+  // A trigger keeps the name its source had: the source can turn over while it waits.
+  const triggerSourceName =
+    entry.kind.type === "TriggeredAbility" ? entry.kind.data.source_name : undefined;
   const openPreview = useCallback(() => {
     // Defence behind inertness: a card that is not live opens nothing.
     if (!isLiveRef.current) return;
-    inspectObject(entry.source_id, undefined, undefined, undefined, "stack", previewOwner);
-  }, [inspectObject, entry.source_id, previewOwner]);
+    inspectObject(entry.source_id, triggerSourceName, undefined, undefined, "stack", previewOwner);
+  }, [inspectObject, entry.source_id, triggerSourceName, previewOwner]);
   // A long press, or a click while a card's release is still being decided, is a deliberate
   // request: it waits out a refusal instead of being dropped.
   const openStickyPreview = useCallback((pointerType?: string) => {
     if (!isLiveRef.current) return;
-    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner, pointerType);
-  }, [inspectObjectSticky, entry.source_id, previewOwner]);
+    inspectObjectSticky(entry.source_id, triggerSourceName, "cursor", undefined, "stack", previewOwner, pointerType);
+  }, [inspectObjectSticky, entry.source_id, triggerSourceName, previewOwner]);
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
   // shown or still waiting out the hover delay, and not since replaced by another surface's.
@@ -401,12 +404,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // nothing. The engine names those abilities now, so the invention has nothing
   // left to cover; if a name is ever missing again, an empty label is the honest
   // answer and the engine-side guard is what should fail.
-  const triggerSourceName =
-    entry.kind.type === "TriggeredAbility" ? entry.kind.data.source_name : undefined;
   const sourceName = details?.source_name || triggerSourceName || sourceObj?.name || "";
   const localized = useLocalizedCardContent(sourceName);
   const displaySourceName = localized?.name || sourceName;
-  const imageProps = sourceObj ? objectImageProps(sourceObj) : null;
+  const imageProps = sourceObj ? objectImageProps(sourceObj, sourceName) : null;
   const sourceIsToken = sourceObj?.display_source === "Token" || Boolean(details?.token_image_ref);
   const sourceTokenImageRef =
     sourceObj?.display_source === "Token" ? sourceObj.token_image_ref : details?.token_image_ref;

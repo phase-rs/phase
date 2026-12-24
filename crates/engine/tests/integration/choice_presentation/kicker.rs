@@ -847,11 +847,24 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
         );
         match origin {
             Origin::Gift => assert_eq!(a.context.gift_recipient, (i == 0).then_some(P1)),
-            Origin::Casualty => assert_eq!(zone(&r, bears) == Zone::Graveyard, i == 0),
-            _ => {
+            Origin::Casualty => {
+                assert_eq!(zone(&r, bears) == Zone::Graveyard, i == 0);
+                let mut casualty = Payment::new(Origin::Casualty, 1);
+                casualty.objects_paid = 1;
+                assert_eq!(a.context.additional_cost_payments, &[casualty][..1 - i]);
+            }
+            Origin::Other => {
                 assert_eq!(zone(&r, opt) == Zone::Exile, i == 0);
                 assert_eq!(r.state().players[0].life, 19 + i as i32);
             }
+            Origin::Kicker
+            | Origin::Offspring
+            | Origin::Squad
+            | Origin::Replicate
+            | Origin::Conspire
+            | Origin::Bargain
+            | Origin::Teamwork
+            | Origin::Printed => panic!("unexpected response origin {origin:?}"),
         }
     }
 }
@@ -930,6 +943,8 @@ pub(super) fn queued_and_printed(
                     && !p.deferred_target_selection
             );
             None
+        } else if origin == Origin::Bargain {
+            Some(super::bargain::admitted(&r, id))
         } else if let Some(price) = offspring_price {
             super::offspring::presented(&r, id, price);
             Some(queue_key(&r, id, origin, 0))
@@ -959,16 +974,16 @@ pub(super) fn queued_and_printed(
         }
         if let Some(key) = key {
             assert_eq!(key.origin_ordinal, 0);
-            let mut expected = Payment::new(origin, 1);
-            if matches!(origin, Origin::Printed | Origin::Bargain) {
-                expected.objects_paid = 1;
-            }
-            assert_eq!(
-                r.state().objects[&id].additional_cost_payments,
-                &[expected][..1 - i],
-                "{name}"
-            );
         }
+        let mut expected = Payment::new(origin, 1);
+        if matches!(origin, Origin::Printed | Origin::Bargain) {
+            expected.objects_paid = 1;
+        }
+        assert_eq!(
+            r.state().objects[&id].additional_cost_payments,
+            &[expected][..1 - i],
+            "{name}"
+        );
         if matches!(origin, Origin::Printed | Origin::Bargain) || extra < 0 {
             assert_eq!(zone(&r, fodder) == Zone::Graveyard, i == 0);
         }
@@ -1054,10 +1069,12 @@ fn casualty_kicker() {
             &p.ability.context.additional_cost_payments,
         );
         assert_eq!(p.ability.context.additional_cost_paid, casualty == 0);
+        let announced = p.ability.targets.clone();
         typed(&r, id, "{4}", single());
         answer(&mut r, kick);
         payment(&mut r, &[bears]);
-        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        let deferred = matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. });
+        if deferred {
             select(&mut r, vec![TargetRef::Player(P1)]);
         }
         let a = finished(
@@ -1068,6 +1085,20 @@ fn casualty_kicker() {
         )
         .unwrap();
         assert_eq!(a.context.additional_cost_paid, casualty == 0 || kick == 0);
+        if casualty == 1 || deferred {
+            assert_eq!(a.targets, [TargetRef::Player(P1)]);
+        } else {
+            // No target was requested. The cast can only retain the targets
+            // already present at the kicker offer.
+            assert_eq!(a.targets, announced);
+        }
+        assert_eq!(
+            a.context.additional_cost_payments.len(),
+            usize::from(casualty == 0)
+        );
+        assert!(r.state().objects[&id]
+            .cast_spell_keywords
+            .contains(&engine::types::keywords::Keyword::Casualty(2)));
         assert_eq!(zone(&r, bears) == Zone::Graveyard, casualty == 0);
         if casualty == 0 {
             // Inspect the original before the separate copy trigger resolves.
@@ -1222,9 +1253,10 @@ pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
 fn conspire_queue() {
     for i in [0, 1] {
         let (mut r, id, lions) = conspire_offer();
+        let attacker = offer(&r, id).1.ability.targets.clone();
         answer(&mut r, i);
         payment(&mut r, &lions);
-        finished(&r, id, &[], 4);
+        assert_eq!(finished(&r, id, &[], 4).unwrap().targets, attacker);
         for lion in lions {
             assert_eq!(r.state().objects[&lion].tapped, i == 0);
         }
@@ -1746,7 +1778,9 @@ fn permission_identity() {
 pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board(
         "Gonti, Lord of Luxury",
-        if name == "Agate Instigator" {
+        if name == "Beseech the Mirror" {
+            "CCBBCBBB"
+        } else if name == "Agate Instigator" {
             "CCBBCCRR"
         } else if name == buyback::DRAW {
             "CCBBCCCCCU"
@@ -1757,6 +1791,9 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let id = card(&mut s, P1, name, Zone::Library);
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
+    }
+    if name == "Beseech the Mirror" {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
     }
     let mut r = start(s, gonti);
     r.resolve_top();
@@ -1777,7 +1814,11 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
-    if name != KAVU && name != buyback::DRAW && name != "Agate Instigator" {
+    if name != KAVU
+        && name != buyback::DRAW
+        && name != "Agate Instigator"
+        && name != "Beseech the Mirror"
+    {
         select(&mut r, vec![TargetRef::Player(P1)]);
     }
     let p = offer(&r, id).1;
@@ -1857,6 +1898,11 @@ pub(super) fn kicker_with_controller(
             card(&mut s, p, "Forest", Zone::Library);
         }
     }
+    let torch_target = (spell == "Torch the Tower").then(|| {
+        card(&mut s, P0, "Memnite", Zone::Battlefield);
+        card(&mut s, PlayerId(2), BEARS, Zone::Battlefield);
+        card(&mut s, PlayerId(2), BEARS, Zone::Battlefield)
+    });
     let slaver = card(&mut s, P1, "Mindslaver", Zone::Battlefield);
     let (lands, land) = if spell == buyback::DRAW {
         (6, "Island")
@@ -1915,6 +1961,16 @@ pub(super) fn kicker_with_controller(
             seat,
             GameAction::SelectTargets {
                 targets: vec![TargetRef::Player(P1)],
+            },
+        )
+        .unwrap();
+    }
+    if let Some(target) = torch_target {
+        apply(
+            r.state_mut(),
+            seat,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(target)],
             },
         )
         .unwrap();

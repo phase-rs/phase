@@ -95,6 +95,7 @@ import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { ServerDraftAdapter, type ServerDraftAdapterEvent } from "../../adapter/server-draft-adapter";
 import type { ObjectAction } from "../../adapter/types";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import {
   getDraftStore,
   inspectActiveNativeDraft,
@@ -190,8 +191,8 @@ const MOUNT_ACTIONS = ["SetPhaseStops", "SetPhaseStops", "SetPriorityPassingMode
 /**
  * Answers each of the `MOUNT_ACTIONS` the game page sent on `ws`, after the
  * `before` game actions written for earlier games, under the match's full
- * key; then plays a priority pass through the game store, waits for it to be
- * written on `ws`, and answers it.
+ * key; then sends a standing command through the dispatch queue, waits for
+ * it to be written on `ws`, and answers it.
  */
 async function playAnAction(
   ws: MockWebSocket,
@@ -204,15 +205,16 @@ async function playAnAction(
     answer();
   }
   expect(gameActionTypes(ws).slice(before)).toEqual(MOUNT_ACTIONS);
-  let passing: Promise<unknown> = Promise.resolve();
+  let sending: Promise<unknown> = Promise.resolve();
   act(() => {
-    passing = useGameStore.getState().dispatch({ type: "PassPriority" });
+    sending = dispatchAction({ type: "CancelAutoPass" });
   });
-  await waitFor(() => expect(gameActionTypes(ws).slice(before)).toEqual([...MOUNT_ACTIONS, "PassPriority"]));
+  await waitFor(() => expect(gameActionTypes(ws).slice(before)).toEqual([...MOUNT_ACTIONS, "CancelAutoPass"]));
   answer();
   await act(async () => {
-    await passing;
+    await sending;
   });
+  await waitFor(() => expect(isDispatchIdle()).toBe(true));
 }
 
 function receive(ws: MockWebSocket, type: string, data: unknown): void {
