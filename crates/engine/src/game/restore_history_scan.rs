@@ -95,6 +95,9 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         tapped: _,
         face_down: _,
         face_down_cause: _,
+        face_down_marks_public: _,
+        class_level_public: _,
+        case_solved_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -107,6 +110,9 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         paired_with: _,
         pair_controller: _,
         intensity: _,
+        // Perpetual keyword provenance has no executable AST.
+        // Its private field is covered by `..` below.
+        keyword_origins: _,
         // Printed characteristics, layer caches, colors, costs, display refs and
         // token catalog metadata are inert values.
         name: _,

@@ -167,6 +167,77 @@ fn cause_after_face_down_cast(keyword: engine::types::keywords::Keyword) -> Opti
     object.face_down_cause
 }
 
+/// CR 733.1: a cancelled face-down cast puts the card back in hand as it was. A
+/// record left on it would tell the opponent which hidden card was announced.
+#[test]
+fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::actions::GameAction;
+    use engine::types::game_state::{CastPaymentMode, CastingVariant};
+    use engine::types::mana::{ManaType, ManaUnit};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let card = scenario.add_real_card(
+        P0,
+        "Hooded Hydra",
+        Zone::Hand,
+        crate::support::shared_card_db().expect("committed card fixtures"),
+    );
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Colorless, card, false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&card].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: card,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("announce the cast");
+    // CR 702.37c: of the ways to cast it, choose face down for {3}.
+    if let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for {
+        let index = options
+            .iter()
+            .position(|option| option.variant == CastingVariant::FaceDown)
+            .expect("Hooded Hydra's morph offers the face-down cast");
+        runner
+            .act(GameAction::ChooseCastingVariant { index })
+            .expect("choose the face-down cast");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "reach guard: the cast waits for its payment"
+    );
+    assert_eq!(
+        runner.state().objects[&card].face_down_marks_public,
+        Some(false),
+        "reach guard: the spell on the stack is face down"
+    );
+
+    runner.act(GameAction::CancelCast).expect("cancel the cast");
+    let object = &runner.state().objects[&card];
+    assert_eq!(
+        (
+            object.zone,
+            object.face_down,
+            object.face_down_cause,
+            object.face_down_marks_public,
+            object.class_level_public,
+            object.case_solved_public
+        ),
+        (Zone::Hand, false, None, None, false, false)
+    );
+}
+
 /// CR 708.2: an effect that turns a permanent already on the battlefield face
 /// down is no keyword action at all — Wizards prints no marker for it, so the
 /// cause must say so instead of inheriting the manifest default the vanilla
