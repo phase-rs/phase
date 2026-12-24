@@ -7655,9 +7655,8 @@ pub(crate) fn apply_warp_cast_epilogue(
     controller: crate::types::player::PlayerId,
     events: &mut Vec<GameEvent>,
 ) {
-    // CR 603.7a: one resolution creates one delayed trigger. A permanent that
-    // paused on an enter-as-copy choice (Phyrexian Metamorph) reaches both callers,
-    // and its marker, reset by battlefield entry, says the first already ran.
+    // CR 702.185a: create one delayed exile for this Warp cast. The cast marker
+    // suppresses a repeat installation for the same incarnation.
     let already_applied = state.objects.get(&object_id).is_none_or(|obj| {
         matches!(
             obj.cast_variant_paid,
