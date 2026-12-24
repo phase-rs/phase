@@ -210,6 +210,7 @@ fn abandon_pending_casts(
                         object_id,
                         counter_type: CounterType::Minus1Minus1,
                         cause: CounterCause::Other,
+                        ability_tag: _,
                     },
                     ..
                 }),
@@ -401,6 +402,27 @@ pub(crate) fn win_by_effect(state: &mut GameState, winner: PlayerId, events: &mu
             eliminate_players_simultaneously(state, &opponents, LossReason::OpponentWon, events);
         }
     }
+}
+
+/// Public wording for recorded loss reasons, in their deterministic enum order.
+/// This reports the game's decision, not a deduction from final life or counters.
+pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
+    let mut result = String::new();
+    for reason in reasons {
+        if !result.is_empty() {
+            result.push_str("; ");
+        }
+        result.push_str(match reason {
+            LossReason::LifeTotal => "life total at 0 or less",
+            LossReason::DrewFromEmptyLibrary => "attempted to draw from an empty library",
+            LossReason::Poison => "poison limit reached",
+            LossReason::CommanderDamage => "commander combat-damage limit reached",
+            LossReason::Conceded => "concession",
+            LossReason::EffectStatedLoss => "an effect says they lose",
+            LossReason::OpponentWon => "an opponent won by an effect",
+        });
+    }
+    result
 }
 
 /// CR 104.3e + CR 104.2b + CR 104.3f + CR 104.4a + CR 810.8a: a simultaneous event's
@@ -1402,6 +1424,20 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        let entry_blocking_choice =
+            match super::engine_resolution_choices::settle_entry_blocking_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry blocking choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry blocking choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
 
         // CR 800.4a + CR 608.2d + CR 609.3: an open resolution-time player choice
         // ("choose a different opponent") stored its options when it was raised.
@@ -1708,6 +1744,21 @@ pub(crate) fn eliminate_players(
             restore_rebuilt_fanout_mode_labels(state, labels);
         }
 
+        let pile_event_start = events.len();
+        let private_pile_settlement =
+            super::effects::separate_piles::private_library::reconcile_departure(state, events);
+        if departure_triggers == DepartureTriggers::CollectedByDeparture
+            && private_pile_settlement
+                == super::engine_resolution_choices::DepartureSettlement::Settled
+        {
+            super::triggers::collect_unclaimed_triggers_into_deferred(
+                state,
+                events,
+                pile_event_start,
+                None,
+            );
+        }
+
         super::merge::reconcile_mutate_choice(state, events);
         // CR 800.4a + CR 118.3: the departure may have removed the permanent a turn-up
         // announcement names, the control effect that let its chooser turn it up, or the
@@ -1874,7 +1925,15 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_blocking_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    private_pile_settlement,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
@@ -1950,7 +2009,9 @@ pub(crate) fn eliminate_players(
                 player_scope_choice,
                 resolution_object_choice,
                 entry_attack_choice,
+                entry_blocking_choice,
                 resolution_player_choice,
+                private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
@@ -2797,7 +2858,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 // CR 601.2c + CR 601.2e + CR 733.1: a required declaration lost
                 // every legal target, so no rebuilt set exists and the illegal
                 // cast returns to the moment before it was proposed. Reverse it as
-                // a cancel would and give the caster priority.
+                // a cancel would.
                 Err(build_error) => {
                     tracing::debug!(
                         %error,
@@ -2957,8 +3018,8 @@ fn rebuild_cast_target_selection_prompt_after_departure(
 /// walk has nothing left to answer, so an `Err` cancels the announcement
 /// instead — an engine-fallback rollback, not a rules-mandated cancellation:
 /// undo everything the partial settlement touched, then return the
-/// spell/ability to before it was proposed and give its controller priority
-/// (the same outcome `CancelCast` has at this prompt).
+/// spell/ability to before it was proposed, with the outcome `CancelCast` has
+/// at this prompt.
 fn complete_rebuilt_cast_target_selection(
     state: &mut GameState,
     pending_cast: &PendingCast,
@@ -3024,7 +3085,7 @@ fn try_departure_announcement_tail(
 /// undoing the concession (CR 104.3a), so the cast is reversed with the same
 /// authority a `CancelCast` uses at this prompt: the announcement's placeholder
 /// stack entry is removed, its payments are restored, and the controller
-/// receives priority.
+/// receives priority, or the madness or miracle offer the cast came from.
 fn cancel_after_failed_rebuild(
     state: &mut GameState,
     pending_cast: &PendingCast,
@@ -3249,6 +3310,10 @@ fn move_owned_object_leaving_game(
         WaitingFor::EntryAttackTargetChoice {
             object_id: entrant,
             purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        }
+        | WaitingFor::EntryBlockingAttackerChoice {
+            object_id: entrant,
             ..
         } if entrant == object_id
     ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)
@@ -4929,6 +4994,17 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     {
         return;
     }
+    retire_game_resolution(state);
+}
+
+/// The retirement itself, for a terminal boundary that is its own authority:
+/// [`retire_finished_game_resolution`] after its check, and
+/// `match_flow::apply_trusted_match_settlement`, whose admitted settlement ends
+/// the match outside any active resolver even when it names no winner (and so
+/// records no `match_forfeit_result`).
+pub(super) fn retire_game_resolution(state: &mut GameState) {
+    // CR 104.1: a private pile prompt has no remaining authority when the game ends.
+    state.private_library_piles = None;
     // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
     // Retire its collection/settlement authority even without a resolution frame.
     // The admitted match-forfeit policy abandons that same work without delivery.
@@ -5144,6 +5220,7 @@ mod tests {
         );
         state.park_ability_continuation(continuation);
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -7534,6 +7611,7 @@ mod tests {
                     object_id: o,
                     counter_type: CounterType::Plus1Plus1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 1,
                 applied: HashSet::new(),
@@ -9384,7 +9462,9 @@ mod r4b_staged_elimination_tests {
             member.approved_event = Some(event);
         }
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -9438,6 +9518,8 @@ mod r4b_staged_elimination_tests {
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -9506,7 +9588,9 @@ mod r4b_staged_elimination_tests {
         let group_id: LogicalZoneChangeGroupId = group.logical_group_id;
         let members = vec![member(&state, a, 0), member(&state, b, 1)];
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -9526,6 +9610,8 @@ mod r4b_staged_elimination_tests {
             population_devour_snapshot: None,
             asking: None,
             replacement_destructions: Vec::new(),
+            deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -9642,7 +9728,9 @@ mod r4b_staged_elimination_tests {
         let group_id = group.logical_group_id;
         let members = vec![member(&state, a, 0), member(&state, b, 1)];
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(1),
                 arranger: None,
@@ -9679,6 +9767,8 @@ mod r4b_staged_elimination_tests {
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

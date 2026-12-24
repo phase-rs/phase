@@ -450,3 +450,89 @@ describe("ChoiceModal leftover press state never rejects a deliberate confirmati
     expect(onChoose).not.toHaveBeenCalled();
   });
 });
+
+describe("engine-ordered choice outcomes", () => {
+  function frame(onChoose: (id: string) => void, key = "first", guard = 0, target = "keep") {
+    return (
+      <ChoiceModal
+        key={key}
+        title="Choose"
+        defaultOptionId={target}
+        pointerGuardMs={guard}
+        trapFocus
+        header={{ sourceName: "Source", steps: [{ label: "Choose", state: "current" }] }}
+        options={[
+          { id: "disabled", label: "Unavailable", disabled: true },
+          { id: "shuffle", label: "Shuffle", tone: "discards" },
+          { id: "keep", label: "Keep", tone: "safe" },
+        ]}
+        onChoose={onChoose}
+      />
+    );
+  }
+
+  it("lands on the enabled default, shows tones and does not steal focus on delivery", async () => {
+    const { rerender } = render(frame(vi.fn()));
+    const keep = screen.getByRole("button", { name: "Keep" });
+    const shuffle = screen.getByRole("button", { name: "Shuffle" });
+    expect(keep).toHaveFocus();
+    expect(keep).toHaveClass("bg-cyan-700");
+    expect(shuffle).toHaveClass("border-amber-400/50");
+    expect(screen.getByRole("listitem")).toHaveAttribute("aria-current", "step");
+    shuffle.focus();
+    rerender(frame(vi.fn()));
+    await new Promise(requestAnimationFrame);
+    expect(shuffle).toHaveFocus();
+  });
+
+  it.each(["disabled", "unknown"])("falls back from %s to the first enabled outcome", (target) => {
+    render(frame(vi.fn(), "first", 0, target));
+    expect(screen.getByRole("button", { name: "Shuffle" })).toHaveFocus();
+  });
+
+  it("guards only the warning row on early pointer clicks", () => {
+    const choose = vi.fn();
+    render(frame(choose));
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle" }), { detail: 1 });
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }), { detail: 1 });
+    expect(choose).toHaveBeenCalledWith("keep");
+  });
+
+  it("accepts a late click and restarts the guard on a fresh occurrence", () => {
+    const choose = vi.fn();
+    const { rerender } = render(frame(choose));
+    nowMs = GUARD_MS;
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle" }), { detail: 1 });
+    expect(choose).toHaveBeenCalledWith("shuffle");
+    rerender(frame(choose, "second"));
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle" }), { detail: 1 });
+    expect(choose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps pointer provenance when pressing the warning blurs the focused default", () => {
+    const choose = vi.fn();
+    render(frame(choose));
+    const shuffle = screen.getByRole("button", { name: "Shuffle" });
+    fireEvent.pointerDown(shuffle, { button: 0 });
+    shuffle.focus();
+    fireEvent.click(shuffle, { detail: 0 });
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("retains a longer modal guard", () => {
+    const choose = vi.fn();
+    render(frame(choose, "first", GUARD_MS * 2));
+    nowMs = GUARD_MS;
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle" }), { detail: 1 });
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("accepts a fresh keyboard activation immediately on the warning row", async () => {
+    const choose = vi.fn();
+    render(frame(choose));
+    screen.getByRole("button", { name: "Shuffle" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(choose).toHaveBeenCalledWith("shuffle");
+  });
+});

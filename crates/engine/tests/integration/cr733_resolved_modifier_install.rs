@@ -27,6 +27,7 @@
 //! resolved off the stack, never a direct call to the authority.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::DelayedTriggerCondition;
 use engine::types::mana::ManaCost;
@@ -212,8 +213,8 @@ fn pump_spell_journals_an_exact_resolved_continuous_effect_install() {
     // assertion below vacuous.
     assert_eq!(
         (
-            state.objects[&creature].power,
-            state.objects[&creature].toughness
+            state.objects[&creature].power(Reader::Outside),
+            state.objects[&creature].toughness(Reader::Outside)
         ),
         (Some(5), Some(5)),
         "CR 613.1: the resolved +3/+3 must apply to the 2/2 through the layer system"
@@ -363,7 +364,10 @@ fn retirement_fixture() -> (
             );
     }
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&recipient].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&recipient].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(runner.state().transient_continuous_effects.len(), 3);
     let state = runner.state().clone();
     let effects = state.transient_continuous_effects.iter().cloned().collect();

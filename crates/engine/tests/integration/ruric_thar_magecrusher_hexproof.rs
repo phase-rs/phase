@@ -26,6 +26,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_hexproof;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -262,7 +263,10 @@ fn r3_combat_damage_to_creature_removes_hexproof() {
 
     let life_before = runner.state().players[1].life;
     run_combat(&mut runner, &[ruric], &[(wall, ruric)]);
-    assert_eq!(runner.state().objects[&wall].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        7
+    );
     assert_eq!(
         runner.state().players[1].life,
         life_before,
@@ -301,7 +305,10 @@ fn r4_noncombat_damage_keeps_hexproof_r5_then_combat_removes_it() {
     );
     // Reach-guard: Ruric really was the damage source (the Any store saw it)
     // and the damage was noncombat.
-    assert_eq!(runner.state().objects[&victim].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        7
+    );
     assert!(runner.state().objects_that_dealt_damage.contains(&ruric));
     assert!(dealt(&runner, ruric, DamageKindFilter::NoncombatOnly));
     assert!(!dealt(&runner, ruric, DamageKindFilter::CombatOnly));
@@ -631,14 +638,20 @@ fn w4_prevented_combat_damage_keeps_hexproof() {
         );
         let legal = bolt_legal_targets(&mut runner, P1, opp_bolt);
         if protected {
-            assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&wall].damage_marked(Reader::Outside),
+                0
+            );
             assert!(runner.state().objects[&ruric].dealt_damage_kinds.is_empty());
             assert!(
                 !can_target(&legal, ruric, P0),
                 "fully prevented combat damage is not dealt: hexproof stays"
             );
         } else {
-            assert_eq!(runner.state().objects[&wall].damage_marked, 7);
+            assert_eq!(
+                runner.state().objects[&wall].damage_marked(Reader::Outside),
+                7
+            );
             assert!(dealt(&runner, ruric, DamageKindFilter::CombatOnly));
             assert!(can_target(&legal, ruric, P0));
         }
@@ -1376,12 +1389,15 @@ fn r18_infect_damage_to_blocker_records_once() {
     assert_eq!(drive.prompts, 0);
     assert_eq!(
         runner.state().objects[&wall]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied(),
         Some(3)
     );
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().players[1].poison_counters, 0);
     assert_eq!(
         fact_snapshot(&runner, &drive, ruric),
@@ -1794,7 +1810,10 @@ fn same_turn_noncombat_entrant_fixture() -> (GameState, ObjectId, ObjectId) {
             .entered_battlefield_turn = Some(turn);
     }
     runner.cast(bite).target_objects(&[ruric, victim]).resolve();
-    assert_eq!(runner.state().objects[&victim].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        7
+    );
     flush_layers(runner.state_mut());
     let pre = runner.state().clone();
     let obj = &pre.objects[&ruric];
@@ -2236,7 +2255,10 @@ fn s6_old_save_stale_incarnation_record_is_ignored() {
     }
     assert!(!runner.state().objects_that_dealt_damage.contains(&ruric));
     runner.cast(bite).target_objects(&[ruric, victim]).resolve();
-    assert_eq!(runner.state().objects[&victim].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        7
+    );
     flush_layers(runner.state_mut());
     let pre = runner.state().clone();
     let obj = &pre.objects[&ruric];
@@ -4404,7 +4426,7 @@ fn b8_3c_resumed_creature_damage_keeps_the_nested_gain_choice() {
         "the nested gain choice is the wait"
     );
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         6,
         "the damage was dealt to the creature"
     );
@@ -4601,7 +4623,7 @@ fn ignition_board(pair: bool) -> (GameRunner, ObjectId, ObjectId, Option<ObjectI
     attach_to(runner.state_mut(), curiosity, bear);
     flush_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(5),
         "reach-guard: power 5"
     );
@@ -4996,7 +5018,11 @@ fn b9_3_each_target_power_park_keeps_the_dealing_incarnation() {
             "legacy={legacy}: one damage ordering prompt"
         );
         let state = runner.state();
-        assert_eq!(state.objects[&wall].damage_marked, 20, "16 + 4");
+        assert_eq!(
+            state.objects[&wall].damage_marked(Reader::Outside),
+            20,
+            "16 + 4"
+        );
         let records: Vec<_> = state
             .damage_dealt_this_turn
             .iter()
@@ -5948,7 +5974,8 @@ fn b12_6_channel_discarded_source_still_deals_its_damage() {
         "reach-guard: discarded"
     );
     assert_eq!(
-        state.objects[&wall].damage_marked, 4,
+        state.objects[&wall].damage_marked(Reader::Outside),
+        4,
         "the Channel ability deals 4"
     );
     assert!(events.iter().any(|event| matches!(

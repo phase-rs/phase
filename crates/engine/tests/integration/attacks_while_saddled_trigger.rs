@@ -21,6 +21,7 @@
 //! recheck is involved.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{FilterProp, TargetFilter, TargetRef, TriggerCondition};
 use engine::types::actions::GameAction;
@@ -50,14 +51,15 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

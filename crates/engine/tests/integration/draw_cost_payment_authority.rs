@@ -14,6 +14,7 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef,
@@ -664,7 +665,9 @@ fn a_concession_after_one_declined_replacement_keeps_the_performed_draw() {
         .iter()
         .map(|event| match event {
             GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => 1,
-            GameEvent::CardsDrawn { player_id, count } if *player_id == P0 => *count,
+            GameEvent::CardsDrawn {
+                player_id, count, ..
+            } if *player_id == P0 => *count,
             _ => 0,
         })
         .sum();
@@ -1999,7 +2002,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         ],
     );
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(2)
+    );
     let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
     let window_before = runner.state().priority_windows_opened;
@@ -2051,7 +2057,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         }})]
     );
     assert!(!runner.state().battlefield.contains(&norn));
-    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(4)
+    );
     let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
         runner.state(),
         Some(P1),
@@ -2228,6 +2237,108 @@ fn a_recovered_payment_reopens_through_checked_restore_and_settles() {
         _ => unreachable!(),
     };
     apply(&mut state, priority, GameAction::PassPriority).expect("the game goes on");
+}
+
+/// A counter event held with a parked payment keeps the permanent it names through a checked save
+/// and restore, and is published once, when the payment settles. A carrier test: the event is put
+/// into the checkpoint by hand. The nearest printed payment is Psychic Vortex's cumulative upkeep
+/// ("Draw a card") with Ormos, Archive Keeper, which puts counters in place of a draw.
+#[test]
+fn a_held_counter_event_keeps_its_number_through_restore_and_is_published_once() {
+    let (runner, drawn) = recovered_discard_checkpoint();
+    let mut parked = runner.state().clone();
+    let source = parked
+        .objects
+        .values()
+        .find(|object| object.name == "Draw Cost Source")
+        .expect("the paying creature")
+        .id;
+    let removal = serde_json::json!({
+        "type": "CounterRemoved",
+        "data": {
+            "object_id": source,
+            "counter_type": "P1P1",
+            "count": 1,
+            "battlefield_incarnation": 7,
+        },
+    });
+    let removals = |events: &[GameEvent]| -> Vec<(serde_json::Value, serde_json::Value)> {
+        events
+            .iter()
+            .map(|event| serde_json::to_value(event).expect("an event serializes"))
+            .filter(|event| {
+                event["type"] == "CounterRemoved" && event["data"]["object_id"] == source.0
+            })
+            .map(|mut event| {
+                let data = &mut event["data"];
+                (data["count"].take(), data["battlefield_incarnation"].take())
+            })
+            .collect()
+    };
+    let held = |state: &GameState| {
+        let transaction = state.payment_transaction.as_ref();
+        let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
+        removals(&checkpoint.expect("the checkpoint is live").events)
+    };
+    let checkpoint_hand = |state: &GameState| -> Vec<_> {
+        let transaction = state.payment_transaction.as_ref();
+        let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
+        let players = &checkpoint.expect("the checkpoint is live").state.players;
+        players[P0.0 as usize].hand.iter().copied().collect()
+    };
+    let expected = [(serde_json::json!(1), serde_json::json!(7))];
+
+    assert!(held(&parked).is_empty());
+    parked
+        .payment_transaction
+        .as_mut()
+        .and_then(|transaction| transaction.recovered.as_mut())
+        .expect("the checkpoint is live")
+        .events
+        .push(serde_json::from_value(removal).expect("a counter event"));
+    assert_eq!(held(&parked), expected, "before the save");
+    let mut state = checked_round_trip(&parked).expect("the recovered payment restores");
+    assert_eq!(held(&state), expected, "after the restore");
+
+    let mut order: Vec<_> = state.players[P0.0 as usize].hand.iter().copied().collect();
+    let hand_before = checkpoint_hand(&state);
+    assert!(hand_before.contains(&drawn) && !order.contains(&drawn));
+    let mut reordered = order.iter().rev();
+    let hand_after: Vec<_> = hand_before
+        .iter()
+        .map(|card| {
+            if order.contains(card) {
+                *reordered.next().expect("a card for each slot")
+            } else {
+                *card
+            }
+        })
+        .collect();
+    assert_ne!(hand_before, hand_after, "reach: the order changes");
+    order.reverse();
+    let early = apply(&mut state, P0, GameAction::ReorderHand { order })
+        .expect("the hand can be reordered while the payment is parked");
+    assert!(removals(&early.events).is_empty(), "not published early");
+    assert_eq!(
+        checkpoint_hand(&state),
+        hand_after,
+        "the held payment has the new hand order too"
+    );
+    assert_eq!(held(&state), expected, "still held");
+
+    let settled = apply(
+        &mut state,
+        P0,
+        GameAction::SelectCards { cards: vec![drawn] },
+    )
+    .expect("the restored prompt is answered");
+    assert!(state.payment_transaction.is_none(), "the payment settled");
+    assert_eq!(removals(&settled.events), expected, "published once");
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        panic!("the game goes on, got {:?}", state.waiting_for);
+    };
+    let later = apply(&mut state, player, GameAction::PassPriority).expect("the game goes on");
+    assert!(removals(&later.events).is_empty(), "not published again");
 }
 
 /// CR 118.12 + CR 701.9a: a mandatory discard asks for more cards than the
@@ -3257,6 +3368,7 @@ fn checked_restore_refuses_a_tap_creatures_prompt_whose_creatures_left() {
         filter: TypedFilter::creature()
             .controller(ControllerRef::You)
             .into(),
+        direction: engine::types::ability::TapStateChange::Tap,
     });
     checked_round_trip(runner.state()).expect("reach guard: the tap prompt restores");
     let edited = save_with_listed_objects_exiled(&runner, |waiting| match waiting {
@@ -3515,6 +3627,7 @@ fn lent_creature_tap_prompt(
                     filter: TypedFilter::creature()
                         .controller(ControllerRef::You)
                         .into(),
+                    direction: engine::types::ability::TapStateChange::Tap,
                 },
             ],
         }),

@@ -77,6 +77,7 @@ pub(crate) fn heal_marked_damage(state: &mut GameState, object_id: ObjectId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::identifiers::CardId;
     use crate::types::player::PlayerId;
@@ -93,7 +94,7 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
-            obj.damage_marked = 3;
+            obj.set_damage_marked(3);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -109,7 +110,11 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = state.objects.get(&obj_id).unwrap();
-        assert_eq!(obj.damage_marked, 0, "marked damage must be cleared");
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            0,
+            "marked damage must be cleared"
+        );
         assert!(
             !obj.dealt_deathtouch_damage,
             "deathtouch flag must be cleared"

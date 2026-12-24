@@ -12,6 +12,7 @@ use engine::ai_support::legal_actions_full;
 use engine::game::apply;
 use engine::game::casting::can_cast_object_now;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
@@ -153,7 +154,7 @@ fn build(row: &Row) -> Board {
             *st.objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .entry(ct)
                 .or_insert(0) += n;
         }

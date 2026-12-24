@@ -5,6 +5,7 @@
 //! Driven through `GameScenario`/`GameRunner` casting with the verbatim Oracle
 //! text, so each assertion is a resolution delta.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -49,7 +50,10 @@ fn treasures_controlled(outcome: &CastOutcome, player: PlayerId) -> usize {
 
 fn power_toughness(outcome: &CastOutcome, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &outcome.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 // ---------------------------------------------------------------------------

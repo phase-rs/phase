@@ -20,6 +20,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
+import { getSeatCount } from "../../viewmodel/seatCount.ts";
 import type { PlayerBattlefieldView } from "../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "./BattlefieldZoneOverflow.tsx";
@@ -29,8 +30,8 @@ import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
-import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
-import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { groupCardScale } from "./groupRenderMode.ts";
+import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
@@ -211,6 +212,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
         fittedRow.style.zoom = value === null ? "" : String(value);
         // Only what this row shrinks past the probe's own zoom is undone on its controls (KEEP_TAP_SIZE).
         fittedRow.style.setProperty("--row-zoom", String(value === null ? 1 : Math.min(1, value / probeZoom)));
+        // Marker slop also cancels the probe's fit, not only the extra shrink.
+        fittedRow.style.setProperty("--paint-row-zoom", String(value ?? 1));
       };
       // The probe is the one-line footprint of an attachment group. A row taller
       // than the band for any other reason (cards wrapped onto a second line in
@@ -292,6 +295,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       window.clearTimeout(settled);
       fittedRow.style.zoom = "";
       fittedRow.style.removeProperty("--deco-scale");
+      fittedRow.style.removeProperty("--paint-row-zoom");
       probe.parentElement?.style.removeProperty("--deco-scale");
     };
   }, [style, heightFraction, fitActual]);
@@ -382,6 +386,8 @@ interface PlayerAreaProps {
   /** The page draws this opponent's command dock under their piles: the command cell stays empty,
    *  and the rows under the dock keep its measured width clear (0 until it is measured). */
   commandReserve?: (MeasuredBox & { reachesCreatures?: boolean }) | null;
+  /** The page draws this viewer's command dock in the action rail: the own command cell stays empty. */
+  commandInRail?: boolean;
 }
 
 export function PlayerArea({
@@ -395,6 +401,7 @@ export function PlayerArea({
   splitOverview = false,
   fitSeat = false,
   commandReserve = null,
+  commandInRail = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -508,12 +515,6 @@ export function PlayerArea({
     for (const group of groups) {
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
-      if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`;
-        starts.push(badge);
-        ends.push(badge);
-        inlines.push(badge);
-      }
       for (const id of group.ids) {
         const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group), tapAngle);
         starts.push(paint.blockStart);
@@ -655,7 +656,7 @@ export function PlayerArea({
       badgeClass: "bg-amber-400",
       // The page draws the opponent's dock under their piles: this cell stays empty and the middle
       // row below keeps the dock's width clear instead, so a reordered cell cannot slide under it.
-      content: commandReserve ? null : (
+      content: commandReserve || (commandInRail && !isMirrored) ? null : (
         <CommandDock
           playerId={playerId}
           isMirrored={isMirrored}
@@ -695,6 +696,7 @@ export function PlayerArea({
         onReorder={setFlexMiddleRowOrder}
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-player-cards={isOwnArea ? "" : undefined}
       >
         {middleOrder.map((key) => (
           <MiddleRowCell
@@ -718,6 +720,8 @@ export function PlayerArea({
         style={commandReserve && commandReserve.w > 0 ? { paddingRight: commandReserve.w + 8 } : undefined}
         data-debug-label="Middle Row"
         data-tap-through={mode === "full" ? "" : undefined}
+        // The viewer's own middle row is protected by its cards; the HUD is a sibling.
+        data-player-cards={isOwnArea ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
         data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
@@ -859,13 +863,14 @@ export function PlayerArea({
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
+                multiplayerOpponent={getSeatCount(gameState) > 2}
                 opponentCards
               />
             </div>
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined}>
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
@@ -877,7 +882,7 @@ export function PlayerArea({
               {hudBand}
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
-              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
                 <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}

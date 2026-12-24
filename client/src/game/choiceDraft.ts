@@ -1,10 +1,10 @@
 import { useLayoutEffect, useMemo } from "react";
 
-import type { ObjectId, WaitingFor } from "../adapter/types";
+import type { AttackTarget, ObjectId, WaitingFor } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { getCanActForWaitingState, useCanActForWaitingState } from "../hooks/usePlayerId";
 import { useGameStore } from "../stores/gameStore";
-import { useUiStore, type BlockerAssignments } from "../stores/uiStore";
+import { useUiStore, type AttackTargetDraft, type BlockerAssignments } from "../stores/uiStore";
 import { blockGroupLimit, type BlockRooms } from "../utils/combat";
 
 /**
@@ -20,6 +20,7 @@ import { blockGroupLimit, type BlockRooms } from "../utils/combat";
  */
 
 export type BlockPrompt = Extract<WaitingFor, { type: "DeclareBlockers" }>;
+export type AttackPrompt = Extract<WaitingFor, { type: "DeclareAttackers" }>;
 export type { BlockRooms };
 
 export interface BlockOffer {
@@ -52,7 +53,7 @@ function stableJson(value: unknown): string {
 const promptJson = new WeakMap<object, string>();
 
 /**
- * Key an offer by the decision it belongs to, not by object identity: every state
+ * Key a block offer, or a kept attack draft, by the decision it belongs to, not by object identity: every state
  * commit replaces `waitingFor` and `viewerInteraction` with equal copies, and the
  * player's half-staged blocks must survive those. A new session, a changed prompt
  * (offered targets, capacities, rooms, constraints), a different acting seat, a new
@@ -72,8 +73,8 @@ const promptJson = new WeakMap<object, string>();
  * decision: a preference, a hand reorder by either seat, arming Pass turn) keeps the key; a
  * 3+-seat concede, which the engine classifies as a new decision, rotates it.
  */
-export function blockOfferKey(
-  prompt: BlockPrompt,
+export function declarationKey(
+  prompt: BlockPrompt | AttackPrompt,
   generation: number,
   viewer: ViewerInteraction | null,
   rewind: number,
@@ -92,8 +93,31 @@ export function blockOfferKey(
 function liveKey(): string | null {
   const game = useGameStore.getState();
   return game.waitingFor?.type === "DeclareBlockers"
-    ? blockOfferKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
+    ? declarationKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
     : null;
+}
+
+/** The live attack declaration's key, or null while none is up. */
+export function liveAttackKey(): string | null {
+  const game = useGameStore.getState();
+  return game.waitingFor?.type === "DeclareAttackers"
+    ? declarationKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
+    : null;
+}
+
+/**
+ * The tab and targets left behind when the attack window last closed, for the attackers selected now.
+ * Null for another decision. The key holds the offered targets too, so one the engine no longer
+ * offers never comes back.
+ */
+export function readAttackTargetDraft(
+  attackers: readonly ObjectId[],
+): { mode: AttackTargetDraft["mode"]; assignments: Map<ObjectId, AttackTarget | null> } | null {
+  const draft = useUiStore.getState().attackTargetDraft;
+  if (draft === null || draft.key !== liveAttackKey()) return null;
+  const assignments = new Map(attackers.map((id): [ObjectId, AttackTarget | null] =>
+    [id, draft.assignments.get(id) ?? null]));
+  return { mode: draft.mode, assignments };
 }
 
 export function useBlockDraft(): BlockDraft {
@@ -105,7 +129,7 @@ export function useBlockDraft(): BlockDraft {
   const canAct = useCanActForWaitingState();
   const binding = useUiStore((s) => s.blockOffer);
   const key = useMemo(
-    () => (prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null),
+    () => (prompt?.type === "DeclareBlockers" ? declarationKey(prompt, generation, viewer, rewind) : null),
     [prompt, generation, viewer, rewind],
   );
   const offer = binding !== null && binding.key === key && undo === null && canAct ? binding : null;
@@ -134,7 +158,7 @@ export function useBindBlockOffer(enabled: boolean) {
   const generation = useGameStore((s) => s.gameSessionGeneration);
   const viewer = useGameStore((s) => s.viewerInteraction);
   const rewind = useGameStore((s) => s.rewindCount);
-  const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null;
+  const key = prompt?.type === "DeclareBlockers" ? declarationKey(prompt, generation, viewer, rewind) : null;
   useLayoutEffect(() => {
     const bound = useUiStore.getState().blockOffer;
     if (key === null || (bound !== null && bound.key !== key)) {

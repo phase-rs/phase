@@ -103,6 +103,7 @@
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::FilterProp;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
@@ -2020,7 +2021,8 @@ fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
         TargetSelectionConstraint::Total { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
-        | TargetSelectionConstraint::SameZoneOwner { .. } => false,
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => false,
     }
 }
 
@@ -2311,6 +2313,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -2444,6 +2447,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
+        | QuantityRef::DieResultCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -2454,7 +2458,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { .. }
         | QuantityRef::CounterAddedThisTurn { .. }
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
@@ -3260,7 +3264,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         // in the corpus; the §5.2 sweep is the arbiter if one ever hides there.
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -3402,11 +3406,14 @@ fn legacy_effect(x: &Effect) -> bool {
         // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
-        | Effect::AddTargetReplacement { target, .. }
         | Effect::DiscardCard { target, .. }
         // CR 122.1 + CR 603.2c: only the reproduction target carries a legacy tag;
         // the per-kind magnitude is a plain enum with no batch-prompt semantics.
         | Effect::ReproduceEventCounters { target, .. } => legacy_target_filter(target),
+
+        Effect::AddTargetReplacement { target, .. } => {
+            target.filter().is_some_and(legacy_target_filter)
+        }
 
         Effect::PutOnTopOrBottom {
             target,
@@ -3598,7 +3605,8 @@ fn legacy_effect(x: &Effect) -> bool {
                     crate::types::ability::EachDamageRecipient::Shared(f) => {
                         legacy_target_filter(f)
                     }
-                    crate::types::ability::EachDamageRecipient::EachController => false,
+                    crate::types::ability::EachDamageRecipient::EachController
+                    | crate::types::ability::EachDamageRecipient::Itself => false,
                     crate::types::ability::EachDamageRecipient::OtherBatchSource {
                         source_filters,
                     } => source_filters.iter().any(|filter| legacy_target_filter(filter)),
@@ -4002,8 +4010,14 @@ fn legacy_effect(x: &Effect) -> bool {
             target,
             card_filter,
             count,
+            choice_count,
             ..
-        } => legacy_target_filter(target) || legacy_target_filter(card_filter) || oqe(count),
+        } => {
+            legacy_target_filter(target)
+                || legacy_target_filter(card_filter)
+                || oqe(count)
+                || oqe(choice_count)
+        }
 
         // ---- Nested ability/effect bodies ----
         Effect::Vote {
@@ -4888,6 +4902,7 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,
@@ -5097,6 +5112,7 @@ fn walk_definition(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // read or write — creates no resolution-time dependency.
+        printed_clause: _,
         grant_chain: _,
     } = a;
 
@@ -5212,6 +5228,7 @@ fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
         TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
+        TargetSelectionConstraint::DistinctCardTypes { categories: _ } => RwProfile::empty(),
         TargetSelectionConstraint::Total {
             property,
             value,
@@ -5440,6 +5457,9 @@ fn rw_effect(
             p.merge(match recipient {
                 crate::types::ability::EachDamageRecipient::Shared(filter) => damage_writes(filter),
                 crate::types::ability::EachDamageRecipient::EachController => life_writes(),
+                // CR 120.3: each source is dealt its own damage — a damage write
+                // on the same source class the batch reads.
+                crate::types::ability::EachDamageRecipient::Itself => damage_writes(sources),
                 crate::types::ability::EachDamageRecipient::OtherBatchSource {
                     source_filters,
                 } => {
@@ -5525,7 +5545,7 @@ fn rw_effect(
             target,
             unless_filter: _,
             filter: _,
-            selection: _,
+            selection: _, min_count: _,
         } => {
             let mut p = ext_write(StateKind::HandLibrary);
             // CR 401/402 (+ CR 400.3 owner-keyed hand): the discarding player's
@@ -6698,6 +6718,7 @@ fn rw_effect(
             target: _,
             count,
             cost: _,
+            constraint: _,
         } => {
             let mut p = ext_write(StateKind::StackShape);
             p.writes_external.set(StateKind::SetMembership);
@@ -7070,9 +7091,9 @@ fn rw_effect(
         }
 
         // ---- No observable WRITE kind (info / terminal / plumbing). M3: bind
-        // all fields. `RevealHand.count` is a dynamic `Option<QuantityExpr>` read
-        // (ability_scan descends it) ⇒ surfaced below; all other leaves here are
-        // concrete/announced values. ----
+        // all fields. `RevealHand.count` and `RevealHand.choice_count` are
+        // dynamic `Option<QuantityExpr>` reads (ability_scan descends both) ⇒
+        // surfaced below; all other leaves here are concrete/announced values. ----
         Effect::RevealHand {
             count,
             target: _,
@@ -7081,9 +7102,10 @@ fn rw_effect(
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut p = RwProfile::empty();
-            if let Some(q) = count {
+            for q in [count, choice_count].into_iter().flatten() {
                 p.merge(rw_quantity_expr(q));
             }
             (p, None)
@@ -7560,6 +7582,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DieResultCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
@@ -7652,7 +7675,10 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
             player: _,
             window: _,
         }
-        | QuantityRef::LifeGainedThisTurn { player: _ }
+        // CR 608.2i: Both `ThisTurn` and `LastTurn` read the
+        // look-back damage ledger (`reads_member_bound: false`,
+        // `reads_event_live: false`, `writes_event_object: false`).
+        | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(_) }
         | QuantityRef::DamageDealtThisTurn { .. } => reads_player_of(StateKind::JournalLife),
         QuantityRef::CardsDrawnThisTurn { player: _ }
         | QuantityRef::CardsDrawnLastTurn { player: _ }
@@ -7683,6 +7709,8 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // TimesCostPaidThisResolution twin — event-live, NOT a frozen D5 carrier,
         // so no `legacy_batch_prompt` (that would be `legacy_ref()`).
         QuantityRef::EventContextSourceModesChosen => reads_event_live(),
+        // CR 119.9: this gain reads the event preserved for this trigger.
+        QuantityRef::LifeGained { basis: LifeGainBasis::TriggeringEvent } => reads_event_live(),
         // CR 615.5: the prevention application has already captured the amount.
         QuantityRef::PreventionDamageAmount { basis: _ } => frozen_source_read(),
         // D5 carriers.
@@ -8198,12 +8226,15 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         StaticCondition::PlayerAttackedPlayer { .. } => {
             reads_player_of(StateKind::TurnStructure)
         }
-        // CR 500.8 + CR 506.1: the phase-occurrence gate reads whether the
-        // turn's first combat phase is the one in progress — the same
-        // sequencing channel `Effect::AdditionalPhase` writes (an added combat
-        // phase changes the answer), so the profile records the `TurnStructure`
-        // kind rather than staying empty.
-        StaticCondition::FirstCombatPhaseOfTurn => reads_player_of(StateKind::TurnStructure),
+        // CR 500.1: `CurrentPhaseIs` reads which phase or step is live.
+        // CR 500.8 + CR 506.1: `FirstCombatPhaseOfTurn` reads whether the
+        // turn's first combat phase is the one in progress. Both answers move
+        // with the turn's sequencing — the channel `Effect::AdditionalPhase`
+        // writes — so the profile records the `TurnStructure` kind rather than
+        // staying empty.
+        StaticCondition::CurrentPhaseIs { phases: _ } | StaticCondition::FirstCombatPhaseOfTurn => {
+            reads_player_of(StateKind::TurnStructure)
+        }
         StaticCondition::SourceMatchesFilter { filter: _ } => {
             let mut p = reads_src_of(StateKind::ObjectPt);
             p.current_pt_reads.add(PtReadScope::Source);
@@ -8708,6 +8739,38 @@ mod tests {
         assert_eq!(rw_ability_condition(&aq), rw_ability_condition(&ac));
         assert_eq!(legacy_ability_condition(&aq), legacy_ability_condition(&ac));
         assert_ne!(rw_ability_condition(&aq), RwProfile::empty());
+    }
+
+    /// CR 608.2c + CR 608.2d: a reveal choice counted from the cards discarded
+    /// this way (Last Rites) reads exactly that quantity, the same profile as a
+    /// reveal whose revealed-card count is the quantity — never read-free.
+    #[test]
+    fn reveal_hand_choice_count_reads_its_quantity() {
+        use crate::types::ability::{CardSelectionMode, ObjectSelectionCardinality, ThisWayCause};
+        let q = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::card())),
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            },
+        };
+        let reveal =
+            |count: Option<QuantityExpr>, choice_count: Option<QuantityExpr>| Effect::RevealHand {
+                target: TargetFilter::Player,
+                card_filter: TargetFilter::Typed(TypedFilter::card()),
+                count,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::SINGLE,
+                choice_count,
+            };
+        let profile = |effect: &Effect| rw_effect(effect, None, PlayerSpan::You, None).0;
+        let counted_choice = profile(&reveal(None, Some(q.clone())));
+        assert_eq!(counted_choice, rw_quantity_expr(&q));
+        assert_eq!(counted_choice, profile(&reveal(Some(q), None)));
+        assert_ne!(counted_choice, RwProfile::empty());
+        assert_eq!(profile(&reveal(None, None)), RwProfile::empty());
     }
 
     /// U-b. CR 603.2: `OpponentAttacked { EventAttackers }` reads the trigger event
@@ -10486,6 +10549,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: CardSelectionMode::Chosen,
+            min_count: 0,
         };
         let put_at_lib = |t: TargetFilter| Effect::PutAtLibraryPosition {
             target: t,
@@ -11661,6 +11725,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: crate::types::ability::CardSelectionMode::Chosen,
+            min_count: 0,
         }
     }
     fn handsize(player: PlayerScope) -> QuantityExpr {

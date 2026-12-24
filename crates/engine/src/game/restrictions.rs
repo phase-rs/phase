@@ -1,6 +1,7 @@
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
@@ -1257,6 +1258,57 @@ pub(crate) fn tap_permanent_for_cost(
     Ok(())
 }
 
+/// CR 118.3 + CR 601.2h + CR 701.26b + CR 614.17b + CR 122.1d: Pay the untap
+/// component of a cost by untapping one selected permanent. A prevented untap
+/// (CR 614.17b; e.g. Blossombind's "can't become untapped") can't be chosen as
+/// a cost event at all (CR 101.2), so reject without partial payment. Otherwise
+/// route through the replacement pipeline and the shared untap transition, so a
+/// stun counter replaces the untap with its removal (CR 122.1d) and the cost is
+/// still paid. The existing class has no optional untap replacement; a choice
+/// request during cost payment is rejected deterministically before any
+/// transition applies rather than improvising a prompt mid-payment.
+pub(crate) fn untap_permanent_for_cost(
+    state: &mut crate::types::game_state::GameState,
+    id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    let on_battlefield = state
+        .objects
+        .get(&id)
+        .is_some_and(|object| object.zone == Zone::Battlefield);
+    if !on_battlefield {
+        return Err(EngineError::InvalidAction(
+            "Permanent is not on the battlefield".to_string(),
+        ));
+    }
+    if crate::game::replacement::untap_would_be_prevented(state, id) {
+        return Err(EngineError::ActionNotAllowed(
+            "This permanent can't become untapped".to_string(),
+        ));
+    }
+    let proposed = crate::types::proposed_event::ProposedEvent::Untap {
+        object_id: id,
+        applied: std::collections::HashSet::new(),
+    };
+    match crate::game::replacement::replace_event(state, proposed, events) {
+        crate::game::replacement::ReplacementResult::Execute(event) => {
+            if let crate::types::proposed_event::ProposedEvent::Untap { object_id, .. } = event {
+                crate::game::effects::tap_untap::apply_untap_transition(state, object_id, events)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+            }
+            Ok(())
+        }
+        // A replacement that substitutes an alternative effect for the untap
+        // (rather than preventing payment) completes the cost event.
+        crate::game::replacement::ReplacementResult::Prevented => Ok(()),
+        crate::game::replacement::ReplacementResult::NeedsChoice(_) => {
+            Err(EngineError::ActionNotAllowed(
+                "Untapping this permanent requires a replacement choice that cost payment does not support".to_string(),
+            ))
+        }
+    }
+}
+
 /// CR 602.5b: If an activated ability has a restriction on its use (e.g., "Activate only once
 /// each turn"), the restriction continues to apply even if its controller changes.
 ///
@@ -1299,13 +1351,17 @@ pub fn ability_usage_key(
 /// the ability through the rewrite (CR 602.5c). Non-carrier leaves are
 /// touched by neither rewrite nor dewording, so distinct bodies (two equip
 /// costs, reconfigure's attach vs unattach modes) still fingerprint apart.
+/// A spellbook instruction is fingerprinted without its list, which its text does
+/// not hold and an older save does not have.
+///
 /// The normalized triple prints as its canonical JSON `Value`
 /// (`serde_json::Map` is key-sorted, so the encoding is deterministic within
 /// a save-compatible binary — saves already fail closed across binaries).
 pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
-    let mut value = serde_json::to_value((
+    let definition = super::effects::spellbook::ability_without_books(definition);
+    let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
         &definition.effect,
         &definition.ability_tag,
@@ -1832,7 +1888,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(&level_counter))
+                .and_then(|obj| obj.counters(Reader::Ability).get(&level_counter))
                 .copied()
                 .unwrap_or(0);
             count >= *minimum && maximum.is_none_or(|max| count <= max)
@@ -1852,7 +1908,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .map(|obj| counters.count_in(&obj.counters))
+                .map(|obj| counters.count_in(obj.counters(Reader::Ability)))
                 .unwrap_or(0);
             crate::game::conditions::counter_count_within_bounds(count, *minimum, *maximum)
         }
@@ -1927,6 +1983,10 @@ fn casting_restriction_applies(
         // CR 601.2b / CR 601.2h: "Spend only ... on X" restricts how the cost is paid,
         // never when. Always satisfied here; enforced in the mana-payment path.
         CastingRestriction::SpendOnlyOnX { .. } => true,
+        // CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X, never when the
+        // spell may be cast. Always satisfied here; enforced at the announcement
+        // (`casting::announced_x_floor`).
+        CastingRestriction::MinimumX { .. } => true,
         // CR 601.3 + CR 113.6f: the cast's ORIGIN zone must be one the object
         // may be cast from. Consulted at announcement, where the object still
         // occupies its origin — unless an in-flight pending cast (CR 601.2a has
@@ -1936,10 +1996,15 @@ fn casting_restriction_applies(
         // must not admit a later hand cast. The origin zone's owner is the
         // object's owner (CR 400.3).
         CastingRestriction::OnlyFromZones { .. } => {
-            let origin = state.objects.get(&source_id).map(|obj| CastOrigin {
-                zone: super::casting::pending_cast_origin_zone_for(state, source_id)
-                    .unwrap_or(obj.zone),
-                zone_owner: obj.owner,
+            // CR 707.12 + CR 113.6f: A copy of a card synthesized physically in
+            // exile carries its logical cast origin (`copied_from_zone`, both
+            // zone and zone owner); non-copy objects use their pending/live origin.
+            let origin = state.objects.get(&source_id).map(|obj| {
+                obj.copied_from_zone.unwrap_or_else(|| CastOrigin {
+                    zone: super::casting::pending_cast_origin_zone_for(state, source_id)
+                        .unwrap_or(obj.zone),
+                    zone_owner: obj.owner,
+                })
             });
             restriction_permits_cast_origin(restriction, player, origin)
         }
@@ -1975,7 +2040,7 @@ fn restriction_permits_cast_origin(
         CastingRestriction::OnlyFromZones { zones, pool } => origin.is_some_and(|origin| {
             zones.contains(&origin.zone) && cast_origin_in_pool(origin, *pool, caster)
         }),
-        // Timing, condition and payment restrictions say nothing about origin.
+        // Timing, condition, payment and announcement restrictions say nothing about origin.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -1994,7 +2059,39 @@ fn restriction_permits_cast_origin(
         | CastingRestriction::AfterCombat
         | CastingRestriction::RequiresCondition { .. }
         | CastingRestriction::CantSpendMana
-        | CastingRestriction::SpendOnlyOnX { .. } => true,
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::MinimumX { .. } => true,
+    }
+}
+
+/// CR 601.2b + CR 107.3a: each casting restriction's contribution to the
+/// lowest X the caster may announce. Exhaustive: a new restriction variant
+/// must decide its X floor here.
+pub(crate) fn restriction_announced_x_floor(restriction: &CastingRestriction) -> Option<u32> {
+    match restriction {
+        CastingRestriction::MinimumX { value } => Some(*value),
+        // Timing, condition, origin and payment restrictions bound when, where
+        // or how a spell is cast, never which X is announced.
+        CastingRestriction::AsSorcery
+        | CastingRestriction::DuringCombat
+        | CastingRestriction::DuringOpponentsTurn
+        | CastingRestriction::DuringYourTurn
+        | CastingRestriction::DuringYourUpkeep
+        | CastingRestriction::DuringOpponentsUpkeep
+        | CastingRestriction::DuringAnyUpkeep
+        | CastingRestriction::DuringYourEndStep
+        | CastingRestriction::DuringOpponentsEndStep
+        | CastingRestriction::DeclareAttackersStep
+        | CastingRestriction::DeclareBlockersStep
+        | CastingRestriction::BeforeAttackersDeclared
+        | CastingRestriction::BeforeBlockersDeclared
+        | CastingRestriction::AfterBlockersDeclared
+        | CastingRestriction::BeforeCombatDamage
+        | CastingRestriction::AfterCombat
+        | CastingRestriction::RequiresCondition { .. }
+        | CastingRestriction::CantSpendMana
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::OnlyFromZones { .. } => None,
     }
 }
 
@@ -2063,7 +2160,7 @@ fn evaluate_condition_for_granter(
         ParsedCondition::SourcePowerAtLeast { minimum } => state
             .objects
             .get(&source_id)
-            .and_then(|obj| obj.power)
+            .and_then(|obj| obj.power(Reader::Ability))
             .is_some_and(|power| power >= *minimum),
         ParsedCondition::SourceHasCounterAtLeast {
             counter_type,
@@ -2072,7 +2169,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 >= *count
@@ -2081,7 +2178,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 == 0
@@ -2285,14 +2382,16 @@ fn evaluate_condition_for_granter(
         ParsedCondition::YouControlCreatureWithPowerAtLeast { minimum } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power.is_some_and(|power| power >= *minimum)
+                    && obj
+                        .power(Reader::Ability)
+                        .is_some_and(|power| power >= *minimum)
             }) >= 1
         }
         ParsedCondition::YouControlCreatureWithPt { power, toughness } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power == Some(*power)
-                    && obj.toughness == Some(*toughness)
+                    && obj.power(Reader::Ability) == Some(*power)
+                    && obj.toughness(Reader::Ability) == Some(*toughness)
             }) >= 1
         }
         ParsedCondition::YouControlAnotherColorlessCreature => {
@@ -3093,7 +3192,7 @@ fn controlled_creature_power_count(
         {
             continue;
         }
-        if let Some(power) = obj.power {
+        if let Some(power) = obj.power(Reader::Ability) {
             powers.insert(power);
         }
     }
@@ -3124,18 +3223,19 @@ fn total_power_of_controlled_creatures(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
 ) -> i32 {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|object_id| state.objects.get(object_id))
-        .filter(|obj| {
-            // CR 702.26b: phased-out creatures do not contribute to the total.
-            obj.controller == player
-                && obj.is_phased_in()
-                && obj.card_types.core_types.contains(&CoreType::Creature)
-        })
-        .map(|obj| obj.power.unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        state
+            .battlefield
+            .iter()
+            .filter_map(|object_id| state.objects.get(object_id))
+            .filter(|obj| {
+                // CR 702.26b: phased-out creatures do not contribute to the total.
+                obj.controller == player
+                    && obj.is_phased_in()
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+            })
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 fn player_hand_size(state: &crate::types::game_state::GameState, player: PlayerId) -> usize {
@@ -3381,7 +3481,7 @@ mod tests {
             .unwrap();
         assert_eq!(runner.state().objects[&bear].zone, Zone::Exile);
         assert_eq!(
-            runner.state().objects[&bear].counters[&CounterType::Time],
+            runner.state().objects[&bear].counters(Reader::Outside)[&CounterType::Time],
             2
         );
         assert!(crate::game::keywords::object_has_effective_keyword_kind(
@@ -3399,7 +3499,7 @@ mod tests {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 2);
         assert!(!crate::game::keywords::object_has_effective_keyword_kind(
             runner.state(),
@@ -3468,6 +3568,34 @@ mod tests {
         assert!(
             restrictions_permit_cast_origin(&[CastingRestriction::AsSorcery], me, None),
             "an origin-independent restriction permits any origin"
+        );
+    }
+
+    /// CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X only. It
+    /// never gates when the spell may be cast (CR 601.3) nor where from.
+    #[test]
+    fn minimum_x_never_gates_timing_or_origin() {
+        let floor = [CastingRestriction::MinimumX { value: 1 }];
+        let me = PlayerId(0);
+        assert!(
+            restrictions_permit_cast_origin(&floor, me, None),
+            "an announcement floor permits any origin, even an unknown one"
+        );
+
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let src = ObjectId(10);
+        state.active_player = me;
+        state.priority_player = me;
+        state.waiting_for = WaitingFor::Priority { player: me };
+        state.phase = Phase::DeclareBlockers;
+        // Reach guard: outside a main phase a timing restriction is refused here.
+        assert!(
+            check_casting_restrictions(&state, me, src, &[CastingRestriction::AsSorcery]).is_err(),
+            "AsSorcery must be refused in combat, or this state proves nothing"
+        );
+        assert!(
+            check_casting_restrictions(&state, me, src, &floor).is_ok(),
+            "an announcement floor is not a timing restriction"
         );
     }
 
@@ -4179,7 +4307,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
         let power_cond = ParsedCondition::CreaturesYouControlTotalPowerAtLeast { minimum: 4 };
 
@@ -4194,7 +4322,7 @@ mod tests {
             let obj = state.objects.get_mut(&goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
         let other_goblin = create_object(
             &mut state,
@@ -4207,7 +4335,7 @@ mod tests {
             let obj = state.objects.get_mut(&other_goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(2);
+            obj.set_power(Some(2));
         }
         let subtype_count_cond = ParsedCondition::YouControlSubtypeCountAtLeast {
             subtype: "Goblin".to_string(),
@@ -4828,7 +4956,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
         }
 
         assert!(parse_and_evaluate_condition(
@@ -4915,6 +5043,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Grizzly Bears".to_string(),
                 core_types: vec![CoreType::Creature],
                 ..crate::types::game_state::ZoneChangeRecord::test_minimal(
@@ -5054,6 +5183,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Skeleton".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Skeleton".to_string()],
@@ -5075,6 +5205,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Vampire".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Vampire".to_string()],
@@ -5129,6 +5260,7 @@ mod tests {
             state
                 .zone_changes_this_turn
                 .push_back(crate::types::game_state::ZoneChangeRecord {
+                    departed_face_down: None,
                     name: format!("Card {}", i),
                     ..crate::types::game_state::ZoneChangeRecord::test_minimal(
                         ObjectId(100 + i),
@@ -5158,7 +5290,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&artifact).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         assert!(parse_and_evaluate_condition(
@@ -6464,5 +6596,113 @@ mod dandan_read_sweep_tests {
 
         assert!(holds(&state, P1, one.clone()));
         assert!(!holds(&state, P0, one));
+    }
+
+    fn tapped_creature_for_untap_cost(state: &mut crate::types::game_state::GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(9_901),
+            PlayerId(0),
+            "Cost Creature".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.tapped = true;
+        id
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_untaps_plain_creature() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let id = tapped_creature_for_untap_cost(&mut state);
+        let mut events = Vec::new();
+        untap_permanent_for_cost(&mut state, id, &mut events).expect("plain untap succeeds");
+        assert!(!state.objects[&id].tapped);
+        assert!(events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == id)
+        ));
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_removes_one_stun_counter_and_stays_tapped() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let id = tapped_creature_for_untap_cost(&mut state);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 2);
+        let mut events = Vec::new();
+        untap_permanent_for_cost(&mut state, id, &mut events).expect("stun replacement pays");
+        assert!(
+            state.objects[&id].tapped,
+            "CR 122.1d keeps the permanent tapped"
+        );
+        assert_eq!(
+            state.objects[&id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun)
+                .copied(),
+            Some(1),
+            "exactly one stun counter was removed"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::CounterRemoved {
+                object_id,
+                counter_type: CounterType::Stun,
+                count: 1,
+                ..
+            } if *object_id == id
+        )));
+        assert!(!events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == id)
+        ));
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_rejects_prevented_untap() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let host = tapped_creature_for_untap_cost(&mut state);
+        let parsed = crate::parser::parse_oracle_text(
+            "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.",
+            "Blossombind",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        assert!(parsed
+            .replacements
+            .iter()
+            .any(|def| def.event == crate::types::replacements::ReplacementEvent::Untap));
+        let aura = create_object(
+            &mut state,
+            CardId(9_902),
+            PlayerId(0),
+            "Blossombind".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.replacement_definitions = parsed.replacements.clone().into();
+            obj.attached_to = Some(host.into());
+        }
+        state.objects.get_mut(&host).unwrap().attachments.push(aura);
+        crate::game::layers::flush_layers(&mut state);
+        let mut events = Vec::new();
+        let upper = untap_permanent_for_cost(&mut state, host, &mut events);
+        assert!(upper.is_err(), "CR 614.17b rejects a prevented untap cost");
+        assert!(
+            state.objects[&host].tapped,
+            "the prevented permanent stays tapped"
+        );
+        assert!(
+            events.is_empty(),
+            "a rejected cost mutates and emits nothing"
+        );
     }
 }

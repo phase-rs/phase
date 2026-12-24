@@ -14,6 +14,7 @@
 //! `cr733_resolved_copy_token_creation`. Meld is not a birth at all — it reuses
 //! the existing component object's id — so it is not in this family.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::game_state::GameState;
 use engine::types::mana::ManaCost;
@@ -386,10 +387,14 @@ fn token_creation_journals_an_exact_resolved_birth() {
         "CR 613.7d: replay installs the recorded timestamp instead of re-drawing one"
     );
     assert_eq!(
-        replayed.power, token.power,
+        replayed.power(Reader::Outside),
+        token.power(Reader::Outside),
         "replay installs the same body the resolve path built"
     );
-    assert_eq!(replayed.toughness, token.toughness);
+    assert_eq!(
+        replayed.toughness(Reader::Outside),
+        token.toughness(Reader::Outside)
+    );
     assert!(
         replay.battlefield.contains(&token_id),
         "replay adds the token to the battlefield zone list, not just the object map"

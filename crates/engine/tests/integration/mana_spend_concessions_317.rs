@@ -3,6 +3,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::mana_sources::{
     activatable_land_mana_options, activatable_mana_source_selections,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -1089,6 +1090,9 @@ fn chosen_player_mana_resumes_the_activation_payment_it_interrupted() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    assert_eq!(runner.state().objects[&shrieker].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&shrieker].power(Reader::Outside),
+        Some(4)
+    );
     assert!(runner.state().players[0].mana_pool.is_empty());
 }

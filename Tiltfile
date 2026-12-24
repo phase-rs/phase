@@ -404,6 +404,19 @@ local_resource('prelowered-ratchet',
     labels = ['lint'],
 )
 
+# gen-card-data.sh must hash on a macOS PATH with shasum but no sha256sum, and on
+# non-login Git Bash (the reverse). These tests run its hashing code with only one of the
+# two on PATH. Local-only for the same reason as pnpm-preflight above.
+local_resource('sha256-command',
+    cmd = 'bash scripts/lib/sha256_tests.sh',
+    deps = ['scripts/lib/sha256.sh', 'scripts/lib/sha256_tests.sh',
+            'scripts/gen-card-data.sh', 'scripts/card-data-provenance.test.sh'],
+    ignore = TMP_IGNORE,
+    allow_parallel = True,
+    auto_init = 'lint' in enabled,
+    labels = ['lint'],
+)
+
 # The coverage-regression check's numeric boundary (issue #10549): CRLF jq, non-numeric refusal,
 # and the `-gt`/`-lt` arms. Tilt is the enforcement venue for script suites, not GitHub CI — CI
 # runs the gate itself (ci.yml), never its fixtures.

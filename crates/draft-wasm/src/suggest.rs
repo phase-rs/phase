@@ -533,10 +533,18 @@ fn select_spells_with_curve<'a>(
 /// Suggest a color-proportional land distribution for a set of spells, sized so
 /// that `spells + lands` reaches a standard 40-card deck (clamped to a sane
 /// 16–18 land count for hand-built decks). Per D-11.
+///
+/// Each color's basic is resolved against the event's addable authority
+/// (`DeckAddableCards::authorized_basic_source`): a snow-only cube is offered
+/// its Snow-Covered basics (CR 305.6: the same basic land type taps for the
+/// same color). A basic the event offers no source for stays named as it
+/// is; the workspace planner refuses a suggestion it cannot honor in full, so
+/// the deck keeps its current lands rather than losing that color's.
 pub fn suggest_lands(
     spell_names: &[String],
     pool: &[DraftCardInstance],
     min_deck_size: usize,
+    addable_cards: &DeckAddableCards,
 ) -> HashMap<String, u8> {
     let total_lands = min_deck_size
         .saturating_sub(spell_names.len())
@@ -546,7 +554,14 @@ pub fn suggest_lands(
     // constrain a manabase around a commander the human has not chosen. Nothing
     // above `suggest_lands` has an identity to pass, so its own signature does
     // not widen.
-    distribute_lands(spell_names, pool, total_lands, None)
+    let mut authorized: HashMap<String, u8> = HashMap::new();
+    for (land, count) in distribute_lands(spell_names, pool, total_lands, None) {
+        let source = addable_cards
+            .authorized_basic_source(&land)
+            .map_or(land, str::to_string);
+        *authorized.entry(source).or_insert(0) += count;
+    }
+    authorized
 }
 
 fn target_spell_count(min_deck_size: usize) -> usize {

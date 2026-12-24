@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { ensureCardLocale, type LocalizedFace } from "../../../services/engineRuntime.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -12,6 +11,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
+  optionalEffectChoiceWaitingForFactory,
   buildStackEntry,
   buildPriorityWaitingFor,
   buildTargetSelectionProgress,
@@ -20,6 +20,7 @@ import {
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import japanese from "../../../i18n/locales/ja/game.json";
 import { StackEntry } from "../../stack/StackEntry.tsx";
+import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
 import { TriggerOrderModal } from "../TriggerOrderModal.tsx";
 
 vi.mock("../../../services/engineRuntime.ts", async (original) => ({
@@ -44,7 +45,7 @@ const locale = new Map<string, LocalizedFace>([
 ]);
 
 function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
-  const dispatch = vi.fn().mockResolvedValue([]);
+  const dispatch = dispatchActionMock.mockClear();
   useGameStore.setState({
     waitingFor: {
       type: "OrderTriggers",
@@ -59,7 +60,6 @@ function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
         })),
       },
     },
-    dispatch,
   });
   return dispatch;
 }
@@ -235,8 +235,6 @@ it("keeps the original when content is absent and never shows a previous card or
 });
 
 describe("global activation boundary", () => {
-  const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
-
   function KeyboardHarness() {
     useKeyboardShortcuts();
     return <button type="button">Outside shortcuts</button>;
@@ -256,7 +254,7 @@ describe("global activation boundary", () => {
       auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
     });
     act(() => {
-      useGameStore.setState({ gameState, waitingFor, gameMode: "ai", dispatch: legacyDispatch });
+      useGameStore.setState({ gameState, waitingFor, gameMode: "ai" });
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
       useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
     });
@@ -283,7 +281,6 @@ describe("global activation boundary", () => {
 
   beforeEach(() => {
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    legacyDispatch.mockReset().mockResolvedValue([]);
   });
 
   it.each([
@@ -298,7 +295,6 @@ describe("global activation boundary", () => {
     outside.focus();
     fireEvent.keyDown(outside, { key: " " });
     expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
-    expect(legacyDispatch).not.toHaveBeenCalled();
     dispatchActionMock.mockClear();
 
     const reader = await focusReader();
@@ -307,7 +303,6 @@ describe("global activation boundary", () => {
 
     expect(event.defaultPrevented).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
@@ -322,7 +317,6 @@ describe("global activation boundary", () => {
     expect(within(dialog).getByText(companionText)).toBeInTheDocument();
     expect(within(dialog).getByText("When Spirited Companion enters, draw a card.")).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", async (target) => {
@@ -347,6 +341,39 @@ describe("global activation boundary", () => {
       [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
       [{ type: "CancelAutoPass" }],
     ]);
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the English clause and safe focus while the source translation loads", async () => {
+  let finish!: (map: Map<string, LocalizedFace>) => void;
+  vi.mocked(ensureCardLocale).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const text = "あなたのライブラリーの一番上から３枚のカードを見る。その後、それらを望む順番で戻す。 あなたはあなたのライブラリーを切り直してもよい。\nカードを１枚引く。";
+  render(<OptionalEffectModalContent
+    waitingFor={optionalEffectChoiceWaitingForFactory.withData({ source_id: 1, decision_subject_id: 2 }).build()}
+    presentation={{
+      source: { object_id: 1, name: "Ponder" },
+      trigger_events: [],
+      question: { type: "ShuffleLibrary", library: { type: "You" } },
+      rules_text: { before: "Look. ", highlighted: "You may shuffle.", after: "\nDraw a card." },
+      default_answer: { type: "Decline" },
+      outcomes: [
+        { answer: { type: "Decline" }, label: { type: "KeepLibraryOrder" }, tone: "safe", remembered_label: null },
+        { answer: { type: "Accept" }, label: { type: "ShuffleLibrary", library: { type: "You" } }, tone: "discards", remembered_label: null },
+      ],
+    }}
+    dispatch={vi.fn()}
+  />);
+  const dialog = screen.getByRole("dialog");
+  const keep = within(dialog).getByRole("button", { name: japanese.choicePrompt.keepOrder });
+  expect(keep).toHaveFocus();
+  expect(dialog.querySelector("details")).toBeNull();
+  await act(async () => { finish(new Map([["ponder", { name: "思案", oracle_text: text }]])); });
+  expect(keep).toHaveFocus();
+  const summary = within(dialog).getByText(japanese.cardTextReference.disclosure);
+  expect(summary.closest("details")).not.toHaveAttribute("open");
+  await userEvent.click(summary);
+  expect(summary.closest("details")).toHaveAttribute("open");
+  expect(dialog.querySelector("section span")?.textContent).toBe(text);
+  expect(dialog.querySelectorAll("mark")).toHaveLength(1);
+  expect(dialog.querySelector('p[lang="en"] mark')?.textContent).toBe("You may shuffle.");
 });

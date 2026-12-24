@@ -41,14 +41,21 @@ impl PriorityCompanionAnnouncement {
     }
 }
 
-fn is_land(face: &CardFace) -> bool {
-    face.card_type.core_types.contains(&CoreType::Land)
+// CR 709.4c + CR 712.8a: every type a condition reads is the starting-deck
+// card's off-stack type line (`DeckEntry::off_stack_card_type`): both halves'
+// types for a split card, the front face's for a double-faced card.
+fn is_land(entry: &DeckEntry) -> bool {
+    entry
+        .off_stack_card_type()
+        .core_types
+        .contains(&CoreType::Land)
 }
 
 /// CR 110.4a: a permanent card is an artifact, battle, creature, enchantment,
 /// land, or planeswalker card.
-fn is_permanent(face: &CardFace) -> bool {
-    face.card_type
+fn is_permanent(entry: &DeckEntry) -> bool {
+    entry
+        .off_stack_card_type()
         .core_types
         .iter()
         .any(|ct| ct.is_permanent_type())
@@ -56,8 +63,10 @@ fn is_permanent(face: &CardFace) -> bool {
 
 /// CR 702.139a + CR 613.1d: Check the starting deck's creature types after
 /// applying the card's own type-changing statics that function before the game.
-fn meets_creature_type_restriction(face: &CardFace, allowed_types: &[String]) -> bool {
-    let mut card_types = face.card_type.clone();
+fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) -> bool {
+    // CR 712.8a + CR 715.4: keywords and statics are the whole card's.
+    let face = entry.off_stack_face();
+    let mut card_types = entry.off_stack_card_type().clone();
     let mut colors = Vec::new();
     // Only the creature subtypes tested by this restriction need to be
     // materialized when applying an all-creature-types effect.
@@ -130,11 +139,11 @@ pub fn validate_companion_condition_with_min_deck_size(
     match condition {
         CompanionCondition::EvenManaValues => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() % 2 == 0),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() % 2 == 0),
 
         CompanionCondition::OddManaValues => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() % 2 == 1),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() % 2 == 1),
 
         CompanionCondition::NoRepeatedManaSymbols => main_deck
             .iter()
@@ -142,22 +151,20 @@ pub fn validate_companion_condition_with_min_deck_size(
 
         CompanionCondition::CreatureTypeRestriction(allowed_types) => main_deck
             .iter()
-            .all(|entry| meets_creature_type_restriction(&entry.card, allowed_types)),
+            .all(|entry| meets_creature_type_restriction(entry, allowed_types)),
 
         CompanionCondition::MinManaValue(min) => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() >= *min),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() >= *min),
 
         CompanionCondition::MaxPermanentManaValue(max) => main_deck.iter().all(|entry| {
-            !is_permanent(&entry.card)
-                || is_land(&entry.card)
-                || entry.off_stack_mana_value() <= *max
+            !is_permanent(entry) || is_land(entry) || entry.off_stack_mana_value() <= *max
         }),
 
         CompanionCondition::Singleton => {
             let mut seen = HashSet::new();
             main_deck.iter().all(|entry| {
-                if is_land(&entry.card) {
+                if is_land(entry) {
                     return true;
                 }
                 // A DeckEntry with count > 1 means multiple copies
@@ -172,8 +179,9 @@ pub fn validate_companion_condition_with_min_deck_size(
             // All nonland cards must share at least one card type
             let nonland_types: Vec<&[CoreType]> = main_deck
                 .iter()
-                .filter(|e| !is_land(&e.card))
-                .map(|e| e.card.card_type.core_types.as_slice())
+                .filter(|e| !is_land(e))
+                // CR 709.4c: a split card offers both halves' card types.
+                .map(|e| e.off_stack_card_type().core_types.as_slice())
                 .collect();
             if nonland_types.is_empty() {
                 return true;
@@ -200,16 +208,17 @@ pub fn validate_companion_condition_with_min_deck_size(
         // activated ability or the intrinsic mana ability of a basic land type
         // (CR 305.6); a land with neither (Glacial Chasm) fails the condition.
         CompanionCondition::PermanentsHaveActivatedAbilities => main_deck.iter().all(|entry| {
-            if !is_permanent(&entry.card) {
+            if !is_permanent(entry) {
                 return true;
             }
-            entry
-                .card
-                .abilities
+            // CR 712.8a + CR 715.4: the whole card's abilities, the front face's
+            // for a card named by its Adventure or back face.
+            let face = entry.off_stack_face();
+            face.abilities
                 .iter()
                 .any(|a| a.kind == crate::types::ability::AbilityKind::Activated)
-                || (is_land(&entry.card)
-                    && !super::deck_validation::basic_land_type_colors(&entry.card).is_empty())
+                || (is_land(entry)
+                    && !super::deck_validation::basic_land_type_colors(face).is_empty())
         }),
     }
 }

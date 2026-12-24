@@ -170,14 +170,21 @@ function OverrideResultList({
 
 // ── Native host ─────────────────────────────────────────────────────────
 
-/** Where a native host's panel sits: the floating panel, or the page's compact mount. */
-export type HostControlsPlacement = "floating" | "compact";
+/**
+ * Where a native host's panel sits: the floating panel, the page's compact
+ * mount, or `inline` -- a strip in the page's own flow, the space a desktop
+ * Deck builder reserves for it so nothing covers the builder's footer.
+ */
+export type HostControlsPlacement = "floating" | "compact" | "inline";
 
 const NO_PUBLISHED_SEATS: readonly SeatPublicView[] = [];
 const NO_PAIRINGS: readonly PairingView[] = [];
 
 const PANEL_CLASS =
   "fixed bottom-[calc(env(safe-area-inset-bottom)+5.25rem)] right-3 z-50 flex min-w-[180px] flex-col gap-2 rounded-[18px] border border-white/10 bg-black/18 p-3 shadow-[0_18px_54px_rgba(0,0,0,0.22)] backdrop-blur-md";
+/** The inline strip: in the page's flow, never over it, and as short as its controls allow. */
+const INLINE_PANEL_CLASS =
+  "flex w-full shrink-0 flex-wrap items-start gap-2 rounded-[18px] border border-white/10 bg-black/18 px-3 py-2";
 const HEADING_CLASS = "text-[0.68rem] uppercase tracking-[0.18em] text-white/40";
 const SEAT_BUTTON_CLASS =
   "text-left px-2 py-1 text-xs text-red-400/70 hover:text-red-300 hover:bg-white/5 rounded transition-colors";
@@ -252,7 +259,12 @@ function NativeHostControls({
   const disclosure = overWorkspace && replaceable.length > 0;
   const listShown = replaceable.length > 0 && (!disclosure || open);
   const seatList = listShown && (
-    <div id={listId} className="flex max-h-[calc(100dvh-12rem)] flex-col gap-1 overflow-y-auto">
+    <div
+      id={listId}
+      className={placement === "inline"
+        ? "flex flex-wrap gap-1"
+        : "flex max-h-[calc(100dvh-12rem)] flex-col gap-1 overflow-y-auto"}
+    >
       {replaceable.map((seat) => (
         <button
           key={seat.seat_index}
@@ -272,6 +284,7 @@ function NativeHostControls({
       <button
         ref={disclosureRef}
         type="button"
+        data-native-host-controls={placement}
         onClick={toggle}
         aria-expanded={false}
         aria-controls={listId}
@@ -284,12 +297,14 @@ function NativeHostControls({
     );
   }
 
-  const panelClass = placement === "compact"
-    ? `${PANEL_CLASS} max-w-[calc(100vw-1.5rem)]`
-    : `${PANEL_CLASS} min-[820px]:bottom-4 min-[820px]:right-4`;
+  const panelClass = placement === "inline"
+    ? INLINE_PANEL_CLASS
+    : placement === "compact"
+      ? `${PANEL_CLASS} max-w-[calc(100vw-1.5rem)]`
+      : `${PANEL_CLASS} min-[820px]:bottom-4 min-[820px]:right-4`;
 
   return (
-    <div className={panelClass}>
+    <div data-native-host-controls={placement} className={panelClass}>
       {disclosure ? (
         <button
           ref={disclosureRef}
@@ -340,6 +355,23 @@ function NativeHostControls({
       {seatList}
     </div>
   );
+}
+
+/**
+ * A native host's controls as an inline strip: the space a desktop Deck
+ * builder (the deck build, or the between-rounds editor) and the standings
+ * between rounds reserve for them, so no host control covers the builder's
+ * footer or its Submit. Renders nothing for a guest or a P2P pod, whose
+ * panels the page mounts. The native top row holds no action on these
+ * screens, so the strip carries none.
+ */
+export function NativeHostStrip() {
+  const native = useMultiplayerDraftStore((s) => s.transport === "native");
+  const role = useMultiplayerDraftStore((s) => s.role);
+  const phase = useMultiplayerDraftStore((s) => s.phase);
+  if (!native || role !== "host") return null;
+  // Keyed by phase, as the page's mounts are: a phase change starts it collapsed.
+  return <NativeHostControls key={`${phase}:inline`} draftTopActions={EMPTY_HOST_DRAFT_TOP_ACTIONS} placement="inline" />;
 }
 
 // ── Component ───────────────────────────────────────────────────────────

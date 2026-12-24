@@ -15,6 +15,7 @@ use engine::ai_support::{
     PaymentContinuationBatchStatus, PaymentContinuationRoot, PaymentContinuationState,
 };
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turn_control::authorized_submitter;
@@ -239,7 +240,7 @@ fn cast_loop(
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn tapped(runner: &GameRunner, id: ObjectId) -> bool {

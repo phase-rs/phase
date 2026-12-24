@@ -25,6 +25,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
     super::engine::refresh_equip_target_offer(state);
+    super::engine::withdraw_prohibited_tap_payment_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -455,6 +456,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             GameEvent::PermanentSacrificed {
                 object_id,
                 player_id,
+                ..
             } => {
                 // The paired battlefield→graveyard `ZoneChanged` marks the object
                 // + battlefield display; mark the controlling player too.
@@ -526,6 +528,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // field `derive_display_state` computes. Grouped explicitly (never
             // `_ => {}`) so a new event variant must be classified to compile.
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::ExtraTurnCreated { .. }
             // CR 701.17a: the milled object's display is already marked dirty by
@@ -551,6 +554,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ResolutionHalted { .. }
             | GameEvent::ShortcutRepetition { .. }
             | GameEvent::SpellCountered { .. }
+            // Cast rollback updates the stack and invalidates affected layers.
+            // This notification needs no additional display invalidation.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::EffectResolved { .. }
             | GameEvent::Attached { .. }
             | GameEvent::Unattached { .. }
@@ -573,6 +579,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ReplacementApplied { .. }
             | GameEvent::DayNightChanged { .. }
             | GameEvent::CardsRevealed { .. }
+            // The explore's counter and card move carry their own events.
+            | GameEvent::Explored { .. }
             | GameEvent::ChosenNumbersRevealed { .. }
             | GameEvent::CombatDamageDealtToPlayer { .. }
             | GameEvent::PlayerEliminated { .. }
@@ -827,6 +835,16 @@ mod tests {
             }),
             None,
         );
+        // CR 509.4: adding a blocking attacker resolves during any combat step
+        // (or later in the turn via an effect), not a turn-based action.
+        assert_eq!(
+            step_bound_phase(&WaitingFor::EntryBlockingAttackerChoice {
+                player: PlayerId(0),
+                object_id: ObjectId(1),
+                valid_attackers: Vec::new(),
+            }),
+            None,
+        );
     }
 
     #[test]
@@ -982,10 +1000,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
-            source.power = Some(1);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(1));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::Green];
             source.color = vec![ManaColor::Green];
             source.base_card_types = CardType {
@@ -1295,6 +1313,8 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.
@@ -1352,10 +1372,10 @@ mod tests {
             subtypes: vec!["Elf".to_string(), "Druid".to_string()],
         };
         dork.card_types = dork.base_card_types.clone();
-        dork.base_power = Some(1);
-        dork.base_toughness = Some(1);
-        dork.power = Some(1);
-        dork.toughness = Some(1);
+        dork.set_copiable_base_power(Some(1));
+        dork.set_copiable_base_toughness(Some(1));
+        dork.set_power(Some(1));
+        dork.set_toughness(Some(1));
         // Enters under control before this turn so it is not summoning-sick and
         // can tap for mana.
         dork.entered_battlefield_turn = Some(0);

@@ -8,6 +8,7 @@
 //! with PayCost, bypassing the need for the full Mimeoplasm replacement
 //! pipeline to be functional.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones;
@@ -282,7 +283,7 @@ fn mimeoplasm_full_end_to_end_copy_and_counters() {
     // Verify the permanent has +1/+1 counters equal to the second exiled card's power
     // Hill Giant has power 3, so we should have 3 +1/+1 counters
     let plus_one_counters = mimeoplasm_obj
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(counter_type, _count)| {
             **counter_type == engine::types::counter::CounterType::Plus1Plus1
@@ -428,7 +429,7 @@ fn mimeoplasm_exiles_from_opponent_graveyard() {
 
     // Verify the permanent has +1/+1 counters equal to the controller's Hill Giant's power (3)
     let plus_one_counters = mimeoplasm_obj
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(counter_type, _count)| {
             **counter_type == engine::types::counter::CounterType::Plus1Plus1

@@ -8,6 +8,7 @@
 //! (a lord's bonus and its +1/+1 counters), not its 2/2 card in the graveyard.
 
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -213,7 +214,7 @@ fn syr_vondam_destroys_only_at_four_or_more_power() {
                 .resolve();
         }
         assert_eq!(
-            b.runner.state().objects[&syr].power,
+            b.runner.state().objects[&syr].power(Reader::Outside),
             Some(power),
             "reach guard: Syr Vondam's power"
         );

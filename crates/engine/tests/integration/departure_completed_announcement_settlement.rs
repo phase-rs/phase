@@ -28,10 +28,11 @@ use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
-use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
+use engine::types::actions::{CastChoice, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -90,8 +91,9 @@ fn four_player_game() -> GameScenario {
 fn set_mu_loyalty(runner: &mut GameRunner, mu: ObjectId, loyalty: u32) {
     // Stage a pre-existing Mu at the required loyalty without changing the printed face.
     let mu = runner.state_mut().objects.get_mut(&mu).unwrap();
-    mu.loyalty = Some(loyalty);
-    mu.counters.insert(CounterType::Loyalty, loyalty);
+    mu.set_loyalty(Some(loyalty));
+    mu.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 fn activate_mu_minus_three(runner: &mut GameRunner, mu: ObjectId) {
@@ -231,7 +233,7 @@ fn t1_a_conceding_sole_target_completion_settles_the_priority_boundary() {
     activate_mu_minus_three(&mut runner, mu);
     assert_sole_legal_target(&runner, victim, P0);
     assert_eq!(
-        runner.state().objects[&mu].loyalty,
+        runner.state().objects[&mu].loyalty(Reader::Outside),
         Some(3),
         "REACH: the −3 cost is paid at completion, not at announcement"
     );
@@ -2104,7 +2106,7 @@ fn f4_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
     );
     assert_eq!(runner.state().objects[&mu].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&mu].loyalty,
+        runner.state().objects[&mu].loyalty(Reader::Outside),
         Some(1),
         "the −3 cost was paid when the activation completed"
     );
@@ -5093,7 +5095,10 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
     assert_eq!(selection.current_slot, 0);
     assert!(selection.selected_slots.is_empty());
     assert_live_choices(selection, &lands.map(TargetRef::Object));
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(5));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(5)
+    );
 
     answer_target_slot(&mut runner, Some(TargetRef::Object(lands[1])));
     answer_target_slot(&mut runner, None);
@@ -5102,13 +5107,19 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
         entry.kind,
         StackEntryKind::ActivatedAbility { .. }
     ));
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(7)
+    );
     assert_priority(&runner, P0);
 
     resolve_stack(&mut runner);
     assert!(runner.state().objects[&lands[0]].tapped);
     assert!(!runner.state().objects[&lands[1]].tapped);
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(7)
+    );
     assert!(runner.state().stack.is_empty());
     assert_priority(&runner, P0);
 }
@@ -5632,7 +5643,7 @@ fn r31_cascade_replacement_loss() {
         .all(|land| !state.battlefield.contains(land)));
     for bear in cast.bears {
         assert!(state.battlefield.contains(&bear));
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
     }
     cast.resolve_wurm(&[P0, P3, P4]);
 }
@@ -6170,7 +6181,10 @@ fn r33_offering_drops_a_surviving_bear_that_returns_to_the_caster() {
     assert_live_choices(selection, &cast.bears.map(TargetRef::Object));
     cast.finish(2, [P1, P2], [land_p3, land_p4, bear_p3, bear_p4]);
     let bear = &cast.runner.state().objects[&returned];
-    assert_eq!((bear.zone, bear.damage_marked), (Zone::Battlefield, 0));
+    assert_eq!(
+        (bear.zone, bear.damage_marked(Reader::Outside)),
+        (Zone::Battlefield, 0)
+    );
 }
 
 #[test]
@@ -6802,12 +6816,67 @@ fn r33_fresh_offering_copy_keeps_completed_land() {
         let [bear_p3, bear_p4] =
             [P3, P4].map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
         let original = scenario.add_real_card(P0, "Volcanic Offering", Zone::Graveyard, db);
-        let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+        let mut exile_gy = engine::parser::oracle::parse_oracle_text(
+            "Exile target instant or sorcery card from your graveyard.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let self_exile = engine::parser::oracle::parse_oracle_text(
+            "Exile Copy Carrier.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let mut cast_copy = engine::types::ability::AbilityDefinition::new(
+            engine::types::ability::AbilityKind::Spell,
+            engine::types::ability::Effect::CastFromZone {
+                target: engine::types::ability::TargetFilter::ParentTarget,
+                without_paying_mana_cost: true,
+                mode: engine::types::ability::CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: engine::types::ability::CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+            },
+        );
+        cast_copy.sub_ability = Some(Box::new(self_exile));
+        let mut copy_exiled = engine::types::ability::AbilityDefinition::new(
+            engine::types::ability::AbilityKind::Spell,
+            engine::types::ability::Effect::CopySpell {
+                target: engine::types::ability::TargetFilter::TrackedSet {
+                    id: engine::types::identifiers::TrackedSetId(0),
+                },
+                retarget: engine::types::ability::CopyRetargetPermission::KeepOriginalTargets,
+                copier: None,
+                additional_modifications: Vec::new(),
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+        );
+        copy_exiled.sub_ability = Some(Box::new(cast_copy));
+        exile_gy.sub_ability = Some(Box::new(copy_exiled));
+        let mastery = scenario
+            .add_spell_to_hand(P0, "Copy Carrier", false)
+            .with_ability_definition(exile_gy)
+            .with_mana_cost(engine::types::mana::ManaCost::Cost {
+                shards: vec![engine::types::mana::ManaCostShard::Red],
+                generic: 3,
+            })
+            .id();
         let mut trace = R31Trace::new(scenario);
         trace.events = trace
             .runner
             .cast(mastery)
-            .alternative_cast(AlternativeCastDecision::Normal)
             .casting_variant(CastingVariant::Normal)
             .target_object(original)
             .commit()
@@ -6817,18 +6886,10 @@ fn r33_fresh_offering_copy_keeps_completed_land() {
         trace.pass(&R31_FIVE_SEATS);
         trace.assert_resolving(mastery);
         trace.assert_zone_move(original, Zone::Graveyard, Zone::Exile);
-        assert!(matches!(
-            &trace.runner.state().waiting_for,
-            WaitingFor::ChooseFromZoneChoice { player: P0, cards, source_id, .. }
-                if *source_id == mastery && cards.as_slice() == [original]
-        ));
         let offer = trace.events.len();
-        trace.act(GameAction::SelectCards {
-            cards: vec![original],
-        });
         let WaitingFor::CopyRetarget { copy_id: copy, .. } = trace.runner.state().waiting_for
         else {
-            panic!("Mastery did not open the copy announcement");
+            panic!("Carrier did not open the copy announcement");
         };
         assert_ne!(copy, original);
         let opponents = &[P1, P2, P3, P4];

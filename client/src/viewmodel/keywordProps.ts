@@ -1,4 +1,4 @@
-import type { Keyword, ManaCost } from "../adapter/types";
+import type { Keyword, KeywordOriginView, ManaCost } from "../adapter/types";
 import i18n from "../i18n";
 import { SHARD_ABBREVIATION, formatEnergyCost, formatKnownCost, formatTapOneCost } from "./costLabel";
 
@@ -236,6 +236,22 @@ const NAME_OVERRIDES: Record<string, string> = {
   LevelUp: "Level Up",
 };
 
+/**
+ * CR 702.16a + CR 205.2: a protection card type arrives as the noun phrase the
+ * card prints ("artifacts", "sorceries") and is shown as is. Only a card type
+ * chosen during the game arrives as a singular word (the engine's
+ * `CoreType::protection_quality_str`), and it reads as its plural.
+ */
+const PROTECTION_CHOSEN_CARD_TYPE_PLURALS: ReadonlyMap<string, string> = new Map([
+  ["artifact", "artifacts"],
+  ["creature", "creatures"],
+  ["enchantment", "enchantments"],
+  ["instant", "instants"],
+  ["sorcery", "sorceries"],
+  ["planeswalker", "planeswalkers"],
+  ["land", "lands"],
+]);
+
 /** Split PascalCase into words: "FirstStrike" -> "First Strike". */
 function splitPascalCase(s: string): string {
   return NAME_OVERRIDES[s] ?? s.replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -427,7 +443,8 @@ const U32_KEYWORDS = new Set([
   "Dredge", "Modular", "Renown", "Fabricate", "Annihilator", "Bushido",
   "Tribute", "Afterlife", "Fading", "Vanishing", "Rampage", "Absorb",
   "Hideaway", "Poisonous", "Bloodthirst", "Amplify", "Graft",
-  "Devour", "Toxic", "Saddle", "Soulshift", "Backup",
+  "Devour", "Toxic", "Saddle", "Soulshift", "Backup", "Afflict", "StartingIntensity",
+  "Frenzy", "Ripple", "Teamwork", "Casualty", "Discover",
 ]);
 
 function formatQuantityKeywordDetail(val: unknown): string | null {
@@ -481,7 +498,17 @@ export function getKeywordDetail(kw: Keyword): string | null {
       ? `${cost} — ${val.power}/${val.toughness}`
       : cost;
   }
-  if (U32_KEYWORDS.has(key)) return String(val);
+  // Only a bare number prints as itself: Bloodthirst and Devour carry objects,
+  // which would otherwise render as "[object Object]" in the marker details.
+  if (U32_KEYWORDS.has(key) && typeof val === "number") return String(val);
+  if (key === "Devour") return formatDevour(val);
+  if (key === "HexproofFrom") return formatHexproofFrom(val);
+  if (key === "Bloodthirst" && val && typeof val === "object") {
+    return val.type === "Fixed" ? String(val.data) : "X";
+  }
+  if (key === "Offering" || key === "Champion" || key === "BandsWithOther") {
+    return typeof val === "string" ? val : null;
+  }
 
   // CR 702.122: Crew carries `{ power, once_per_turn }` — show the power.
   if (key === "Crew") {
@@ -515,6 +542,30 @@ export function getKeywordDetail(kw: Keyword): string | null {
   return null;
 }
 
+/** The optional printed quality goes before the count. Creature is the unqualified form. */
+function formatDevour(val: unknown): string | null {
+  if (typeof val === "number") return String(val);
+  if (!val || typeof val !== "object") return null;
+  const { n, quality } = val as { n?: unknown; quality?: unknown };
+  if (typeof n !== "number") return null;
+  const leaf = quality && typeof quality === "object" && "Non" in quality ? quality.Non : quality;
+  const word = quality === "Creature" || leaf === "Any" || leaf === "Card" || leaf === "Permanent"
+    ? null
+    : formatTypeFilterWord(quality);
+  return word ? `${word} ${n}` : String(n);
+}
+
+/** HexproofFrom's card type payload already contains the plural. */
+function formatHexproofFrom(val: unknown): string | null {
+  if (!val || typeof val !== "object") return null;
+  const { type, data } = val as { type?: unknown; data?: unknown };
+  if (type === "ChosenColor") return "from chosen color";
+  if (typeof data !== "string" || !data.trim()) return null;
+  if (type === "Color" || type === "CardType") return `from ${data.toLowerCase()}`;
+  if (type === "Quality") return `from ${data}`;
+  return null;
+}
+
 function formatProtection(val: unknown): string {
   if (typeof val === "string") {
     if (val === "Multicolored") return "from multicolored";
@@ -525,7 +576,10 @@ function formatProtection(val: unknown): string {
   if (val && typeof val === "object") {
     const obj = val as Record<string, string>;
     if ("Color" in obj) return `from ${obj.Color.toLowerCase()}`;
-    if ("CardType" in obj) return `from ${obj.CardType.toLowerCase()}s`;
+    if ("CardType" in obj) {
+      const cardType = obj.CardType.toLowerCase();
+      return `from ${PROTECTION_CHOSEN_CARD_TYPE_PLURALS.get(cardType) ?? cardType}`;
+    }
     if ("Quality" in obj) return `from ${obj.Quality}`;
     if ("Filter" in obj) return formatProtectionFilter(obj.Filter);
   }
@@ -595,6 +649,20 @@ function formatProtectionProperty(prop: unknown): string | null {
   }
 }
 
+/** A single type or subtype, optionally negated; not a compound filter. */
+function formatTypeFilterWord(filter: unknown): string | null {
+  if (typeof filter === "string") return filter.toLowerCase();
+  if (!filter || typeof filter !== "object") return null;
+  if ("Subtype" in filter && typeof filter.Subtype === "string") return filter.Subtype;
+  if (!("Non" in filter)) return null;
+  const inner = filter.Non;
+  if (typeof inner === "string") return `non${inner.toLowerCase()}`;
+  if (inner && typeof inner === "object" && "Subtype" in inner && typeof inner.Subtype === "string") {
+    return `non-${inner.Subtype}`;
+  }
+  return null;
+}
+
 /**
  * CR 702.16a: a typed protection quality prints the engine-provided property
  * and type words inside localized controller and protection templates. A shape
@@ -619,24 +687,11 @@ function formatProtectionFilter(filter: unknown): string {
   const subtypes: string[] = [];
   const cardTypes: string[] = [];
   for (const typeFilter of typed.type_filters ?? []) {
-    if (typeof typeFilter === "string") {
-      cardTypes.push(typeFilter.toLowerCase());
-      continue;
-    }
-    if (!typeFilter || typeof typeFilter !== "object") return "";
-    const { Non: negated, Subtype: subtype } = typeFilter as {
-      Non?: unknown;
-      Subtype?: unknown;
-    };
-    if (typeof subtype === "string") {
-      subtypes.push(subtype);
-    } else if (typeof negated === "string") {
-      negations.push(`non${negated.toLowerCase()}`);
-    } else if (negated && typeof (negated as { Subtype?: unknown }).Subtype === "string") {
-      negations.push(`non-${(negated as { Subtype: string }).Subtype}`);
-    } else {
-      return "";
-    }
+    const word = formatTypeFilterWord(typeFilter);
+    if (word === null) return "";
+    if (typeof typeFilter === "string") cardTypes.push(word);
+    else if (typeFilter && typeof typeFilter === "object" && "Subtype" in typeFilter && typeof typeFilter.Subtype === "string") subtypes.push(word);
+    else negations.push(word);
   }
   const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
   if (typeLine) {
@@ -699,25 +754,28 @@ export function getKeywordDisplayText(kw: Keyword): string {
   const name = getKeywordName(kw);
   const detail = getKeywordDetail(kw);
   if (!detail) return name;
-  return `${name} ${detail}`;
+  return `${typeof kw !== "string" && "HexproofFrom" in kw ? "Hexproof" : name} ${detail}`;
 }
 
-/** True if the keyword is in current keywords but not in base_keywords. */
-export function isGrantedKeyword(kw: Keyword, baseKeywords: Keyword[]): boolean {
-  const name = getKeywordName(kw);
-  return !baseKeywords.some((bk) => getKeywordName(bk) === name);
+export function getKeywordOriginText(origin: KeywordOriginView): string | undefined {
+  switch (origin.kind) {
+    case "printed": return i18n.t("game:markers.printed");
+    case "granted": return origin.source_name
+      ? i18n.t("game:preview.fromSource", { source: origin.source_name })
+      : i18n.t("game:markers.granted");
+    case "cloaked": return i18n.t("game:preview.fromCloak");
+    case "disguised": return i18n.t("game:preview.fromDisguise");
+    case "unknown": return i18n.t("game:preview.chosen.unknown");
+  }
 }
 
-/** Sort keywords by combat-relevance priority, then alphabetically. */
-export function sortKeywords(keywords: Keyword[]): Keyword[] {
-  return [...keywords].sort((a, b) => {
-    const nameA = getKeywordName(a);
-    const nameB = getKeywordName(b);
-    const idxA = KEYWORD_DISPLAY_ORDER.indexOf(nameA);
-    const idxB = KEYWORD_DISPLAY_ORDER.indexOf(nameB);
-    const prioA = idxA >= 0 ? idxA : KEYWORD_DISPLAY_ORDER.length;
-    const prioB = idxB >= 0 ? idxB : KEYWORD_DISPLAY_ORDER.length;
-    if (prioA !== prioB) return prioA - prioB;
-    return nameA.localeCompare(nameB);
-  });
+/** Compare keywords by combat relevance, then alphabetically. */
+export function compareKeywords(a: Keyword, b: Keyword): number {
+  const nameA = getKeywordName(a);
+  const nameB = getKeywordName(b);
+  const idxA = KEYWORD_DISPLAY_ORDER.indexOf(nameA);
+  const idxB = KEYWORD_DISPLAY_ORDER.indexOf(nameB);
+  const prioA = idxA >= 0 ? idxA : KEYWORD_DISPLAY_ORDER.length;
+  const prioB = idxB >= 0 ? idxB : KEYWORD_DISPLAY_ORDER.length;
+  return prioA - prioB || nameA.localeCompare(nameB);
 }

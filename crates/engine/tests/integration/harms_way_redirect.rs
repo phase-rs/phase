@@ -9,6 +9,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -59,7 +60,7 @@ fn deal(
 }
 
 fn damage_marked(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Make an object an artifact creature in both its current and base types, so a
@@ -438,7 +439,7 @@ fn harms_way_redirects_a_lightning_strike_on_the_stack_to_a_chosen_creature() {
         "1 of the Strike's 3 stays on P0"
     );
     assert_eq!(
-        outcome.state().objects[&wall].damage_marked,
+        outcome.state().objects[&wall].damage_marked(Reader::Outside),
         2,
         "2 of the Strike's 3 is dealt to the chosen creature"
     );
@@ -744,7 +745,7 @@ fn partial_redirect_orders_combat_counter_choices_by_recipient_after_reload() {
     runner.activate(forest, 0).resolve();
     let growth_outcome = runner.cast(growth).target_object(elf).resolve();
     assert_eq!(growth_outcome.zone_of(growth), Zone::Graveyard);
-    assert_eq!(runner.state().objects[&elf].power, Some(4));
+    assert_eq!(runner.state().objects[&elf].power(Reader::Outside), Some(4));
     pass_to_redirect_seat(&mut runner, P1);
     for land in plains {
         runner.activate(land, 0).resolve();
@@ -795,7 +796,7 @@ fn partial_redirect_orders_combat_counter_choices_by_recipient_after_reload() {
     let mut runner = reload_redirect(&runner);
     assert_eq!(
         runner.state().objects[&attacking_vorinclex]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1),
         Some(&1)
     );
@@ -1037,7 +1038,10 @@ fn partial_redirect_legacy_queued_child_keeps_one_lifelink_gain() {
         .id();
     let mut runner = scenario.build();
     runner.cast(growth).target_object(fighter).resolve();
-    assert_eq!(runner.state().objects[&fighter].power, Some(7));
+    assert_eq!(
+        runner.state().objects[&fighter].power(Reader::Outside),
+        Some(7)
+    );
     pass_to_redirect_seat(&mut runner, P1);
     runner.cast(mending).target_object(crusader).resolve();
     pass_to_redirect_seat(&mut runner, P1);
@@ -1464,7 +1468,7 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
         .attachments
         .contains(&pariah));
     runner.cast(growth).target_object(elf).resolve();
-    assert_eq!(runner.state().objects[&elf].power, Some(7));
+    assert_eq!(runner.state().objects[&elf].power(Reader::Outside), Some(7));
     assert!(runner
         .state_mut()
         .add_mana_to_pool(
@@ -1675,9 +1679,15 @@ fn partial_redirect_partitions_intrinsic_excess_before_a_creature_redirect() {
         .resolve();
 
     assert_eq!(outcome.zone_of(ram), Zone::Graveyard);
-    assert_eq!(outcome.state().objects[&wall].damage_marked, 1);
+    assert_eq!(
+        outcome.state().objects[&wall].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(outcome.life_delta(P1), -5);
-    assert_eq!(outcome.state().objects[&crusader].damage_marked, 1);
+    assert_eq!(
+        outcome.state().objects[&crusader].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(outcome.zone_of(crusader), Zone::Battlefield);
 }
 
@@ -1730,7 +1740,10 @@ fn partial_redirect_reports_actual_excess_when_intrinsic_overflow_returns() {
         }
         runner.cast(mark).target_object(target).resolve();
         assert_eq!(damage_marked(&runner, target), 1);
-        assert_eq!(runner.state().objects[&target].toughness, Some(5));
+        assert_eq!(
+            runner.state().objects[&target].toughness(Reader::Outside),
+            Some(5)
+        );
         pass_to_redirect_seat(&mut runner, P1);
         let shield = runner.activate(target, 0).target_object(target).resolve();
         assert!(matches!(
@@ -2751,7 +2764,7 @@ fn partial_redirect_converging_infect_offers_one_result_choice_after_reload() {
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1),
         Some(&7)
     );
@@ -2836,8 +2849,14 @@ fn partial_redirect_converges_only_damage_from_the_same_fight_source() {
         .target_objects(&[attacker, defender])
         .resolve();
     assert_eq!(fight.zone_of(prey), Zone::Graveyard);
-    assert_eq!(fight.state().objects[&defender].damage_marked, 7);
-    assert_eq!(fight.state().objects[&attacker].damage_marked, 0);
+    assert_eq!(
+        fight.state().objects[&defender].damage_marked(Reader::Outside),
+        7
+    );
+    assert_eq!(
+        fight.state().objects[&attacker].damage_marked(Reader::Outside),
+        0
+    );
     let mut hits: Vec<_> = fight
         .events()
         .iter()
@@ -2906,7 +2925,10 @@ fn redirect_does_not_combine_successive_hits_from_the_same_spell() {
     assert_eq!(result.zone_of(unite), Zone::Graveyard);
     assert_eq!(result.zone_of(nomads), Zone::Battlefield);
     assert_eq!(result.hand_drawn(P0), 3);
-    assert_eq!(result.state().objects[&nomads].damage_marked, 4);
+    assert_eq!(
+        result.state().objects[&nomads].damage_marked(Reader::Outside),
+        4
+    );
     assert!(result.state().objects[&nomads]
         .replacement_definitions
         .iter_all()
@@ -3404,7 +3426,7 @@ mod finite_allocation {
                     assert_eq!(creature.zone, Zone::Graveyard);
                 } else {
                     assert_eq!(creature.zone, Zone::Battlefield);
-                    assert_eq!(creature.damage_marked, hit);
+                    assert_eq!(creature.damage_marked(Reader::Outside), hit);
                 }
             }
         }
@@ -4295,10 +4317,10 @@ mod finite_allocation {
             ([(1, 2), (1, 0)], false),
             ([(u32::MAX, u32::MAX), (3, 3)], false),
         ] {
-            let controls = project_amount_assignment_controls(&amounts, Some(2));
+            let controls = project_amount_assignment_controls(&amounts, 0, Some(2));
             assert_eq!(controls.exact_confirmable, exact);
         }
-        assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], Some(2)).confirmable);
+        assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], 0, Some(2)).confirmable);
     }
 
     // CR 723.5. P1's turn is controlled by P2. P1 still controls the shield.
@@ -4355,6 +4377,7 @@ mod finite_allocation {
             actor: P1,
             action,
             kind: RecordedActionKind::Submitted,
+            pile_disclosures: Vec::new(),
         };
         let wire = serde_json::to_vec(&recorded).unwrap();
         let step: RecordedAction = serde_json::from_slice(&wire).unwrap();
@@ -4622,7 +4645,7 @@ mod finite_allocation {
     }
 
     fn counters(r: &GameRunner, id: ObjectId) -> u32 {
-        r.state().objects[&id].counters[&CounterType::Plus1Plus1]
+        r.state().objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1]
     }
 
     // CR 615.12 + CR 615.12a + CR 616.1f. A removal selected before the
@@ -6031,6 +6054,77 @@ mod finite_allocation {
         s
     }
 
+    // CR 702.25a + CR 510.2 + CR 614.9 + CR 702.2b: both blockers deal one
+    // point at once. Only redirecting the deathtouch point saves the attacker.
+    #[test]
+    fn crusader_chooses_which_blocker_deals_damage_to_a_shielded_nighthawk() {
+        let mut s = combat_board(2);
+        let crusader = card(&mut s, P1, "Zhalfirin Crusader", Zone::Battlefield);
+        let hawk = card(&mut s, P0, "Vampire Nighthawk", Zone::Battlefield);
+        let cat = card(&mut s, P0, "Ajani's Sunstriker", Zone::Battlefield);
+        let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let plains = [(); 2].map(|()| s.add_basic_land(P1, engine::types::mana::ManaColor::White));
+        let mut r = declare_attacks(s, [crusader]);
+        bind(&mut r);
+        r.pass_both_players();
+        r.declare_blockers(&[(hawk, crusader), (cat, crusader)])
+            .unwrap();
+        r.advance_until_stack_empty();
+        for blocker in [hawk, cat] {
+            assert_eq!(r.state().objects[&blocker].power(Reader::Outside), Some(1));
+        }
+        passage(&mut r, P0, hands, hawk);
+        for land in plains {
+            r.activate(land, 0).resolve();
+        }
+        let activation = r.activate(crusader, 0).target_object(hawk).resolve();
+        assert_eq!(
+            activation.final_waiting_for(),
+            &WaitingFor::Priority { player: P1 }
+        );
+        r.pass_both_players();
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::AssignCombatDamage { player: P1, attacker_id, total_damage: 2, .. }
+                    if attacker_id == crusader
+            ),
+            "expected Crusader assignment, got {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(hawk, 2), (cat, 0)],
+            trample_damage: 0,
+            controller_damage: 0,
+        })
+        .unwrap();
+        for (redirect, remaining, zone) in
+            [(hawk, cat, Zone::Battlefield), (cat, hawk, Zone::Graveyard)]
+        {
+            let index = operation(r.state(), |damage| {
+                damage.destination == Some(Object(hawk))
+                    && matches!(damage.rows.as_slice(), [row] if row.source == Some(redirect)
+                        && row.recipient == Object(crusader) && row.incoming == 1)
+            });
+            let mut branch = reload_redirect(&r);
+            let events = order(&mut branch, index);
+            assert!(events.iter().any(|event| matches!(event,
+                GameEvent::DamageDealt { source_id, target: Object(id), amount: 1, .. }
+                if *source_id == remaining && *id == crusader)));
+            assert_eq!(branch.state().objects[&crusader].zone, zone);
+            assert_eq!(damage_marked(&branch, hawk), 0);
+            assert_eq!(branch.life(P0), 21);
+            assert!(branch.state().combat.as_ref().unwrap().regular_damage_done);
+            assert!(branch.state().stack.is_empty());
+            assert!(matches!(
+                branch.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ));
+        }
+    }
+
     fn trample_board(players: u8, blocker: &str) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
         let mut s = combat_board(players);
         let attacker = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);
@@ -7217,7 +7311,9 @@ mod finite_allocation {
             rider.target_incarnations,
             [ObjectIncarnationRef::of(guard, host.incarnation)]
         );
-        assert!(!host.counters.contains_key(&CounterType::Plus1Plus1));
+        assert!(!host
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Plus1Plus1));
         handle
     }
 
@@ -7368,7 +7464,13 @@ mod finite_allocation {
             assert_eq!(added, 3);
             assert_eq!(counters(&live, guard), 3);
             let survivor = &live.state().objects[&guard];
-            assert_eq!((survivor.power, survivor.toughness), (Some(4), Some(7)));
+            assert_eq!(
+                (
+                    survivor.power(Reader::Outside),
+                    survivor.toughness(Reader::Outside)
+                ),
+                (Some(4), Some(7))
+            );
             assert!(budgets(live.state()).is_empty());
             assert!(live.state().objects[&guard]
                 .replacement_definitions
@@ -7689,7 +7791,13 @@ mod finite_allocation {
         }
         assert_eq!(counters(&r, guard), 3);
         let survivor = &r.state().objects[&guard];
-        assert_eq!((survivor.power, survivor.toughness), (Some(4), Some(7)));
+        assert_eq!(
+            (
+                survivor.power(Reader::Outside),
+                survivor.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(7))
+        );
         assert!(budgets(r.state()).is_empty());
         hands_remaining(r.state(), capacity);
         combat_done(&r, returned_to, guard, [20, 20], Some(marks), 1);
@@ -7917,7 +8025,13 @@ mod finite_allocation {
         );
         assert_eq!(counters(&r, guard), 3);
         let survivor = &r.state().objects[&guard];
-        assert_eq!((survivor.power, survivor.toughness), (Some(4), Some(7)));
+        assert_eq!(
+            (
+                survivor.power(Reader::Outside),
+                survivor.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(7))
+        );
         assert_eq!(r.state().objects[&cadet].zone, Zone::Graveyard);
         assert!(budgets(r.state()).is_empty());
         hands_remaining(r.state(), 4);

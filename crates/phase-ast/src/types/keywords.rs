@@ -78,7 +78,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -94,6 +95,7 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
             tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
@@ -225,6 +227,20 @@ mod replicate_codec_tests {
     }
 
     #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
+    }
+
+    #[test]
     fn generic_tap_payment_gains_a_display_descriptor_on_round_trip() {
         let legacy = json!({
             "type": "TapCreatures",
@@ -241,10 +257,9 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_owner_scoped_and_numeric_blight_decodable() {
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
         // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
-        // X was announced or chosen at resolution, so a standalone cost refuses
-        // it. Its owning ability decodes it (see LEGACY_TAP_COUNT_X_2026Q4).
+        // X was announced or chosen at resolution, so the cost refuses it.
         let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,
@@ -1724,8 +1739,11 @@ pub enum Keyword {
     /// per-instance additional costs during casting. Fully wired.
     Squad(ManaCost),
 
-    /// CR 702.29: Typecycling — "{subtype}cycling {cost}": discard this card and pay {cost}
-    /// to search your library for a card with the specified subtype.
+    /// CR 702.29e: Typecycling — "[Type]cycling [cost]": "[Cost], Discard this card:
+    /// Search your library for a [type] card, reveal it, and put it into your hand.
+    /// Then shuffle your library." `subtype` holds the [type]: usually one subtype
+    /// ("Plains"), or a title-cased combination of card types and/or a supertype
+    /// ("Basic Land", "Artifact Land").
     Typecycling {
         cost: ManaCost,
         subtype: String,

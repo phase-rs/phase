@@ -16,6 +16,7 @@
 //! is a cost shape, not a printed card.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -1670,7 +1671,7 @@ fn add_card(scenario: &mut GameScenario, owner: PlayerId, name: &str, zone: Zone
 
 fn valiant_counters(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

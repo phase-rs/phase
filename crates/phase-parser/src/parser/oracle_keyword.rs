@@ -17,7 +17,7 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_at_word_boundaries, scan_contains, split_once_on};
 use super::oracle_quantity::parse_cda_quantity;
 use super::oracle_target::parse_type_phrase_folding;
-use super::oracle_util::{strip_reminder_text, strip_where_x_is_clause};
+use super::oracle_util::{canonicalize_subtype_name, strip_reminder_text, strip_where_x_is_clause};
 use crate::types::ability::{
     AbilityCost, ActivationRestriction, AdditionalCost, BlightCount, CostObjectCount,
     CostReduction, DiscardSelfScope, Effect, EffectScope, QuantityExpr, SacrificeRequirement,
@@ -31,6 +31,7 @@ use crate::types::keywords::{
 use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::text_grammar::{
     craft_materials_from_typed_filter, parse_companion_creature_restriction,
+    parse_typecycling_card_type_phrase,
 };
 
 /// CR 702.16 + CR 702.11f: Expand compound "X from A and from B" keyword lines.
@@ -1693,6 +1694,7 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
             let AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::Count { count: 1 },
                 filter,
+                ..
             } = parse_single_cost(cost_text)
             else {
                 return None;
@@ -1721,6 +1723,18 @@ pub(crate) fn parse_oracle_keyword_from_str(text: &str) -> Option<Keyword> {
         return parse_router_keyword_fragment(&text.to_lowercase());
     }
     text.parse().ok()
+}
+
+/// CR 702.29e: Split a "[type]cycling …" keyword phrase whose [type] is a
+/// combination of card types and/or a supertype — "basic landcycling {1}" (Ash
+/// Barrens), "artifact landcycling {2}" (Sojourner's Companion) — into the type
+/// words and the text after "cycling". The printed keyword fuses the last type
+/// word to "cycling", so the type words are everything before it. `None` when
+/// those words are not such a combination; a single-word type ("plainscycling")
+/// keeps its own arm.
+fn split_typecycling_card_type_phrase(text: &str) -> Option<(&str, &str)> {
+    let (_, (type_words, after_cycling)) = split_once_on(text, "cycling").ok()?;
+    parse_typecycling_card_type_phrase(type_words).map(|_| (type_words, after_cycling))
 }
 
 pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
@@ -1884,12 +1898,15 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         return Some((direct, unconsumed));
     }
 
-    // CR 702.29e: "basic landcycling {cost}" — multi-word typecycling variant.
+    // CR 702.29e: "[type]cycling {cost}" whose [type] is a combination of card
+    // types and/or a supertype ("basic landcycling", "artifact landcycling").
     // Must be checked before the single-word typecycling guard below.
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("basic landcycling").parse(text) {
-        let cost_str = rest.trim();
+    if let Some((type_words, after_cycling)) = split_typecycling_card_type_phrase(text) {
+        let cost_str = after_cycling.trim();
         if !cost_str.is_empty() {
-            let colon_form = format!("typecycling:Basic Land:{cost_str}");
+            // The stored type is title-cased word by word ("Basic Land").
+            let type_name = canonicalize_subtype_name(type_words);
+            let colon_form = format!("typecycling:{type_name}:{cost_str}");
             let parsed: Keyword = colon_form.parse().unwrap();
             if !matches!(parsed, Keyword::Unknown(_)) {
                 // `FromStr` accepted "{1} if you control an artifact" and quietly
@@ -1920,7 +1937,7 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
                 let colon_form = format!("typecycling:{subtype}:{cost_str}");
                 let parsed: Keyword = colon_form.parse().unwrap();
                 if !matches!(parsed, Keyword::Unknown(_)) {
-                    // Same lenient-FromStr trap as Basic landcycling above.
+                    // Same lenient-FromStr trap as the type-combination arm above.
                     return Some((parsed, mana_cost_remainder(cost_str)));
                 }
             }
@@ -2919,6 +2936,7 @@ fn normalize_escalate_cost(cost: AbilityCost) -> AbilityCost {
             } => AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(1),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             effect => AbilityCost::EffectCost {
                 effect: Box::new(effect),
@@ -3333,10 +3351,10 @@ fn type_filter_subject_name(tf: &TypeFilter) -> String {
 /// promise that the router can strictly parse the line, and an unbacked promise is
 /// exactly how a candidate recognizer starts silently swallowing card text.
 ///
-/// CR 702.29e adds the one NON-fixed rule (typecycling), handled separately below.
-pub(crate) const KEYWORD_COST_PREFIXES: [&str; 99] = [
+/// CR 702.29e adds the one NON-fixed rule (typecycling, single-word and
+/// multi-word), handled separately below.
+pub(crate) const KEYWORD_COST_PREFIXES: [&str; 98] = [
     "cycling",
-    "basic landcycling",
     "flashback",
     "crew",
     "ward",
@@ -3451,6 +3469,9 @@ pub(crate) fn is_keyword_cost_line(lower: &str) -> bool {
             .split_whitespace()
             .next()
             .is_some_and(|w| w.ends_with("cycling") && w != "cycling")
+        // CR 702.29e: … or its [type] is a multi-word combination ("basic
+        // landcycling", "artifact landcycling"), where the fused word is not first.
+        || split_typecycling_card_type_phrase(lower).is_some()
 }
 
 /// CR 207.2d: the `(label, rest)` split when `line` is a keyword-cost candidate
@@ -3758,6 +3779,91 @@ mod tests {
                 cost: ManaCost::generic(2),
                 subtype: "Affinity".into(),
             }]
+        );
+    }
+
+    /// CR 702.29e: a typecycling line whose [type] is a combination of card types
+    /// and/or a supertype routes strictly, the type stored title-cased word by word.
+    #[test]
+    fn typecycling_type_combination_lines_route_strictly() {
+        // Sojourner's Companion and Ash Barrens, verbatim with reminder text.
+        const SOJOURNER_LINE: &str = "Artifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+        const ASH_BARRENS_LINE: &str = "Basic landcycling {1} ({1}, Discard this card: Search your library for a basic land card, reveal it, put it into your hand, then shuffle.)";
+
+        assert_eq!(
+            parse_router_keyword_line(SOJOURNER_LINE).and_then(|routed| routed.keyword),
+            Some(Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Artifact Land".into(),
+            })
+        );
+        // SHAPE (preservation): the stored spelling of the existing combination.
+        assert_eq!(
+            parse_router_keyword_line(ASH_BARRENS_LINE).and_then(|routed| routed.keyword),
+            Some(Keyword::Typecycling {
+                cost: ManaCost::generic(1),
+                subtype: "Basic Land".into(),
+            })
+        );
+
+        // Homing Sliver's grant sentence is not a keyword line.
+        assert!(parse_router_keyword_line(
+            "Each Sliver card in each player's hand has slivercycling {3}."
+        )
+        .is_none());
+        // Synthetic: no printed card puts a condition after a typecycling cost (the
+        // nearest printed line is Sojourner's Companion's, above). CR 702.29e gives
+        // typecycling no condition, so unexplained trailing text must not be
+        // consumed as the keyword.
+        assert!(
+            parse_router_keyword_line("Artifact landcycling {2} if you control an artifact")
+                .is_none()
+        );
+    }
+
+    /// CR 702.29e + CR 702.41a: Sojourner's Companion's two printed lines are both
+    /// keyword declarations; neither leaves an unimplemented ability behind.
+    #[test]
+    fn sojourners_companion_parses_without_unimplemented() {
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        // MTGJSON's keyword array for the card, lowercased as the production
+        // parser input is.
+        let parsed = super::super::oracle::parse_oracle_text(
+            ORACLE,
+            "Sojourner's Companion",
+            &[
+                "affinity".into(),
+                "cycling".into(),
+                "landcycling".into(),
+                "typecycling".into(),
+            ],
+            &["Artifact".into(), "Creature".into()],
+            &["Salamander".into()],
+        );
+
+        assert!(
+            parsed
+                .extracted_keywords
+                .contains(&Keyword::Affinity(TypedFilter::new(TypeFilter::Artifact))),
+            "{:?}",
+            parsed.extracted_keywords
+        );
+        assert!(
+            parsed.extracted_keywords.contains(&Keyword::Typecycling {
+                cost: ManaCost::generic(2),
+                subtype: "Artifact Land".into(),
+            }),
+            "{:?}",
+            parsed.extracted_keywords
+        );
+        assert!(
+            parsed.abilities.iter().all(|ability| {
+                ability.effect.unimplemented_description().is_none()
+                    && !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. })
+            }),
+            "{:#?}",
+            parsed.abilities
         );
     }
 
@@ -5015,6 +5121,14 @@ mod tests {
         assert!(is_keyword_cost_line("plainscycling {2}"));
         assert!(is_keyword_cost_line("forestcycling {1}{G}"));
         assert!(is_keyword_cost_line("islandcycling {2}"));
+        // CR 702.29e: a multi-word type combination fuses only its last word.
+        assert!(is_keyword_cost_line("basic landcycling {1}"));
+        assert!(is_keyword_cost_line("artifact landcycling {2}"));
+        // Homing Sliver's grant sentence is not a keyword line: the words before
+        // "cycling" are not a type combination and the fused word is not first.
+        assert!(!is_keyword_cost_line(
+            "each sliver card in each player's hand has slivercycling {3}."
+        ));
         // Regular cycling still matches (existing behavior)
         assert!(is_keyword_cost_line("cycling {2}"));
     }
@@ -7251,11 +7365,6 @@ mod router_registry_tests {
             reach: ProductionReach::KeywordCostLine,
         },
         RouterKeywordCase {
-            prefix: "basic landcycling",
-            valid_line: "Basic landcycling {1}",
-            reach: ProductionReach::KeywordCostLine,
-        },
-        RouterKeywordCase {
             prefix: "flashback",
             valid_line: "Flashback {B}",
             reach: ProductionReach::KeywordCostLine,
@@ -7903,10 +8012,10 @@ mod router_registry_tests {
     ///
     /// The obvious gate — require the segment before "cycling" to name a subtype —
     /// would REGRESS Sojourner's Enforcermite, whose printed line is
-    /// "Affinitycycling {2}" (search for a card *with affinity*). Typecycling's
-    /// parameter is any searchable card characteristic, not a type: the live corpus
-    /// carries forest/island/mountain/plains/swamp (land types), sliver/wizard
-    /// (creature types) AND affinity (a KEYWORD). No lexical rule separates "re"
+    /// "Affinitycycling {2}" (search for a card *with affinity*). The candidate
+    /// recognizer keeps this exceptional printed spelling. CR 702.29e defines the
+    /// normal parameter as a card type, subtype, supertype, or combination thereof,
+    /// which includes "basic land" and "artifact land". No lexical rule separates "re"
     /// from "affinity" without a vocabulary that admits keywords, and "recycling"
     /// has ZERO corpus lines (grep over 41,270 unique Oracle lines).
     ///
@@ -7923,6 +8032,9 @@ mod router_registry_tests {
             "Slivercycling {3}",
             // The card that falsifies the "subtype-only" premise.
             "Affinitycycling {2}",
+            // The multi-word type combinations (Ash Barrens, Sojourner's Companion).
+            "Basic landcycling {1}",
+            "Artifact landcycling {2}",
         ] {
             assert!(
                 is_keyword_cost_line(&line.to_lowercase()),
@@ -7932,7 +8044,14 @@ mod router_registry_tests {
                 parse_router_keyword_line(line).is_some(),
                 "real typecycling line must strictly route: {line:?}"
             );
+            // Synthetic: no printed card puts a condition after a typecycling cost.
+            // CR 702.29e gives typecycling no condition, so a line with unexplained
+            // trailing text must not be consumed as the keyword.
             let hostile = format!("{line}{SEMANTIC_SUFFIX}");
+            assert!(
+                is_keyword_cost_line(&hostile.to_lowercase()),
+                "the hostile line must still be a candidate, else its rejection is vacuous: {hostile:?}"
+            );
             assert!(
                 parse_router_keyword_line(&hostile).is_none(),
                 "typecycling with unmodelled semantic text must be rejected: {hostile:?}"

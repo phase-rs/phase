@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use serde::ser::{Impossible, SerializeMap, SerializeStruct};
@@ -9,13 +10,14 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActivationReversal, CastTimingRoute, CollectEvidenceResume, GameState, PendingCast,
-    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal,
-    SpellCastUndo, WaitingFor,
+    ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
+    GameState, PendingCast, PendingCastStage, PendingManaAbility, PersistedRestoreError,
+    PlayerDeckPool, SpellCastReversal, SpellCastUndo, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::engine::EngineError;
@@ -166,6 +168,7 @@ impl CastUndoAction {
             | GameAction::SetMayTriggerAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }
@@ -539,6 +542,7 @@ pub(super) fn restore_sparse_cast_fields(
     // Otherwise the refresh would take a fresh snapshot for an effect that
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
+    restored.settle_marks_of_an_older_save();
     state.restore_cast_fields(restored, &changed);
     // Restored members are decoded content, whose first derivation records no settle point.
     state.layers_dirty.mark_restored();
@@ -1911,10 +1915,10 @@ pub(super) fn cancel_pending_cast(
     // note covers only that incomplete-casting rollback fact.
     //
     // Capture and consume the exact resolution-owned grant before generic
-    // rollback removes the placeholder stack entry.  A normal pending cast
-    // has no such cleanup and retains the historical Priority result; a
-    // resolution cast must instead dispose of its offered card/misses and
-    // resume the parked parent exactly once.
+    // rollback removes the placeholder stack entry.  A resolution cast must
+    // dispose of its offered card/misses and resume the parked parent exactly
+    // once.  No other cast has such a cleanup: a madness or miracle cast
+    // returns to its offer, and the rest return to Priority.
     // CR 733.1: return the announcement carrier from action-local custody
     // before replaying its inverse. No events of the undone input are staged.
     super::announcement_triggers::end_action(state, &[]);
@@ -1931,6 +1935,8 @@ pub(super) fn cancel_pending_cast(
     let parent = resolution_cleanup
         .as_ref()
         .and_then(|_| state.resolving_stack_entry.as_ref().map(|entry| entry.id));
+    // Read before the restore, which can rewind the journal.
+    let offer = originating_cast_offer(state, pending_cast);
     restore_spell_cast_before_cancel(state, player, pending_cast, parent)?;
     // CR 733.1: retain the pending owner's shape until inverse edits have
     // restored it, then retire that owner together with the announcement.
@@ -1950,7 +1956,45 @@ pub(super) fn cancel_pending_cast(
             events,
         );
     }
-    Ok(WaitingFor::Priority { player })
+    Ok(offer.unwrap_or(WaitingFor::Priority { player }))
+}
+
+/// CR 733.1 + CR 733.2: the "may cast" offer a madness or miracle cast was made from
+/// (CR 702.35a, CR 702.94a). Reversing the cast returns its caster there, to redo it in a legal
+/// way or decline. The journal holds the offer as it was shown, latched cost included, and keeps
+/// it while the cast is live (`GameState::retire_repetition_journal`).
+///
+/// `None` for every other cast. The variant tells them apart: an offer declined earlier this turn
+/// is still in the journal when its card is cast another way.
+fn originating_cast_offer(state: &GameState, pending: &PendingCast) -> Option<WaitingFor> {
+    if !matches!(
+        pending.casting_variant,
+        CastingVariant::Madness | CastingVariant::Miracle
+    ) {
+        return None;
+    }
+    state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|entry| {
+            let Some(ResolvedRulesCommand::PromptTransition(command)) = &entry.command else {
+                return None;
+            };
+            let ResolvedPromptTransition::Prompt { expected_old, .. } = &command.transition else {
+                return None;
+            };
+            matches!(
+                expected_old,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Madness { object_id, .. }
+                        | CastOfferKind::Miracle { object_id, .. },
+                    ..
+                } if *object_id == pending.object_id
+            )
+            .then(|| expected_old.clone())
+        })
 }
 
 /// CR 601.2a–d + CR 601.6: gives a pending cast that an old save recorded only as cast "as
@@ -2370,6 +2414,7 @@ pub(super) fn handle_tap_creatures_for_spell_cost(
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: crate::types::ability::TapStateChange,
     creatures: &[ObjectId],
     chosen: &[ObjectId],
     paid_cost: Option<casting_costs::SpellCostPayment<'_>>,
@@ -2382,6 +2427,7 @@ pub(super) fn handle_tap_creatures_for_spell_cost(
         min_count,
         count,
         mode,
+        direction,
         creatures,
         chosen,
         paid_cost,
@@ -2418,6 +2464,7 @@ pub(super) fn handle_tap_creatures_for_mana_ability(
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: crate::types::ability::TapStateChange,
     creatures: &[ObjectId],
     pending_mana_ability: &PendingManaAbility,
     chosen: &[ObjectId],
@@ -2428,6 +2475,7 @@ pub(super) fn handle_tap_creatures_for_mana_ability(
         min_count,
         count,
         mode,
+        direction,
         creatures,
         pending_mana_ability,
         chosen,
@@ -2600,24 +2648,38 @@ pub(super) fn handle_collect_evidence_cancel(
     resume: &CollectEvidenceResume,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if let CollectEvidenceResume::Casting { pending_cast, .. } = resume {
-        let pending_cast = state
-            .pending_cast
-            .clone()
-            .unwrap_or_else(|| pending_cast.clone());
-        return cancel_pending_cast(state, player, &pending_cast, events);
-    }
-    // CR 608.2d + CR 701.59b + CR 117.2e: an effect's evidence prompt is a
-    // choice made while that ability resolves. The instruction is mandatory or
-    // was accepted as an option, which is offered only while it is payable, so
-    // there is no cast to back out of and no priority to return to: the prompt
-    // stays until evidence is chosen.
-    if matches!(resume, CollectEvidenceResume::Resolution { .. }) {
-        return Err(EngineError::ActionNotAllowed(
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            let pending_cast = state
+                .pending_cast
+                .clone()
+                .unwrap_or_else(|| pending_cast.clone());
+            cancel_pending_cast(state, player, &pending_cast, events)
+        }
+        // CR 605.3a permits the inner mana-ability activation during the
+        // enclosing payment. Phase lets the player withdraw at this unpaid cost
+        // prompt and reuses the CR 733.1 reversal path for that inner activation
+        // only, through its saved resume; the enclosing payment window or
+        // activation continues unchanged.
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => super::mana_abilities::cancel_mana_ability_activation(
+            state,
+            player,
+            pending_mana_ability.source_id,
+            pending_mana_ability.resume.clone(),
+            events,
+        ),
+        // CR 608.2d + CR 701.59b + CR 117.2e: an effect's evidence prompt is a
+        // choice made while that ability resolves. The instruction is mandatory
+        // or was accepted as an option, which is offered only while it is
+        // payable, so there is no cast to back out of and no priority to return
+        // to: the prompt stays until evidence is chosen.
+        CollectEvidenceResume::Resolution { .. } => Err(EngineError::ActionNotAllowed(
             "Collect evidence was chosen while resolving; choose the evidence to exile".into(),
-        ));
+        )),
+        CollectEvidenceResume::Effect { .. } => Ok(WaitingFor::Priority { player }),
     }
-    Ok(WaitingFor::Priority { player })
 }
 
 pub(super) fn handle_harmonize_tap_choice(
@@ -2647,7 +2709,8 @@ pub(super) fn handle_harmonize_tap_choice(
             ));
         }
 
-        let power = obj.power.unwrap_or(0).max(0) as u32;
+        // CR 702.180a: the tapped creature's power reduces the generic cost.
+        let power = obj.power(Reader::Keyword).unwrap_or(0).max(0) as u32;
 
         // CR 701.26a + CR 508.1f: route the Harmonize tap through the single
         // authority so a "can't become tapped" creature is refused.

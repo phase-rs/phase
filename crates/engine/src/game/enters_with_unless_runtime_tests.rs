@@ -5,6 +5,7 @@
 //! assertions flip when the silently-dropped " unless " tail is reverted (the
 //! counters would then always apply).
 
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameScenario, P0, P1};
 use crate::types::counter::CounterType;
 use crate::types::identifiers::ObjectId;
@@ -167,7 +168,7 @@ fn counters_on(
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&kind).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&kind).copied())
         .unwrap_or(0)
 }
 

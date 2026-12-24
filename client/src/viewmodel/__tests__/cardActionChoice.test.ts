@@ -5,6 +5,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import type { ActivationAffordances, ObjectActivation } from "../cardActionChoice.ts";
 import {
   collectObjectActions,
+  delveActionsForObject,
   deriveActivationAffordances,
   isManaObjectAction,
   requiresConfirmation,
@@ -978,5 +979,41 @@ describe("resolveObjectActivation", () => {
     expect(
       resolveObjectActivation([FREED_TAP, MANA_ABILITY], aura, affordances, otherId),
     ).toEqual({ kind: "choose", actions: [FREED_TAP, MANA_ABILITY] });
+  });
+});
+
+describe("delveActionsForObject", () => {
+  const payment: WaitingFor = {
+    type: "ManaPayment",
+    data: { player: 0, convoke_mode: "Convoke" },
+  };
+  const payWith = (mana_type: "Colorless" | "Green"): GameAction => ({
+    type: "TapForConvoke",
+    data: { object_id: 1, mana_type },
+  });
+
+  it("returns a graveyard card's payment action during mana payment", () => {
+    const actions = { 1: [payWith("Colorless")] };
+    const card = makeGameObject({ zone: "Graveyard" });
+
+    expect(delveActionsForObject(payment, actions, card)).toEqual([payWith("Colorless")]);
+    expect(delveActionsForObject({ type: "Priority", data: { player: 0 } }, actions, card)).toEqual([]);
+  });
+
+  it("does not report a creature tapped for convoke", () => {
+    // CR 702.51a: the same action on a permanent is convoke, not delve.
+    const creature = makeGameObject({
+      zone: "Battlefield",
+      name: "Llanowar Elves",
+      power: 1,
+      toughness: 1,
+      base_power: 1,
+      base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+      back_face: null,
+    });
+
+    expect(delveActionsForObject(payment, { 1: [payWith("Green")] }, creature)).toEqual([]);
   });
 });

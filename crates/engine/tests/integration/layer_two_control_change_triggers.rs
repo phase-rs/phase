@@ -13,6 +13,7 @@
 //! cards built from their verbatim Oracle text (Scryfall), or, for Mirror Room //
 //! Fractured Realm, the card-data fixture.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{TargetFilter, TypedFilter};
@@ -514,7 +515,7 @@ fn a_full_pass_with_no_controller_change_publishes_nothing() {
     runner.advance_until_stack_empty();
     let obj = &runner.state().objects[&kharn];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(6), Some(2)),
         "REACH: re-derived"
     );
@@ -810,7 +811,7 @@ fn confiscate_on_risky_move_fires_its_gain_trigger_to_completion() {
     let flips: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect();
@@ -995,7 +996,7 @@ fn shackles_hold_risky_move<T>(
     // The scenario places objects directly; settle the board they form once.
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&risky].power,
+        runner.state().objects[&risky].power(Reader::Outside),
         Some(6),
         "REACH: Opalescence animates Risky Move as a 6/6"
     );
@@ -1018,7 +1019,7 @@ fn shackles_hold_risky_move<T>(
     assert!(
         events.iter().any(|event| matches!(
             event,
-            GameEvent::CoinFlipped { player_id, won: true } if *player_id == P1
+            GameEvent::CoinFlipped { player_id, won: true, .. } if *player_id == P1
         )),
         "REACH: P1's gain trigger resolved as a win"
     );
@@ -1085,7 +1086,7 @@ fn shackles_destroyed_before_risky_move_still_fires_its_gain_trigger_for_p0() {
     let flips: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect();

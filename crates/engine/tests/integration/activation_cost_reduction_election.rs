@@ -16,6 +16,7 @@
 //! order — the one every preview uses — is the cheapest one.
 
 use engine::game::casting::can_activate_ability_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, CostReduction, Effect,
@@ -527,7 +528,10 @@ fn a_bare_loyalty_cost_is_untouched_by_reductions() {
         5,
         "no mana paid"
     );
-    assert_eq!(runner.state().objects[&walker].loyalty, Some(4));
+    assert_eq!(
+        runner.state().objects[&walker].loyalty(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().stack.len(), 1);
 }
 
@@ -853,7 +857,7 @@ fn a_non_mana_x_activation_still_elects_at_announcement() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(engine::types::counter::CounterType::Plus1Plus1, 3);
     board.activate().expect("legal");
     assert_eq!(board.outcome_totals(), vec![0, 1]);

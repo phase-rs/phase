@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useRestingHover } from "../useRestingHover.ts";
@@ -23,6 +23,29 @@ function setup() {
 }
 
 describe("useRestingHover", () => {
+  function sample(probe: HTMLElement, type: "pointerMove", x: number, time: number) {
+    const event = createEvent[type](probe, { pointerType: "mouse", buttons: 0, clientX: x, clientY: 0 });
+    Object.defineProperty(event, "timeStamp", { value: time });
+    fireEvent(probe, event);
+  }
+
+  it("rests on the second sample of an ordinary approach, without waiting for a stop", () => {
+    const { onRest, probe } = setup();
+    sample(probe, "pointerMove", 0, 100);
+    expect(onRest).not.toHaveBeenCalled();
+    sample(probe, "pointerMove", 16, 108); // 2px/ms
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a flick to stop", () => {
+    const { onRest, probe, wait } = setup();
+    sample(probe, "pointerMove", 0, 100);
+    sample(probe, "pointerMove", 40, 108); // 5px/ms: passing through
+    expect(onRest).not.toHaveBeenCalled();
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
   it("rests once a pointer stops on the element", () => {
     const { onRest, probe, wait } = setup();
     fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
@@ -86,6 +109,22 @@ describe("useRestingHover", () => {
     for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
   });
 
+  it("does not hold the stationary layer's corner when carry is disabled", () => {
+    vi.useFakeTimers();
+    const Card = () => {
+      const { resting, handlers } = useRestingHover(vi.fn(), { release: vi.fn(), back: vi.fn() });
+      return <div data-testid="layer" data-hand-peek="active" data-resting={resting} {...handlers} />;
+    };
+    const layer = render(<Card />).getByTestId("layer");
+    layer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const mouse = { pointerType: "mouse", pointerId: 7, buttons: 0 };
+    fireEvent.pointerEnter(layer, mouse);
+    act(() => vi.advanceTimersByTime(200));
+    expect(layer.dataset.resting).toBe("true");
+    fireEvent.pointerLeave(layer, { ...mouse, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    expect(layer.dataset.resting).toBe("false");
+  });
+
   it.each(["beside", "under"])("lets a pen lift a card %s a mouse-held corner", (position) => {
     vi.useFakeTimers();
     const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
@@ -93,7 +132,7 @@ describe("useRestingHover", () => {
     const release = vi.fn();
     const lift = vi.fn();
     const Card = ({ name }: { name: string }) => {
-      const { resting, handlers } = useRestingHover(lift, { release: () => release(name), back: vi.fn() });
+      const { resting, handlers } = useRestingHover(lift, { release: (target) => release(name, target), back: vi.fn() });
       return <div data-testid={name} data-resting={resting} {...handlers} />;
     };
     const view = render(<><Card name="A" /><Card name="B" /></>);
@@ -115,11 +154,11 @@ describe("useRestingHover", () => {
     dwell();
     expect(a.dataset.resting).toBe("true");
     expect(b.dataset.resting).toBe("true");
-    expect(lift).toHaveBeenCalledWith(b);
+    expect(lift).toHaveBeenCalledWith(b, { x: 120, y: 80 });
     expect(release).not.toHaveBeenCalled();
 
     fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });
-    expect(release).toHaveBeenCalledExactlyOnceWith("A");
+    expect(release).toHaveBeenCalledExactlyOnceWith("A", document.body);
     expect(a.dataset.resting).toBe("false");
     expect(b.dataset.resting).toBe("true");
     fireEvent.pointerLeave(b, { ...pen, relatedTarget: null });

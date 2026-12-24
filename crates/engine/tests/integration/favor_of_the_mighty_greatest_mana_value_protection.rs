@@ -99,10 +99,10 @@ fn favor_of_the_mighty_protects_only_the_greatest_mana_value_creature() {
             .core_types
             .push(engine::types::card_type::CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(6);
-        obj.toughness = Some(6);
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(6);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(6));
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(6));
         obj.mana_cost = ManaCost::generic(8);
         obj.base_mana_cost = obj.mana_cost.clone();
         obj.summoning_sick = false;

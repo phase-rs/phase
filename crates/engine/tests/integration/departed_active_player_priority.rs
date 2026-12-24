@@ -8,6 +8,7 @@ use engine::game::deck_loading::create_scheme_deck_card;
 use engine::game::effects::attach::attach_to_player;
 use engine::game::engine::EngineError;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::trigger_index::reindex_object_triggers;
@@ -1105,7 +1106,7 @@ fn a_departed_players_unanswered_mana_order_passes_to_the_next_ordering_player()
 }
 
 fn counters(state: &GameState, id: ObjectId) -> u32 {
-    state.objects[&id].counters.values().sum()
+    state.objects[&id].counters(Reader::Outside).values().sum()
 }
 
 /// What triggers while P0's turn runs to its end, answering every prompt: the names in the first
@@ -1728,7 +1729,7 @@ fn each_players_upkeep_triggers_once_for_each_player_of_the_active_team() {
         .objects
         .get_mut(&archive)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let before = libraries(&runner, &[P0, P1]);
     let stacked = answer_while(&mut runner, |s| {
@@ -1768,7 +1769,7 @@ fn each_players_upkeep_triggers_once_when_it_does_not_refer_to_that_player() {
         .objects
         .get_mut(&archive)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let stacked = answer_while(&mut runner, |s| {
         !(s.active_player == P0 && s.phase == Phase::Draw)
@@ -1805,7 +1806,11 @@ fn each_opponents_upkeep_triggers_once_when_only_your_graveyard_is_read() {
     let placed: u32 = state
         .battlefield
         .iter()
-        .filter_map(|id| state.objects[id].counters.get(&CounterType::Plus1Plus1))
+        .filter_map(|id| {
+            state.objects[id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+        })
         .sum();
     assert_eq!(placed, 1);
 }

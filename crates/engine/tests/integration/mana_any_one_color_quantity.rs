@@ -12,6 +12,7 @@ use engine::game::mana_payment::{
 use engine::game::mana_sources::{
     activatable_land_mana_options, activatable_mana_options, activatable_mana_source_selections,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, ActivationManaPaymentRestriction, ActivationRestriction, ChosenAttribute, Effect,
@@ -70,8 +71,8 @@ const EMERALD_CHARM: &str = "Choose one —\n• Untap target permanent.\n• De
 
 fn snow_mana_echo_initial_metadata(r: &mut GameRunner, owl: ObjectId, basics: &[ObjectId]) {
     let object = r.state_mut().objects.get_mut(&owl).unwrap();
-    object.base_power = None;
-    object.base_toughness = None;
+    object.set_copiable_base_power(None);
+    object.set_copiable_base_toughness(None);
     for id in basics {
         let object = r.state_mut().objects.get_mut(id).unwrap();
         object.card_types.supertypes.push(Supertype::Basic);
@@ -119,7 +120,7 @@ fn snow_mana_echo_fixture(
     snow_mana_echo_initial_metadata(&mut r, owl, &basics[..if mixed { 1 } else { 2 }]);
     r.state_mut().objects.get_mut(&land).unwrap().tapped = false;
     evaluate_layers(r.state_mut());
-    assert_eq!(r.state().objects[&owl].power, Some(2));
+    assert_eq!(r.state().objects[&owl].power(Reader::Outside), Some(2));
     assert!(!r.state().objects[&echo]
         .card_types
         .supertypes
@@ -150,7 +151,7 @@ fn snow_mana_echo_fixture(
     let target = if snow_echo { echo } else { owl };
     assert_eq!(
         r.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".into())),
         Some(&1)
     );
@@ -461,7 +462,7 @@ fn selected_fixed_mixed_gyre_engineer_kinnan_echo_keeps_delney_additional_occurr
     // CR 302.6: this pre-existing, untapped creature can pay its tap cost.
     assert!(!r.state().objects[&engineer].summoning_sick);
     assert!(!r.state().objects[&engineer].tapped);
-    assert_eq!(r.state().objects[&kinnan].power, Some(2));
+    assert_eq!(r.state().objects[&kinnan].power(Reader::Outside), Some(2));
     assert!(r.state().players[0].mana_pool.is_empty());
     assert!(r.state().resolved_rules_journal.produced_mana().is_empty());
     let selection = activatable_mana_source_selections(r.state(), P0)
@@ -651,7 +652,7 @@ fn kinnan_echo_occurrences(selected: bool, with_delney: bool, base_types: [ManaT
     let mut r = s.build();
     let mixed = base_types[0] != base_types[1];
     evaluate_layers(r.state_mut());
-    assert_eq!(r.state().objects[&kinnan].power, Some(2));
+    assert_eq!(r.state().objects[&kinnan].power(Reader::Outside), Some(2));
     let action = if selected {
         let selection = activatable_mana_source_selections(r.state(), P0)
             .into_iter()
@@ -833,7 +834,7 @@ fn snow_mana_echo_kinnan(manual: bool) {
     r.activate(owl, 0).target_object(kinnan).resolve();
     assert_eq!(
         r.state().objects[&kinnan]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".into())),
         Some(&1)
     );
@@ -1928,7 +1929,7 @@ fn zero_yield_counted_activation_refills_from_the_unplanned_lotus_blossom() {
             .contains(&engine::types::card_type::CoreType::Creature));
         assert_eq!(
             r.state().objects[&farm]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&9)
         );
@@ -2535,7 +2536,7 @@ fn conditional_counted_bundle_refills_after_its_power_condition_disappears() {
             .contains(&engine::types::card_type::CoreType::Creature));
         assert_eq!(
             r.state().objects[&farm]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Generic("depletion".to_owned())),
             Some(&depletion)
         );
@@ -3342,9 +3343,14 @@ fn experiment_five(s: &mut GameScenario) -> ObjectId {
 }
 
 fn experiment_five_activation_index(r: &GameRunner, source: ObjectId) -> usize {
-    assert_eq!(r.state().objects[&source].power, Some(1));
-    assert_eq!(r.state().objects[&source].toughness, Some(1));
-    assert!(r.state().objects[&source].counters.is_empty());
+    assert_eq!(r.state().objects[&source].power(Reader::Outside), Some(1));
+    assert_eq!(
+        r.state().objects[&source].toughness(Reader::Outside),
+        Some(1)
+    );
+    assert!(r.state().objects[&source]
+        .counters(Reader::Outside)
+        .is_empty());
     let abilities = activated_ability_definitions(r.state(), source);
     assert_eq!(abilities.len(), 1, "reach the real printed activation");
     let (index, ability) = &abilities[0];
@@ -3370,16 +3376,18 @@ fn experiment_five_activation_index(r: &GameRunner, source: ObjectId) -> usize {
 fn assert_experiment_five_counter(r: &GameRunner, source: ObjectId) {
     // CR 122.1a + CR 613.4c: one real +1/+2 counter changes 1/1 to 2/3.
     let object = &r.state().objects[&source];
-    assert_eq!(object.counters.len(), 1);
+    assert_eq!(object.counters(Reader::Outside).len(), 1);
     assert_eq!(
-        object.counters.get(&CounterType::PowerToughness {
-            power: 1,
-            toughness: 2
-        }),
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::PowerToughness {
+                power: 1,
+                toughness: 2
+            }),
         Some(&1)
     );
-    assert_eq!(object.power, Some(2));
-    assert_eq!(object.toughness, Some(3));
+    assert_eq!(object.power(Reader::Outside), Some(2));
+    assert_eq!(object.toughness(Reader::Outside), Some(3));
     assert!(r.state().stack.is_empty());
     assert!(matches!(
         r.state().waiting_for,
@@ -3555,9 +3563,17 @@ fn projected_z_payment_uses_lotus_instead_of_restricted_lute_or_fixed_aura() {
             assert!([maze, stone, aura, experiment]
                 .iter()
                 .all(|id| !r.state().objects[id].tapped));
-            assert!(r.state().objects[&experiment].counters.is_empty());
-            assert_eq!(r.state().objects[&experiment].power, Some(1));
-            assert_eq!(r.state().objects[&experiment].toughness, Some(1));
+            assert!(r.state().objects[&experiment]
+                .counters(Reader::Outside)
+                .is_empty());
+            assert_eq!(
+                r.state().objects[&experiment].power(Reader::Outside),
+                Some(1)
+            );
+            assert_eq!(
+                r.state().objects[&experiment].toughness(Reader::Outside),
+                Some(1)
+            );
             assert_complete(&r, 0);
             assert!(matches!(
                 r.state().waiting_for,
@@ -3765,7 +3781,9 @@ fn flexible_aura_z_quality_survives_fixed_land_and_other_aura_controller() {
             // units but no producer that meets Experiment Five's printed Z.
             assert!(result.is_err());
             assert!(!r.state().objects[&wastes].tapped);
-            assert!(r.state().objects[&experiment].counters.is_empty());
+            assert!(r.state().objects[&experiment]
+                .counters(Reader::Outside)
+                .is_empty());
             assert!(r.state().players[1].mana_pool.is_empty());
             assert_complete(&r, 0);
             assert!(matches!(
@@ -4490,7 +4508,7 @@ fn ice_permanent(
     // permanent Snow; the other producer does not inherit that quality.
     assert_eq!(
         r.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".into())),
         Some(&1)
     );
@@ -7597,8 +7615,8 @@ fn fixed_colorless_bundle_surplus_pays_spatial_contortion() {
     out.assert_zone(&[spatial], Zone::Graveyard);
     assert_eq!(
         (
-            r.state().objects[&baloth].power,
-            r.state().objects[&baloth].toughness
+            r.state().objects[&baloth].power(Reader::Outside),
+            r.state().objects[&baloth].toughness(Reader::Outside)
         ),
         (Some(7), Some(2))
     );
@@ -7645,7 +7663,7 @@ fn astral_known_counts_include_zero_one_and_three() {
         }
         assert_eq!(
             r.state().objects[&astral]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge)
                 .copied()
                 .unwrap_or(0),
@@ -7793,7 +7811,7 @@ fn unannounced_x_baku_remains_selectable_and_produces_chosen_amount() {
     choose_color(&mut r, ManaType::Blue);
     assert_eq!(
         r.state().objects[&baku]
-            .counters
+            .counters(Reader::Outside)
             .get(&ki)
             .copied()
             .unwrap_or(0),

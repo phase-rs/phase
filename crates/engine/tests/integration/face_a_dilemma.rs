@@ -32,6 +32,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -66,7 +67,7 @@ fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -2458,7 +2459,7 @@ fn a_random_modal_trigger_with_a_targeted_mode_faces_one_dilemma() {
     );
     drive(&mut runner, Plan::default());
     let shield = runner.state().objects[&bear]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Shield)
         .copied()
         .unwrap_or(0);
@@ -2532,7 +2533,7 @@ fn a_modal_spell_with_a_reflexive_trigger_faces_one_dilemma() {
         "REACH: the spell's mode prompt was answered once, by its controller"
     );
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "REACH: the reflexive trigger resolved and dealt its 1 damage"
     );

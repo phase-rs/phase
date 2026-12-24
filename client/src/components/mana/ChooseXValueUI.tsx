@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
@@ -23,7 +24,7 @@ export function ChooseXValueUI() {
   const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isChooseX = waitingFor?.type === "ChooseXValue";
@@ -80,7 +81,7 @@ export function ChooseXValueUI() {
   }, [amount, dispatch]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
+    void dispatch({ type: "CancelCast" });
   }, [dispatch]);
 
   // CR 107.3a: X is chosen and announced by the spell's controller, so only that player gets

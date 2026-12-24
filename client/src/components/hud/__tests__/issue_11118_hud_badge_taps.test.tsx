@@ -45,8 +45,10 @@ import { PlayerHud } from "../PlayerHud.tsx";
 // stops taking pointer events while the button shows, so its badges always
 // open on a tap. The loop shortcut offer's badges sit in the modal's body.
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
+  dispatchAction: dispatchActionMock,
   dispatchInteraction: vi.fn(),
   previewInteractionResponse: vi.fn(),
 }));
@@ -137,8 +139,8 @@ function targetPlayers(players: PlayerId[]): WaitingFor {
 }
 
 function seatGame(gameState: GameState) {
-  const dispatch = vi.fn().mockResolvedValue([]);
-  setGameStoreForTest({ gameState, dispatch });
+  const dispatch = dispatchActionMock.mockClear();
+  setGameStoreForTest({ gameState });
   return { dispatch };
 }
 

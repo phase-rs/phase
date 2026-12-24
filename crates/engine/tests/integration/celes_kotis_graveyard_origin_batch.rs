@@ -21,6 +21,7 @@
 //! simultaneous batch (mixed hand/graveyard entrants, hand entrant FIRST), and
 //! `GameRunner::cast` for the reanimation / graveyard-cast legs.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::zones::move_to_zone;
 use engine::types::counter::CounterType;
@@ -51,7 +52,12 @@ fn counters(state: &GameState, id: ObjectId) -> u32 {
     state
         .objects
         .get(&id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

@@ -1444,7 +1444,9 @@ fn epic_experiment_decline_still_runs_its_uncast_cleanup() {
 /// It also pins that the trigger runs to completion: the damage lands
 /// (CR 120.3a — proof the chain reached the cast clause) and the MANDATORY
 /// trailing instruction, "You put a card from among them that wasn't cast this
-/// way into your hand", still moves the batch out of exile (CR 608.2c).
+/// way into your hand", still runs: the controller chooses exactly ONE card from
+/// the exiled batch, which goes to hand while the other two stay exiled
+/// (CR 608.2c + CR 608.2d).
 ///
 /// KNOWN RESIDUALS, deliberately asserted *around* rather than locked in:
 ///
@@ -1460,8 +1462,8 @@ fn epic_experiment_decline_still_runs_its_uncast_cleanup() {
 ///   target list reached `grant_lingering_permissions` and stamped nothing) — it
 ///   merely also cost the controller a meaningless prompt, which is what this
 ///   change removes. Binding the cast anaphor to the tracked set is a separate
-///   fix; the assertions below say the batch leaves exile without saying WHICH
-///   mechanism offered it, so they will not need rewriting when that lands.
+///   fix; should the window open, the loop below casts nothing, so the
+///   one-card hand assertions will not need rewriting when that lands.
 /// * `free_cast_from_zones::resolve` would offer the window to the ability's
 ///   controller, not to the damaged opponent the card names ("**they** may
 ///   cast"). Also pre-existing, also untouched here.
@@ -1500,8 +1502,30 @@ fn itazura_raises_no_redundant_optional_prompt_and_still_runs_its_hand_instructi
     runner.auto_advance_to_main_phase();
 
     let mut chose_a_number = false;
+    let mut hand_choices = Vec::new();
     for _ in 0..256 {
         match runner.state().waiting_for.clone() {
+            // CR 608.2d: "You put a card from among them … into your hand" —
+            // one card, chosen from the exiled batch as the instruction runs.
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                count,
+                destination,
+                ..
+            } => {
+                assert_eq!(
+                    (player, count, destination),
+                    (P0, 1, Some(Zone::Hand)),
+                    "the controller puts exactly one card into their hand"
+                );
+                hand_choices.push(cards);
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![exiled[0]],
+                    })
+                    .expect("choosing one exiled card must succeed");
+            }
             WaitingFor::NamedChoice {
                 player,
                 options,
@@ -1571,16 +1595,28 @@ fn itazura_raises_no_redundant_optional_prompt_and_still_runs_its_hand_instructi
         "P1 chose 3 and takes exactly that much"
     );
 
-    // CR 608.2c: the mandatory trailing instruction runs whether or not anything
-    // was cast.
+    // CR 608.2c + CR 608.2d: the mandatory trailing instruction runs whether or
+    // not anything was cast, and moves exactly the one chosen card.
+    assert_eq!(
+        hand_choices.len(),
+        1,
+        "the hand instruction offers exactly one choice"
+    );
+    let mut offered = hand_choices[0].clone();
+    offered.sort();
+    let mut batch = exiled.clone();
+    batch.sort();
+    assert_eq!(offered, batch, "the choice is among the exiled batch");
+    assert_eq!(runner.state().objects[&exiled[0]].zone, Zone::Hand);
+    for card in &exiled[1..] {
+        assert_eq!(
+            runner.state().objects[card].zone,
+            Zone::Exile,
+            "\"a card from among them\" moves one card; the rest stay exiled"
+        );
+    }
     for card in &exiled {
         let object = &runner.state().objects[card];
-        assert_ne!(
-            object.zone,
-            Zone::Exile,
-            "the mandatory \"put a card from among them … into your hand\" \
-             instruction must move the batch out of exile"
-        );
         assert!(
             object.casting_permissions.is_empty(),
             "a resolution-scoped grant must leave no standing casting permission \

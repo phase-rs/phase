@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "No se puede iniciar la partida de Horda: no hay una serie de {{count}} asientos de IA contiguos para la Horda — la Horda no puede ocupar un asiento humano. Cambia {{count}} asientos a IA o vuelve a crear la partida con asientos adicionales reservados para la IA.",
   "p2pHordeNoAiRun_many": "No se puede iniciar la partida de Horda: no hay una serie de {{count}} asientos de IA contiguos para la Horda — la Horda no puede ocupar un asiento humano. Cambia {{count}} asientos a IA o vuelve a crear la partida con asientos adicionales reservados para la IA.",
   "p2pHordeNoAiRun_other": "No se puede iniciar la partida de Horda: no hay una serie de {{count}} asientos de IA contiguos para la Horda — la Horda no puede ocupar un asiento humano. Cambia {{count}} asientos a IA o vuelve a crear la partida con asientos adicionales reservados para la IA.",
+  "p2pPlayerLeftDuringStart": "Un jugador se fue mientras la partida comenzaba",
   "terminalRecovery": {
     "finalViewsUnpublished": "La concesión alcanzó un estado final Full, pero no se pudieron publicar las vistas finales nativas.",
     "concedeUnreconciled": "No se pudo conciliar el resultado de la concesión; el asiento sigue bloqueado.",

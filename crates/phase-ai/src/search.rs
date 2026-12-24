@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use engine::ai_support::{
     certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
     is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
     targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
-    TargetedExchangeVerdict,
+    TargetedExchangeVerdict, MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -25,7 +26,6 @@ use engine::types::game_state::{
     PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -48,7 +48,7 @@ use crate::planner::{
     SearchBudget,
 };
 use crate::policies::activation_patience::HeldLine;
-use crate::policies::context::{PolicyContext, SearchDepth};
+use crate::policies::context::{PolicyContext, PolicySweep, SearchDepth};
 use crate::policies::copy_value::score_legend_rule_keep;
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, aura_polarity, EffectPolarity,
@@ -57,8 +57,8 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{PolicyId, PolicyRegistry, PolicyVerdict};
-use crate::session::AiSession;
-use crate::tactical_gate::{gate_candidates, gate_prepared_candidates};
+use crate::session::{AiSession, OwedSteps};
+use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
     build_threat_profile_multiplayer, ArchetypeBaseProbabilities, ThreatProfile,
 };
@@ -313,6 +313,99 @@ pub fn choose_action_with_session_diagnostic(
     choose_action_with_session_inner(state, config, rng, session, contract, true, true)
 }
 
+/// The next action of the zero-place answer `contract`'s seat queued when it shortened, when the
+/// contract issues it; an action outside the contract drops the rest of the answer.
+fn take_zero_place_follow_up(
+    state: &GameState,
+    session: &AiSession,
+    contract: &AiDecisionContract,
+) -> Option<GameAction> {
+    let seat = contract.semantic_owner;
+    let mut stops = session.zero_place_stop.write().ok()?;
+    let next = (stops.get_mut(&seat)?).hand_out(|action| {
+        contract
+            .contains_action(state, action)
+            .then(|| action.clone())
+    });
+    if next.is_none() {
+        stops.remove(&seat);
+    }
+    next
+}
+
+/// The certified fetch cast `contract`'s seat holds, when the contract issues it; dropped when it
+/// does not.
+fn take_fetch_follow_up(
+    state: &GameState,
+    session: &AiSession,
+    contract: &AiDecisionContract,
+) -> Option<GameAction> {
+    let seat = contract.semantic_owner;
+    let mut follow_ups = session.prospective_fetch_follow_up.write().ok()?;
+    let next = (follow_ups.get_mut(&seat)?).hand_out(|follow_up| {
+        (follow_up.action_for(state, seat)).filter(|action| contract.contains_action(state, action))
+    });
+    if next.is_none() {
+        follow_ups.remove(&seat);
+    }
+    next
+}
+
+/// The action a session follow-up owes at this decision, the zero-place answer before the fetch
+/// cast, for a proposal route that does not run the chooser.
+pub fn take_session_follow_up(
+    state: &GameState,
+    session: &AiSession,
+    contract: &AiDecisionContract,
+) -> Option<GameAction> {
+    take_zero_place_follow_up(state, session, contract)
+        .or_else(|| take_fetch_follow_up(state, session, contract))
+}
+
+/// The selection a decision scored by a pool worker mints: the session's follow-up when one is
+/// owed, else the safe softmax pick among the scores `contract` issues.
+pub fn select_from_worker_scores(
+    state: &GameState,
+    session: &Arc<AiSession>,
+    contract: &AiDecisionContract,
+    scored: Vec<(GameAction, f64)>,
+    temperature: f64,
+    rng: &mut impl Rng,
+    diagnostics: bool,
+) -> AiDecisionSelection {
+    if let Some(action) = take_session_follow_up(state, session, contract) {
+        return AiDecisionSelection {
+            receipt: diagnostics
+                .then(|| crate::decision_receipt::direct_receipt(contract, action.clone())),
+            action: Some(action),
+        };
+    }
+    let admissible: Vec<(GameAction, f64)> = scored
+        .into_iter()
+        .filter(|(action, _)| contract.contains_action(state, action))
+        .collect();
+    let Some(index) = select_safe_action_index_from_scores(state, &admissible, temperature, rng)
+    else {
+        return AiDecisionSelection {
+            action: None,
+            receipt: None,
+        };
+    };
+    let action = admissible[index].0.clone();
+    AiDecisionSelection {
+        receipt: diagnostics.then(|| {
+            crate::decision_receipt::ranked_receipt(
+                contract,
+                &admissible,
+                Some(index),
+                temperature,
+                action.clone(),
+            )
+        }),
+        action: Some(action),
+    }
+}
+
 /// The decision contract for an entry point whose caller supplied none. Split
 /// out so tests can witness how often the chooser issues one itself.
 fn issue_chooser_contract(state: &GameState, ai_player: PlayerId) -> AiDecisionContract {
@@ -421,6 +514,17 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    if let Some(action) = take_zero_place_follow_up(state, session, contract) {
+        return direct(Some(action));
+    }
+
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+            .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if durable_pact_routes {
         retain_live_pact_route(state, ai_player, session);
     }
@@ -466,8 +570,9 @@ fn choose_action_with_session_inner(
     | WaitingFor::RespondToPrecastCopyShortcut { player, .. } = &state.waiting_for
     {
         if *player == ai_player {
-            if let Some(action) = shortcut_answer(state, ai_player, config, rng, &issued_domain())
-                .and_then(bind_specialist)
+            if let Some(action) =
+                shortcut_answer(state, ai_player, config, rng, &issued_domain(), session)
+                    .and_then(bind_specialist)
             {
                 return direct(Some(action));
             }
@@ -499,7 +604,7 @@ fn choose_action_with_session_inner(
                     .and_then(bind_specialist)
                 {
                     if let Ok(mut follow_ups) = session.prospective_fetch_follow_up.write() {
-                        follow_ups.insert(ai_player, prompt.follow_up());
+                        follow_ups.insert(ai_player, OwedSteps::new([prompt.follow_up()]));
                     }
                     return direct(Some(action));
                 }
@@ -550,15 +655,8 @@ fn choose_action_with_session_inner(
         }
     }
 
-    if let Ok(mut follow_ups) = session.prospective_fetch_follow_up.write() {
-        if let Some(follow_up) = follow_ups.remove(&ai_player) {
-            if let Some(action) = follow_up
-                .action_for(state, ai_player)
-                .and_then(bind_specialist)
-            {
-                return direct(Some(action));
-            }
-        }
+    if let Some(action) = take_fetch_follow_up(state, session, contract) {
+        return direct(Some(action));
     }
 
     // Resolve All is a user-proposed shortcut, not a tactical game decision.
@@ -822,15 +920,34 @@ pub(crate) fn is_shortcut_accept(action: &GameAction) -> bool {
     )
 }
 
-/// CR 732.2b + CR 732.2c: the responder's answer from the issued `domain`: the issued shorten when
-/// `ai_player`'s own priority choice at the shortened place is not a pass, otherwise the accept.
+/// CR 732.2b + CR 732.2c: the responder's answer from the issued `domain`: the zero-place shorten
+/// when an answer there, each of its choices admitted by [`admitted_candidates`], is proven to stop
+/// the sequence, its actions queued in `session` to be played; otherwise the issued shorten at a
+/// later place when `ai_player`'s own priority choice there is not a pass; otherwise the accept.
 fn shortcut_answer(
     state: &GameState,
     ai_player: PlayerId,
     config: &AiConfig,
     rng: &mut impl Rng,
     domain: &[GameAction],
+    session: &Arc<AiSession>,
 ) -> Option<GameAction> {
+    let issued = engine::ai_support::zero_place_shorten(state, ai_player)
+        .is_some_and(|(shorten, _)| domain.contains(&shorten));
+    if let Some(zero) = issued
+        .then(|| engine::ai_support::zero_place(state, ai_player))
+        .flatten()
+    {
+        let admit = |board: &GameState, candidates| {
+            admitted_candidates(board, ai_player, candidates, config, session)
+        };
+        if let Some(actions) = proven_stop(state, &zero, admit) {
+            if let Ok(mut stops) = session.zero_place_stop.write() {
+                stops.insert(ai_player, OwedSteps::new(actions));
+            }
+            return Some(zero.shorten.clone());
+        }
+    }
     let acts_at_place = |shorten: &&GameAction| {
         engine::ai_support::shortened_priority_state(state, ai_player, shorten)
             .and_then(|place| choose_action(&place, ai_player, config, rng))
@@ -842,16 +959,125 @@ fn shortcut_answer(
             matches!(
                 action,
                 GameAction::RespondToShortcut {
-                    response: engine::analysis::loop_check::ShortcutResponse::Shorten { .. },
-                } | GameAction::PrecastCopyShortcut {
-                    response: engine::types::actions::PrecastCopyShortcutResponse::Shorten { .. },
-                    ..
-                }
+                    response: engine::analysis::loop_check::ShortcutResponse::Shorten {
+                        at_iteration
+                    },
+                } if *at_iteration != 0
             )
         })
         .filter(acts_at_place)
         .or_else(|| domain.iter().find(|action| is_shortcut_accept(action)))
         .cloned()
+}
+
+/// Trials one decision may spend finding, simulating and proving its zero-place answer; an
+/// exhausted budget proves no answer.
+const ZERO_PLACE_TRIALS: usize = 256;
+
+/// A settle's answer while `holder` performs the sequence `window` proposes: a pass at any priority,
+/// `holder`'s recorded answer at its own prompt (CR 732.2a). Any other prompt, the AI's own
+/// included, has none: a queued answer holds only its own actions.
+fn zero_place_settle_answer(
+    window: &GameState,
+    holder: PlayerId,
+    board: &GameState,
+) -> Option<GameAction> {
+    crate::manland::pass_at_priority(board).or_else(|| {
+        (board.waiting_for.acting_player() == Some(holder))
+            .then(|| engine::ai_support::recorded_answer(window, board))
+            .flatten()
+    })
+}
+
+/// `board` settled to `zero`'s stop frame with none of `entries` on the stack.
+fn settle_zero_place(
+    window: &GameState,
+    zero: &engine::ai_support::ZeroPlace,
+    board: GameState,
+    entries: &[ObjectId],
+) -> Option<GameState> {
+    let holder = zero.stop.holder();
+    crate::manland::settle(
+        board,
+        |board| zero.stop.settled(board, entries),
+        |board| zero_place_settle_answer(window, holder, board),
+    )
+}
+
+/// S_ctrl: the loop's proposer performs it from `zero`'s place once the AI passes there.
+fn zero_place_control_performs(
+    window: &GameState,
+    zero: &engine::ai_support::ZeroPlace,
+    budget: &mut engine::ai_support::DefuseBudget,
+) -> bool {
+    settle_zero_place(window, zero, zero.place.clone(), &[])
+        .and_then(|control| engine::ai_support::period_performability(window, &control, budget))
+        .is_some_and(|read| read.verdict == engine::ai_support::PeriodVerdict::Performs)
+}
+
+/// CR 732.2b + CR 732.2c: the actions of the first answer at `zero`'s place that stops the
+/// sequence `window` proposes. A loop is stopped when its proposer performs it from the place
+/// passed (S_ctrl) but cannot from any frame after the answer: each priority of the proposer with
+/// the answer still on the stack (F′, CR 117.3c + CR 117.3d), each frame the proposer's performance
+/// from there stops at, once settled (S′, CR 608.2b), and the settled frame (S). A pre-cast route
+/// is stopped when its spell or its observer is gone at S. A frame no settle reaches is no stop.
+/// Only answers whose options `admit` keeps are searched.
+fn proven_stop(
+    window: &GameState,
+    zero: &engine::ai_support::ZeroPlace,
+    admit: impl FnMut(
+        &GameState,
+        Vec<engine::ai_support::CandidateAction>,
+    ) -> Vec<engine::ai_support::CandidateAction>,
+) -> Option<Vec<GameAction>> {
+    use engine::ai_support::{DefuseBudget, PeriodVerdict, ZeroPlaceStop};
+    let holder = zero.stop.holder();
+    let mut budget = DefuseBudget::new(ZERO_PLACE_TRIALS);
+    let cannot = |frame: &GameState, budget: &mut DefuseBudget| {
+        engine::ai_support::period_performability(window, frame, budget)
+            .filter(|read| read.verdict == PeriodVerdict::Cannot)
+    };
+    let chosen = match zero.stop {
+        ZeroPlaceStop::Loop { .. } => {
+            if !zero_place_control_performs(window, zero, &mut budget) {
+                return None;
+            }
+            zero.first_answer(&mut budget, admit, |candidate, budget| {
+                let mut reactions = Vec::new();
+                let Some(settled) = crate::manland::settle(
+                    candidate.end.clone(),
+                    |board| {
+                        if board.waiting_for == (WaitingFor::Priority { player: holder })
+                            && board
+                                .stack
+                                .iter()
+                                .any(|entry| candidate.entries.contains(&entry.id))
+                        {
+                            reactions.push(board.clone());
+                            return false;
+                        }
+                        zero.stop.settled(board, &candidate.entries)
+                    },
+                    |board| zero_place_settle_answer(window, holder, board),
+                ) else {
+                    return false;
+                };
+                reactions.iter().all(|reaction| {
+                    cannot(reaction, &mut *budget).is_some_and(|read| {
+                        read.stops.into_iter().all(|stop| {
+                            settle_zero_place(window, zero, stop, &candidate.entries)
+                                .is_some_and(|s_prime| cannot(&s_prime, &mut *budget).is_some())
+                        })
+                    })
+                }) && cannot(&settled, &mut *budget).is_some()
+            })
+        }
+        ZeroPlaceStop::Precast { .. } => zero.first_answer(&mut budget, admit, |candidate, _| {
+            settle_zero_place(window, zero, candidate.end.clone(), &candidate.entries)
+                .is_some_and(|settled| engine::ai_support::precast_defused(window, &settled))
+        }),
+    };
+    chosen.map(|candidate| candidate.actions)
 }
 
 fn fast_priority_action(
@@ -1415,9 +1641,6 @@ fn large_board_main_phase_fast_action_from_actions(
     // participate. Spell mana value remains the deterministic baseline that
     // this shortcut historically used; policies may adjust or reject it.
     let decision = build_decision_context(state);
-    let context = build_ai_context_with_session(state, ai_player, config, Arc::clone(session));
-    let policies = PolicyRegistry::shared();
-
     let candidates = decision
         .candidates
         .iter()
@@ -1427,7 +1650,32 @@ fn large_board_main_phase_fast_action_from_actions(
         .filter(|candidate| actions.contains(&candidate.action))
         .cloned()
         .collect();
-    let candidates = gate_candidates(state, &decision, candidates, ai_player, config, &context);
+    admitted_scores(state, &decision, ai_player, candidates, config, session)
+        .into_iter()
+        .max_by(|(left, left_score), (right, right_score)| {
+            left_score
+                .partial_cmp(right_score)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| right.action.cmp_stable(&left.action))
+        })
+        .map(|(candidate, _)| candidate.action)
+}
+
+/// `candidates` with their scores, in their order, kept when the tactical gate admits them, the
+/// loop guards allow them, and their mana-value baseline plus policy fold is finite (a `Reject`
+/// folds to −∞). The lethal-reach roots answer to [`root_action_is_admitted`] instead.
+fn admitted_scores(
+    state: &GameState,
+    decision: &engine::ai_support::AiDecisionContext,
+    ai_player: PlayerId,
+    candidates: Vec<engine::ai_support::CandidateAction>,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+) -> Vec<(engine::ai_support::CandidateAction, f64)> {
+    let context = build_ai_context_with_session(state, ai_player, config, Arc::clone(session));
+    let policies = PolicyRegistry::shared();
+    let mut sweep = PolicySweep::new(state, decision);
+    let candidates = gate_candidates_in_sweep(&mut sweep, candidates, ai_player, config, &context);
 
     candidates
         .into_iter()
@@ -1441,26 +1689,42 @@ fn large_board_main_phase_fast_action_from_actions(
                 GameAction::CastSpell { object_id, .. } => intrinsic_value(state, *object_id),
                 _ => 0.0,
             };
-            let tactical = policies.score(&PolicyContext {
-                state,
-                decision: &decision,
-                candidate: &candidate,
-                ai_player,
-                config,
-                context: &context,
-                cast_facts: cast_facts_for_action(state, &candidate.action, ai_player),
-                search_depth: SearchDepth::Root,
-            });
-            (candidate.action, baseline + tactical + penalty)
+            let tactical = policies
+                .fold_scores(
+                    &PolicyContext {
+                        state,
+                        decision,
+                        candidate: &candidate,
+                        ai_player,
+                        config,
+                        context: &context,
+                        cast_facts: cast_facts_for_action(state, &candidate.action, ai_player),
+                        search_depth: SearchDepth::Root,
+                    },
+                    None,
+                    &mut sweep,
+                )
+                .rest;
+            (candidate, baseline + tactical + penalty)
         })
         .filter(|(_, score)| score.is_finite())
-        .max_by(|(left_action, left_score), (right_action, right_score)| {
-            left_score
-                .partial_cmp(right_score)
-                .unwrap_or(Ordering::Equal)
-                .then_with(|| right_action.cmp_stable(left_action))
-        })
-        .map(|(action, _)| action)
+        .collect()
+}
+
+/// The candidates of `ai_player`'s decision at `state` that [`admitted_scores`] keeps, in their
+/// order: the check a queued answer passes before it is chosen.
+fn admitted_candidates(
+    state: &GameState,
+    ai_player: PlayerId,
+    candidates: Vec<engine::ai_support::CandidateAction>,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+) -> Vec<engine::ai_support::CandidateAction> {
+    let decision = build_decision_context(state);
+    admitted_scores(state, &decision, ai_player, candidates, config, session)
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect()
 }
 
 /// Emit a structured decision-trace event for the chosen tactical action.
@@ -1917,6 +2181,11 @@ pub fn fallback_action(
             .first()
             .copied()
             .map(|target| GameAction::ChooseEntryAttackTarget { target }),
+        WaitingFor::EntryBlockingAttackerChoice {
+            valid_attackers, ..
+        } => valid_attackers.first().copied().map(|attacker| GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(attacker)),
+        }),
 
         // TargetSelection returned from the early current-legal-target branch.
         WaitingFor::TargetSelection { .. } => unreachable!("handled before fallback match"),
@@ -2893,7 +3162,7 @@ pub fn fallback_action(
         // non-trivial fallback that minimises self-sacrifice.
         WaitingFor::KeepWithinTotalPowerChoice { eligible, cap, .. } => {
             let power = |id: &engine::types::identifiers::ObjectId| {
-                state.objects.get(id).and_then(|o| o.power).unwrap_or(0)
+                state.objects.get(id).and_then(|o| o.power(Reader::Outside)).unwrap_or(0)
             };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
@@ -2935,9 +3204,10 @@ pub fn fallback_action(
                 pile_a: engine::ai_support::balanced_pile_partition(state, &eligible),
             })
         }
-        WaitingFor::SeparatePilesChoice { .. } => Some(GameAction::ChoosePile {
-            pile: engine::types::game_state::PileSide::A,
-        }),
+        WaitingFor::SeparatePilesChoice { .. } => {
+            crate::policies::pile_partition::choose_private_library_pile(state, contract.semantic_owner)
+                .or(Some(GameAction::ChoosePile { pile: engine::types::game_state::PileSide::A }))
+        }
         WaitingFor::MoveCountersDistribution { .. } => {
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
@@ -3116,6 +3386,18 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    // Both scored and direct decisions evaluate the original public piles.
+    // A determinized library can replace an unindexed reveal with a random face.
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        let contract = AiDecisionContract::issue(state, ai_player);
+        return contract
+            .contains_action(state, &action)
+            .then_some((action, 1.0))
+            .into_iter()
+            .collect();
+    }
     // A certified lethal line — its next step at priority, or the mode, X, and
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
@@ -3321,6 +3603,9 @@ fn score_candidates_uncertified(
 /// `activated_abilities_this_turn` clears on turn change. CR 117.1b permits
 /// unbounded activation at priority, so the activation and same-card cast caps
 /// are AI-pathology safeguards rather than game rules.
+///
+/// A cancelled madness or miracle cast returns to its offer with no pass
+/// between, so the same list stops the AI from announcing it again.
 fn priority_action_is_allowed_by_loop_guards(
     state: &GameState,
     ai_player: PlayerId,
@@ -3375,6 +3660,10 @@ fn priority_action_is_allowed_by_loop_guards(
                     .and_then(|key| state.activated_abilities_this_turn.get(key).copied())
                     .unwrap_or(0)
                     < MAX_ACTIVATIONS_PER_SOURCE_PER_TURN
+        }
+        GameAction::CastSpellAsMadness { object_id, .. }
+        | GameAction::CastSpellAsMiracle { object_id, .. } => {
+            !state.cancelled_casts.contains(object_id)
         }
         _ => true,
     }
@@ -3656,8 +3945,7 @@ fn evoke_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAc
 /// This is the single production seam for root payment ranking; tests exercise
 /// it directly to prove the enabled-search beam boundary.
 fn rank_root_payment_candidates(
-    state: &GameState,
-    decision: &engine::ai_support::AiDecisionContext,
+    sweep: &mut PolicySweep<'_>,
     prepared: &[PreparedCandidate],
     gated: &[crate::tactical_gate::GatedCandidate],
     continuation_witnesses: &[(GameAction, f64)],
@@ -3667,7 +3955,7 @@ fn rank_root_payment_candidates(
     let mut ranked: Vec<RankedCandidate> = gated
         .iter()
         .map(|gated_candidate| {
-            let direct = score_existing_root_candidate(state, decision, gated_candidate, services);
+            let direct = score_existing_root_candidate(sweep, gated_candidate, services);
             let ranked = prepared
                 .iter()
                 .find(|prepared_candidate| {
@@ -3711,13 +3999,11 @@ fn rank_root_payment_candidates(
 /// the root candidate pipeline again, which would recursively certify fetch
 /// routes from a simulated terminal.
 fn score_existing_root_candidate(
-    state: &GameState,
-    decision: &engine::ai_support::AiDecisionContext,
+    sweep: &mut PolicySweep<'_>,
     candidate: &crate::tactical_gate::GatedCandidate,
     services: &PlannerServices<'_>,
 ) -> RootTacticalScore {
-    let score =
-        services.root_tactical_score(state, decision, &candidate.candidate, services.ai_player);
+    let score = services.root_tactical_score(sweep, &candidate.candidate, services.ai_player);
     RootTacticalScore {
         weighted: score.weighted + candidate.penalty,
         deferral: score.deferral,
@@ -3744,6 +4030,15 @@ fn inject_prospective_fetch_scores(
                 state,
                 &root.candidate,
                 &cast_bindings,
+                |board, candidates| {
+                    admitted_candidates(
+                        board,
+                        services.ai_player,
+                        candidates,
+                        services.config,
+                        &services.context.session,
+                    )
+                },
                 |terminal, _cast| services.evaluate_state(terminal),
             )?;
             proposals.push((root.candidate.action.clone(), prompt));
@@ -3843,7 +4138,8 @@ fn has_certified_fetch_then_cast_route(state: &GameState, ai_player: PlayerId) -
         && fetch_route_validated_domain(state, ai_player)
             .into_iter()
             .any(|candidate| {
-                certify_fetch_then_cast(state, &candidate, &casts, |_, _| 0.0).is_some()
+                // A route only declines the fast path; the scored path admits the cast itself.
+                certify_fetch_then_cast(state, &candidate, &casts, |_, c| c, |_, _| 0.0).is_some()
             })
 }
 
@@ -4177,6 +4473,7 @@ fn score_candidates_core_for_root(
             Some(session.as_ref()),
             services.context.opponent_threat.as_ref(),
             Some(services.deadline),
+            services.deadline,
         ) {
             return vec![(action, 1.0)];
         }
@@ -4191,9 +4488,9 @@ fn score_candidates_core_for_root(
         services.context.payment_surplus.seed(seeds);
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
+    let mut sweep = PolicySweep::new(state, &ctx);
     let gated = gate_prepared_candidates(
-        state,
-        &ctx,
+        &mut sweep,
         prepared.clone(),
         ai_player,
         config,
@@ -4249,8 +4546,7 @@ fn score_candidates_core_for_root(
             deadline_override.is_none().then_some(session),
         );
         let ranked = rank_root_payment_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             &prepared,
             &gated,
             &prospective_scores,
@@ -4287,9 +4583,8 @@ fn score_candidates_core_for_root(
         let mut out: Vec<_> = gated
             .into_iter()
             .map(|candidate| {
-                let score = services.tactical_score(
-                    state,
-                    &ctx,
+                let score = services.tactical_score_in_sweep(
+                    &mut sweep,
                     &candidate.candidate,
                     ai_player,
                     SearchDepth::Root,
@@ -4785,6 +5080,34 @@ pub(crate) fn deterministic_choice(
     actions: &[GameAction],
     context: Option<&AiContext>,
 ) -> Option<GameAction> {
+    deterministic_choice_with_deadline(
+        state,
+        ai_player,
+        config,
+        actions,
+        context,
+        context.map_or_else(engine::util::Deadline::none, |context| context.deadline),
+    )
+}
+
+/// [`deterministic_choice`] for a caller with no [`AiContext`] that still runs
+/// under the search's deadline: quiescence
+/// (`planner::PlannerServices::quiesce_with_policy`) answers rollouts'
+/// mechanical prompts, including `DeclareAttackers`, whose engine swarm witness
+/// checks `search_deadline` between block declarations.
+pub(crate) fn deterministic_choice_with_deadline(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    actions: &[GameAction],
+    context: Option<&AiContext>,
+    search_deadline: engine::util::Deadline,
+) -> Option<GameAction> {
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        return Some(action);
+    }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
         .or_else(|| {
@@ -5014,13 +5337,22 @@ pub(crate) fn deterministic_choice(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let kept: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
+        let ideal: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
             // Up-to selection with no valuable cards — take nothing
             Vec::new()
         } else {
             scored.iter().take(*keep_count).map(|(id, _)| *id).collect()
         };
-        return Some(GameAction::SelectCards { cards: kept });
+        // The enumeration behind the contract is capped, so the ideal pick can
+        // be unissued (a dig over a pool wider than the cap); answer from the
+        // domain with the most valuable issued selection. The empty set is
+        // issued for every "up to" dig, so the take-nothing rule above holds.
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::MostValuable,
+        ));
     }
 
     // CR 401.2 + CR 401.4: the submission is a full ARRANGEMENT of the
@@ -5101,12 +5433,21 @@ pub(crate) fn deterministic_choice(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         // CR 701.25a: the action is the ordered keep-on-top set; cards left out
-        // are milled. Keep the higher-value half on top (best drawn first) and
-        // let the worse half fall into the graveyard.
+        // are milled. Aim to keep the higher-value half on top (best drawn
+        // first) and let the worse half fall into the graveyard.
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         let keep_count = scored.len() / 2;
-        let top_cards: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
-        return Some(GameAction::SelectCards { cards: top_cards });
+        let ideal: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
+        // The engine issues a sample of the "any number" domain (none, each
+        // single card, all), so from four or more cards the half is unissued:
+        // a synthesized pair was refused by the contract and the AI controller
+        // halted on `SurveilChoice`. Answer from the issued domain.
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::Nearest,
+        ));
     }
 
     if let WaitingFor::ArrangePlanarDeckTopChoice {
@@ -5550,6 +5891,7 @@ pub(crate) fn deterministic_choice(
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline: context.map(|c| c.deadline),
+                search_deadline,
             },
             context.and_then(|c| c.opponent_threat.as_ref()),
         );
@@ -5593,6 +5935,7 @@ fn deterministic_combat_choice(
     session: Option<&AiSession>,
     opponent_threat: Option<&ThreatProfile>,
     comparison_deadline: Option<engine::util::Deadline>,
+    search_deadline: engine::util::Deadline,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
     // opened it, and that declaration was completed under
@@ -5625,6 +5968,7 @@ fn deterministic_combat_choice(
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline,
+                search_deadline,
             },
             opponent_threat,
         );
@@ -5683,60 +6027,12 @@ fn validated_declare_attackers(
     engine::game::combat::complete_attacker_proposal(state, &planned, &[], posture)
 }
 
-/// CR 704.5g: does `share` of a divided damage pool destroy this target?
-///
-/// CR 702.12b: an indestructible creature ignores the lethal-damage
-/// state-based action, so no share kills it. A body already at 0 or less
-/// toughness is dying to CR 704.5f regardless, and a player or planeswalker is
-/// not a kill at all. CR 702.2b + CR 704.5h: from a deathtouch source any
-/// nonzero share is lethal.
-fn share_is_lethal(
-    state: &GameState,
-    target: &TargetRef,
-    share: u32,
-    source_has_deathtouch: bool,
-) -> bool {
-    let TargetRef::Object(id) = target else {
-        return false;
-    };
-    state.objects.get(id).is_some_and(|object| {
-        object.card_types.core_types.contains(&CoreType::Creature)
-            && object.toughness.unwrap_or(0) > 0
-            && !object.has_keyword(&Keyword::Indestructible)
-            // The threshold comes from `combat_damage::lethal_damage_needed`,
-            // the documented single authority for how much a body absorbs; it
-            // already accounts for damage already marked.
-            && share
-                >= engine::game::combat_damage::lethal_damage_needed(
-                    state,
-                    *id,
-                    source_has_deathtouch,
-                )
-    })
-}
-
 /// Strict-improvement margin for summed division scores: equal kill sets summed
 /// in a different entry order may differ by an ulp, and must still tie.
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
-/// CR 601.2d + CR 608.2d: pick the offered damage division with the best kill
-/// score, keeping the earlier division on a tie (the root re-sorts candidates by
-/// `cmp_stable` before this runs; unsorted callers such as quiescence keep the
-/// engine's emission order).
-///
-/// The kill score depends on the division's scope:
-/// - `AnnouncedTargets` (CR 601.2d): each destroyed creature target counts
-///   +1 — the chooser announced those targets to destroy them.
-/// - `ResolutionCandidates` (CR 608.2d): the recipients are whoever the effect
-///   names, so each destroyed creature scores its intrinsic value, positive
-///   when an opponent of the chooser controls it and negative otherwise. A
-///   division that destroys nothing (0) beats any that destroys a friendly
-///   body, and among opposed bodies the most valuable is preferred.
-///
-/// Lethality reads the dividing source's deathtouch through the engine's
-/// `deal_damage::division_source_has_deathtouch` (CR 702.2b + CR 704.5h).
-/// Only `DistributionUnit::Damage` has a lethality notion; counter and life
-/// divisions fall through to the ordinary scoring path.
+/// CR 601.2d + CR 608.2d: break ties between offered damage divisions.
+/// Keep emission order on equal scores, unknown outcomes or excess work.
 fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option<GameAction> {
     let WaitingFor::DistributeAmong {
         player: chooser,
@@ -5747,64 +6043,80 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     else {
         return None;
     };
-    let value_for = match scope {
+    let divisions = actions.iter().filter_map(|action| match action {
+        GameAction::DistributeAmong { distribution } => Some((action, distribution)),
+        _ => None,
+    });
+    // A single offer still competes with CancelCast in the ordinary pipeline.
+    let mut offers = divisions.clone();
+    let (first, _) = offers.next()?;
+    offers.next()?;
+    let mut shares_left = MAX_DIVISION_SHARES;
+    match scope {
         // CR 614.9: shares protect these recipients from incoming damage.
-        DistributionScope::DamageReplacement { .. } => return None,
-        DistributionScope::AnnouncedTargets => None,
-        DistributionScope::ResolutionCandidates { .. } => Some(*chooser),
-    };
-    let divisions: Vec<&GameAction> = actions
-        .iter()
-        .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
-        .collect();
-    // Strictly additive: this arm exists to break the tie between the engine's
-    // OFFERED divisions. With a single division on the table the candidate set
-    // is whatever it was before the lethal-first split was added, so leave it to
-    // the ordinary pipeline (which may prefer `CancelCast` when a pending cast
-    // makes that an option).
-    if divisions.len() < 2 {
-        return None;
-    }
-    let source_has_deathtouch =
-        engine::game::effects::deal_damage::division_source_has_deathtouch(state, scope);
-    let kill_score = |target: &TargetRef| -> f64 {
-        match value_for {
-            None => 1.0,
-            Some(player) => {
-                let TargetRef::Object(id) = target else {
-                    return 0.0;
+        DistributionScope::DamageReplacement { .. } => None,
+        DistributionScope::AnnouncedTargets => {
+            let mut best = None;
+            for (index, (action, distribution)) in divisions.enumerate() {
+                if index >= MAX_DIVISION_OFFERS || distribution.len() > shares_left {
+                    return Some(first.clone());
+                }
+                shares_left -= distribution.len();
+                let Some(score) = engine::ai_support::preview_announced_division_score(
+                    state,
+                    distribution,
+                    *chooser,
+                ) else {
+                    continue;
                 };
-                let Some(object) = state.objects.get(id) else {
-                    return 0.0;
-                };
-                let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                if engine::game::players::is_opponent(state, player, object.controller) {
-                    value
-                } else {
-                    -value
+                if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
+                    best = Some((score, action));
                 }
             }
+            Some(best.map_or(first, |(_, action)| action).clone())
         }
-    };
-    let mut best: Option<(f64, &GameAction)> = None;
-    for action in divisions {
-        let GameAction::DistributeAmong { distribution } = action else {
-            continue;
-        };
-        let score: f64 = distribution
-            .iter()
-            .filter(|(target, share)| share_is_lethal(state, target, *share, source_has_deathtouch))
-            .map(|(target, _)| kill_score(target))
-            .sum();
-        let is_better = match best {
-            Some((best_score, _)) => score > best_score + DIVISION_SCORE_EPSILON,
-            None => true,
-        };
-        if is_better {
-            best = Some((score, action));
+        DistributionScope::ResolutionCandidates { .. } => {
+            // The chooser is already mid-effect. Value each destroyed body
+            // by its intrinsic value, preserving the source of the paused hit.
+            let mut damage =
+                engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+            let mut best = first;
+            let mut best_score = f64::NEG_INFINITY;
+            for (action, distribution) in divisions {
+                if distribution.len() > shares_left {
+                    return Some(first.clone());
+                }
+                shares_left -= distribution.len();
+                let mut score = 0.0;
+                for (target, share) in distribution {
+                    let TargetRef::Object(id) = target else {
+                        continue;
+                    };
+                    let Some(hit) = damage.try_forecast(target, *share) else {
+                        return Some(first.clone());
+                    };
+                    if !hit.kills_creature {
+                        continue;
+                    }
+                    let value = crate::eval::evaluate_creature_intrinsic(state, *id);
+                    if engine::game::players::is_opponent(
+                        state,
+                        *chooser,
+                        state.objects[id].controller,
+                    ) {
+                        score += value;
+                    } else {
+                        score -= value;
+                    }
+                }
+                if score > best_score + DIVISION_SCORE_EPSILON {
+                    best = action;
+                    best_score = score;
+                }
+            }
+            Some(best.clone())
         }
     }
-    best.map(|(_, action)| action.clone())
 }
 
 fn prefer_land_drop(
@@ -6000,6 +6312,87 @@ fn is_plan_payoff_name(features: &DeckFeatures, name: &str) -> bool {
             .any(|n| n == name)
 }
 
+/// How [`issued_selection_for`] ranks the issued selections when the
+/// heuristic's ideal set was not issued.
+#[derive(Clone, Copy)]
+enum UnissuedIdeal {
+    /// The selection with the fewest cards added to or dropped from the ideal
+    /// set, ties going to the higher total value. Right for a keep-on-top split
+    /// (surveil), where every looked-at card is either kept or milled and the
+    /// ideal half is a deliberate trade-off rather than a list of wanted cards.
+    Nearest,
+    /// The selection with the highest total value, like the constrained dig
+    /// branch. Right for a dig, where each kept card is a gain: an ideal pick
+    /// that includes a card past the capped enumeration must fall back to the
+    /// best offered cards, never to the empty set merely because it is one
+    /// card away (Vivien's Arkbow at X = 13, best creature last).
+    MostValuable,
+}
+
+/// Rank the AI contract's issued selections for a "keep some of these cards"
+/// prompt, aiming for the heuristic's `ideal` set.
+///
+/// `AiDecisionContract::contains_action` is set membership over a capped
+/// enumeration, so a selection synthesized from the prompt payload can be legal
+/// and still unissued, which `choose_action` reports as "no action" and the AI
+/// controller treats as a stuck seat (#6942, #6973). Ranking the issued
+/// selections makes membership hold by construction: the ideal set wins when it
+/// was issued; otherwise `fallback` ranks the issued selections, with full ties
+/// going to the enumerator's order. Each selection's ranking key is computed
+/// once. The kept cards are returned best first, which is the top-of-library
+/// order for keep-on-top prompts; set membership ignores order.
+///
+/// A caller that passes no issued selection (a heuristic probe without a
+/// domain) gets the ideal set itself; every submission is still bound by the
+/// contract gate in `choose_action`.
+fn issued_selection_for(
+    state: &GameState,
+    actions: &[GameAction],
+    ideal: &[ObjectId],
+    fallback: UnissuedIdeal,
+) -> GameAction {
+    let total_value = |selection: &[ObjectId]| {
+        selection
+            .iter()
+            .map(|&id| intrinsic_value(state, id))
+            .sum::<f64>()
+    };
+    let is_ideal = |selection: &[ObjectId]| {
+        selection.len() == ideal.len() && selection.iter().all(|id| ideal.contains(id))
+    };
+    let chosen: &[ObjectId] = if issued_selections(actions).any(|s| is_ideal(s)) {
+        ideal
+    } else {
+        // `min_by` keeps the first of equal elements, so full ties stay in the
+        // enumerator's order. Keys are computed once per selection, not per
+        // comparison.
+        let keyed = issued_selections(actions).map(|selection| {
+            let distance = match fallback {
+                UnissuedIdeal::Nearest => {
+                    selection.iter().filter(|id| !ideal.contains(id)).count()
+                        + ideal.iter().filter(|id| !selection.contains(id)).count()
+                }
+                UnissuedIdeal::MostValuable => 0,
+            };
+            (selection, distance, total_value(selection))
+        });
+        keyed
+            .min_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal))
+            })
+            .map_or(ideal, |(selection, _, _)| selection.as_slice())
+    };
+    let mut kept: Vec<_> = chosen
+        .iter()
+        .map(|&id| (id, intrinsic_value(state, id)))
+        .collect();
+    kept.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    GameAction::SelectCards {
+        cards: kept.into_iter().map(|(id, _)| id).collect(),
+    }
+}
+
 /// The card selections the engine issued for the current prompt.
 ///
 /// This is the AI's entire legal answer domain for a selection window:
@@ -6135,6 +6528,7 @@ mod tests {
     use crate::policies::mulligan::{registry_keeps, FREE_REVEAL_BOUND};
     use crate::policies::registry::NUDGE_MAX;
     use crate::policies::tests::activation_patience_repro::add_instant_face;
+    use crate::session::SubmissionOutcome;
     use engine::ai_support::{
         ActionMetadata, AiDecisionContext, CandidateAction, CertifiedPactPlan, TacticalClass,
     };
@@ -7329,8 +7723,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prospective_fetch_choice_survives_to_the_real_search_prompt() {
+    /// The VeryHard browser route at `seat`'s decision: a pool worker scores its own copy of `state`
+    /// seeded by `pool_seed`, with no session, and the main worker selects with `session`.
+    fn worker_route_selection(
+        state: &GameState,
+        seat: PlayerId,
+        session: &Arc<AiSession>,
+        pool_seed: u64,
+    ) -> AiDecisionSelection {
+        let mut worker = state.clone();
+        worker.rng_seed = pool_seed;
+        worker.rng = engine::types::game_state::GameRng::seed_from_u64(pool_seed);
+        let config = create_config_for_players(
+            AiDifficulty::VeryHard,
+            Platform::Wasm,
+            state.players.len() as u8,
+        );
+        let scores = score_candidates_for_parallel_worker(&worker, seat, &config, None);
+        assert!(
+            !scores.is_empty(),
+            "reach-guard: pool seed {pool_seed} sends scores"
+        );
+        select_from_worker_scores(
+            state,
+            session,
+            &AiDecisionContract::issue(state, seat),
+            scores,
+            config.temperature,
+            &mut SmallRng::seed_from_u64(pool_seed),
+            true,
+        )
+    }
+
+    /// P0's Misty Rainforest ("{T}, Pay 1 life, Sacrifice this land: Search your library for a
+    /// Forest or Island card, put it onto the battlefield, then shuffle."), three Mountains, a
+    /// Forest and an Island in its library and Phantom Monster ({3}{U}, "Flying") in hand; P1 has
+    /// a library of Mountains. Returns the runner, Misty, the Forest, the Island and the Monster.
+    fn misty_phantom_board() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
         let db = integration_card_db();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -7351,6 +7780,38 @@ mod tests {
         }
         let mut runner = scenario.build();
         rehydrate_game_from_card_db(runner.state_mut(), &db);
+        (runner, misty, forest, island, phantom)
+    }
+
+    /// A bound cast the admission refuses on the post-fetch state certifies no route; the same
+    /// board certifies one when every cast is admitted.
+    #[test]
+    fn fetch_cast_refused_by_admit_is_no_terminal() {
+        let (runner, ..) = misty_phantom_board();
+        let state = runner.state();
+        let casts = hand_identity_bindings(state, P0);
+        let certified = |refuse: bool| {
+            validated_candidate_actions_for_semantic_owner(state, P0)
+                .iter()
+                .filter(|candidate| {
+                    certify_fetch_then_cast(
+                        state,
+                        candidate,
+                        &casts,
+                        |_, c| if refuse { Vec::new() } else { c },
+                        |_, _| 0.0,
+                    )
+                    .is_some()
+                })
+                .count()
+        };
+        assert!(certified(false) > 0, "reach-guard: Misty is certified");
+        assert_eq!(certified(true), 0);
+    }
+
+    #[test]
+    fn prospective_fetch_choice_survives_to_the_real_search_prompt() {
+        let (mut runner, misty, forest, island, phantom) = misty_phantom_board();
         let config = create_config(AiDifficulty::Medium, Platform::Native);
         let session = AiSession::arc_from_game(runner.state());
         let mut rng = SmallRng::seed_from_u64(17);
@@ -7362,8 +7823,14 @@ mod tests {
                 .map(|candidate| {
                     (
                         candidate.action.clone(),
-                        certify_fetch_then_cast(runner.state(), &candidate, &casts, |_, _| 0.0)
-                            .is_some(),
+                        certify_fetch_then_cast(
+                            runner.state(),
+                            &candidate,
+                            &casts,
+                            |_, c| c,
+                            |_, _| 0.0,
+                        )
+                        .is_some(),
                     )
                 })
                 .collect();
@@ -7418,13 +7885,85 @@ mod tests {
         runner
             .act(fetch_pick.expect("Island selection"))
             .expect("selection applies");
+
+        // FU1: the VeryHard worker route plays the held cast through the session's follow-up,
+        // which stays owed at this decision until the cast applies.
+        let owed = || {
+            (session.prospective_fetch_follow_up.read().unwrap().get(&P0))
+                .map_or(0, |owed| owed.owed().len())
+        };
+        assert_eq!(owed(), 1, "reach-guard: the certified follow-up is held");
+        for pool_seed in 0..=3 {
+            let selection = worker_route_selection(runner.state(), P0, &session, pool_seed);
+            assert!(
+                matches!(selection.action, Some(GameAction::CastSpell { object_id, .. }) if object_id == phantom),
+                "pool seed {pool_seed}: {:?}",
+                selection.action
+            );
+            assert_eq!(
+                selection.receipt.map(|receipt| receipt.status),
+                Some(crate::decision_receipt::AiDecisionReceiptStatus::Direct),
+                "pool seed {pool_seed}"
+            );
+            assert_eq!(owed(), 1, "pool seed {pool_seed}");
+        }
+
         let cast = choose_action_with_session(runner.state(), P0, &config, &mut rng, &session)
             .expect("Island unlocks Phantom Monster cast");
         assert!(matches!(cast, GameAction::CastSpell { object_id, .. } if object_id == phantom));
         runner
-            .act(cast)
+            .act(cast.clone())
             .expect("ordinary cast reducer commits Phantom Monster");
         assert_eq!(runner.state().objects[&phantom].zone, Zone::Stack);
+        assert_eq!(owed(), 1, "the cast stays owed until its host settles it");
+        session.settle_owed_steps(P0, SubmissionOutcome::Applied(&cast));
+        assert_eq!(owed(), 0, "the applied cast is no longer owed");
+    }
+
+    /// P0 controls Misty Rainforest and a Mountain, with a Forest, an Island and Grizzly Bears in
+    /// its library and `card` in hand; P1 has a library of Mountains. Returns the runner.
+    fn misty_mountain_board(card: &str) -> GameRunner {
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Misty Rainforest", "Mountain"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        for name in ["Forest", "Island", "Grizzly Bears"] {
+            scenario.add_real_card(P0, name, Zone::Library, &db);
+        }
+        scenario.add_real_card(P0, card, Zone::Hand, &db);
+        for _ in 0..10 {
+            scenario.add_real_card(P1, "Mountain", Zone::Library, &db);
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        runner
+    }
+
+    /// The fetch route arms its follow-up cast only when the AI's own checks admit it: Grizzly
+    /// Bears ({1}{G}) off the Mountain and the fetched Forest is armed, while Summoner's Pact
+    /// ("Search your library for a green creature card, reveal it, put it into your hand, then
+    /// shuffle. / At the beginning of your next upkeep, pay {2}{G}{G}. If you don't, you lose the
+    /// game.") cannot be paid for at that upkeep, so no route is armed.
+    #[test]
+    fn fetch_route_arms_only_an_admitted_follow_up_cast() {
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        for (card, admitted) in [("Grizzly Bears", true), ("Summoner's Pact", false)] {
+            let runner = misty_mountain_board(card);
+            for seed in 0..3 {
+                let session = AiSession::arc_from_game(runner.state());
+                let root = choose_action_with_session(
+                    runner.state(),
+                    P0,
+                    &config,
+                    &mut SmallRng::seed_from_u64(seed),
+                    &session,
+                );
+                let armed = (session.prospective_fetch_prompt.read().unwrap()).contains_key(&P0);
+                assert_eq!(armed, admitted, "{card} seed {seed}: {root:?}");
+            }
+        }
     }
 
     #[test]
@@ -8305,7 +8844,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();
@@ -9086,11 +9625,11 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = obj.power;
-        obj.base_toughness = obj.toughness;
+        obj.set_copiable_base_power(obj.power(Reader::Outside));
+        obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10088,7 +10627,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(2);
+        obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
@@ -10115,7 +10654,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10445,8 +10984,8 @@ mod tests {
         hidden_object.name = "Hidden Identity B".to_string();
         hidden_object.card_id = CardId(card_id.0 + 1);
         hidden_object.card_types.core_types.push(CoreType::Creature);
-        hidden_object.power = Some(7);
-        hidden_object.toughness = Some(7);
+        hidden_object.set_power(Some(7));
+        hidden_object.set_toughness(Some(7));
         assert_eq!(
             state.players[1].hand.len(),
             public_hand_count,
@@ -13532,16 +14071,15 @@ mod tests {
         let decision = build_decision_context(&state);
         let prepared = prepare_payment_candidates(&state, decision.candidates.clone());
         let prepared = services.validate_prepared_candidates(&state, prepared);
+        let mut sweep = PolicySweep::new(&state, &decision);
         let gated = gate_prepared_candidates(
-            &state,
-            &decision,
+            &mut sweep,
             prepared.clone(),
             P0,
             &enabled,
             &services.context,
         );
-        let beam =
-            rank_root_payment_candidates(&state, &decision, &prepared, &gated, &[], &services, 3);
+        let beam = rank_root_payment_candidates(&mut sweep, &prepared, &gated, &[], &services, 3);
         assert_eq!(
             beam.iter()
                 .map(|candidate| candidate.candidate.action.clone())
@@ -14096,6 +14634,37 @@ mod tests {
     }
 
     #[test]
+    fn loop_guard_stops_a_cancelled_offer_cast() {
+        let mut state = make_state();
+        let madness = add_spell_to_hand(&mut state, PlayerId(0), "Dark Withering", 6);
+        let miracle = add_spell_to_hand(&mut state, PlayerId(0), "Temporal Mastery", 7);
+        let offer_casts = [
+            GameAction::CastSpellAsMadness {
+                object_id: madness,
+                card_id: state.objects[&madness].card_id,
+                payment_mode: CastPaymentMode::Auto,
+            },
+            GameAction::CastSpellAsMiracle {
+                object_id: miracle,
+                card_id: state.objects[&miracle].card_id,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        ];
+        for cancelled in [false, true] {
+            if cancelled {
+                state.cancelled_casts.extend([madness, miracle]);
+            }
+            for action in &offer_casts {
+                assert_eq!(
+                    priority_action_is_allowed_by_loop_guards(&state, PlayerId(0), action),
+                    !cancelled,
+                    "cancelled: {cancelled}, {action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn search_prefers_board_advantage() {
         // Set up a state where AI (player 0) has options and a board advantage matters
         let mut state = make_state();
@@ -14223,8 +14792,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14260,8 +14829,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14315,8 +14884,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14367,8 +14936,8 @@ mod tests {
         {
             let titan_obj = state.objects.get_mut(&titan).unwrap();
             titan_obj.card_types.core_types.push(CoreType::Creature);
-            titan_obj.power = Some(6);
-            titan_obj.toughness = Some(6);
+            titan_obj.set_power(Some(6));
+            titan_obj.set_toughness(Some(6));
         }
         state
             .objects
@@ -16063,8 +16632,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -16429,7 +16998,10 @@ mod tests {
             assert!(outcome.state().objects[&attacker]
                 .attachments
                 .contains(&aura));
-            assert_eq!(runner.state().objects[&attacker].power, Some(6));
+            assert_eq!(
+                runner.state().objects[&attacker].power(Reader::Outside),
+                Some(6)
+            );
             assert!(runner.state().objects[&attacker].has_keyword(&Keyword::Trample));
             runner.advance_to_combat();
             runner
@@ -16464,7 +17036,7 @@ mod tests {
                 engine::types::events::GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 3, .. }
                     if *source_id == attacker && *id == walker)));
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 7
             );
 
@@ -16585,7 +17157,8 @@ mod tests {
                 )
             });
             assert!(fallback_action(runner.state(), &config, &no_normal).is_none());
-            let before_loyalty = runner.state().objects[&walker].counters[&CounterType::Loyalty];
+            let before_loyalty =
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty];
             let result = runner
                 .act(action)
                 .expect("issued fallback applies through the reducer");
@@ -16614,7 +17187,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 before_loyalty - if retirement == 0 { 2 } else { 0 }
             );
             assert_eq!(
@@ -16657,8 +17230,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -16819,9 +17392,9 @@ mod tests {
         let ctx = build_decision_context(state);
         let prepared = prepare_payment_candidates(state, ctx.candidates.clone());
         let prepared = services.validate_prepared_candidates(state, prepared);
+        let mut sweep = PolicySweep::new(state, &ctx);
         let gated = gate_prepared_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             prepared.clone(),
             services.ai_player,
             services.config,
@@ -16839,8 +17412,7 @@ mod tests {
             .collect();
         gated.sort_by(|left, right| left.candidate.action.cmp_stable(&right.candidate.action));
         rank_root_payment_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             &prepared,
             &gated,
             &[],
@@ -16937,8 +17509,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = engine::types::mana::ManaCost::Cost {
                 shards: Vec::new(),
                 generic: 1,
@@ -17552,8 +18124,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
         }
         set_cost(state, id, vec![ManaCostShard::Black], 5);
         id
@@ -18087,8 +18659,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&dork).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, dork, vec![ManaCostShard::Green], 0);
         push_mana_ability(&mut state, dork);
@@ -18097,8 +18669,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vanilla).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, vanilla, vec![ManaCostShard::Green], 0);
 
@@ -18271,6 +18843,243 @@ mod tests {
         runner.act(action).expect("issued arrangement must resolve");
         assert_eq!(runner.state().library_of(holder).front(), Some(&creature));
         assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
+    }
+
+    /// CR 701.25a allows any split of the looked-at cards. This test checks that
+    /// the AI answers Dream Eater's surveil with a selection in its decision
+    /// contract. The keep-the-better-half heuristic used to build a pair, which
+    /// the issued domain (none, one, or all of the cards) does not contain;
+    /// `choose_action` then returned `None` and the AI controller halted with
+    /// `ai-controller-stuck:SurveilChoice` — the reported turn-35 soft-lock
+    /// (Mirko, Obsessive Theorist returned Dream Eater, whose ETB surveils 4).
+    /// Dream Eater is built from its printed Oracle text and cast for real.
+    #[test]
+    fn surveil_four_is_answered_from_the_engine_issued_domain() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const DREAM_EATER: &str = "Flash\nFlying\nWhen this creature enters, surveil 4. When you do, you may return target nonland permanent an opponent controls to its owner's hand.";
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Library top-first: two lands, then two large creatures. The two most
+        // valuable cards are issued one at a time, never as a pair. The library
+        // cards' rules text is irrelevant; only their printed types, costs and
+        // sizes are.
+        let dreadnought = scenario
+            .add_creature_to_library_top(player, "Phyrexian Dreadnought", 12, 12)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        scenario
+            .add_creature_to_library_top(player, "Craw Wurm", 6, 4)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            });
+        scenario.add_land_to_library_top(player, "Forest");
+        scenario.add_land_to_library_top(player, "Island");
+        let dream_eater = scenario
+            .add_creature_to_hand(player, "Dream Eater", 4, 3)
+            .with_subtypes(vec!["Nightmare", "Sphinx"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 4,
+            })
+            .from_oracle_text_with_keywords(&["Flash", "Flying", "Surveil"], DREAM_EATER)
+            .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Blue; 6]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(dream_eater).commit();
+        // Resolve the creature spell, then its enters trigger.
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority passes resolve Dream Eater and its trigger");
+        }
+        let state = runner.state();
+        let WaitingFor::SurveilChoice {
+            player: chooser,
+            cards,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "Dream Eater's trigger must reach a surveil prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(cards.len(), 4, "premise: four cards are looked at");
+        let looked_at = cards.clone();
+
+        let contract = test_contract(state);
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer a surveil it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued surveil answer must resolve");
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::SurveilChoice { .. }),
+            "the surveil prompt must be answered"
+        );
+        assert_eq!(
+            runner.state().library_of(player).front(),
+            Some(&dreadnought),
+            "the most valuable looked-at card stays on top"
+        );
+        assert!(
+            looked_at
+                .iter()
+                .filter(|&&id| id != dreadnought)
+                .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
+            "the other three looked-at cards are put into the graveyard"
+        );
+    }
+
+    /// Vivien's Arkbow at X = 13 may put any one of thirteen eligible creatures
+    /// onto the battlefield. The AI contract offers only the first twelve as
+    /// single-card picks (`SELECTION_POOL_CAP`). With the best creature last, the
+    /// AI's ideal pick is unissued. Answering with the issued selection nearest to
+    /// it picked "take nothing" (one card away, where every offered creature is
+    /// two away), so the AI declined a free creature; synthesizing the ideal
+    /// pick was refused by the contract and stalled the seat. The AI must put
+    /// the most valuable offered creature onto the battlefield. Arkbow is built
+    /// from its printed Oracle text and activated for real.
+    #[test]
+    fn arkbow_wider_than_the_offered_pool_puts_an_offered_creature_onto_the_battlefield() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const ARKBOW: &str = "{X}, {T}, Discard a card: Look at the top X cards of your library. You may put a creature card with mana value X or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let green = |generic| ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic,
+        };
+        // Library top-first: Grizzly Bears x5, Hill Giant, Grizzly Bears x6,
+        // then Colossal Dreadmaw thirteenth, past the offered pool. Built
+        // bottom-up because each card goes on top. The library cards' rules
+        // text is irrelevant; only their printed types, costs and sizes are.
+        let dreadmaw = scenario
+            .add_creature_to_library_top(player, "Colossal Dreadmaw", 6, 6)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            })
+            .id();
+        let mut offered = Vec::new();
+        for position in (0..12).rev() {
+            let id = if position == 5 {
+                scenario
+                    .add_creature_to_library_top(player, "Hill Giant", 3, 3)
+                    .with_mana_cost(ManaCost::Cost {
+                        shards: vec![ManaCostShard::Red],
+                        generic: 3,
+                    })
+                    .id()
+            } else {
+                scenario
+                    .add_creature_to_library_top(player, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(green(1))
+                    .id()
+            };
+            offered.push(id);
+        }
+        offered.reverse();
+        let hill_giant = offered[5];
+        let discard = scenario.add_land_to_hand(player, "Forest").id();
+        let arkbow = scenario
+            .add_artifact_from_oracle(player, "Vivien's Arkbow", ARKBOW)
+            .as_legendary()
+            .with_mana_cost(green(1))
+            .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Green; 13]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner
+            .activate(arkbow, 0)
+            .x(13)
+            .pay_with(&[discard])
+            .resolve();
+
+        let state = runner.state();
+        let WaitingFor::DigChoice {
+            player: chooser,
+            selectable_cards,
+            keep_count,
+            up_to,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "Arkbow's activation must reach a dig prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(
+            (*keep_count, *up_to),
+            (1, true),
+            "premise: \"you may put a creature card\" keeps up to one"
+        );
+        assert_eq!(
+            selectable_cards.len(),
+            13,
+            "premise: all thirteen looked-at creatures are eligible"
+        );
+        let contract = test_contract(state);
+        assert!(
+            !contract.contains_action(
+                state,
+                &GameAction::SelectCards {
+                    cards: vec![dreadmaw]
+                }
+            ),
+            "premise: the thirteenth creature is past the offered pool"
+        );
+
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer the dig it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued dig answer must resolve");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "the dig must finish resolving, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.battlefield.contains(&hill_giant),
+            "the most valuable offered creature enters the battlefield"
+        );
+        assert!(
+            offered
+                .iter()
+                .filter(|&&id| id != hill_giant)
+                .all(|id| !state.battlefield.contains(id)),
+            "only one creature is put onto the battlefield"
+        );
     }
 
     /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
@@ -18564,7 +19373,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: engine::im::Vector::new(),
             completed: engine::im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: engine::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,
@@ -18583,6 +19392,669 @@ mod tests {
         );
     }
 
+    fn assert_private_library_pile_choice(
+        spell_name: &str,
+        hidden_card: Option<&str>,
+        chooser: PlayerId,
+        expected: engine::types::game_state::PileSide,
+    ) {
+        let mut config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        config.search.determinization_samples = 2;
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, spell_name, Zone::Hand, db);
+        let pile_a: Vec<_> = hidden_card
+            .map(|name| scenario.add_real_card(P0, name, Zone::Library, db))
+            .into_iter()
+            .collect();
+        for _ in pile_a.len()..4 {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Blue, ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .flat_map(|color| {
+                    (0..4).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                })
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let cast = runner.cast(spell);
+        if spell_name == "Fortune's Favor" {
+            cast.target_player(P1).resolve();
+        } else {
+            cast.resolve();
+        }
+        runner
+            .act(GameAction::SubmitPilePartition {
+                pile_a: pile_a.clone(),
+            })
+            .unwrap();
+        let state = runner.state();
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::SeparatePilesChoice { player, current, .. }
+                if *player == chooser && current.pile_a.len() == pile_a.len()
+                    && current.pile_b.len() == 4 - pile_a.len()
+        ));
+        let answer = GameAction::ChoosePile { pile: expected };
+        assert_eq!(
+            choose_action(
+                state,
+                chooser,
+                &config,
+                &mut rand::rngs::StdRng::seed_from_u64(42),
+            ),
+            Some(answer.clone()),
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+        assert_eq!(
+            score_candidates(state, chooser, &config),
+            [(answer, 1.0)],
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+    }
+
+    #[test]
+    fn private_library_pile_choice_is_independent_of_hidden_cards() {
+        use engine::types::game_state::PileSide;
+
+        for secret in ["Mountain", "Darksteel Colossus"] {
+            assert_private_library_pile_choice("Fortune's Favor", Some(secret), P0, PileSide::B);
+            assert_private_library_pile_choice(
+                "Riddles in the Dark",
+                Some(secret),
+                P1,
+                PileSide::A,
+            );
+        }
+    }
+
+    #[test]
+    fn private_library_pile_choice_with_empty_face_down_pile_respects_recipient() {
+        use engine::types::game_state::PileSide;
+
+        assert_private_library_pile_choice("Riddles in the Dark", None, P1, PileSide::A);
+        assert_private_library_pile_choice("Fortune's Favor", None, P0, PileSide::B);
+    }
+
+    fn arc_lightning_scenario() -> (GameScenario, ObjectId) {
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 2);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            P0, "Arc Lightning", false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+        ).with_mana_cost(parse_mtgjson_mana_cost("{2}{R}")).id();
+        (scenario, spell)
+    }
+
+    fn arc_lightning_under_torment() -> (GameScenario, ObjectId) {
+        let (mut scenario, spell) = arc_lightning_scenario();
+        add_everlasting_torment(&mut scenario);
+        (scenario, spell)
+    }
+
+    fn add_everlasting_torment(scenario: &mut GameScenario) {
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+    }
+
+    fn choose_arc_lightning_split(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        recipient: ObjectId,
+        targets: Vec<TargetRef>,
+        expected_share: u32,
+    ) -> GameAction {
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Arc Lightning");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let permanent = TargetRef::Object(recipient);
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("announce the permanent and player");
+        let state = runner.state();
+        let WaitingFor::DistributeAmong {
+            player: P0,
+            unit: DistributionUnit::Damage,
+            total: 3,
+            scope: DistributionScope::AnnouncedTargets,
+            targets: announced,
+        } = &state.waiting_for
+        else {
+            panic!("expected Arc Lightning's division")
+        };
+        assert_eq!(*announced, targets);
+        let split = |share| GameAction::DistributeAmong {
+            distribution: targets
+                .iter()
+                .map(|target| {
+                    (
+                        target.clone(),
+                        if *target == permanent {
+                            share
+                        } else {
+                            3 - share
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let decision = engine::ai_support::build_decision_context(state);
+        for share in [1, 2] {
+            assert!(
+                decision
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.action == split(share)),
+                "both splits must be offered for {targets:?}"
+            );
+        }
+        let chosen = choose_action(
+            state,
+            P0,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+        )
+        .expect("choose a division");
+        assert_eq!(chosen, split(expected_share), "targets={targets:?}");
+        chosen
+    }
+
+    fn choose_and_resolve_arc_lightning(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        recipient: ObjectId,
+        targets: Vec<TargetRef>,
+        lethal_to_creature: bool,
+    ) {
+        let chosen = choose_arc_lightning_split(
+            runner,
+            spell,
+            recipient,
+            targets,
+            if lethal_to_creature { 2 } else { 1 },
+        );
+        let state = runner.state();
+        let creature = TargetRef::Object(recipient);
+        let scope = &DistributionScope::AnnouncedTargets;
+        let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+        assert!(!damage.kills(&creature, 1));
+        assert_eq!(
+            damage.kills(&creature, 2),
+            lethal_to_creature,
+            "two-point kill credit"
+        );
+        runner.act(chosen).expect("submit the chosen division");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        if lethal_to_creature {
+            assert_eq!(state.objects[&recipient].zone, Zone::Graveyard);
+            assert_eq!(state.players[1].life, 2);
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert!(state
+                .counter_added_this_turn
+                .iter()
+                .any(|record| record.object_id == recipient
+                    && record.counter_type == CounterType::Minus1Minus1
+                    && record.count == 2));
+        } else {
+            assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
+            assert_eq!(state.players[1].life, 0);
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::GameOver { winner: Some(P0) }
+            ));
+        }
+    }
+
+    /// CR 608.2n + CR 704.3: the resolving sorcery grows Tarmogoyf before
+    /// the lethal damage check, so neither share can kill it.
+    #[test]
+    fn arc_lightning_accounts_for_tarmogoyf_growing_on_spell_exit() {
+        let (mut scenario, spell) = arc_lightning_scenario();
+        scenario.with_life(P1, 20);
+        scenario.add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2);
+        let goyf = scenario.add_creature_from_oracle(
+            P1, "Tarmogoyf", 0, 1,
+            "Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1.",
+        ).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let creature = &runner.state().objects[&goyf];
+        assert_eq!(
+            (
+                creature.power(Reader::Outside),
+                creature.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(2))
+        );
+        let chosen = choose_arc_lightning_split(
+            &mut runner,
+            spell,
+            goyf,
+            vec![TargetRef::Object(goyf), TargetRef::Player(P1)],
+            1,
+        );
+        runner.act(chosen).expect("submit the chosen division");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(state.players[1].life, 18);
+        let creature = &state.objects[&goyf];
+        assert_eq!(creature.zone, Zone::Battlefield);
+        assert_eq!(
+            (
+                creature.power(Reader::Outside),
+                creature.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
+        assert_eq!(creature.damage_marked(Reader::Outside), 1);
+    }
+
+    /// CR 613.5 + CR 704.3: the player's life loss increases Shadow's
+    /// toughness before lethal marked damage is checked in either order.
+    #[test]
+    fn arc_lightning_accounts_for_deaths_shadow_growing_from_life_loss() {
+        for player_first in [false, true] {
+            let (mut scenario, spell) = arc_lightning_scenario();
+            scenario.with_life(P1, 12);
+            scenario.add_enchantment_from_oracle(
+                P0, "Furnace of Rath",
+                "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+            );
+            let shadow = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Death's Shadow",
+                    13,
+                    13,
+                    "This creature gets -X/-X, where X is your life total.",
+                )
+                .id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let creature = &runner.state().objects[&shadow];
+            assert_eq!(
+                (
+                    creature.power(Reader::Outside),
+                    creature.toughness(Reader::Outside)
+                ),
+                (Some(1), Some(1))
+            );
+            let mut targets = vec![TargetRef::Object(shadow), TargetRef::Player(P1)];
+            if player_first {
+                targets.reverse();
+            }
+            let chosen = choose_arc_lightning_split(&mut runner, spell, shadow, targets, 2);
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[1].life, 10);
+            assert_eq!(state.objects[&shadow].zone, Zone::Graveyard);
+        }
+    }
+
+    /// CR 120.4b + CR 704.5g: two assigned points kill the Giant under
+    /// Furnace. Prefer this split only against an opposing Giant.
+    #[test]
+    fn arc_lightning_under_furnace_of_rath_kills_only_the_opposing_giant() {
+        for controller in [P1, P0] {
+            let (mut scenario, spell) = arc_lightning_scenario();
+            scenario.with_life(P1, 20);
+            scenario.add_enchantment_from_oracle(
+                P0, "Furnace of Rath",
+                "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+            );
+            let giant = scenario.add_creature(controller, "Hill Giant", 3, 3).id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let chosen = choose_arc_lightning_split(
+                &mut runner,
+                spell,
+                giant,
+                vec![TargetRef::Object(giant), TargetRef::Player(P1)],
+                if controller == P1 { 2 } else { 1 },
+            );
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            if controller == P1 {
+                assert_eq!(state.objects[&giant].zone, Zone::Graveyard);
+                assert_eq!(state.players[1].life, 18);
+            } else {
+                assert_eq!(state.objects[&giant].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&giant].damage_marked(Reader::Outside), 2);
+                assert_eq!(state.players[1].life, 16);
+            }
+        }
+    }
+
+    /// CR 120.4b + CR 704.5a: the doubled player share wins at four life.
+    #[test]
+    fn arc_lightning_fiendish_duo_doubles_the_winning_share() {
+        let (mut scenario, spell) = arc_lightning_scenario();
+        scenario.with_life(P1, 4);
+        scenario.add_creature_from_oracle(
+            P0, "Fiendish Duo", 5, 5,
+            "First strike (This creature deals combat damage before creatures without first strike.)\nIf a source would deal damage to an opponent, it deals double that damage to that player instead.",
+        );
+        let jace = scenario.add_planeswalker_from_oracle(
+            P1, "Jace Beleren", "Jace", 3,
+            "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.",
+        ).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let chosen = choose_arc_lightning_split(
+            &mut runner,
+            spell,
+            jace,
+            vec![TargetRef::Object(jace), TargetRef::Player(P1)],
+            1,
+        );
+        runner.act(chosen).expect("commit the winning split");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(2));
+        assert_eq!(state.players[1].life, 0);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        ));
+    }
+
+    /// CR 704.5a + CR 704.5f + CR 101.2: prefer a win to killing Tajic,
+    /// but keep the creature kill when the opponent can't lose.
+    #[test]
+    fn arc_lightning_prefers_winning_to_killing_tajic() {
+        for protected in [false, true] {
+            for player_first in [false, true] {
+                let (mut scenario, spell) = arc_lightning_under_torment();
+                let tajic = scenario.add_creature_from_oracle(
+                    P1, "Tajic, Blade of the Legion", 2, 2,
+                    "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
+                ).id();
+                if protected {
+                    scenario.add_creature(P1, "Platinum Angel", 4, 4)
+                        .as_artifact_creature()
+                        .from_oracle_text_with_keywords(
+                            &["Flying"],
+                            "Flying\nYou can't lose the game and your opponents can't win the game.",
+                        );
+                }
+                let mut runner = scenario.build();
+                engine::game::layers::evaluate_layers(runner.state_mut());
+                let mut targets = vec![TargetRef::Object(tajic), TargetRef::Player(P1)];
+                if player_first {
+                    targets.reverse();
+                }
+                let chosen = choose_arc_lightning_split(
+                    &mut runner,
+                    spell,
+                    tajic,
+                    targets,
+                    if protected { 2 } else { 1 },
+                );
+                let state = runner.state();
+                let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(
+                    state,
+                    &DistributionScope::AnnouncedTargets,
+                );
+                assert!(damage.kills(&TargetRef::Object(tajic), 2));
+                assert_eq!(
+                    damage.forecast(&TargetRef::Player(P1), 2).lethal_to_player,
+                    !protected
+                );
+                runner.act(chosen).expect("submit the chosen division");
+                assert_eq!(runner.state().stack.len(), 1);
+                runner.resolve_top();
+                let state = runner.state();
+                assert!(state.stack.is_empty());
+                if protected {
+                    assert_eq!(state.objects[&tajic].zone, Zone::Graveyard);
+                    assert_eq!(state.players[1].life, 1);
+                    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                } else {
+                    assert_eq!(state.objects[&tajic].zone, Zone::Battlefield);
+                    assert_eq!(
+                        state.objects[&tajic]
+                            .counters(Reader::Outside)
+                            .get(&CounterType::Minus1Minus1),
+                        Some(&1)
+                    );
+                    assert_eq!(state.players[1].life, 0);
+                    assert!(matches!(
+                        state.waiting_for,
+                        WaitingFor::GameOver { winner: Some(P0) }
+                    ));
+                }
+            }
+        }
+    }
+
+    /// CR 614.9 + CR 120.3c + CR 704.5i: redirected damage costs the
+    /// player no life. Spend the spare point on loyalty even short of lethal.
+    #[test]
+    fn arc_lightning_kills_jace_when_player_damage_is_redirected() {
+        for (controller, loyalty, redirected, life) in [
+            (P1, 2, true, 2),
+            (P1, 3, true, 2),
+            (P1, 2, false, 2),
+            (P0, 2, false, 20),
+        ] {
+            let (mut scenario, spell) = arc_lightning_under_torment();
+            scenario.with_life(P1, life);
+            let jace = scenario.add_planeswalker_from_oracle(
+                controller, "Jace Beleren", "Jace", loyalty,
+                "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.",
+            ).id();
+            scenario.add_enchantment_from_oracle(
+                P1, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+            let angel = redirected.then(|| scenario.add_creature_from_oracle(
+                P1, "Empyrial Archangel", 5, 8,
+                "Flying\nShroud (This creature can't be the target of spells or abilities.)\nAll damage that would be dealt to you is dealt to this creature instead.",
+            ).id());
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            assert_eq!(
+                runner.state().objects[&jace].loyalty(Reader::Outside),
+                Some(loyalty)
+            );
+            let mut targets = vec![TargetRef::Player(P1), TargetRef::Object(jace)];
+            if !redirected {
+                targets.reverse();
+            }
+            let chosen = choose_arc_lightning_split(
+                &mut runner,
+                spell,
+                jace,
+                targets.clone(),
+                if redirected { 2 } else { 1 },
+            );
+            // Offer the losing answer first so a tie cannot hide a missing
+            // forecast. In each announcement order this gives two to slot 0.
+            let alternative = GameAction::DistributeAmong {
+                distribution: targets.into_iter().zip([2, 1]).collect(),
+            };
+            assert_eq!(
+                most_lethal_distribution(runner.state(), &[alternative, chosen.clone()]),
+                Some(chosen.clone())
+            );
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            let Some(angel) = angel else {
+                if controller == P0 {
+                    assert_eq!(state.players[1].life, 18);
+                    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                } else {
+                    assert_eq!(state.players[1].life, 0);
+                    assert!(matches!(
+                        state.waiting_for,
+                        WaitingFor::GameOver { winner: Some(P0) }
+                    ));
+                }
+                assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(1));
+                continue;
+            };
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[1].life, 2);
+            assert!(state.objects[&angel].counters(Reader::Outside).is_empty());
+            if loyalty == 2 {
+                assert_eq!(state.objects[&jace].zone, Zone::Graveyard);
+            } else {
+                assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(1));
+            }
+        }
+    }
+
+    /// CR 120.4b + CR 614.6: the substituted event never deals damage.
+    #[test]
+    fn arc_lightning_chooser_respects_phytohydra_replacement() {
+        let (mut scenario, spell) = arc_lightning_under_torment();
+        let hydra = scenario.add_creature_from_oracle(
+            P1, "Phytohydra", 1, 1,
+            "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+        ).id();
+        scenario.add_enchantment_from_oracle(
+            P1,
+            "Glorious Anthem",
+            "Creatures you control get +1/+1.",
+        );
+        let plate = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Darksteel Plate",
+                "Indestructible\nEquipped creature has indestructible.\nEquip {2}",
+            )
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), plate, hydra);
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let object = &runner.state().objects[&hydra];
+        assert_eq!(object.toughness(Reader::Outside), Some(2));
+        assert!(object.has_keyword(&Keyword::Indestructible));
+        choose_and_resolve_arc_lightning(
+            &mut runner,
+            spell,
+            hydra,
+            vec![TargetRef::Object(hydra), TargetRef::Player(P1)],
+            false,
+        );
+        assert_eq!(
+            runner.state().objects[&hydra]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&1)
+        );
+    }
+
+    /// CR 601.2d + CR 120.4c + CR 101.2: the root chooser must not credit
+    /// a creature kill for damage whose -1/-1 counters cannot be placed.
+    #[test]
+    fn arc_lightning_chooser_respects_solemnity_with_torment() {
+        for solemnity in [true, false] {
+            for player_first in [false, true] {
+                let (mut scenario, spell) = arc_lightning_under_torment();
+                let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+                if solemnity {
+                    scenario.add_enchantment_from_oracle(
+                        P1, "Solemnity",
+                        "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+                    );
+                } else {
+                    // Neither legal player share wins in the creature-kill control.
+                    scenario.with_life(P1, 3);
+                }
+                let mut runner = scenario.build();
+                engine::game::layers::evaluate_layers(runner.state_mut());
+                let mut targets = vec![TargetRef::Object(bears), TargetRef::Player(P1)];
+                if player_first {
+                    targets.reverse();
+                }
+                choose_and_resolve_arc_lightning(&mut runner, spell, bears, targets, !solemnity);
+                if solemnity {
+                    assert!(runner.state().objects[&bears]
+                        .counters(Reader::Outside)
+                        .is_empty());
+                }
+            }
+        }
+    }
+
+    fn park_announced_division(state: &mut GameState, total: u32, targets: Vec<TargetRef>) {
+        let source = add_spell_to_hand(state, P0, "Divided damage", 0);
+        let pending = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed {
+                    value: total as i32,
+                },
+                target: TargetFilter::Any,
+                damage_source: None,
+                excess: None,
+            },
+            targets.clone(),
+            source,
+            P0,
+        );
+        state.pending_cast = Some(Box::new(engine::types::game_state::PendingCast::new(
+            source,
+            CardId(source.0),
+            pending,
+            ManaCost::NoCost,
+        )));
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total,
+            targets,
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::AnnouncedTargets,
+        };
+    }
+
     /// CR 601.2d + CR 704.5g: `WaitingFor::DistributeAmong` is settled
     /// deterministically on kill count, so `quiesce` (which calls
     /// `deterministic_choice` with `context: None`) sees the board the division
@@ -18598,13 +20070,7 @@ mod tests {
         let tough = add_creature(&mut state, PlayerId(1), 1, 3);
         let frail = add_creature(&mut state, PlayerId(1), 1, 1);
         let targets = vec![TargetRef::Object(tough), TargetRef::Object(frail)];
-        state.waiting_for = WaitingFor::DistributeAmong {
-            player: P0,
-            total: 5,
-            targets: targets.clone(),
-            unit: DistributionUnit::Damage,
-            scope: engine::types::game_state::DistributionScope::AnnouncedTargets,
-        };
+        park_announced_division(&mut state, 5, targets.clone());
 
         let even = GameAction::DistributeAmong {
             distribution: vec![(targets[0].clone(), 2), (targets[1].clone(), 3)],
@@ -18638,6 +20104,763 @@ mod tests {
             Some(tie_a),
             "an equal kill count must keep the engine's emission order"
         );
+    }
+
+    fn master_scenario(controller: PlayerId, draws: usize) -> (GameScenario, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &vec!["Forest"; draws]);
+        }
+        let master = scenario.add_creature_from_oracle(
+            controller, "Master of the Wild Hunt", 3, 3,
+            "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+        ).with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{G}{G}")).id();
+        (scenario, master)
+    }
+
+    fn play_until_wolves(runner: &mut GameRunner, ready: impl Fn(&GameRunner) -> bool) {
+        // Play through the turns, including the discard prompts after seven draws.
+        for _ in 0..5000 {
+            if ready(runner) {
+                return;
+            }
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                    cards: cards
+                        .iter()
+                        .copied()
+                        .filter(|id| runner.state().objects[id].name == "Forest")
+                        .take(*count)
+                        .collect(),
+                },
+                other => panic!("unexpected wait while creating Wolves: {other:?}"),
+            };
+            runner
+                .act(action)
+                .expect("advance through Master's upkeeps");
+        }
+        panic!("did not reach the requested Wolf board");
+    }
+
+    fn add_rolling_thunder(scenario: &mut GameScenario) -> ObjectId {
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Rolling Thunder",
+                false,
+                "Rolling Thunder deals X damage divided as you choose among any number of targets.",
+            )
+            .with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}"))
+            .id()
+    }
+
+    fn wolf_targets(runner: &mut GameRunner, count: usize) -> Vec<TargetRef> {
+        let wolves = |runner: &GameRunner| {
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| runner.state().objects[id].name == "Wolf")
+                .map(TargetRef::Object)
+                .collect::<Vec<_>>()
+        };
+        play_until_wolves(runner, |runner| {
+            runner.state().active_player == P0
+                && runner.state().phase == Phase::PreCombatMain
+                && matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0, .. }
+                )
+                && wolves(runner).len() == count
+        });
+        wolves(runner)
+    }
+
+    fn announce_rolling_thunder(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        x: u32,
+        targets: &[TargetRef],
+    ) {
+        add_mana(runner.state_mut(), P0, ManaType::Red, x as usize + 2);
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Rolling Thunder");
+        runner
+            .act(GameAction::ChooseX { value: x })
+            .expect("choose X");
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.to_vec(),
+            })
+            .expect("declare Rolling Thunder targets");
+        let state = runner.state();
+        assert!(matches!(&state.waiting_for, WaitingFor::DistributeAmong {
+            player: P0, total, targets: declared, unit: DistributionUnit::Damage,
+            scope: DistributionScope::AnnouncedTargets,
+        } if *total == x && declared == targets));
+    }
+
+    fn resolve_wide_rolling_thunder(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        x: u32,
+        targets: &[TargetRef],
+    ) -> Vec<(TargetRef, u32)> {
+        use engine::ai_support::{
+            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
+        };
+        use engine::game::replacement::measure_replacement_work;
+
+        assert_eq!(targets.len(), 65);
+        announce_rolling_thunder(runner, spell, x, targets);
+        let state = runner.state();
+
+        let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+        let candidates = candidate_actions(state);
+        let ((), validation) = measure_replacement_work(|| {
+            for candidate in &candidates {
+                assert!(SimulationFilter.accept(state, candidate));
+            }
+        });
+        let offers: Vec<_> = published
+            .iter()
+            .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
+            .collect();
+        assert_eq!(offers.len(), 1);
+        let contract = test_contract(state);
+        let choice = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("choose a division");
+        assert!(contract.contains_action(state, &choice));
+        assert_eq!(offers[0], &choice);
+        let GameAction::DistributeAmong { distribution } = &choice else {
+            panic!("expected a division");
+        };
+        // CR 601.2d: one complete, positive allocation in declaration order.
+        assert!(distribution.iter().map(|(target, _)| target).eq(targets));
+        assert!(distribution.iter().all(|(_, share)| *share > 0));
+        assert_eq!(distribution.iter().map(|(_, share)| share).sum::<u32>(), x);
+        let distribution = distribution.clone();
+        let ((), previews) = measure_replacement_work(|| {
+            use engine::game::effects::preview_announced_damage_division;
+            if x == 97 {
+                // The 65-Wolf control compares the lethal fill to an even
+                // split, with all spare points going to the first target.
+                preview_announced_damage_division(state, &distribution).expect("chosen preview");
+                let mut even: Vec<_> = targets.iter().cloned().map(|t| (t, 1)).collect();
+                even[0].1 += 32;
+                preview_announced_damage_division(state, &even).expect("even preview");
+            } else {
+                // Budget against a nonterminal preview with all 64 deaths.
+                // Winning the game can skip the destruction checks entirely.
+                let mut all_wolves: Vec<_> = targets.iter().cloned().map(|t| (t, 2)).collect();
+                all_wolves[0].1 = 3;
+                all_wolves[64].1 = 1;
+                preview_announced_damage_division(state, &all_wolves).expect("64-Wolf preview");
+            }
+        });
+        if x == 97 {
+            assert_eq!(full.preview_index_reuses, 2);
+            assert_eq!(
+                full.pipeline_entries,
+                validation.pipeline_entries + previews.pipeline_entries
+            );
+            assert!(full.static_walks <= validation.static_walks + previews.static_walks + 1);
+            assert!(full.index_rebuilds <= validation.index_rebuilds + previews.index_rebuilds + 1);
+        } else {
+            assert!(
+                full.pipeline_entries
+                    <= validation.pipeline_entries + 3 * previews.pipeline_entries
+            );
+            assert!(full.static_walks <= validation.static_walks + 3 * previews.static_walks + 1);
+            assert!(
+                full.index_rebuilds <= validation.index_rebuilds + 3 * previews.index_rebuilds + 1
+            );
+        }
+        runner.act(choice).expect("divide damage");
+        assert_eq!(runner.state().stack.last().unwrap().id, spell);
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty());
+        distribution
+    }
+
+    fn sire_attack(
+        count: usize,
+    ) -> (
+        GameScenario,
+        Vec<(ObjectId, engine::game::combat::AttackTarget)>,
+    ) {
+        use engine::game::combat::AttackTarget;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P1, 1);
+        add_everlasting_torment(&mut scenario);
+        let attacks: Vec<_> = (0..count)
+            .map(|_| {
+                let sire = scenario
+                    .add_creature_from_oracle(
+                        P0,
+                        "Sire of Seven Deaths",
+                        7,
+                        7,
+                        "Reach, first strike\nVigilance, menace\nTrample, lifelink\nWard—Pay 7 life.",
+                    )
+                    .id();
+                (sire, AttackTarget::Player(P1))
+            })
+            .collect();
+        (scenario, attacks)
+    }
+
+    fn assert_first_strike_block_work(mut runner: GameRunner, count: usize) {
+        use engine::game::replacement::measure_replacement_work;
+
+        for _ in 0..4 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.pass_holding_team().expect("pass attack priority");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareBlockers { player: P1, .. }
+            ),
+            "expected P1 to block, got {:?}",
+            state.waiting_for
+        );
+        let contract = test_contract(state);
+        let session = AiSession::arc_from_game(state);
+        let (choice, work) = measure_replacement_work(|| {
+            choose_action_with_issued_contract(
+                state,
+                &AiConfig::default(),
+                &mut SmallRng::seed_from_u64(42),
+                &session,
+                &contract,
+            )
+            .expect("choose blockers")
+        });
+        assert!(contract.contains_action(state, &choice));
+        assert!(
+            matches!(&choice, GameAction::DeclareBlockers { assignments } if assignments.len() >= 2),
+            "{choice:?}"
+        );
+        runner.act(choice).expect("submit legal blocks");
+        assert!((1..=32).contains(&work.first_step_previews), "{work:?}");
+        if count >= 8 {
+            assert_eq!(work.first_step_previews, 32, "{work:?}");
+        }
+        assert!(work.legacy_object_scans <= 32 * 16, "{work:?}");
+        assert!(work.static_walks <= 32 * 24 + 32, "{work:?}");
+        assert!(work.index_rebuilds <= 32 * 16 + 1, "{work:?}");
+        assert!(
+            (work.first_step_previews..=32).contains(&work.first_step_discoveries),
+            "{work:?}"
+        );
+    }
+
+    /// CR 702.111b + CR 120.3d: each menace attacker needs a gang and
+    /// the first strike against those blockers puts counters on them.
+    #[test]
+    fn first_strike_block_decision_bounds_discovery() {
+        for count in [1, 8, 16] {
+            let (mut scenario, attacks) = sire_attack(count);
+            for _ in 0..(count * 4 + 4) {
+                scenario.add_creature(P1, "Wolf", 2, 2);
+            }
+            let mut runner = scenario.build();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&attacks)
+                .expect("attack with the Sires");
+            assert_first_strike_block_work(runner, count);
+        }
+    }
+
+    /// CR 615.12 + CR 702.111b: Torment leaves the Captain's shield in place.
+    /// Against one Sire, only the Captain and the remaining Soldier can block together.
+    #[test]
+    fn first_strike_block_decision_bounds_floating_prevention_discovery() {
+        for count in [1, 8, 16] {
+            let (mut scenario, attacks) = sire_attack(count);
+            scenario.add_basic_land(P1, ManaColor::White);
+            let captain = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Knight-Captain of Eos",
+                    2,
+                    2,
+                    "When this creature enters, create two 1/1 white Soldier creature tokens.\n{W}, Sacrifice a Soldier: Prevent all combat damage that would be dealt this turn.",
+                )
+                .with_subtypes(vec!["Human", "Knight"])
+                .id();
+            let payment = scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White])
+                .id();
+            scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White]);
+            if count == 1 {
+                scenario.with_life(P1, 5);
+            } else {
+                for _ in 0..count * 4 {
+                    scenario.add_creature(P1, "Wolf", 2, 2);
+                }
+            }
+            let mut runner = scenario.build();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&attacks)
+                .expect("attack with the Sires");
+            runner.pass_holding_team().expect("pass to the defender");
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            );
+            let outcome = runner.activate(captain, 0).pay_with(&[payment]).resolve();
+            outcome.assert_zone(&[payment], Zone::Graveyard);
+            assert!(outcome.state().stack.is_empty());
+            assert!(matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::Priority { .. }
+            ));
+            let shields = &runner.state().pending_damage_replacements;
+            assert_eq!(shields.len(), 1);
+            assert_eq!(shields[0].source_object, Some(captain));
+            assert_first_strike_block_work(runner, count);
+        }
+    }
+
+    /// CR 601.2d + CR 704.5a: reserve the winning share before the
+    /// individual wither forecasts can consume the player probe budget.
+    #[test]
+    fn rolling_thunder_wins_through_torment() {
+        use engine::game::combat::AttackTarget;
+
+        let (mut scenario, master) = master_scenario(P0, 65);
+        add_everlasting_torment(&mut scenario);
+        let spell = add_rolling_thunder(&mut scenario);
+        let mut runner = scenario.build();
+        let mut targets = wolf_targets(&mut runner, 64);
+        let mut attacks = vec![(master, AttackTarget::Player(P1))];
+        for target in targets.iter().take(7) {
+            let TargetRef::Object(wolf) = target else {
+                unreachable!()
+            };
+            attacks.push((*wolf, AttackTarget::Player(P1)));
+        }
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&attacks)
+            .expect("attack for seventeen");
+        for _ in 0..16 {
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { player: P0 }
+                    if runner.state().phase == Phase::PostCombatMain =>
+                {
+                    break
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass combat priority");
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).expect("no blockers");
+                }
+                other => panic!("unexpected combat prompt {other:?}"),
+            }
+        }
+        assert_eq!(runner.state().phase, Phase::PostCombatMain);
+        assert_eq!(runner.life(P1), 3);
+        targets.push(TargetRef::Player(P1));
+        let distribution = resolve_wide_rolling_thunder(&mut runner, spell, 130, &targets);
+        assert_eq!(distribution.last(), Some(&(TargetRef::Player(P1), 3)));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        ));
+    }
+
+    /// CR 601.2d: the required complete answer survives exhaustion of the
+    /// optional comparison budget, including at the server publication boundary.
+    #[test]
+    fn wide_division_bounds_optional_discovery() {
+        use engine::ai_support::{
+            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
+        };
+        use engine::game::replacement::measure_replacement_work;
+
+        for count in [129, 192] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_rolling_thunder(&mut scenario);
+            let targets: Vec<_> = (0..count)
+                .map(|_| TargetRef::Object(scenario.add_creature(P1, "Grizzly Bears", 2, 2).id()))
+                .collect();
+            let mut runner = scenario.build();
+            announce_rolling_thunder(&mut runner, spell, count + 32, &targets);
+            let state = runner.state();
+            let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+            let candidates = candidate_actions(state);
+            let ((), validation) = measure_replacement_work(|| {
+                for candidate in &candidates {
+                    assert!(SimulationFilter.accept(state, candidate));
+                }
+            });
+            let mut offers = published
+                .into_iter()
+                .filter(|action| matches!(action, GameAction::DistributeAmong { .. }));
+            let choice = offers.next().expect("one published offer");
+            assert!(offers.next().is_none());
+            runner.act(choice).expect("submit the published allocation");
+            assert_eq!(runner.state().stack.last().unwrap().id, spell);
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(runner.battlefield_count(P1), count as usize - 32);
+            assert!(
+                full.index_rebuilds <= validation.index_rebuilds + 1,
+                "{full:?} vs {validation:?}"
+            );
+            assert!(full.legacy_object_scans <= validation.legacy_object_scans + 2);
+            assert!(full.static_walks <= validation.static_walks + 1);
+            assert_eq!(full.pipeline_entries, validation.pipeline_entries);
+        }
+    }
+
+    /// CR 601.2d + CR 704.5g: the 32 points left after covering every
+    /// target can finish 32 Wolves even when only one division fits.
+    #[test]
+    fn rolling_thunder_kills_32_wolves_after_65_upkeeps() {
+        let (mut scenario, master) = master_scenario(P1, 66);
+        let spell = add_rolling_thunder(&mut scenario);
+        let mut runner = scenario.build();
+        let targets = wolf_targets(&mut runner, 65);
+        let distribution = resolve_wide_rolling_thunder(&mut runner, spell, 97, &targets);
+        assert_eq!(
+            distribution.iter().filter(|(_, share)| *share == 2).count(),
+            32
+        );
+        assert_eq!(
+            distribution.iter().filter(|(_, share)| *share == 1).count(),
+            33
+        );
+        let state = runner.state();
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.battlefield.contains(&master));
+        assert_eq!(runner.battlefield_count(P1), 34);
+        // CR 120.3e: every surviving Wolf has one damage marked.
+        for id in state.battlefield.iter().filter(|id| **id != master) {
+            assert_eq!(state.objects[id].damage_marked(Reader::Outside), 1);
+        }
+    }
+
+    /// CR 120.3a + CR 704.5a: even damage wins at two life. At three
+    /// life, only topping up the player before the Wolves wins.
+    #[test]
+    fn rolling_thunder_wins_through_64_wolves() {
+        for first_x in [18, 17] {
+            let (mut scenario, _) = master_scenario(P1, 65);
+            let first = add_rolling_thunder(&mut scenario);
+            let second = add_rolling_thunder(&mut scenario);
+            let mut runner = scenario.build();
+            let mut targets = wolf_targets(&mut runner, 64);
+            announce_rolling_thunder(&mut runner, first, first_x, &[TargetRef::Player(P1)]);
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: vec![(TargetRef::Player(P1), first_x)],
+                })
+                .expect("divide the first Rolling Thunder");
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!(runner.life(P1), 20 - first_x as i32);
+            targets.push(TargetRef::Player(P1));
+            resolve_wide_rolling_thunder(&mut runner, second, 130, &targets);
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                ),
+                "P1 survived at {} life",
+                runner.life(P1)
+            );
+        }
+    }
+
+    /// CR 704.5g + CR 702.89a: Spider Umbra can replace destruction of
+    /// the Master. The full allocation can still kill all 64 Wolves.
+    #[test]
+    fn rolling_thunder_kills_64_wolves_around_spider_umbra() {
+        use engine::game::effects::deal_damage::DivisionDamage;
+
+        let (mut scenario, master) = master_scenario(P1, 65);
+        let spell = add_rolling_thunder(&mut scenario);
+        let aura = scenario.add_enchantment_from_oracle(
+            P1, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)",
+        ).with_subtypes(vec!["Aura"]).id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), aura, master);
+        let mut targets = wolf_targets(&mut runner, 64);
+        assert_eq!(
+            runner.state().objects[&master].toughness(Reader::Outside),
+            Some(4)
+        );
+        let mut damage = DivisionDamage::from_source(runner.state(), spell);
+        assert!(damage.kills(&targets[0], 2));
+        let credits_master = damage.kills(&TargetRef::Object(master), 4);
+        targets.push(TargetRef::Object(master));
+        resolve_wide_rolling_thunder(&mut runner, spell, 130, &targets);
+        let state = runner.state();
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.battlefield.contains(&master));
+        assert_eq!(
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| state.objects[id].name == "Wolf")
+                .count(),
+            0
+        );
+        assert!(state.battlefield.contains(&aura));
+        assert!(
+            !credits_master,
+            "four damage cannot kill the armored Master"
+        );
+    }
+
+    /// CR 608.2d: the defending creature's controller can divide its return
+    /// damage among any subset of the Wolves tapped by Master's ability.
+    #[test]
+    fn master_chooses_two_lethal_shares_after_eleven_upkeeps() {
+        use engine::game::replacement::measure_replacement_work;
+
+        let (mut scenario, master) = master_scenario(P0, 12);
+        let zetalpa = scenario
+            .add_creature(P1, "Zetalpa, Primal Dawn", 4, 8)
+            .as_legendary()
+            .from_oracle_text_with_keywords(
+                &[
+                    "Flying",
+                    "Double strike",
+                    "Vigilance",
+                    "Trample",
+                    "Indestructible",
+                ],
+                "Flying, double strike, vigilance, trample, indestructible",
+            )
+            .id();
+        let mut runner = scenario.build();
+        play_until_wolves(&mut runner, |runner| runner.battlefield_count(P0) == 12);
+        assert_eq!(runner.battlefield_count(P0), 12);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: master,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("activate Master");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(zetalpa)),
+            })
+            .expect("target Zetalpa");
+        runner.resolve_top();
+        let state = runner.state();
+        let WaitingFor::DistributeAmong {
+            player: P1,
+            total: 4,
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::ResolutionCandidates { .. },
+            targets,
+        } = &state.waiting_for
+        else {
+            panic!("expected Zetalpa's controller to divide four damage");
+        };
+        assert_eq!(targets.len(), 11);
+        let two_kills = |action: &GameAction| {
+            matches!(
+                action, GameAction::DistributeAmong { distribution }
+                    if matches!(distribution.as_slice(), [(_, 2), (_, 2)])
+            )
+        };
+        let (contract, generation) = measure_replacement_work(|| test_contract(state));
+        assert_eq!(generation.pipeline_entries, 0);
+        assert!(generation.index_rebuilds <= 1);
+        let actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert!(actions.iter().any(two_kills));
+        // Isolate the optional forecasts from the chooser's reducer simulations.
+        let (best, scoring) =
+            measure_replacement_work(|| most_lethal_distribution(state, &actions));
+        assert_eq!(scoring.pipeline_entries, 0);
+        assert!(scoring.index_rebuilds <= 1);
+        let choice = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("choose a division");
+        assert_eq!(Some(&choice), best.as_ref());
+        assert!(contract.contains_action(state, &choice));
+        assert!(two_kills(&choice), "{choice:?}");
+        runner.act(choice).expect("resolve Zetalpa's return damage");
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        // CR 704.5g + CR 702.12b: two Wolves die, but Zetalpa survives 22 damage.
+        assert_eq!(runner.battlefield_count(P0), 10);
+        assert!(state.battlefield.contains(&master));
+        assert!(state.battlefield.contains(&zetalpa));
+        assert_eq!(state.objects[&zetalpa].damage_marked(Reader::Outside), 22);
+    }
+
+    /// CR 614.9: a shared shield leaves the division unresolved until its
+    /// controller allocates the redirect across the simultaneous hits.
+    #[test]
+    fn announced_division_preview_stops_at_redirect_allocation() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::effects::preview_announced_damage_division;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        for shielded in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let titan = scenario.add_creature_from_oracle(
+                P0, "Inferno Titan", 6, 6,
+                "{R}: This creature gets +1/+0 until end of turn.\nWhenever this creature enters or attacks, it deals 3 damage divided as you choose among one, two, or three targets.",
+            ).id();
+            let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            scenario.add_basic_land(P1, ManaColor::White);
+            let spell = scenario.add_spell_to_hand_from_oracle(
+                P1, "Harm's Way", true,
+                "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.",
+            ).with_mana_cost(parse_mtgjson_mana_cost("{W}")).id();
+            let mut runner = scenario.build();
+            if shielded {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass to defender");
+                let cast = runner.cast(spell).target_player(P0).resolve();
+                // CR 609.7a: bind the attacking permanent as the shield is created.
+                assert!(matches!(cast.final_waiting_for(),
+                    WaitingFor::DamageSourceChoice { player: P1, options, .. }
+                        if options.contains(&titan)
+                ));
+                runner
+                    .act(GameAction::ChooseDamageSource { source: titan })
+                    .expect("choose Inferno Titan");
+            }
+
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(titan, AttackTarget::Player(P1))])
+                .expect("attack");
+            assert!(matches!(runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { source_id: Some(id), .. } if id == titan
+            ));
+            // CR 603.3d + CR 601.2d: announce the division with the attack trigger.
+            let targets = vec![TargetRef::Player(P1), TargetRef::Object(bears)];
+            runner
+                .act(GameAction::SelectTargets {
+                    targets: targets.clone(),
+                })
+                .expect("target P1 and the Bears");
+            let state = runner.state();
+            assert!(state.pending_cast.is_none() && state.pending_trigger.is_some());
+            assert!(matches!(&state.waiting_for,
+                WaitingFor::DistributeAmong {
+                    player: P0, total: 3, targets: announced,
+                    unit: DistributionUnit::Damage, scope: DistributionScope::AnnouncedTargets,
+                } if *announced == targets
+            ));
+            let distribution = vec![(TargetRef::Player(P1), 1), (TargetRef::Object(bears), 2)];
+            let preview = preview_announced_damage_division(state, &distribution);
+            if !shielded {
+                let after = preview.expect("unshielded attack trigger must finish in preview");
+                assert_eq!(after.players[1].life, 19);
+                assert_eq!(after.objects[&bears].zone, Zone::Graveyard);
+                continue;
+            }
+            assert!(preview.is_none());
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("submit the division");
+            runner.resolve_top();
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 2,
+                scope:
+                    scope @ DistributionScope::DamageReplacement {
+                        destination: TargetRef::Player(P0),
+                        rows,
+                    },
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected a shared redirect allocation");
+            };
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.source == Some(titan)));
+            assert!(
+                !engine::game::effects::deal_damage::division_source_has_deathtouch(
+                    runner.state(),
+                    scope,
+                )
+            );
+            let distribution = rows.iter().map(|row| (row.recipient.clone(), 1)).collect();
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("redirect one point from each recipient");
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!((runner.life(P0), runner.life(P1)), (18, 20));
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+            assert_eq!(
+                runner.state().objects[&bears].damage_marked(Reader::Outside),
+                1
+            );
+        }
     }
 
     /// CR 614.9: nine one-point hits give 36 ways to redirect two. Even
@@ -18902,22 +21125,19 @@ mod tests {
         );
     }
 
-    /// CR 601.2d: announce-time divisions keep the kill-count metric — the
-    /// recipients' controller does not matter, a 2-kill beats a 1-kill, and an
-    /// equal count keeps the earlier division.
+    /// CR 601.2d: prefer killing more opposing creatures at announcement
+    /// and keep the earlier division on an equal count.
     #[test]
     fn announced_division_choice_keeps_kill_count() {
         let config = AiConfig::default();
         let mut state = GameState::new_two_player(42);
-        let frail = add_creature(&mut state, P0, 1, 1);
-        let tough = add_creature(&mut state, P0, 1, 3);
-        state.waiting_for = WaitingFor::DistributeAmong {
-            player: P0,
-            total: 4,
-            targets: vec![TargetRef::Object(frail), TargetRef::Object(tough)],
-            unit: DistributionUnit::Damage,
-            scope: DistributionScope::AnnouncedTargets,
-        };
+        let frail = add_creature(&mut state, P1, 1, 1);
+        let tough = add_creature(&mut state, P1, 1, 3);
+        park_announced_division(
+            &mut state,
+            4,
+            vec![TargetRef::Object(frail), TargetRef::Object(tough)],
+        );
         let one_kill = division(&[(frail, 2), (tough, 2)]);
         let two_kills = division(&[(frail, 1), (tough, 3)]);
         assert_eq!(
@@ -18929,7 +21149,7 @@ mod tests {
                 None
             ),
             Some(two_kills),
-            "two kills beat one even when the chooser controls both bodies"
+            "killing two opposing creatures beats killing one"
         );
         let other_one_kill = division(&[(frail, 3), (tough, 1)]);
         assert_eq!(
@@ -19098,6 +21318,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -19125,8 +21346,8 @@ mod tests {
         match power {
             Some(power) => {
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(power);
-                obj.toughness = Some(power);
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(power));
             }
             None => obj.card_types.core_types.push(CoreType::Artifact),
         }
@@ -19269,6 +21490,17 @@ mod tests {
         (0..count).map(|_| vanilla_in_hand(state, player)).collect()
     }
 
+    /// Turn pool cards into 6/6 creatures so they outrank the vanilla rest of
+    /// the pool, which a value-ranking heuristic would otherwise tie on.
+    fn make_prize_creatures(state: &mut GameState, prizes: &[ObjectId]) {
+        for prize in prizes {
+            let object = state.objects.get_mut(prize).expect("prize is in pool");
+            object.card_types.core_types.push(CoreType::Creature);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
+        }
+    }
+
     /// A minimal resolved ability to hang a `pending_effect` off.
     fn stub_pending_effect(source: ObjectId, controller: PlayerId) -> Box<ResolvedAbility> {
         Box::new(ResolvedAbility::new(
@@ -19376,11 +21608,65 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
+            }
+        });
+        // Sibling of the wide surveil row below: an "up to" dig whose candidate
+        // sizes overflow the engine's 64-selection cap, with its best cards past
+        // the issued prefix, so the AI's own top-`keep_count` pick is unissued.
+        push("DigChoice::up_to_wider_than_cap", &|state| {
+            let pool = hand_pool(state, PlayerId(0), 10);
+            make_prize_creatures(state, &pool[7..]);
+            WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
+                player: PlayerId(0),
+                library_owner: PlayerId(0),
+                cards: pool.clone(),
+                keep_count: 3,
+                public_keep_count: Some(3),
+                up_to: true,
+                selectable_cards: pool,
+                kept_destination: None,
+                rest_destination: None,
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Preserve,
+                source_id: None,
+                enter_tapped: false,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
+                constraint: None,
+                explore_completion: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
             player: PlayerId(0),
             cards: hand_pool(state, PlayerId(0), 2),
+        });
+        // The row above cannot discriminate: keeping the better half of two
+        // cards is a single card, which the enumerator issues. From four cards
+        // the better half is a pair, and the engine issues only none, one or all
+        // for an "any number" keep-on-top set, so a synthesized pair is refused
+        // by the contract — the reported turn-35 soft-lock (Dream Eater's
+        // "surveil 4" answered by an AI seat). The prize cards sit last so a
+        // stable sort of a tied pool cannot land on an issued prefix by accident.
+        // The cards are in the library: the reducer refuses to keep a card on
+        // top that is not there, so a hand pool would be dropped by the legality
+        // gate before the heuristic ran and the row would pass vacuously.
+        push("SurveilChoice::keeps_part_of_four", &|state| {
+            let cards: Vec<_> = (0..4)
+                .map(|_| {
+                    let id = CardId(state.next_object_id);
+                    create_object(state, id, PlayerId(0), "Card".to_string(), Zone::Library)
+                })
+                .collect();
+            make_prize_creatures(state, &cards[2..]);
+            WaitingFor::SurveilChoice {
+                player: PlayerId(0),
+                cards,
+            }
         });
         push("RevealChoice", &|state| WaitingFor::RevealChoice {
             player: PlayerId(0),
@@ -19421,8 +21707,8 @@ mod tests {
             let prize = cards[30];
             let object = state.objects.get_mut(&prize).expect("prize is in pool");
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(6);
-            object.toughness = Some(6);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
             WaitingFor::SearchChoice {
                 player: PlayerId(0),
                 library_owner: None,
@@ -19463,6 +21749,8 @@ mod tests {
                 occurrence_owner: Some(
                     engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                min_count: 0,
+                noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
             }
         });
         push("EffectZoneChoice", &|state| {
@@ -22020,8 +24308,8 @@ mod tests {
         for (index, &id) in pile.iter().enumerate() {
             let obj = runner.state_mut().objects.get_mut(&id).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.power = Some(index as i32 + 1);
-            obj.toughness = Some(index as i32 + 1);
+            obj.set_power(Some(index as i32 + 1));
+            obj.set_toughness(Some(index as i32 + 1));
         }
         // Reach-guard: the grading really is strictly increasing under the very
         // scorer `by_value_desc` uses, so `value_desc != parked` is guaranteed.
@@ -23040,6 +25328,69 @@ one on the bottom of your library.";
             score(&interactive, None, &mut expired),
             expired_override,
             "a retaken root search must run under the deadline its first pass started"
+        );
+    }
+
+    /// The root combat fast path runs before candidate scoring and before any
+    /// loop-top deadline check, so the search deadline it runs under is the one
+    /// the engine swarm witness sees: expired, the witness abstains and the
+    /// issue #12273 alpha strike is not promoted; with no deadline, or a fresh
+    /// budget the decision never comes near, the root attacks with all five.
+    ///
+    /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
+    /// ("Other creatures you control get +1/+1."), Glorious Anthem ("Creatures
+    /// you control get +1/+1.") and three more attackers into Archetype of Courage
+    /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch at
+    /// 3 life; every legal block leaves at least 10 damage.
+    #[test]
+    fn the_root_attack_fast_path_runs_the_swarm_witness_under_the_search_deadline() {
+        let (runner, [marshal, vanguard, pantheon, token_a, token_b]) =
+            crate::test_support::issue_12273_board();
+        let state = runner.state().clone();
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        // The `None` row starts a fresh deadline from this budget. The production
+        // budget would let a slow runner expire it before the witness finishes.
+        config.search.time_budget_ms = Some(crate::planner::tests::LIVE_TIME_BUDGET_MS);
+        assert!(
+            !config.execution_mode.is_measurement(),
+            "fixture: measurement mode would force the deadline to none"
+        );
+        let alpha = vec![(
+            GameAction::DeclareAttackers {
+                attacks: [marshal, vanguard, pantheon, token_a, token_b]
+                    .into_iter()
+                    .map(|id| (id, engine::game::combat::AttackTarget::Player(PlayerId(1))))
+                    .collect(),
+                bands: vec![],
+            },
+            1.0,
+        )];
+        let score = |deadline_override: Option<engine::util::Deadline>| {
+            score_candidates_core_for_root(
+                &RootPriorityDomain::new(&state, PlayerId(0)),
+                &config,
+                &AiSession::arc_from_game(&state),
+                deadline_override,
+                &mut RootSearchDeadline::default(),
+                RootReuse::Fresh,
+                PromptAnswerValidation::EachCandidate,
+            )
+        };
+
+        assert_eq!(
+            score(Some(engine::util::Deadline::none())),
+            alpha,
+            "reach guard: with no deadline the root attacks with all five"
+        );
+        assert_eq!(
+            score(None),
+            alpha,
+            "reach guard: a fresh budget from the config attacks with all five"
+        );
+        assert_ne!(
+            score(Some(engine::util::Deadline::after(0))),
+            alpha,
+            "the root must hand its expired search deadline to the swarm witness"
         );
     }
 
@@ -25712,7 +28063,7 @@ one on the bottom of your library.";
         let x_drew_bears = p0_hand_holds(line_x.state(), "Grizzly Bears");
         let x_matches = p0_strand_matches(line_x.state());
         let x_counters = line_x.state().objects[&kudzu_x]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied();
         eprintln!(
@@ -27144,17 +29495,122 @@ one on the bottom of your library.";
         }
     }
 
-    /// The AI's answer at a CR 732.2b responder window, decided by its own priority choice at the
-    /// place it would shorten at, on the Cauldron Familiar board: P0 loops Cauldron Familiar ("When
+    /// CR 608.2d: "Remove a counter" (printed Thrull Parasite) publishes a
+    /// minimum of one, so the fallback cannot submit an empty removal the
+    /// reducer rejects: it removes one counter. "Remove up to X counters"
+    /// (printed Hex Parasite, X = 1) still offers removing none.
+    #[test]
+    fn counter_removal_fallback_honours_the_published_minimum() {
+        use engine::types::game_state::{CounterRemovalResponse, ShardChoice};
+
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, &fixture);
+        let hex = scenario.add_real_card(P0, "Hex Parasite", Zone::Battlefield, &fixture);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
+        let victim = scenario.add_creature(P1, "Their Bear", 3, 3).id();
+        scenario.with_counter(victim, CounterType::Plus1Plus1, 2);
+        scenario.with_counter(victim, CounterType::Generic("shield".into()), 1);
+        let mut runner = scenario.build();
+        let counters_left = |runner: &GameRunner| -> u32 {
+            runner.state().objects[&victim]
+                .counters(Reader::Outside)
+                .values()
+                .sum()
+        };
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+
+        runner.activate(parasite, 0).target_object(victim).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 1,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        let action = fallback_action(runner.state(), &config, &contract)
+            .expect("the fallback answers the removal prompt");
+        let GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(rows),
+        } = &action
+        else {
+            panic!("expected a removal, got {action:?}");
+        };
+        assert_eq!(rows.iter().map(|row| row.count).sum::<u32>(), 1);
+        runner
+            .act(action)
+            .expect("the reducer accepts the fallback");
+        assert_eq!(counters_left(&runner), 2, "exactly one counter is removed");
+
+        // {X}{B/P}: the colorless mana pays X = 1 and 2 life pays {B/P}.
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: hex,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Hex Parasite");
+        for _ in 0..16 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::RemoveCountersChoice { .. } => break,
+                WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(victim)),
+                },
+                WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                    choices: vec![ShardChoice::PayLife; shards.len()],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                other => panic!("unexpected prompt activating Hex Parasite: {other:?}"),
+            };
+            runner.act(action).expect("drive Hex Parasite's activation");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 0,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.iter().any(|candidate| matches!(
+            &candidate.action,
+            GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(rows),
+            } if rows.is_empty()
+        )));
+    }
+
+    /// The AI's answer at a CR 732.2b responder window, decided by a proven stop at its zero place
+    /// or else by its own priority choice at place 1, on the Cauldron Familiar board: P0 loops
+    /// Cauldron Familiar ("When
     /// this creature enters, each opponent loses 1 life and you gain 1 life. / Sacrifice a Food:
     /// Return this card from your graveyard to the battlefield.") through Carrion Feeder and Samwise
     /// Gamgee against P1 at 12 holding Relic of Progenitus.
     mod shortcut_responder {
         use super::*;
+        use engine::ai_support::{zero_place, DefuseBudget};
         use engine::analysis::decision_template::IterationCount;
         use engine::analysis::loop_check::ShortcutResponse;
         use engine::game::engine::apply;
         use engine::types::actions::PrecastCopyShortcutResponse;
+        use std::collections::{HashMap, HashSet, VecDeque};
 
         /// The player's dump, restored at P0's offer. Regenerating it requires re-gzipping it.
         fn familiar_offer_state() -> GameState {
@@ -27197,21 +29653,290 @@ one on the bottom of your library.";
             state
         }
 
-        /// Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") in P1's hand and an
-        /// untapped Mountain under P1's control.
-        fn arm_bolt(state: &mut GameState) {
+        /// Integration-fixture cards created in their zones under their owners.
+        fn plant(state: &mut GameState, cards: &[(&str, PlayerId, Zone)]) {
             let db = shared_integration_card_db();
-            for (name, zone) in [
-                ("Lightning Bolt", Zone::Hand),
-                ("Mountain", Zone::Battlefield),
-            ] {
+            for &(name, owner, zone) in cards {
                 let face = db
                     .get_face_by_name(name)
                     .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
-                let id = engine::game::deck_loading::create_object_from_card_face(state, face, P1);
+                let id =
+                    engine::game::deck_loading::create_object_from_card_face(state, face, owner);
                 engine::game::zones::move_to_zone(state, id, zone, &mut Vec::new());
             }
             state.layers_dirty = engine::types::game_state::LayersDirty::full();
+        }
+
+        /// Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") in P1's hand and an
+        /// untapped Mountain under P1's control.
+        fn arm_bolt(state: &mut GameState) {
+            plant(
+                state,
+                &[
+                    ("Lightning Bolt", P1, Zone::Hand),
+                    ("Mountain", P1, Zone::Battlefield),
+                ],
+            );
+        }
+
+        /// Swords to Plowshares ("Exile target creature. Its controller gains life equal to its
+        /// power.") in P1's hand and an untapped Plains under P1's control.
+        fn arm_swords(state: &mut GameState) {
+            plant(
+                state,
+                &[
+                    ("Swords to Plowshares", P1, Zone::Hand),
+                    ("Plains", P1, Zone::Battlefield),
+                ],
+            );
+        }
+
+        /// The first-created object named `name` outside the libraries.
+        fn named(state: &GameState, name: &str) -> ObjectId {
+            (state.objects.iter())
+                .filter(|(_, object)| object.name == name && object.zone != Zone::Library)
+                .map(|(id, _)| *id)
+                .min()
+                .unwrap_or_else(|| panic!("{name} is in the game"))
+        }
+
+        /// `action` submitted for `seat` by its authorized submitter.
+        fn act(state: &mut GameState, seat: PlayerId, action: GameAction) {
+            let actor = engine::game::turn_control::authorized_submitter_for_player(state, seat);
+            if let Err(error) = apply(state, actor, action.clone()) {
+                panic!("{action:?} for {seat:?} is refused: {error:?}");
+            }
+        }
+
+        fn object_target(action: &GameAction) -> Option<ObjectId> {
+            match action {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } => Some(*id),
+                GameAction::SelectTargets { targets } => match targets.as_slice() {
+                    [TargetRef::Object(id)] => Some(*id),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        /// The names of the card an answer casts and of the object it targets.
+        fn cast_and_target(state: &GameState, answer: &[GameAction]) -> (String, String) {
+            let [GameAction::CastSpell { object_id, .. }, rest @ ..] = answer else {
+                panic!("the answer starts with a cast: {answer:?}");
+            };
+            let target = (rest.iter().find_map(object_target))
+                .unwrap_or_else(|| panic!("the answer targets an object: {answer:?}"));
+            (
+                state.objects[object_id].name.clone(),
+                state.objects[&target].name.clone(),
+            )
+        }
+
+        /// P1 deciding through one session and one draw stream (Medium, `seed`), as a live seat
+        /// does.
+        struct Responder {
+            session: Arc<AiSession>,
+            config: AiConfig,
+            rng: SmallRng,
+        }
+
+        impl Responder {
+            fn new(window: &GameState, seed: u64) -> Self {
+                Self {
+                    session: AiSession::arc_from_game(window),
+                    config: create_config(AiDifficulty::Medium, Platform::Native)
+                        .into_measurement(seed),
+                    rng: SmallRng::seed_from_u64(seed),
+                }
+            }
+
+            fn decide(&mut self, state: &GameState) -> GameAction {
+                choose_action_with_session(state, P1, &self.config, &mut self.rng, &self.session)
+                    .expect("P1 decides")
+            }
+
+            /// P1's decisions from `state` until it holds priority again after at least one.
+            fn play_answer(&mut self, state: &mut GameState) -> Vec<GameAction> {
+                let mut played = Vec::new();
+                while played.is_empty()
+                    || state.waiting_for != (WaitingFor::Priority { player: P1 })
+                {
+                    assert!(
+                        played.len() < 10 && state.waiting_for.acting_player() == Some(P1),
+                        "P1's answer runs on: {played:?} at {:?}",
+                        state.waiting_for
+                    );
+                    let action = self.decide(state);
+                    self.act(state, action.clone());
+                    played.push(action);
+                }
+                played
+            }
+
+            /// Applies P1's `action` and settles it with P1's session, as its host does.
+            fn act(&self, state: &mut GameState, action: GameAction) {
+                act(state, P1, action.clone());
+                (self.session).settle_owed_steps(P1, SubmissionOutcome::Applied(&action));
+            }
+
+            /// The answer steps P1 still owes.
+            fn queued(&self) -> Option<VecDeque<GameAction>> {
+                (self.session.zero_place_stop.read().unwrap().get(&P1))
+                    .map(|owed| owed.owed().clone())
+            }
+        }
+
+        fn has_food(state: &GameState) -> bool {
+            state.battlefield.iter().any(|id| {
+                let object = &state.objects[id];
+                object.controller == P0 && object.card_types.subtypes.iter().any(|s| s == "Food")
+            })
+        }
+
+        fn activation_of(legal: &[GameAction], source: ObjectId) -> Option<GameAction> {
+            (legal.iter())
+                .find(|action| {
+                    matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == source)
+                })
+                .cloned()
+        }
+
+        /// P0's step of the Cauldron Familiar loop at its priority, when legal: Carrion Feeder's
+        /// "Sacrifice a creature" while Familiar is on the battlefield, Familiar's "Sacrifice a
+        /// Food: Return this card" while it is in the graveyard and a Food is on the battlefield.
+        fn familiar_step(state: &GameState, legal: &[GameAction]) -> Option<GameAction> {
+            let familiar = named(state, "Cauldron Familiar");
+            match state.objects[&familiar].zone {
+                Zone::Battlefield => (state.battlefield.iter())
+                    .filter(|id| state.objects[*id].name == "Carrion Feeder")
+                    .find_map(|feeder| activation_of(legal, *feeder)),
+                Zone::Graveyard if has_food(state) => activation_of(legal, familiar),
+                _ => None,
+            }
+        }
+
+        /// P0's answer to its own prompt: sacrificing Cauldron Familiar where it is offered.
+        fn sacrifice_familiar(state: &GameState, legal: &[GameAction]) -> Option<GameAction> {
+            let familiar = named(state, "Cauldron Familiar");
+            (legal.iter())
+                .find(|action| matches!(action, GameAction::SelectCards { cards } if cards == &[familiar]))
+                .cloned()
+        }
+
+        /// Plays on from `state` by hand: every other seat passes at its priorities; P0 takes `step`
+        /// at each of its priorities, passing without one, and answers its prompts with `prompt`,
+        /// else its first legal action; it ends at P0's empty-stack priority with no `step`.
+        fn play_by_hand(
+            state: &mut GameState,
+            step: impl Fn(&GameState, &[GameAction]) -> Option<GameAction>,
+            prompt: impl Fn(&GameState, &[GameAction]) -> Option<GameAction>,
+        ) {
+            for _ in 0..400 {
+                let Some(seat) = state.waiting_for.acting_player() else {
+                    return;
+                };
+                let legal = engine::ai_support::legal_actions(state);
+                let action = match state.waiting_for {
+                    WaitingFor::Priority { player } if player == P0 => match step(state, &legal) {
+                        Some(action) => action,
+                        None if state.stack.is_empty() => return,
+                        None => GameAction::PassPriority,
+                    },
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ if seat == P0 => (prompt(state, &legal).or_else(|| legal.first().cloned()))
+                        .expect("P0 has an answer"),
+                    ref other => panic!("{seat:?} is asked {other:?}"),
+                };
+                act(state, seat, action);
+            }
+            panic!("the play runs on at {:?}", state.waiting_for);
+        }
+
+        /// §5 "loop stopped": P0 loops Cauldron Familiar by hand from `state` until it cannot.
+        fn loop_familiar_by_hand(state: &mut GameState) {
+            play_by_hand(state, familiar_step, sacrifice_familiar);
+            let familiar = named(state, "Cauldron Familiar");
+            assert!(
+                activation_of(&engine::ai_support::legal_actions(state), familiar).is_none(),
+                "Familiar's return is not legal at {:?}",
+                state.waiting_for
+            );
+        }
+
+        /// A Familiar window whose answer is the zero-place shorten and then `card` cast at
+        /// `target`, after which the loop, played by hand, drains P1 once more and stops.
+        fn zero_place_row(window: GameState, card: &str, target: &str) -> GameState {
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten_at(0));
+            let mut state = window.clone();
+            act(&mut state, P1, shorten_at(0));
+            let answer = p1.play_answer(&mut state);
+            assert_eq!(
+                cast_and_target(&state, &answer),
+                (card.to_string(), target.to_string())
+            );
+            assert_eq!(p1.queued(), None, "the answer is played out");
+            loop_familiar_by_hand(&mut state);
+            assert_eq!(life(&state, P1), life(&window, P1) - 1);
+            state
+        }
+
+        /// §5d: the VeryHard worker route at P1's first decision after its zero-place shorten, for
+        /// pool seeds 0..=3, each main session holding the queued answer: it plays the queued cast
+        /// with a direct receipt, P1's next prompts play `card` at `target`, and `finish` follows.
+        fn worker_route_row(
+            window: &GameState,
+            card: &str,
+            target: &str,
+            finish: impl Fn(GameState),
+        ) {
+            let mut p1 = Responder::new(window, 0);
+            assert_eq!(p1.decide(window), shorten_at(0));
+            let queued = p1.queued().expect("reach-guard: the answer is queued");
+            let mut after_shorten = window.clone();
+            act(&mut after_shorten, P1, shorten_at(0));
+            for pool_seed in 0..=3 {
+                let mut p1 = Responder::new(window, 0);
+                p1.session
+                    .zero_place_stop
+                    .write()
+                    .unwrap()
+                    .insert(P1, OwedSteps::new(queued.clone()));
+                let mut state = after_shorten.clone();
+                let selection = worker_route_selection(&state, P1, &p1.session, pool_seed);
+                assert_eq!(
+                    selection.action.as_ref(),
+                    queued.front(),
+                    "pool seed {pool_seed}"
+                );
+                assert_eq!(
+                    selection.receipt.map(|receipt| receipt.status),
+                    Some(crate::decision_receipt::AiDecisionReceiptStatus::Direct),
+                    "pool seed {pool_seed}"
+                );
+                assert_eq!(
+                    p1.queued(),
+                    Some(queued.clone()),
+                    "pool seed {pool_seed}: the cast stays owed until it applies"
+                );
+                let pick = selection.action.expect("a pick");
+                p1.act(&mut state, pick.clone());
+                assert_eq!(
+                    p1.queued(),
+                    Some(queued.iter().skip(1).cloned().collect()),
+                    "pool seed {pool_seed}: the applied cast is done and its target stays queued"
+                );
+                let mut answer = vec![pick];
+                answer.extend(p1.play_answer(&mut state));
+                assert_eq!(
+                    cast_and_target(&state, &answer),
+                    (card.to_string(), target.to_string()),
+                    "pool seed {pool_seed}"
+                );
+                finish(state);
+            }
         }
 
         fn tap_relic(state: &mut GameState) {
@@ -27244,6 +29969,32 @@ one on the bottom of your library.";
                 .collect()
         }
 
+        /// At a priority, whether `action` casts `card`; at any other prompt, whether it names no
+        /// object target, names `target`, or `target` is `None`.
+        fn casts_at(
+            state: &GameState,
+            action: &GameAction,
+            card: &str,
+            target: Option<ObjectId>,
+        ) -> bool {
+            match (&state.waiting_for, action) {
+                (WaitingFor::Priority { .. }, GameAction::CastSpell { object_id, .. }) => {
+                    state.objects[object_id].name == card
+                }
+                (WaitingFor::Priority { .. }, _) => false,
+                (_, action) => {
+                    target.is_none_or(|target| object_target(action).is_none_or(|id| id == target))
+                }
+            }
+        }
+
+        /// Whether the search at `zero` reaches any answer, proven or not.
+        fn has_answer(zero: &engine::ai_support::ZeroPlace) -> bool {
+            let mut budget = DefuseBudget::new(ZERO_PLACE_TRIALS);
+            zero.first_answer(&mut budget, |_, c| c, |_, _| true)
+                .is_some()
+        }
+
         fn answer(state: &GameState, difficulty: AiDifficulty, seed: u64) -> Option<GameAction> {
             let config = create_config(difficulty, Platform::Native).into_measurement(seed);
             choose_action(state, P1, &config, &mut SmallRng::seed_from_u64(seed))
@@ -27262,8 +30013,8 @@ one on the bottom of your library.";
             let mut state = familiar_window(12, |_| {});
             assert_eq!(
                 contract_actions(&state, P1),
-                vec![accept(), shorten_at(1)],
-                "reach-guard: the Shorten is issued, so the Accept is chosen, not forced"
+                vec![accept(), shorten_at(0), shorten_at(1)],
+                "reach-guard: the Shortens are issued, so the Accept is chosen, not forced"
             );
             assert!(
                 engine::ai_support::shortened_priority_state(&state, P1, &shorten_at(1)).is_some(),
@@ -27294,26 +30045,126 @@ one on the bottom of your library.";
             );
         }
 
-        /// R2. With Lightning Bolt castable, P1's answer follows its own choice at place 1: Medium
-        /// seed 3 passes there and accepts; the other seeds cast and shorten, and the take leaves P1
-        /// at 11 with priority after one repetition (CR 732.2c).
+        /// Z1. With Lightning Bolt castable P1 shortens to place 0 and casts Bolt at Samwise
+        /// Gamgee: above Bolt P0 sacrifices Familiar to Carrion Feeder, Bolt kills Samwise, the
+        /// last Food returns Familiar once (P1 12 → 11), and no Food follows (CR 732.2c).
         #[test]
-        fn a_seat_shortens_exactly_when_its_place_choice_acts() {
-            let state = familiar_window(12, arm_bolt);
-            assert_eq!(contract_actions(&state, P1), vec![accept(), shorten_at(1)]);
-            assert_eq!(answer(&state, AiDifficulty::Medium, 3), Some(accept()));
-            for seed in [0, 1, 2, 4, 5] {
-                assert_eq!(
-                    answer(&state, AiDifficulty::Medium, seed),
-                    Some(shorten_at(1)),
-                    "seed {seed}"
-                );
-            }
+        fn z1_a_seat_shortens_to_place_zero_and_bolts_the_food_maker() {
+            let window = familiar_window(12, arm_bolt);
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            zero_place_row(window.clone(), "Lightning Bolt", "Samwise Gamgee");
 
-            let mut shortened = state;
+            // CR 732.2b: place 1 stays a legal answer, one repetition taken.
+            let mut shortened = window;
             apply(&mut shortened, P1, shorten_at(1)).expect("the Shorten is admitted");
             assert_eq!(life(&shortened, P1), 11);
             assert_eq!(shortened.waiting_for, WaitingFor::Priority { player: P1 });
+        }
+
+        /// Z1 on the VeryHard worker route: the main session's queued Bolt cast and its target are
+        /// played whatever the pool scored.
+        #[test]
+        fn z1_the_worker_route_plays_the_queued_bolt() {
+            let window = familiar_window(12, arm_bolt);
+            worker_route_row(&window, "Lightning Bolt", "Samwise Gamgee", |mut state| {
+                loop_familiar_by_hand(&mut state);
+                assert_eq!(life(&state, P1), 11);
+            });
+        }
+
+        /// Z1 on the native driver, which applies each pick and settles it with the session: the
+        /// shorten, then the queued Bolt cast and its target.
+        #[test]
+        fn z1_the_native_driver_plays_the_queued_bolt() {
+            let window = familiar_window(12, arm_bolt);
+            let p1 = Responder::new(&window, 0);
+            let (seats, configs) = (HashSet::from([P1]), HashMap::from([(P1, p1.config)]));
+            let mut rng = SmallRng::seed_from_u64(0);
+            let mut state = window;
+            let mut drive = |state: &mut GameState| match crate::auto_play::run_ai_action(
+                state,
+                &seats,
+                &configs,
+                &mut rng,
+                &p1.session,
+            ) {
+                std::ops::ControlFlow::Continue(result) => result.action,
+                std::ops::ControlFlow::Break(stop) => panic!("P1 stops: {stop:?}"),
+            };
+            assert_eq!(drive(&mut state), shorten_at(0));
+            let answer = [drive(&mut state), drive(&mut state)];
+            assert_eq!(
+                cast_and_target(&state, &answer),
+                ("Lightning Bolt".to_string(), "Samwise Gamgee".to_string())
+            );
+        }
+
+        /// A queued step the engine rejects is not handed out again: the seat's answer is
+        /// dropped and the same decision is decided afresh.
+        #[test]
+        fn z1_a_rejected_queued_step_is_not_handed_out_again() {
+            let window = familiar_window(12, arm_bolt);
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten_at(0));
+            let mut state = window;
+            act(&mut state, P1, shorten_at(0));
+            let take = |p1: &Responder| {
+                take_session_follow_up(&state, &p1.session, &AiDecisionContract::issue(&state, P1))
+            };
+            let cast = take(&p1).expect("reach-guard: the queued cast is handed out");
+            assert_eq!(
+                take(&p1),
+                Some(cast),
+                "an unsettled step is handed out again"
+            );
+            p1.session
+                .settle_owed_steps(P1, SubmissionOutcome::Rejected);
+            assert_eq!(take(&p1), None);
+            assert_eq!(p1.queued(), None, "the rejected answer is dropped");
+        }
+
+        /// Z2. The same at P1 2: the stop leaves P1 at 1.
+        #[test]
+        fn z2_the_zero_place_stop_leaves_a_seat_at_two_alive() {
+            let window = familiar_window(12, |state| {
+                arm_bolt(state);
+                state.players[1].life = 2;
+            });
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let state = zero_place_row(window, "Lightning Bolt", "Samwise Gamgee");
+            assert_eq!(life(&state, P1), 1);
+        }
+
+        /// Z3. At P1 1 no Bolt answer stops the loop: above Bolt P0 sacrifices Familiar to Carrion
+        /// Feeder, and after Bolt and the Food trigger resolve the Food returns Familiar, whose drain
+        /// ends the game (CR 704.5a), so P1 accepts.
+        #[test]
+        fn z3_a_seat_the_last_drain_kills_accepts() {
+            let window = familiar_window(12, |state| {
+                arm_bolt(state);
+                state.players[1].life = 1;
+            });
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            assert!(has_answer(&zero), "reach-guard: P1 has answers");
+            assert!(
+                zero_place_control_performs(
+                    &window,
+                    &zero,
+                    &mut DefuseBudget::new(ZERO_PLACE_TRIALS)
+                ),
+                "reach-guard: S_ctrl performs"
+            );
+            assert_eq!(Responder::new(&window, 0).decide(&window), accept());
         }
 
         /// R3. With Relic of Progenitus tapped P1 has no different choice at place 1. Legality
@@ -27322,7 +30173,10 @@ one on the bottom of your library.";
         #[test]
         fn a_seat_with_no_different_choice_is_refused_the_shorten_and_accepts() {
             let mut state = familiar_window(12, tap_relic);
-            assert_eq!(contract_actions(&state, P1), vec![accept(), shorten_at(1)]);
+            assert_eq!(
+                contract_actions(&state, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
             assert_eq!(answer(&state, AiDifficulty::Medium, 0), Some(accept()));
             let mut refused = state.clone();
             assert!(apply(&mut refused, P1, shorten_at(1)).is_err());
@@ -27365,12 +30219,12 @@ one on the bottom of your library.";
             );
         }
 
-        /// R4. A one-repetition proposal admits only place 0 (CR 732.2b), where the AI never
-        /// shortens: the issued domain is the Accept alone even with Lightning Bolt castable.
+        /// Z8. A one-repetition proposal admits only place 0 (CR 732.2b), and with Lightning Bolt
+        /// castable the AI shortens there: Bolt on Samwise Gamgee stops the loop as on twelve.
         #[test]
-        fn a_one_repetition_proposal_is_accepted() {
-            let state = familiar_window(1, arm_bolt);
-            let WaitingFor::RespondToShortcut { ref proposal, .. } = state.waiting_for else {
+        fn z8_a_one_repetition_proposal_is_stopped_at_place_zero() {
+            let window = familiar_window(1, arm_bolt);
+            let WaitingFor::RespondToShortcut { ref proposal, .. } = window.waiting_for else {
                 unreachable!("familiar_window stops at P1's window");
             };
             assert_eq!(
@@ -27378,12 +30232,439 @@ one on the bottom of your library.";
                 0..=0,
                 "reach-guard: the range is {{0}}"
             );
-            assert_eq!(contract_actions(&state, P1), vec![accept()]);
-            assert_eq!(answer(&state, AiDifficulty::Medium, 0), Some(accept()));
+            assert_eq!(contract_actions(&window, P1), vec![accept(), shorten_at(0)]);
+            zero_place_row(window, "Lightning Bolt", "Samwise Gamgee");
         }
 
-        /// R5. The same rule at the pre-cast window with three seats: P1 is polled with P2
-        /// queued, and shortens at its breakpoint exactly when it holds Lightning Bolt to cast.
+        /// Z5. With Swords to Plowshares P1 exiles Carrion Feeder: above Swords P0 sacrifices
+        /// Familiar, the Food then returns it once (P1 12 → 11), and no outlet is left.
+        #[test]
+        fn z5_swords_exiles_the_only_outlet() {
+            let window = familiar_window(12, arm_swords);
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let state = zero_place_row(window, "Swords to Plowshares", "Carrion Feeder");
+            assert_eq!(
+                state.objects[&named(&state, "Carrion Feeder")].zone,
+                Zone::Exile
+            );
+        }
+
+        /// Z5 on the VeryHard worker route.
+        #[test]
+        fn z5_the_worker_route_plays_the_queued_swords() {
+            let window = familiar_window(12, arm_swords);
+            worker_route_row(
+                &window,
+                "Swords to Plowshares",
+                "Carrion Feeder",
+                |mut state| {
+                    loop_familiar_by_hand(&mut state);
+                    assert_eq!(life(&state, P1), 11);
+                    assert_eq!(
+                        state.objects[&named(&state, "Carrion Feeder")].zone,
+                        Zone::Exile
+                    );
+                },
+            );
+        }
+
+        /// Z6. With a second Carrion Feeder an outlet outlives any one exile, so Swords goes at
+        /// Samwise Gamgee, the Food maker.
+        #[test]
+        fn z6_with_two_outlets_swords_exiles_the_food_maker() {
+            let window = familiar_window(12, |state| {
+                arm_swords(state);
+                plant(state, &[("Carrion Feeder", P0, Zone::Battlefield)]);
+            });
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            zero_place_row(window, "Swords to Plowshares", "Samwise Gamgee");
+        }
+
+        /// Z7. Beast Within ("Destroy target permanent. Its controller creates a 3/3 green Beast
+        /// creature token.") on Carrion Feeder stops the loop and gives P0 a Beast.
+        #[test]
+        fn z7_beast_within_destroys_the_only_outlet() {
+            let window = familiar_window(12, |state| {
+                plant(
+                    state,
+                    &[
+                        ("Beast Within", P1, Zone::Hand),
+                        ("Forest", P1, Zone::Battlefield),
+                        ("Forest", P1, Zone::Battlefield),
+                        ("Forest", P1, Zone::Battlefield),
+                    ],
+                );
+            });
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let state = zero_place_row(window, "Beast Within", "Carrion Feeder");
+            assert!(
+                state.battlefield.iter().any(|id| {
+                    let object = &state.objects[id];
+                    object.controller == P0
+                        && object.is_token
+                        && object.card_types.subtypes.iter().any(|s| s == "Beast")
+                }),
+                "P0 has the Beast"
+            );
+        }
+
+        /// The Bolt board re-offered: P0 declines the dump's offer and loops by hand to its next
+        /// offer, which it declares, with Samwise Gamgee alive, a Food out and the stack empty.
+        fn reoffered_bolt_window() -> GameState {
+            let mut state = familiar_offer_state();
+            arm_bolt(&mut state);
+            act(&mut state, P0, GameAction::DeclineShortcut);
+            let familiar = named(&state, "Cauldron Familiar");
+            for _ in 0..400 {
+                if let Some(declare) = contract_actions(&state, P0)
+                    .into_iter()
+                    .find(|action| matches!(action, GameAction::DeclareShortcut { .. }))
+                {
+                    act(&mut state, P0, declare);
+                    return state;
+                }
+                let seat = state.waiting_for.acting_player().expect("a seat acts");
+                let legal = engine::ai_support::legal_actions(&state);
+                let action = match state.waiting_for {
+                    WaitingFor::Priority { player } if player == P0 && state.stack.is_empty() => {
+                        familiar_step(&state, &legal).unwrap_or(GameAction::PassPriority)
+                    }
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ => {
+                        let newest_food = (state.battlefield.iter().copied())
+                            .filter(|id| {
+                                let object = &state.objects[id];
+                                object.controller == P0
+                                    && object.card_types.subtypes.iter().any(|s| s == "Food")
+                            })
+                            .max();
+                        (legal.iter())
+                            .find(|a| matches!(a, GameAction::SelectCards { cards } if cards == &[familiar]))
+                            .or_else(|| {
+                                legal.iter().find(|a| {
+                                    matches!(a, GameAction::SelectCards { cards }
+                                        if newest_food.is_some_and(|food| cards == &[food]))
+                                })
+                            })
+                            .or_else(|| {
+                                (legal.iter()).find(|a| {
+                                    matches!(a, GameAction::DecideOptionalEffect { accept: false })
+                                })
+                            })
+                            .or_else(|| legal.first())
+                            .cloned()
+                            .expect("an answer")
+                    }
+                };
+                act(&mut state, seat, action);
+            }
+            panic!("no offer: {:?}", state.waiting_for);
+        }
+
+        /// FP1. On the re-offered board above any Bolt P0 sacrifices Familiar, returns it with the
+        /// Food out, and Samwise makes the next, so no Bolt stops the loop and P1 never shortens to
+        /// place 0.
+        #[test]
+        fn fp1_a_loop_that_runs_on_above_the_answer_is_not_shortened_to_zero() {
+            let window = reoffered_bolt_window();
+            assert!(
+                matches!(window.waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == P1),
+                "P1 answers the proposal, got {:?}",
+                window.waiting_for
+            );
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            assert!(has_answer(&zero), "reach-guard: P1 has answers");
+            assert!(
+                zero_place_control_performs(
+                    &window,
+                    &zero,
+                    &mut DefuseBudget::new(ZERO_PLACE_TRIALS)
+                ),
+                "reach-guard: S_ctrl performs"
+            );
+            let choice = Responder::new(&window, 0).decide(&window);
+            assert!(choice == accept() || choice == shorten_at(1), "{choice:?}");
+        }
+
+        /// SP1. Swords at the battlefield Cauldron Familiar is no stop: above Swords P0 sacrifices
+        /// Familiar, Swords has no legal target (CR 608.2b), and Samwise's Food restarts the loop;
+        /// only the frame after the proposer's stopped run shows it.
+        #[test]
+        fn sp1_swords_at_familiar_is_no_stop() {
+            let window = familiar_window(12, arm_swords);
+            let familiar = named(&window, "Cauldron Familiar");
+            assert_eq!(window.objects[&familiar].zone, Zone::Battlefield);
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            let swords_at_familiar = |state: &GameState, candidates: Vec<CandidateAction>| {
+                (candidates.into_iter())
+                    .filter(|candidate| {
+                        casts_at(
+                            state,
+                            &candidate.action,
+                            "Swords to Plowshares",
+                            Some(familiar),
+                        )
+                    })
+                    .collect()
+            };
+            let mut reached = 0;
+            let mut budget = DefuseBudget::new(ZERO_PLACE_TRIALS);
+            zero.first_answer(&mut budget, swords_at_familiar, |_, _| {
+                reached += 1;
+                false
+            });
+            assert_eq!(reached, 1, "reach-guard: the one Swords at Familiar");
+            assert!(
+                zero_place_control_performs(
+                    &window,
+                    &zero,
+                    &mut DefuseBudget::new(ZERO_PLACE_TRIALS)
+                ),
+                "reach-guard: S_ctrl performs"
+            );
+            assert_eq!(proven_stop(&window, &zero, swords_at_familiar), None);
+        }
+
+        /// One decision of P0's Kiki-Jiki loop: Kiki-Jiki's copy at P0's empty-stack priority, a
+        /// pass at any other priority; at a prompt, untapping a tapped copier, copying the nontoken
+        /// Pestermite, accepting the optional untap, its "untap" branch, else the first option.
+        fn copy_beat(state: &mut GameState, kiki: ObjectId) {
+            let seat = state.waiting_for.acting_player().expect("a seat acts");
+            let actions = engine::ai_support::legal_actions_for_viewer(state, seat).0;
+            let is_pestermite = |id: ObjectId| {
+                state
+                    .objects
+                    .get(&id)
+                    .is_some_and(|o| o.name == "Pestermite")
+            };
+            let chosen = match state.waiting_for {
+                WaitingFor::Priority { player } => (player == P0 && state.stack.is_empty())
+                    .then(|| {
+                        actions.iter().find(|a| {
+                            matches!(a, GameAction::ActivateAbility { source_id, .. } if *source_id == kiki)
+                        })
+                    })
+                    .flatten()
+                    .or_else(|| actions.iter().find(|a| **a == GameAction::PassPriority)),
+                _ => {
+                    let targets: Vec<ObjectId> = actions.iter().filter_map(object_target).collect();
+                    let tapped_copier = |id: &ObjectId| {
+                        state.objects.get(id).is_some_and(|o| {
+                            o.tapped && (*id == kiki || o.name == "Pestermite")
+                        })
+                    };
+                    let untap = targets.iter().copied().find(tapped_copier);
+                    let copy = (targets.iter().copied())
+                        .find(|id| is_pestermite(*id) && !state.objects[id].is_token)
+                        .or_else(|| targets.iter().copied().find(|id| is_pestermite(*id)));
+                    let all_pestermite =
+                        !targets.is_empty() && targets.iter().all(|id| is_pestermite(*id));
+                    (actions.iter())
+                        .find(|a| !all_pestermite && untap.is_some() && object_target(a) == untap)
+                        .or_else(|| {
+                            (actions.iter()).find(|a| copy.is_some() && object_target(a) == copy)
+                        })
+                        .or_else(|| {
+                            (actions.iter()).find(|a| {
+                                matches!(a, GameAction::DecideOptionalEffect { accept: true })
+                            })
+                        })
+                        .or_else(|| {
+                            (actions.iter())
+                                .find(|a| matches!(a, GameAction::ChooseBranch { index: 1 }))
+                        })
+                        .or_else(|| actions.first())
+                }
+            }
+            .cloned()
+            .expect("an answer");
+            act(state, seat, chosen);
+        }
+
+        /// Kiki-Jiki, Mirror Breaker ("Haste / {T}: Create a token that's a copy of target
+        /// nonlegendary creature you control, except it has haste. Sacrifice it at the beginning of
+        /// the next end step.") and Pestermite ("Flash / Flying / When this creature enters, you may
+        /// tap or untap target permanent.") for P0, with `twin` Splinter Twin on Pestermite, and P1's
+        /// Swords to Plowshares and Plains in place, driven to P0's copy-loop offer, declared for
+        /// twelve repetitions.
+        fn kiki_window(twin: bool) -> GameState {
+            let db = shared_integration_card_db();
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let kiki =
+                scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+            let pestermite = scenario.add_real_card(P0, "Pestermite", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Swords to Plowshares", Zone::Hand, db);
+            scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+            if twin {
+                plant(state, &[("Splinter Twin", P0, Zone::Battlefield)]);
+                let aura = named(state, "Splinter Twin");
+                engine::game::effects::attach::attach_to(state, aura, pestermite);
+            }
+            let mut state = runner.state().clone();
+            for _ in 0..400 {
+                if contract_actions(&state, P0).contains(&GameAction::DeclineShortcut) {
+                    act(
+                        &mut state,
+                        P0,
+                        GameAction::DeclareShortcut {
+                            count: IterationCount::Fixed(12),
+                            template: None,
+                        },
+                    );
+                    assert!(
+                        matches!(state.waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == P1),
+                        "P1 answers the proposal, got {:?}",
+                        state.waiting_for
+                    );
+                    return state;
+                }
+                copy_beat(&mut state, kiki);
+            }
+            panic!("no offer: {:?}", state.waiting_for);
+        }
+
+        /// K1's stopped loop: everyone passes and P0 answers its prompts with its first option;
+        /// Swords exiled Kiki-Jiki, P0 gained its power (2), and no copy activation is left.
+        fn kiki_stopped(window: &GameState, mut state: GameState) {
+            play_by_hand(&mut state, |_, _| None, |_, _| None);
+            let kiki = named(&state, "Kiki-Jiki, Mirror Breaker");
+            assert_eq!(state.objects[&kiki].zone, Zone::Exile);
+            assert_eq!(life(&state, P0), life(window, P0) + 2);
+            assert!(activation_of(&engine::ai_support::legal_actions(&state), kiki).is_none());
+        }
+
+        /// K1. Pestermite alone makes no copies, so Swords on Kiki-Jiki stops the loop: at the
+        /// place Kiki-Jiki's {T} is paid for the token whose untap trigger is beneath Swords, which
+        /// resolves first (CR 405.5) with no copy activation above it.
+        #[test]
+        fn k1_swords_on_the_only_copier_stops_the_copy_loop() {
+            let window = kiki_window(false);
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten_at(0));
+            let mut state = window.clone();
+            act(&mut state, P1, shorten_at(0));
+            let answer = p1.play_answer(&mut state);
+            assert_eq!(
+                cast_and_target(&state, &answer),
+                (
+                    "Swords to Plowshares".to_string(),
+                    "Kiki-Jiki, Mirror Breaker".to_string()
+                )
+            );
+            kiki_stopped(&window, state);
+        }
+
+        /// K1 on the VeryHard worker route.
+        #[test]
+        fn k1_the_worker_route_plays_the_queued_swords() {
+            let window = kiki_window(false);
+            worker_route_row(
+                &window,
+                "Swords to Plowshares",
+                "Kiki-Jiki, Mirror Breaker",
+                |state| kiki_stopped(&window, state),
+            );
+        }
+
+        /// K2. With Splinter Twin on Pestermite two engines copy, and one Swords leaves the other
+        /// looping, so P1 never shortens to place 0.
+        #[test]
+        fn k2_two_copy_engines_are_not_shortened_to_zero() {
+            let window = kiki_window(true);
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept(), shorten_at(0), shorten_at(1)]
+            );
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            assert!(has_answer(&zero), "reach-guard: P1 has answers");
+            let choice = Responder::new(&window, 0).decide(&window);
+            assert!(choice == accept() || choice == shorten_at(1), "{choice:?}");
+        }
+
+        /// PRE1. At the pre-cast window P1 shortens at its breakpoint and, once P2 accepts, bolts
+        /// Witherbloom Apprentice ("Magecraft — Whenever you cast or copy an instant or sorcery
+        /// spell, each opponent loses 1 life and you gain 1 life."): when Bolt has resolved the
+        /// caster has no observer for the route.
+        #[test]
+        fn pre1_bolting_the_magecraft_observer_stops_the_precast_route() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
+            let window = runner.state().clone();
+            let WaitingFor::RespondToPrecastCopyShortcut { epoch, .. } = window.waiting_for else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let (shorten, stop) =
+                engine::ai_support::zero_place_shorten(&window, P1).expect("P1's breakpoint");
+            assert_eq!(
+                contract_actions(&window, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            assert!(
+                has_answer(&zero_place(&window, P1).expect("P1's zero place")),
+                "reach-guard: P1 has answers"
+            );
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten);
+            let mut state = window.clone();
+            act(&mut state, P1, shorten);
+            act(&mut state, PlayerId(2), accept);
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+            let answer = p1.play_answer(&mut state);
+            assert_eq!(
+                cast_and_target(&state, &answer),
+                (
+                    "Lightning Bolt".to_string(),
+                    "Witherbloom Apprentice".to_string()
+                )
+            );
+            let entries: Vec<ObjectId> = (state.stack.iter())
+                .map(|entry| entry.id)
+                .filter(|id| !window.stack.iter().any(|entry| entry.id == *id))
+                .collect();
+            let settled = crate::manland::settle(
+                state,
+                |board| stop.settled(board, &entries),
+                crate::manland::pass_at_priority,
+            )
+            .expect("the stack settles to the caster's priority");
+            assert_eq!(
+                settled.objects[&named(&settled, "Witherbloom Apprentice")].zone,
+                Zone::Graveyard
+            );
+            assert!(engine::ai_support::precast_defused(&window, &settled));
+        }
+
+        /// R5. At the pre-cast window with three seats P1 is polled with P2 queued, and shortens
+        /// at its breakpoint exactly when it holds Lightning Bolt, whose answer on Witherbloom
+        /// Apprentice is a proven stop.
         #[test]
         fn the_precast_responder_shortens_exactly_when_its_place_choice_acts() {
             for bolt in [false, true] {
@@ -27444,8 +30725,8 @@ one on the bottom of your library.";
 
         /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
         /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
-        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
-        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
+        /// A standalone mana tap is no answer at the breakpoint, so no stop is proven and the AI
+        /// answers Accept.
         #[test]
         fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
             let mut scenario = GameScenario::new_n_player(3, 42);
@@ -27723,6 +31004,198 @@ one on the bottom of your library.";
                 Some(GameAction::PassPriority),
                 "control: with the submitter restored the early return passes"
             );
+        }
+
+        /// Seeds of Strength ("Target creature gets +1/+1 until end of turn. / Target creature
+        /// gets +1/+1 until end of turn. / Target creature gets +1/+1 until end of turn.") in P1's
+        /// hand with an untapped Forest and Plains, and `bears` Grizzly Bears for P0.
+        fn arm_seeds(state: &mut GameState, bears: usize) {
+            plant(
+                state,
+                &[
+                    ("Seeds of Strength", P1, Zone::Hand),
+                    ("Forest", P1, Zone::Battlefield),
+                    ("Plains", P1, Zone::Battlefield),
+                ],
+            );
+            for _ in 0..bears {
+                plant(state, &[("Grizzly Bears", P0, Zone::Battlefield)]);
+            }
+        }
+
+        /// F1. Seeds of Strength's three target prompts over a wide board hold more answers than the
+        /// trials: the search spends every trial and stops, and an exhausted search proves no
+        /// answer. The AI's own checks refuse the Seeds casts, so Lightning Bolt on Samwise Gamgee
+        /// is reached, proven and played at place 0.
+        #[test]
+        fn f1_a_wide_seeds_board_spends_the_trials_and_the_admitted_bolt_stops_it() {
+            let window = familiar_window(12, |state| {
+                arm_seeds(state, 4);
+                arm_bolt(state);
+            });
+            assert!(contract_actions(&window, P1).contains(&shorten_at(0)));
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            assert!(
+                zero_place_control_performs(
+                    &window,
+                    &zero,
+                    &mut DefuseBudget::new(ZERO_PLACE_TRIALS)
+                ),
+                "reach-guard: S_ctrl performs"
+            );
+            let bolt_only = |state: &GameState, candidates: Vec<CandidateAction>| {
+                (candidates.into_iter())
+                    .filter(|candidate| casts_at(state, &candidate.action, "Lightning Bolt", None))
+                    .collect()
+            };
+            let bolt = proven_stop(&window, &zero, bolt_only)
+                .expect("reach-guard: a Bolt answer is proven on this board");
+            let bolt_at_samwise = ("Lightning Bolt".to_string(), "Samwise Gamgee".to_string());
+            assert_eq!(cast_and_target(&window, &bolt), bolt_at_samwise);
+
+            let mut budget = DefuseBudget::new(ZERO_PLACE_TRIALS);
+            let mut offered = 0;
+            let found = zero.first_answer(
+                &mut budget,
+                |_, c| c,
+                |_, _| {
+                    offered += 1;
+                    false
+                },
+            );
+            assert!(found.is_none());
+            assert_eq!(budget.spent(), ZERO_PLACE_TRIALS);
+            assert!(offered < ZERO_PLACE_TRIALS, "{offered} answers offered");
+
+            assert_eq!(proven_stop(&window, &zero, |_, c| c), None);
+
+            let mut p1 = Responder::new(&window, 0);
+            let admitted = proven_stop(&window, &zero, |board, candidates| {
+                admitted_candidates(board, P1, candidates, &p1.config, &p1.session)
+            })
+            .expect("the admitted search proves an answer");
+            assert_eq!(cast_and_target(&window, &admitted), bolt_at_samwise);
+            assert_eq!(p1.decide(&window), shorten_at(0));
+        }
+
+        /// The two-seat pre-cast window: P0 casts Chain of Smog ("Target player discards two
+        /// cards. That player may copy this spell and may choose a new target for that copy.") with
+        /// Witherbloom Apprentice out and offers the copies, and P1 holds `card` with `islands`
+        /// untapped Islands; the Apprentice is tapped when `tapped`.
+        fn chain_window(card: &str, islands: usize, tapped: bool) -> GameState {
+            let db = shared_integration_card_db();
+            let mut scenario = GameScenario::new_n_player(2, 42);
+            scenario.add_real_card(P1, card, Zone::Hand, db);
+            for _ in 0..islands {
+                scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+            }
+            let mut state = precast_responder_window(scenario).state().clone();
+            if tapped {
+                let apprentice = named(&state, "Witherbloom Apprentice");
+                state.objects.get_mut(&apprentice).expect("present").tapped = true;
+            }
+            state
+        }
+
+        /// P1's Accept and its breakpoint Shorten at a pre-cast window, after checking both are
+        /// issued.
+        fn precast_answers(window: &GameState) -> (GameAction, GameAction) {
+            let WaitingFor::RespondToPrecastCopyShortcut { epoch, .. } = window.waiting_for else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let (shorten, _) =
+                engine::ai_support::zero_place_shorten(window, P1).expect("P1's breakpoint");
+            assert_eq!(
+                contract_actions(window, P1),
+                vec![accept.clone(), shorten.clone()],
+                "reach-guard: the Accept and the Shorten are issued"
+            );
+            (accept, shorten)
+        }
+
+        /// The name of the card the answer P1 queued casts.
+        fn queued_cast(p1: &Responder, window: &GameState) -> Option<String> {
+            match p1.queued()?.front()? {
+                GameAction::CastSpell { object_id, .. } => {
+                    Some(window.objects[object_id].name.clone())
+                }
+                _ => None,
+            }
+        }
+
+        /// F2. Pact of Negation ("Counter target spell. / At the beginning of your next upkeep, pay
+        /// {3}{U}{U}. If you don't, you lose the game.") with no land stops the copies, but the
+        /// AI's own checks refuse a Pact it cannot pay for, so it accepts the four drains: P0's
+        /// untapped Witherbloom Apprentice ("Magecraft — Whenever you cast or copy an instant or
+        /// sorcery spell, each opponent loses 1 life and you gain 1 life.") can attack before the
+        /// upkeep, and the certificate never reaches it.
+        #[test]
+        fn f2_an_unpayable_pact_answer_leaves_the_chain_offer_accepted() {
+            let window = chain_window("Pact of Negation", 0, false);
+            let (accept, _) = precast_answers(&window);
+            let zero = zero_place(&window, P1).expect("P1's zero place");
+            let pact = proven_stop(&window, &zero, |_, c| c)
+                .expect("reach-guard: the Pact stops the copies without the checks");
+            assert!(
+                matches!(pact.first(), Some(GameAction::CastSpell { object_id, .. })
+                    if window.objects[object_id].name == "Pact of Negation"),
+                "{pact:?}"
+            );
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(&window, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
+        /// F2's positive: Counterspell ("Counter target spell.") with two Islands passes the AI's
+        /// checks, so P1 shortens at its breakpoint and queues the Counterspell cast.
+        #[test]
+        fn f2_a_counterspell_answer_shortens_at_the_breakpoint() {
+            let window = chain_window("Counterspell", 2, false);
+            let (_, shorten) = precast_answers(&window);
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(&window, AiDifficulty::Medium, seed),
+                    Some(shorten.clone()),
+                    "seed {seed}"
+                );
+            }
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten);
+            assert_eq!(queued_cast(&p1, &window).as_deref(), Some("Counterspell"));
+        }
+
+        /// F2 on one card: with Witherbloom Apprentice tapped the Pact's upkeep is reached, so five
+        /// Islands pay {3}{U}{U} and P1 shortens and queues the Pact, while with no Island P1
+        /// accepts.
+        #[test]
+        fn f2_a_payable_pact_shortens_and_an_unpayable_one_accepts() {
+            for islands in [5, 0] {
+                let window = chain_window("Pact of Negation", islands, true);
+                let (accept, shorten) = precast_answers(&window);
+                let expected = if islands == 5 { shorten } else { accept };
+                for seed in 0..3 {
+                    assert_eq!(
+                        answer(&window, AiDifficulty::Medium, seed),
+                        Some(expected.clone()),
+                        "islands {islands} seed {seed}"
+                    );
+                }
+                let mut p1 = Responder::new(&window, 0);
+                assert_eq!(p1.decide(&window), expected, "islands {islands}");
+                assert_eq!(
+                    queued_cast(&p1, &window).as_deref(),
+                    (islands == 5).then_some("Pact of Negation"),
+                    "islands {islands}"
+                );
+            }
         }
     }
 }

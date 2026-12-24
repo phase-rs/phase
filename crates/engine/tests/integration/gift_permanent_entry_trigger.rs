@@ -25,6 +25,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::database::mtgjson::AtomicCard;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, AdditionalCostOrigin, Effect, TargetRef};
@@ -226,7 +227,10 @@ fn assert_one_gift_fish(runner: &GameRunner, player: PlayerId) {
     let obj = &runner.state().objects[fish];
     assert!(obj.is_token, "CR 702.174f: the Fish is a token");
     assert!(obj.tapped, "CR 702.174f: the Fish enters tapped");
-    assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
     assert_eq!(obj.color, vec![ManaColor::Blue]);
 }
 
@@ -434,7 +438,13 @@ fn starforged_sword_promised_cast_triggers_gift_separately() {
     let sword_obj = &runner.state().objects[&sword];
     assert_eq!(sword_obj.attached_to, Some(AttachTarget::Object(bears)));
     let bears_obj = &runner.state().objects[&bears];
-    assert_eq!((bears_obj.power, bears_obj.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (
+            bears_obj.power(Reader::Outside),
+            bears_obj.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
     assert_settled(&runner);
 }
 
@@ -473,7 +483,13 @@ fn starforged_sword_declined_gift_creates_no_trigger_and_no_fish() {
     assert!(fish_of(&runner, P1).is_empty(), "no Fish");
     assert_eq!(runner.state().objects[&sword].attached_to, None);
     let bears_obj = &runner.state().objects[&bears];
-    assert_eq!((bears_obj.power, bears_obj.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            bears_obj.power(Reader::Outside),
+            bears_obj.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_settled(&runner);
 }
 
@@ -530,7 +546,13 @@ fn starforged_sword_equip_three_attaches_to_a_creature_you_control() {
         Some(AttachTarget::Object(bears))
     );
     let bears_obj = &runner.state().objects[&bears];
-    assert_eq!((bears_obj.power, bears_obj.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (
+            bears_obj.power(Reader::Outside),
+            bears_obj.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
     assert_settled(&runner);
 }
 

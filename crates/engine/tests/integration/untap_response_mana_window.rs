@@ -46,6 +46,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply_verified_ai_priority_pass;
 use engine::game::layers::{evaluate_layers, flush_layers};
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::period_confirm::performed_for_tests;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -474,7 +475,7 @@ fn untapped_monolith_with_its_untap_on_the_stack(
             .objects
             .get_mut(&monolith)
             .expect("Monolith is on the battlefield")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(parse_counter_type("stun"), 1);
     }
     let untap = untap_ability_index(&runner, monolith);
@@ -515,7 +516,7 @@ fn a_stunned_source_gets_no_second_tap_from_its_untap() {
         );
         assert!(
             !state.objects[&monolith]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&parse_counter_type("stun")),
             "the untap removed the stun counter instead"
         );

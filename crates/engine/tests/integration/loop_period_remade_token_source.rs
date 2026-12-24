@@ -5,6 +5,7 @@
 //! board with detection off, driven by hand for as many cycles as the live board performed.
 //! A row that pins a refusal asks the certifier about frames driven by hand with detection off.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -635,9 +636,9 @@ fn reading(state: &GameState, tracked: ObjectId) -> Reading {
             .iter()
             .filter(|id| state.objects[*id].is_token && state.objects[*id].controller == P0)
             .count(),
-        damage: object.damage_marked,
+        damage: object.damage_marked(Reader::Outside),
         counters: object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -986,7 +987,7 @@ fn damage_marked_on_indestructible_smaug_is_no_breakpoint() {
     assert_eq!(
         frames
             .iter()
-            .map(|frame| frame.objects[&smaug].damage_marked)
+            .map(|frame| frame.objects[&smaug].damage_marked(Reader::Outside))
             .collect::<Vec<_>>(),
         [1, 2, 3]
     );
@@ -1046,6 +1047,7 @@ fn a_take_of_the_smaug_loop_keeps_its_first_and_last_repetition() {
                     GameEvent::PermanentSacrificed {
                         object_id,
                         player_id: P0,
+                        ..
                     } => Some(*object_id),
                     _ => None,
                 })
@@ -1197,7 +1199,7 @@ fn a_treasure_spent_earlier_in_the_step_does_not_delay_another_plays_offer() {
     assert_eq!(live.players[0].life, life + 2, "{mode:?}");
     let returned = &live.objects[&finks];
     assert_eq!(returned.zone, Zone::Battlefield, "{mode:?}");
-    assert!(returned.counters.is_empty(), "{mode:?}");
+    assert!(returned.counters(Reader::Outside).is_empty(), "{mode:?}");
 }
 
 /// The captured four-player game, one seat already eliminated, with Mirkwood Bats ("Whenever
@@ -1751,7 +1753,7 @@ fn two_treasures_sacrificed_before_the_stack_empties_are_offered_and_taken() {
     };
     cycle(&mut board);
     assert_eq!(
-        board.objects[&broodscale].counters[&CounterType::Plus1Plus1],
+        board.objects[&broodscale].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     let mode = LoopDetectionMode::Interactive;
@@ -1992,7 +1994,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
     let moved = |state: &GameState| {
         (
             state.players[0].mana_pool.count_color(ManaType::Red) as i32,
-            state.objects[&smaug].damage_marked as i32,
+            state.objects[&smaug].damage_marked(Reader::Outside) as i32,
             state.players[1].life,
         )
     };
@@ -2048,7 +2050,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
 
     let depth = live.stack.len();
     let hand_period = |state: &mut GameState| {
-        let damage = state.objects[&smaug].damage_marked;
+        let damage = state.objects[&smaug].damage_marked(Reader::Outside);
         pass_until(state, &answers, |state| {
             has_priority(state) && treasured(state) && state.stack.len() + 1 == depth
         });
@@ -2057,7 +2059,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
             has_priority(state)
                 && !treasured(state)
                 && state.stack.len() == depth
-                && state.objects[&smaug].damage_marked == damage + 1
+                && state.objects[&smaug].damage_marked(Reader::Outside) == damage + 1
         });
     };
     let (mana, damage, life) = moved(&live);
@@ -3266,4 +3268,172 @@ fn an_unsampled_smaug_draft_states_its_partition_only() {
         p0_period(&live).and_then(|period| period.entries),
         Some(vec![mana(1)])
     );
+}
+
+/// CR 702.79a + CR 704.5q: Kitchen Finks sacrificed to Phyrexian Altar persists back with a -1/-1
+/// counter, Cathars' Crusade puts a +1/+1 counter on it, and the pair is removed. All Will Be One
+/// deals P1 1 damage for each of the two placements. The loop is offered after one cycle. Returns
+/// the state at that offer and the Finks.
+fn finks_offer() -> (GameState, ObjectId) {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, 200);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Cathars' Crusade", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "All Will Be One", Zone::Battlefield, db);
+    let mut state = in_mode(scenario.build().state(), LoopDetectionMode::Interactive);
+    let answers = Answers {
+        color: ManaType::Green,
+        aim: Some(TargetRef::Player(P1)),
+        cost: Some(finks),
+        accept: true,
+    };
+    tap_for_mana(&mut state, altar);
+    settle(&mut state, &answers);
+    assert!(is_offer(&state), "offered after one cycle");
+    (state, finks)
+}
+
+/// P0's floating mana and life, and P1's life.
+fn finks_totals(state: &GameState) -> (i32, i32, i32) {
+    (
+        state.players[0].mana_pool.total() as i32,
+        state.players[0].life,
+        state.players[1].life,
+    )
+}
+
+/// CR 400.7: a take of the Finks loop delivers the events of its first and last repetitions. Each
+/// repetition's four counter events name the Finks that entered in that same repetition, and the
+/// two repetitions' Finks differ.
+fn assert_counters_name_their_own_finks(events: &[GameEvent], state: &GameState, finks: ObjectId) {
+    let mut named = Vec::new();
+    for repetition in repetitions(events) {
+        let entries: Vec<_> = repetition
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    record,
+                    ..
+                } if *object_id == finks => record.entered_incarnation,
+                _ => None,
+            })
+            .collect();
+        let counters: Vec<_> = repetition
+            .iter()
+            .map(|event| serde_json::to_value(event).expect("an event serializes"))
+            .filter(|event| event["type"] == "CounterAdded" || event["type"] == "CounterRemoved")
+            .collect();
+        if counters.is_empty() {
+            continue;
+        }
+        let [entry] = entries[..] else {
+            panic!("the Finks enters once a repetition, got {entries:?}");
+        };
+        for event in &counters {
+            let data = &event["data"];
+            assert_eq!(data["object_id"], finks.0, "only the Finks: {event}");
+            assert_eq!(data["count"], 1);
+            assert_eq!(
+                data["battlefield_incarnation"], entry,
+                "the entry of its own repetition: {event}"
+            );
+        }
+        let of = |kind: &str| {
+            counters
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .count()
+        };
+        assert_eq!((of("CounterAdded"), of("CounterRemoved")), (2, 2));
+        named.push(entry);
+    }
+    let [first, last] = named[..] else {
+        panic!("two repetitions are delivered, got {named:?}");
+    };
+    assert_ne!(first, last, "two different Finks");
+    assert_eq!(last, state.objects[&finks].incarnation);
+    let delivered = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CounterAdded { .. } | GameEvent::CounterRemoved { .. }
+            )
+        })
+        .count();
+    assert_eq!(delivered, 8, "every counter event belongs to a repetition");
+}
+
+/// CR 732.2c: an accepted take of 8 performs three repetitions and applies five.
+#[test]
+fn a_taken_loops_counter_events_name_the_finks_of_their_own_repetition() {
+    let (mut state, finks) = finks_offer();
+    let (mana, life, opposing) = finks_totals(&state);
+    engine::game::perf_counters::reset_take_cost();
+    let events = take_recorded(&mut state, 8).events;
+    let records = engine::game::perf_counters::take_cost_records();
+    let [record] = records.as_slice() else {
+        panic!("one take, got {}", records.len());
+    };
+    assert_eq!(
+        (record.count, record.delivered, record.applied),
+        (8, 8, 5),
+        "five repetitions are applied without being performed"
+    );
+    assert_eq!(finks_totals(&state), (mana + 8, life + 16, opposing - 16));
+    assert_counters_name_their_own_finks(&events, &state, finks);
+}
+
+/// CR 732.2b + CR 732.2c: P1, who can activate Relic of Progenitus, shortens a take of 9 to 8. The
+/// engine performed the loop to that place to check the answer, and the take publishes that run's
+/// recorded events instead of performing again.
+#[test]
+fn a_shortened_loops_counter_events_name_the_finks_of_their_own_repetition() {
+    let (mut state, finks) = finks_offer();
+    crate::loop_shortcut::arm_responders(&mut state);
+    let (mana, life, opposing) = finks_totals(&state);
+    act(
+        &mut state,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(9),
+            template: None,
+        },
+    );
+    let WaitingFor::RespondToShortcut {
+        player,
+        remaining_players,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("P1 is asked, got {:?}", state.waiting_for);
+    };
+    assert_eq!((*player, remaining_players.len()), (P1, 0));
+
+    engine::game::perf_counters::reset_take_cost();
+    let events = apply(
+        &mut state,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Shorten { at_iteration: 8 },
+        },
+    )
+    .expect("P1 may act after the eighth repetition")
+    .events;
+    let records = engine::game::perf_counters::take_cost_records();
+    let [record] = records.as_slice() else {
+        panic!("one take, got {}", records.len());
+    };
+    assert_eq!((record.count, record.delivered, record.applied), (8, 8, 0));
+    assert!(
+        record.cycles.is_empty(),
+        "the take adopts the run already performed: {record:?}"
+    );
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+    assert_eq!(finks_totals(&state), (mana + 8, life + 16, opposing - 16));
+    assert_counters_name_their_own_finks(&events, &state, finks);
 }
