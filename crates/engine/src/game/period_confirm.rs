@@ -1148,6 +1148,7 @@ fn renamed(
     map: impl Fn(ObjectId) -> ObjectId,
     state: &GameState,
 ) -> GameAction {
+    use crate::game::combat::AttackTarget;
     let target = |t: &TargetRef| match t {
         TargetRef::Object(id) => TargetRef::Object(map(*id)),
         TargetRef::Player(p) => TargetRef::Player(*p),
@@ -1202,6 +1203,31 @@ fn renamed(
             card_id: *card_id,
             targets: targets.iter().copied().map(map).collect(),
             payment_mode: *payment_mode,
+        },
+        // CR 400.7 + CR 508.1a: a replayed attack declares the creatures its own repetition made.
+        GameAction::DeclareAttackers { attacks, bands } => GameAction::DeclareAttackers {
+            attacks: attacks
+                .iter()
+                .map(|(attacker, at)| {
+                    let at = match at {
+                        AttackTarget::Player(seat) => AttackTarget::Player(*seat),
+                        AttackTarget::Planeswalker(id) => AttackTarget::Planeswalker(map(*id)),
+                        AttackTarget::Battle(id) => AttackTarget::Battle(map(*id)),
+                    };
+                    (map(*attacker), at)
+                })
+                .collect(),
+            bands: bands
+                .iter()
+                .map(|band| band.iter().copied().map(&map).collect())
+                .collect(),
+        },
+        // CR 400.7 + CR 509.1a: a replayed block names the creatures its own repetition made.
+        GameAction::DeclareBlockers { assignments } => GameAction::DeclareBlockers {
+            assignments: assignments
+                .iter()
+                .map(|(blocker, attacker)| (map(*blocker), map(*attacker)))
+                .collect(),
         },
         // An action naming no object, or one whose objects the period does not mint.
         other => other.clone(),
@@ -3264,14 +3290,15 @@ fn proof_forced_answer(replay: &GameState) -> Option<GameAction> {
             } => Some(GameAction::SelectDieRolls {
                 ignore_indices: ignorable_indices[..*ignore_count].to_vec(),
             }),
-            // CR 614.1a + CR 705.1: when every coin shows one result, keeping any keeps it.
-            WaitingFor::CoinFlipKeepChoice {
-                results,
-                keep_count,
-                ..
-            } if results.iter().all(|won| *won == results[0]) => {
+            // CR 614.1a + CR 705.1: when every coin of a set shows one result, keeping any
+            // keeps it.
+            WaitingFor::CoinFlipKeepChoice { sets, .. }
+                if sets
+                    .iter()
+                    .all(|coins| coins.iter().all(|coin| *coin == coins[0])) =>
+            {
                 Some(GameAction::SelectCoinFlips {
-                    keep_indices: (0..*keep_count).collect(),
+                    keep_indices: vec![0; sets.len()],
                 })
             }
             _ => None,
@@ -6021,6 +6048,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ZoneCardCount { .. }
         | Q::TargetZoneCardCount { .. }
         | Q::CardsExiledBySource { .. }
+        | Q::CrewHistoryCount { .. }
         | Q::DeployedBossCount
         | Q::Devotion { .. }
         | Q::UnspentMana { .. }
@@ -10477,6 +10505,16 @@ mod tests {
         assert!(crossing_explains(&[five], &[six]));
     }
 
+    /// CR 702.122c: crew payments record crewed-by pairs in this turn's crew ledger, so its count changes within a turn.
+    #[test]
+    fn in_class_reads_crew_history_count_on_both_sides() {
+        use crate::types::ability::{CrewRelation, QuantityRef};
+
+        for relation in [CrewRelation::CrewedSource, CrewRelation::CrewedBySource] {
+            assert!(in_class(&QuantityRef::CrewHistoryCount { relation }));
+        }
+    }
+
     /// CR 500.1 + CR 514.2 + CR 603.4: `DamageDealtThisTurn` is in-class only for
     /// `TurnWindow::ThisTurn` (Wall of Resistance on the battlefield), not for
     /// `TurnWindow::LastTurn` (Command the Stage in the graveyard, whose last-turn snapshot is
@@ -11169,12 +11207,12 @@ mod tests {
             };
             state
         };
-        let coin_keep = |results: Vec<bool>| {
+        use crate::types::ability::CoinFlipResult;
+        let coin_keep = |sets: &[&[CoinFlipResult]]| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::CoinFlipKeepChoice {
                 player: PlayerId(0),
-                results,
-                keep_count: 1,
+                sets: sets.iter().map(|coins| coins.to_vec()).collect(),
                 call: None,
             };
             state
@@ -11194,14 +11232,22 @@ mod tests {
             zone(vec![a, b], 1, false, false),
             zone(vec![a, b], 2, false, false),
             die_keep(),
-            coin_keep(vec![false, false]),
+            coin_keep(&[&[CoinFlipResult::Lost, CoinFlipResult::Lost]]),
+            coin_keep(&[
+                &[CoinFlipResult::Lost, CoinFlipResult::Lost],
+                &[CoinFlipResult::Won, CoinFlipResult::Won],
+            ]),
         ];
         let refused = [
             named(&["1", "2"], Some(FreeEntry::Number { min: 0, max: 9 })),
             zone(vec![a, b], 1, true, false),
             zone(vec![a, b], 1, false, true),
             zone(vec![a, b], 2, false, true),
-            coin_keep(vec![true, false]),
+            coin_keep(&[&[CoinFlipResult::Won, CoinFlipResult::Lost]]),
+            coin_keep(&[
+                &[CoinFlipResult::Lost, CoinFlipResult::Lost],
+                &[CoinFlipResult::Won, CoinFlipResult::Lost],
+            ]),
         ];
         let live_reads = [
             (Some(ChoicePoint::ResolutionSet), None),
@@ -11234,6 +11280,12 @@ mod tests {
                         keep_indices: vec![0]
                     })
                 ),
+                (
+                    None,
+                    Some(GameAction::SelectCoinFlips {
+                        keep_indices: vec![0, 0]
+                    })
+                ),
             ]
         );
         for prompt in &refused {
@@ -11246,6 +11298,44 @@ mod tests {
         assert_eq!(
             choice_options(&admitted[2], ORDER_EDGES),
             Some(vec![select(vec![a]), select(vec![b])])
+        );
+    }
+
+    /// CR 400.7 + CR 508.1a + CR 509.1a: a replayed attack or block declaration names, through the
+    /// minted-object mapping, each attacker, attacked permanent, band member and blocker; an
+    /// object the period did not mint keeps its id. No card text is exercised.
+    #[test]
+    fn a_replayed_combat_declaration_names_the_replays_objects() {
+        use crate::game::combat::AttackTarget;
+        let state = GameState::new_two_player(7);
+        let map = |id: ObjectId| if id.0 >= 10 { ObjectId(id.0 + 100) } else { id };
+        let attacks = GameAction::DeclareAttackers {
+            attacks: vec![
+                (ObjectId(10), AttackTarget::Player(PlayerId(1))),
+                (ObjectId(11), AttackTarget::Planeswalker(ObjectId(12))),
+                (ObjectId(3), AttackTarget::Battle(ObjectId(13))),
+            ],
+            bands: vec![vec![ObjectId(10), ObjectId(3)]],
+        };
+        assert_eq!(
+            renamed(&attacks, map, &state),
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (ObjectId(110), AttackTarget::Player(PlayerId(1))),
+                    (ObjectId(111), AttackTarget::Planeswalker(ObjectId(112))),
+                    (ObjectId(3), AttackTarget::Battle(ObjectId(113))),
+                ],
+                bands: vec![vec![ObjectId(110), ObjectId(3)]],
+            }
+        );
+        let blocks = GameAction::DeclareBlockers {
+            assignments: vec![(ObjectId(4), ObjectId(10)), (ObjectId(14), ObjectId(5))],
+        };
+        assert_eq!(
+            renamed(&blocks, map, &state),
+            GameAction::DeclareBlockers {
+                assignments: vec![(ObjectId(4), ObjectId(110)), (ObjectId(114), ObjectId(5))],
+            }
         );
     }
 }

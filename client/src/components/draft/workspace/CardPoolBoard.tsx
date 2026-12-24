@@ -18,12 +18,14 @@ import type { DeckTypeCountsProps } from "./DeckTypeCounts";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
 import {
   buildCardPoolBoardModel,
+  crossZoneDestination,
   activateWorkspaceInstance,
   moveWorkspaceInstance,
   normalizeWorkspaceMoveTarget,
   rebuildWorkspaceZoneRows,
   resolveAvailableBoardSort,
   resolveWorkspaceArrangedDestination,
+  type PoolSide,
   type WorkspaceBoardModel,
   type WorkspaceCardEntryModel,
   type WorkspaceDropState,
@@ -61,11 +63,8 @@ export interface CardPoolBoardProps extends BoardMoveProps {
   heading?: string;
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
-  /**
-   * Where the other zone sits, for Ctrl+Shift+Arrow moves: beside this board,
-   * below the Deck (vertical), or above the Deck (vertical-pool-above).
-   */
-  crossZoneDirection?: "horizontal" | "vertical" | "vertical-pool-above";
+  /** Where the Pool sits from the Deck, for Ctrl+Shift+Arrow moves. */
+  poolSide?: PoolSide;
   deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
@@ -234,7 +233,7 @@ function nearestShownCard(
 export function CardPoolBoard({
   heading,
   deckOnlyIds,
-  crossZoneDirection = "vertical",
+  poolSide = "below",
   pendingMove,
   onCrossZoneMove,
   onMoveHandled,
@@ -591,19 +590,14 @@ export function CardPoolBoard({
     let moveTarget: WorkspaceMoveTarget | null = null;
 
     if (event.ctrlKey && event.shiftKey) {
-      const towardPool = crossZoneDirection === "horizontal"
-        ? "ArrowLeft"
-        : crossZoneDirection === "vertical-pool-above" ? "ArrowUp" : "ArrowDown";
-      const towardDeck = crossZoneDirection === "horizontal"
-        ? "ArrowRight"
-        : crossZoneDirection === "vertical-pool-above" ? "ArrowDown" : "ArrowUp";
+      const destination = crossZoneDestination(poolSide, zone, event.key);
       // A move across zones lands where the destination's grouping puts the copy.
-      const across = (destination: DraftZone): WorkspaceMoveTarget => ({
-        ...resolveWorkspaceArrangedDestination(workspace, pool, poolGroups, allPreferences, card.instanceId, destination),
-        beforeInstanceId: null,
-      });
-      if (event.key === towardPool && zone === "deck") moveTarget = across("sideboard");
-      else if (event.key === towardDeck && zone === "sideboard") moveTarget = across("deck");
+      if (destination !== null) {
+        moveTarget = {
+          ...resolveWorkspaceArrangedDestination(workspace, pool, poolGroups, allPreferences, card.instanceId, destination),
+          beforeInstanceId: null,
+        };
+      }
     } else if (event.ctrlKey) {
       if (event.key === "ArrowUp" && location.index > 0) {
         moveTarget = { zone, column: location.column, row: location.row, beforeInstanceId: stack[location.index - 1].instanceId };
