@@ -2752,7 +2752,7 @@ export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
       family:
-        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } | { type: "Casualty"; power: number } }
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } | { type: "Casualty"; power: number } | { type: "Teamwork"; power: number } | { type: "Conspire" } }
         | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
