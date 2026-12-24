@@ -2416,9 +2416,10 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
+/// leg). The owned-card phrase has its own encoding,
+/// `shared::owned_off_battlefield_card_properties`, which includes the stack: a
+/// spell you own is a card that isn't on the battlefield (CR 112.1), whoever
+/// controls it.
 fn off_battlefield_card_zones() -> Vec<Zone> {
     vec![
         Zone::Library,

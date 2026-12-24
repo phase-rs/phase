@@ -1129,6 +1129,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::SetMayTriggerAutoChoice
         | GameActionKind::SetReplacementAutoChoice
         | GameActionKind::SetTriggerOrderTemplate
+        | GameActionKind::SetLoopRecordingKey
         | GameActionKind::GrantDebugPermission
         | GameActionKind::RevokeDebugPermission => KindContinuity::Preserve,
         // CR 402.3: hand order is the player's to rearrange; the window is the same but
@@ -7396,7 +7397,8 @@ fn project_action_payload(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
-        | GameAction::SetTriggerOrderTemplate { .. } => {}
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. } => {}
         GameAction::AssignCombatDamage {
             assignments,
             trample_damage,
@@ -7900,6 +7902,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::SetTriggerOrderTemplate { .. } => {
             InteractionActionCode::SetTriggerOrderTemplate
         }
+        GameAction::SetLoopRecordingKey { .. } => InteractionActionCode::SetLoopRecordingKey,
         GameAction::AssignCombatDamage { .. } => InteractionActionCode::AssignCombatDamage,
         GameAction::AssignBlockerDamage { .. } => InteractionActionCode::AssignBlockerDamage,
         GameAction::DistributeAmong { .. } => InteractionActionCode::DistributeAmong,
@@ -14437,6 +14440,7 @@ mod continuity_tests {
             | GameActionKind::SetMayTriggerAutoChoice
             | GameActionKind::SetReplacementAutoChoice
             | GameActionKind::SetTriggerOrderTemplate
+            | GameActionKind::SetLoopRecordingKey
             | GameActionKind::GrantDebugPermission
             | GameActionKind::RevokeDebugPermission => Expected::Preserve,
             GameActionKind::ReorderHand => Expected::SameWindow,
@@ -14630,6 +14634,11 @@ mod continuity_tests {
             GameAction::SetReplacementAutoChoice { selector: None },
             GameAction::SetTriggerOrderTemplate {
                 op: TriggerOrderTemplateOp::ClearAll,
+            },
+            GameAction::SetLoopRecordingKey {
+                key: crate::types::game_state::LoopRecordingKey::Held {
+                    scope: crate::types::phase::PhaseStopScope::AllTurns,
+                },
             },
             GameAction::GrantDebugPermission {
                 player_id: PlayerId(1),

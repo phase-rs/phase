@@ -52,14 +52,13 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { computePTDisplay, formatCounterType, formatTypeLine, toRoman } from "../../viewmodel/cardProps.ts";
 import {
+  compareKeywords,
   getKeywordDisplayText,
-  getKeywordName,
+  getKeywordOriginText,
   getKeywordReminderText,
-  isGrantedKeyword,
-  sortKeywords,
 } from "../../viewmodel/keywordProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import {
-  buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
 } from "../../viewmodel/attribution.ts";
@@ -113,6 +112,8 @@ interface CardPreviewProps {
    *  otherwise the card of this name, so that it never follows a named card into hiding. */
   openedAs?: string | null;
   backFaceName?: string | null;
+  /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
+  showsOtherFace?: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -222,6 +223,7 @@ export function CardPreview({
   objectGeneration,
   openedAs,
   backFaceName,
+  showsOtherFace = false,
   backCatalogName,
   faceIndex,
   position,
@@ -389,6 +391,7 @@ export function CardPreview({
           openedAs={openedAs}
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
+          showsOtherFace={showsOtherFace}
           faceIndex={faceIndex}
           position={position}
           scryfallId={scryfallId}
@@ -432,6 +435,10 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
     objects: useGameStore((s) => s.gameState?.objects),
     transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    keywordMarkers: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId)),
+    previewOnlyKeywords: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId, "preview_only_keywords")),
+    battlefieldClassLevel: useGameStore((s) => objectId == null ? undefined
+      : s.gameState?.derived?.battlefield_statuses?.[objectId]?.find((row) => row.kind === "class_level")?.level),
     counterDisplay: useCounterDisplay(objectId ?? -1),
     attacker: useGameStore((s) =>
       objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
@@ -481,6 +488,7 @@ function CardPreviewInner({
   objectGeneration,
   openedAs,
   backFaceName: backFaceNameProp,
+  showsOtherFace,
   backCatalogName,
   faceIndex,
   position,
@@ -500,6 +508,7 @@ function CardPreviewInner({
   objectGeneration?: number;
   openedAs?: string | null;
   backFaceName: string | null;
+  showsOtherFace: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -632,7 +641,8 @@ function CardPreviewInner({
       ownerPrintedRef: suppressArtLookup ? undefined : ownerPrintedRef,
     },
   );
-  const classLevel = obj?.class_level;
+  const classLevel = obj?.zone === "Battlefield" ? gameReads.battlefieldClassLevel
+    : shouldRenderCardBack(obj ?? undefined) ? undefined : obj?.class_level;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -684,9 +694,8 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  const showOtherFace = canSwitchFaces && (
-    (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
-  );
+  const facesSwitched = (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace);
+  const showOtherFace = canSwitchFaces && facesSwitched !== showsOtherFace;
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
@@ -1487,8 +1496,8 @@ function CardPreviewInner({
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
-              : !suppressArtLookup && backFaceName != null && !showOtherFace
-                ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
+              : !suppressArtLookup && backFaceName != null && !facesSwitched
+                ? (isTransformed !== showOtherFace ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
             altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
@@ -2188,16 +2197,14 @@ function CardInfoPanel({
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
-  const keywords = sortKeywords(obj.keywords);
+  const keywords = [...(gameReads.keywordMarkers ?? []), ...(gameReads.previewOnlyKeywords ?? [])]
+    .sort((a, b) => compareKeywords(a.keyword, b.keyword));
   const colorsChanged =
     obj.color.length !== obj.base_color.length ||
     obj.color.some((c, i) => c !== obj.base_color[i]);
   const rulings = useCardRulings(obj.name);
 
-  // Attribution: which permanent or transient effect granted each layered
-  // characteristic. The engine writes these refs into `state.attribution`
-  // during layer application; the FE only dereferences. See
-  // `viewmodel/attribution.ts` for the resolution logic.
+  // P/T source names still use the engine's attribution refs.
   const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
@@ -2205,7 +2212,6 @@ function CardInfoPanel({
   // engine; this site renders no loyalty badge, so it takes the pills alone.
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
-  const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
@@ -2375,9 +2381,10 @@ function CardInfoPanel({
       {/* Keywords */}
       {keywords.length > 0 && (
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-          {keywords.map((kw, i) => {
-            const granted = isGrantedKeyword(kw, obj.base_keywords);
-            const source = keywordSources.get(getKeywordName(kw));
+          {keywords.map(({ keyword: kw, origin }, i) => {
+            const originText = origin.kind === "printed" || (origin.kind === "granted" && !origin.source_name)
+              ? undefined
+              : getKeywordOriginText(origin);
             const reminder = getKeywordReminderText(kw);
             const tooltipId = reminder ? `card-preview-keyword-${obj.id}-${i}` : undefined;
             return (
@@ -2385,12 +2392,12 @@ function CardInfoPanel({
                 key={i}
                 tabIndex={reminder ? 0 : undefined}
                 aria-describedby={tooltipId}
-                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${granted ? "text-indigo-300" : "text-white"}`}
+                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
                 <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
-                {source && (
+                {originText && (
                   <span className="ml-1 text-[10px] text-indigo-400/80">
-                    {t("preview.fromSource", { source })}
+                    {originText}
                   </span>
                 )}
                 {reminder && (

@@ -28,8 +28,11 @@ const MAX_FLOOR_SHARE = 0.4;
  * The grid's bottom track never goes below it, so the hand never covers the field. It reads
  * only the hand and the plate's slot, so nothing the stack or the board does changes it, and
  * the player's own drag of the plate (a transform on the plate, not on its slot) changes
- * nothing either. It reserves the peek only while the fan shows a card: the hand marks its
- * probe only then.
+ * nothing either. An empty hand reserves the same peek as one card, so playing the last card
+ * or drawing the next one leaves every permanent where it is. Only a player who is out of the
+ * game and watches on has no hand to keep room for: the hand does not mark its probe then,
+ * unless it still shows an unused companion. A spectator, who never held the seat they watch,
+ * keeps the room after its player leaves.
  */
 export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {

@@ -1329,6 +1329,7 @@ pub fn turn_face_up(
 
     // Restore original characteristics
     let obj = state.objects.get_mut(&object_id).unwrap();
+    obj.clear_face_down_marks_record();
     obj.face_down = false;
     apply_back_face_to_object(obj, back_face);
     obj.back_face = None;

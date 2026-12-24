@@ -4992,6 +4992,123 @@ fn single_top_reveal_distinguishes_look_offer_and_performance() {
     assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }) && draw.condition.is_none());
 }
 
+// SHAPE — CR 608.2c + CR 201.2a: only the first instruction after
+// disclosure tests the chosen name, including when it starts a compound.
+#[test]
+fn chosen_name_reveal_gates_counter_and_search_once() {
+    let denied = parse_card("Choose a card name, then target spell's controller reveals their hand. If a card with the chosen name is revealed this way, counter that spell.", "Denied!", &[], &["Instant"]);
+    let isperia = parse_card("Flying\nWhenever Isperia deals combat damage to a player, choose a card name. That player reveals their hand. If a card with the chosen name is revealed this way, search your library for a creature card with flying, reveal it, put it into your hand, then shuffle.", "Isperia the Inscrutable", &["Flying"], &["Creature"]);
+    let trigger = &isperia.triggers[0];
+    assert!(trigger.condition.is_none());
+    for (parsed, root, target) in [
+        (
+            &denied,
+            &denied.abilities[0],
+            TargetFilter::ParentTargetController,
+        ),
+        (
+            &isperia,
+            trigger.execute.as_deref().unwrap(),
+            TargetFilter::TriggeringPlayer,
+        ),
+    ] {
+        let nodes: Vec<_> =
+            std::iter::successors(Some(root), |a| a.sub_ability.as_deref()).collect();
+        assert!(matches!(
+            &*root.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        ));
+        let reveal = nodes
+            .iter()
+            .position(|a| {
+                crate::types::ability::whole_hand_reveal_target(&a.effect) == Some(&target)
+            })
+            .unwrap();
+        let gated = nodes[reveal + 1];
+        assert!(
+            matches!(&gated.condition, Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, caused_by: None, destination: None } },
+            comparator: Comparator::GE, rhs: QuantityExpr::Fixed {value: 1},
+        }) if crate::types::ability::is_card_with_chosen_name(filter)),
+            "{root:#?}"
+        );
+        assert_eq!(nodes.iter().filter(|a| a.condition.is_some()).count(), 1);
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        if target == TargetFilter::ParentTargetController {
+            assert_eq!(nodes.len(), 4);
+            assert!(matches!(
+                *nodes[1].effect,
+                Effect::TargetOnly {
+                    target: TargetFilter::StackSpell
+                }
+            ));
+            assert!(nodes[1].declares_chosen_group.is_some());
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|a| a.declares_chosen_group.is_some())
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                *gated.effect,
+                Effect::Counter {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(nodes.len(), 5, "{root:#?}");
+            assert!(matches!(
+                *gated.effect,
+                Effect::SearchLibrary { reveal: true, .. }
+            ));
+            assert!(matches!(
+                *nodes[3].effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Library),
+                    destination: Zone::Hand,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                *nodes[4].effect,
+                Effect::Shuffle {
+                    target: TargetFilter::Controller
+                }
+            ));
+            assert!(nodes[3..]
+                .iter()
+                .all(|a| a.sub_link == SubAbilityLink::ContinuationStep));
+        }
+    }
+}
+
+// Synthetic: no printed Denied! variant omits the choice or disclosure,
+// inserts a draw, or substitutes a random reveal or revealing search.
+#[test]
+fn chosen_name_reveal_refuses_unbound_guards() {
+    for prefix in [
+        "Target spell's controller reveals their hand.",
+        "Choose a card name.",
+        "Choose a card name, then target spell's controller reveals their hand. Draw a card.",
+        "Choose a card name, then target spell's controller reveals a card at random from their hand.",
+        "Choose a card name. Search your library for a card and reveal it.",
+    ] {
+        let text = format!("{prefix} If a card with the chosen name is revealed this way, counter that spell.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
 // Synthetic: no printed card has these broken chains. They remove or separate
 // the reveal in Vesuvan Drifter, Isolated Watchtower and Fisher's Talent to
 // check that the guard is refused, never resolved unconditionally.

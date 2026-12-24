@@ -54,7 +54,22 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
 /// Version 13 distinguishes face-only coin flips from called wins and losses
 /// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
-pub const REPLAY_FORMAT_VERSION: u32 = 13;
+/// Version 14 lets an ability that came from another card use that card's
+/// spellbook and "To solve" condition (CR 707.2a), and lets a solve ability do
+/// nothing to a permanent that left and came back (CR 400.7). Older recordings
+/// replay with the rules they were made with (see `CopiedCardData`).
+/// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+pub const REPLAY_FORMAT_VERSION: u32 = 15;
+
+/// First format version in which a returned permanent is a new object to a level ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 15;
+
+/// First format version in which a copied or granted ability brings its card's
+/// spellbook and "To solve" condition.
+pub const COPIED_CARD_DATA_FORMAT_VERSION: u32 = 14;
 
 /// First format version recorded with face-only coin-flip semantics.
 pub const FACE_ONLY_COIN_FORMAT_VERSION: u32 = 13;

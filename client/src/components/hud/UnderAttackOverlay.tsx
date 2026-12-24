@@ -25,6 +25,7 @@ export function UnderAttackOverlay() {
       {!shouldReduceMotion && (
         <motion.div
           aria-hidden
+          data-ambient-motion=""
           className="pointer-events-none absolute -inset-0.5 rounded-[20px]"
           animate={{
             boxShadow: [

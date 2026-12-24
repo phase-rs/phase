@@ -5,7 +5,9 @@ use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
-use crate::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
+use crate::types::events::{
+    ConjuredCardAudience, ConjuredCardName, GameEvent, PlayerActionKind, StackResolutionOutcome,
+};
 use crate::types::game_state::{
     GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
 };
@@ -828,6 +830,9 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             to,
             ..
         } => from == to,
+        // CR 400.2: from outside the game. The paired `ObjectConjured` narrates a
+        // conjure into a hidden zone without the object.
+        GameEvent::ZoneChanged { to, .. } => !to.is_public(),
         // PlayerPerformedAction { Draw } is an internal ledger signal consumed by
         // "for each player who drew a card this way" counting and
         // the player-action trigger index), not a user-facing event. Unlike
@@ -2280,7 +2285,39 @@ fn format_segments_inner(
             text(" token is created"),
         ],
 
-        GameEvent::ObjectConjured { object_id, name } => vec![
+        // CR 400.2: every player reads this log. A card conjured into a hidden zone
+        // is never identified as an object, and named only if the instruction said
+        // which card it is.
+        GameEvent::ObjectConjured {
+            object_id: _,
+            name,
+            audience:
+                ConjuredCardAudience::HiddenZone {
+                    owner,
+                    zone,
+                    name: disclosure,
+                },
+        } => vec![
+            text("Conjured: "),
+            text(match disclosure {
+                ConjuredCardName::Announced => name,
+                ConjuredCardName::Secret => "a card",
+            }),
+            text(" into "),
+            player_seg(state, *owner),
+            text("'s "),
+            LogSegment::Zone(*zone),
+        ],
+        GameEvent::ObjectConjured {
+            object_id: _,
+            name: _,
+            audience: ConjuredCardAudience::Unrecorded,
+        } => vec![text("Conjured: a card")],
+        GameEvent::ObjectConjured {
+            object_id,
+            name,
+            audience: ConjuredCardAudience::Everyone,
+        } => vec![
             text("Conjured: "),
             LogSegment::CardName {
                 name: name.clone(),
@@ -5366,6 +5403,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&removed(1 << 31), &state);
@@ -5388,6 +5426,7 @@ mod counter_count_log_tests {
             count: u32::MAX,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&added, &state);
@@ -5500,6 +5539,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 3,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&three, &state);
@@ -5510,6 +5550,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 1,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         assert_eq!(
