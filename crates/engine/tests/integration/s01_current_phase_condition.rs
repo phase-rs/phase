@@ -19,6 +19,7 @@
 //! unconditionally, an `EffectZoneChoice` surfaces, and the negative assertion
 //! flips.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCondition, AbilityDefinition, Effect};
@@ -136,7 +137,10 @@ fn dose_blight_suppressed_during_your_main_phase() {
             .state()
             .objects
             .get(&sink)
-            .and_then(|o| o.counters.get(&CounterType::Minus1Minus1).copied())
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied())
             .unwrap_or(0),
         0,
         "blight suppressed during your main phase → no -1/-1 counters land"
@@ -169,7 +173,10 @@ fn dose_blight_fires_outside_your_main_phase() {
             .state()
             .objects
             .get(&sink)
-            .and_then(|o| o.counters.get(&CounterType::Minus1Minus1).copied())
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied())
             .unwrap_or(0),
         2,
         "blight 2 places two -1/-1 counters on the chosen creature"

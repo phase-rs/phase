@@ -30,6 +30,7 @@
 //! source stays put, so a negative assertion cannot pass vacuously.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Duration, Effect,
@@ -90,7 +91,7 @@ fn costed_ability(runner: &GameRunner, source: ObjectId) -> usize {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -281,14 +282,17 @@ fn pumper(scenario: &mut GameScenario) -> ObjectId {
 #[test]
 fn pump_reaches_its_source() {
     let (runner, source, _) = activate_and_maybe_flicker(pumper, None, false);
-    assert_eq!(runner.state().objects[&source].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&source].power(Reader::Outside),
+        Some(3)
+    );
 }
 
 #[test]
 fn pump_does_not_reach_a_flickered_source() {
     let (runner, source, _) = activate_and_maybe_flicker(pumper, None, true);
     assert_eq!(
-        runner.state().objects[&source].power,
+        runner.state().objects[&source].power(Reader::Outside),
         Some(2),
         "the returned creature is a new object: the pump has no referent"
     );
@@ -488,7 +492,7 @@ fn fight_after_activation(flicker: bool) -> u32 {
         runner.resolve_top();
     }
     runner.advance_until_stack_empty();
-    runner.state().objects[&victim].damage_marked
+    runner.state().objects[&victim].damage_marked(Reader::Outside)
 }
 
 #[test]
@@ -1051,8 +1055,8 @@ fn assert_krumar_spirit(runner: &GameRunner, creator: PlayerId) {
         .collect();
     assert_eq!(tokens.len(), 1);
     let token = tokens[0];
-    assert_eq!(token.power, Some(2));
-    assert_eq!(token.toughness, Some(2));
+    assert_eq!(token.power(Reader::Outside), Some(2));
+    assert_eq!(token.toughness(Reader::Outside), Some(2));
     assert_eq!(token.color, vec![ManaColor::White]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Spirit"));
@@ -1536,6 +1540,7 @@ fn self_ref_donor_completion_and_draw(stale: bool) {
             target: TargetFilter::SelfRef,
             recipient: TargetFilter::SpecificObject { id: recipient },
             scope: GrantedAbilityScope::AllOther,
+            mana_spend_concession: None,
             duration: Some(Duration::UntilEndOfTurn),
         },
     )

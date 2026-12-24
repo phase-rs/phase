@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ManaProduction::OpponentLandColors and ::AnyTypeProduceableBy merge into AnyProduceableBy { count, measure: CouldProduceMeasure, land_filter } (CR 106.7, #11883): card data and GameState ability definitions carry the new tag and field, which an older full-game or P2P peer cannot decode; the new reader still accepts the two old tags (LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4)."
+}

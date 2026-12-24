@@ -1,5 +1,6 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -148,8 +149,8 @@ fn elemental_spectacle_counts_distinct_controlled_permanent_colors_for_tokens() 
         .collect();
     assert_eq!(created_tokens.len(), 3);
     assert!(created_tokens.iter().all(|obj| {
-        obj.power == Some(5)
-            && obj.toughness == Some(5)
+        obj.power(Reader::Outside) == Some(5)
+            && obj.toughness(Reader::Outside) == Some(5)
             && obj.color == vec![ManaColor::Red, ManaColor::Green]
             && obj.card_types.core_types.contains(&CoreType::Creature)
             && obj

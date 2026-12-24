@@ -20,6 +20,7 @@
 //! - R3 (control): Cloudshift on a plain creature — the blink still happens.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{create_debug_cards, debug_card_entry_source, DebugCardCreateRequest};
@@ -85,7 +86,7 @@ fn only_object_named(runner: &GameRunner, name: &str) -> ObjectId {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

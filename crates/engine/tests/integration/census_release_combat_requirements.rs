@@ -13,6 +13,7 @@
 //! Witnesses: Alluring Scent, Bloodscent, Valor Made Real, Khenra Scrapper,
 //! Trueheart Twins, Vizier of the True, Taunting Arbormage.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::game::combat::{validate_blockers_for_player, AttackTarget, AttackerInfo, CombatState};
@@ -722,11 +723,14 @@ fn khenra_scrapper_exert_pumps_and_keeps_it_tapped_through_its_next_untap() {
     assert_eq!(exerted_events(&events), vec![(khenra, P0)]);
     assert!(runner.state().exerted_this_turn.contains(&khenra));
     assert_eq!(
-        runner.state().objects[&khenra].power,
+        runner.state().objects[&khenra].power(Reader::Outside),
         Some(4),
         "CR 701.43d: the linked trigger gives +2/+0"
     );
-    assert_eq!(runner.state().objects[&khenra].base_power, Some(2));
+    assert_eq!(
+        runner.state().objects[&khenra].copiable_base_power(Reader::Outside),
+        Some(2)
+    );
     assert_eq!(cant_untap_markers(&runner, khenra), 1);
     assert!(
         runner.state().objects[&khenra]
@@ -746,7 +750,7 @@ fn khenra_scrapper_exert_pumps_and_keeps_it_tapped_through_its_next_untap() {
         "reach guard: the attack turn ended and P1's turn began"
     );
     assert_eq!(
-        runner.state().objects[&khenra].power,
+        runner.state().objects[&khenra].power(Reader::Outside),
         Some(2),
         "CR 514.2: the exert pump expired with the turn"
     );
@@ -802,7 +806,7 @@ fn khenra_scrapper_declined_exert_leaves_it_unpumped_and_untaps() {
     assert!(exerted_events(&events).is_empty());
     assert!(!runner.state().exerted_this_turn.contains(&khenra));
     assert_eq!(
-        runner.state().objects[&khenra].power,
+        runner.state().objects[&khenra].power(Reader::Outside),
         Some(2),
         "CR 508.1g: declining pays no cost, so the pump never happens"
     );
@@ -879,12 +883,12 @@ fn trueheart_twins_exert_pumps_its_controllers_creatures() {
         "CR 701.43a: exerting installs the no-untap rider"
     );
     assert_eq!(
-        runner.state().objects[&twins].power,
+        runner.state().objects[&twins].power(Reader::Outside),
         Some(5),
         "4/4 plus +1/+0"
     );
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "CR 603.2 + CR 701.43a: each creature the controller controls gets +1/+0"
     );
@@ -900,12 +904,12 @@ fn trueheart_twins_exert_pumps_its_controllers_creatures() {
     );
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&twins].power,
+        runner.state().objects[&twins].power(Reader::Outside),
         Some(4),
         "CR 514.2: the +1/+0 until end of turn expired for the observer"
     );
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(2),
         "CR 514.2: the +1/+0 expired for every creature"
     );
@@ -938,8 +942,14 @@ fn trueheart_twins_declined_exert_pumps_nothing() {
         0,
         "declining the exert cost installs no no-untap rider"
     );
-    assert_eq!(runner.state().objects[&twins].power, Some(4));
-    assert_eq!(runner.state().objects[&bear].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&twins].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&bear].power(Reader::Outside),
+        Some(2)
+    );
 }
 
 #[test]
@@ -972,22 +982,22 @@ fn trueheart_twins_observes_only_its_controllers_exerts() {
         "reach guard: the event happened and names P1"
     );
     assert_eq!(
-        runner.state().objects[&p1_twins].power,
+        runner.state().objects[&p1_twins].power(Reader::Outside),
         Some(5),
         "P1's observer pumps P1's attacker"
     );
     assert_eq!(
-        runner.state().objects[&p1_bear].power,
+        runner.state().objects[&p1_bear].power(Reader::Outside),
         Some(3),
         "P1's observer pumps P1's other creature"
     );
     assert_eq!(
-        runner.state().objects[&p0_twins].power,
+        runner.state().objects[&p0_twins].power(Reader::Outside),
         Some(4),
         "CR 109.5: P0's observer did not trigger for P1's exert"
     );
     assert_eq!(
-        runner.state().objects[&p0_bear].power,
+        runner.state().objects[&p0_bear].power(Reader::Outside),
         Some(2),
         "CR 109.5: 'you' is the observer's controller, so P0's set is untouched"
     );
@@ -1017,17 +1027,17 @@ fn trueheart_twins_observes_another_creatures_exert() {
 
     assert_eq!(exerted_events(&events), vec![(khenra, P0)]);
     assert_eq!(
-        runner.state().objects[&khenra].power,
+        runner.state().objects[&khenra].power(Reader::Outside),
         Some(5),
         "CR 603.2 + CR 701.43a: the observer's +1/+0 applied; CR 701.43d: the Khenra's own +2/+0 resolved"
     );
     assert_eq!(
-        runner.state().objects[&twins].power,
+        runner.state().objects[&twins].power(Reader::Outside),
         Some(5),
         "the nonattacking observer pumps itself when another creature is exerted"
     );
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "the observer's +1/+0 reaches this controller's other creatures"
     );
@@ -1205,12 +1215,12 @@ fn vizier_of_the_true_observes_another_creatures_exert() {
     assert!(!runner.state().objects[&p1_other].tapped);
     assert_eq!(exerted_events(&events), vec![(khenra, P0)]);
     assert_eq!(
-        runner.state().objects[&khenra].power,
+        runner.state().objects[&khenra].power(Reader::Outside),
         Some(4),
         "CR 701.43d: the Khenra's own +2/+0 still resolved"
     );
     assert_eq!(
-        runner.state().objects[&vizier].power,
+        runner.state().objects[&vizier].power(Reader::Outside),
         Some(3),
         "the observer's tap does not pump anything"
     );

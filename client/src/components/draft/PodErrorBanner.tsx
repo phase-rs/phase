@@ -1,13 +1,15 @@
 import { useTranslation } from "react-i18next";
 
+import { storedDraftErrorMessage } from "../../stores/draftPodStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
 /**
  * Dismissible error banner for the pod tournament phases.
  *
  * Self-sources from the store, matching `StandingsTable`'s convention on this
- * surface, and renders `store.error` verbatim — the string is composed by the
- * host adapter and is not i18n'd. Reuses the red banner treatment already in
+ * surface, and renders `store.error` through the one mapping of stored error
+ * keys: a stored key in the reader's language, the adapter's own text as
+ * written. Reuses the red banner treatment already in
  * `DraftPodLobby`, and `LimitedDeckBuilder`'s `role="alert"` treatment of this
  * same store field — the pause banner's `role="status"` is the wrong precedent,
  * because a paused draft is a status and a failed action is not.
@@ -22,6 +24,7 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
  */
 export function PodErrorBanner() {
   const { t } = useTranslation("common");
+  const { t: draftT } = useTranslation("draft");
   const error = useMultiplayerDraftStore((s) => s.error);
   const clearError = useMultiplayerDraftStore((s) => s.clearError);
 
@@ -33,7 +36,7 @@ export function PodErrorBanner() {
       data-testid="pod-error-banner"
       className="flex w-full items-start gap-3 rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300"
     >
-      <span className="min-w-0 flex-1">{error}</span>
+      <span className="min-w-0 flex-1">{storedDraftErrorMessage(draftT, error)}</span>
       <button
         type="button"
         onClick={clearError}

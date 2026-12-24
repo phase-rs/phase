@@ -4,11 +4,11 @@ use crate::game::replacement::EventModifiers;
 use crate::game::targeting::{triggering_spell, triggering_spell_identity, TriggeringSpell};
 use crate::types::ability::{
     expiry_from_duration, host_gate_enforceable, quantity_ref_recipient_read,
-    replacement_install_is_refused, AbilityDefinition, CastManaObjectScope, DamageTargetFilter,
-    DamageTargetPlayerScope, Effect, EffectError, EffectKind, ObjectScope, PlayerFilter,
-    QuantityExpr, QuantityRef, RecipientRead, ReplacementCondition, ReplacementDefinition,
-    ReplacementDurationExpiry, ResolvedAbility, RestrictionExpiry, SourceExclusion, TargetFilter,
-    TargetRef,
+    replacement_install_is_refused, AbilityDefinition, CastManaObjectScope,
+    DamageInstructionResult, DamageTargetFilter, DamageTargetPlayerScope, Effect, EffectError,
+    EffectKind, ObjectScope, PlayerFilter, QuantityExpr, QuantityRef, RecipientRead,
+    ReplacementCondition, ReplacementDefinition, ReplacementDurationExpiry, ReplacementRecipient,
+    ResolvedAbility, RestrictionExpiry, SourceExclusion, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -416,7 +416,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::LifeLost { .. }
         | QuantityRef::PartySize { .. }
         | QuantityRef::Speed { .. }
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::LandsPlayedThisTurn { .. }
@@ -457,6 +457,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::LifeAboveStarting
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
@@ -470,6 +471,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
@@ -490,6 +492,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -579,8 +582,30 @@ fn freeze_entry_counter_quantities(
 fn replacement_targets(
     state: &GameState,
     ability: &ResolvedAbility,
-    target: &TargetFilter,
+    recipient: &ReplacementRecipient,
 ) -> Vec<TargetRef> {
+    let target = match recipient {
+        ReplacementRecipient::Filter(target) => target,
+        ReplacementRecipient::PriorDamageRecipients => {
+            // CR 608.2c + CR 614.9 + CR 615.6: only the preceding instruction's
+            // actual deliveries count. No declared-target or tracked-set fallback.
+            let Some(DamageInstructionResult::Dealt {
+                exact_recipients: Some(pins),
+                ..
+            }) = &ability.context.direct_damage_result
+            else {
+                return Vec::new();
+            };
+            // CR 400.7: the rider belongs to that battlefield incarnation.
+            return pins
+                .iter()
+                .filter(|pin| {
+                    pin.is_current(state) && state.objects[&pin.object_id].zone == Zone::Battlefield
+                })
+                .map(|pin| TargetRef::Object(pin.object_id))
+                .collect();
+        }
+    };
     // CR 608.2b: a bound ParentTarget, including authoritative emptiness,
     // precedes event and attached-host fallback.
     if matches!(target, TargetFilter::ParentTarget) {
@@ -700,7 +725,7 @@ pub fn resolve(
     // `ability.controller` latched below) and of floating entry-modifier riders
     // (Communal Brewing's "that creature enters with X additional +1/+1
     // counters on it").
-    if matches!(target, TargetFilter::None) {
+    if matches!(target, ReplacementRecipient::Filter(TargetFilter::None)) {
         let replacement = replacement_with_ability_expiry(replacement, ability)?;
         let Some(mut replacement) = bind_replacement_to_trigger_source(replacement, state) else {
             return Ok(());
@@ -806,17 +831,28 @@ pub fn resolve(
                         crate::types::replacements::ReplacementEvent::DamageDone
                     ) && replacement.damage_target_filter.is_none()
                     {
+                        // Older exports and saves imply Lightning's player-or-permanent scope.
                         replacement.damage_target_filter =
                             Some(DamageTargetFilter::PlayerOrPermanentsControlledBy {
-                                player: DamageTargetPlayerScope::Specific(player),
+                                player: DamageTargetPlayerScope::InstallTarget,
                                 permanent_type: None,
-                                // CR 109.1: no "other" article in this class —
-                                // the granted shield covers every permanent the
-                                // targeted player controls.
                                 source_scope: SourceExclusion::Include,
                             });
                     }
-                    state.pending_damage_replacements.push(replacement);
+                    // CR 611.2c: Bind the player at resolution. The damage filter
+                    // checks who controls each permanent when damage is proposed.
+                    if let Some(
+                        DamageTargetFilter::Player { player: scope }
+                        | DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                            player: scope, ..
+                        },
+                    ) = &mut replacement.damage_target_filter
+                    {
+                        if *scope == DamageTargetPlayerScope::InstallTarget {
+                            *scope = DamageTargetPlayerScope::Specific(player);
+                        }
+                    }
+                    state.append_shield(replacement);
                     attached += 1;
                 }
             }
@@ -907,7 +943,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(shield),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(target)],
             source,
@@ -944,7 +980,7 @@ mod tests {
         let rider_ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(target)],
             source,
@@ -993,7 +1029,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![],
             source,
@@ -1038,7 +1074,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(declared_target)],
             source,
@@ -1080,7 +1116,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![],
             source,
@@ -1116,7 +1152,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(target)],
             source,
@@ -1165,7 +1201,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(rider),
-                target,
+                target: target.into(),
             },
             vec![],
             source,
@@ -1185,6 +1221,38 @@ mod tests {
     fn sentinel() -> TargetFilter {
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
+        }
+    }
+
+    #[test]
+    fn exact_damage_rider_ignores_ambient_sets_and_stale_incarnations() {
+        let (mut state, mut ability, [actual, stale, ambient]) =
+            tracked_set_rider_fixture(sentinel());
+        state
+            .tracked_object_sets
+            .insert(TrackedSetId(1), vec![ambient, stale]);
+        state.chain_tracked_set_id = Some(TrackedSetId(1));
+        let Effect::AddTargetReplacement { target, .. } = &mut ability.effect else {
+            unreachable!("fixture must install a replacement");
+        };
+        *target = ReplacementRecipient::PriorDamageRecipients;
+
+        let current =
+            crate::types::identifiers::ObjectIncarnationRef::from_object(&state.objects[&actual]);
+        let departed =
+            crate::types::identifiers::ObjectIncarnationRef::from_object(&state.objects[&stale]);
+        state.objects.get_mut(&stale).unwrap().bump_incarnation();
+
+        for pins in [None, Some(vec![]), Some(vec![current, departed])] {
+            let should_install = pins.as_ref().is_some_and(|pins| !pins.is_empty());
+            ability.context.direct_damage_result = Some(DamageInstructionResult::Dealt {
+                recipient: None,
+                exact_recipients: pins.map(std::sync::Arc::new),
+            });
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+            assert_eq!(carries_rider(&state, actual), should_install);
+            assert!(!carries_rider(&state, stale));
+            assert!(!carries_rider(&state, ambient));
         }
     }
 
@@ -1328,7 +1396,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(shield),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(target)],
             source,
@@ -1400,7 +1468,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(target)],
             ObjectId(0),
@@ -1469,7 +1537,7 @@ mod tests {
         let mut durable = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::Untap)),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(host)],
             source,
@@ -1486,7 +1554,7 @@ mod tests {
         let transient = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(eot),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(host)],
             source,
@@ -1564,7 +1632,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(id)],
             ObjectId(0),
@@ -1639,7 +1707,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             vec![TargetRef::Object(copy_source)],
             ObjectId(0),
@@ -1665,7 +1733,7 @@ mod tests {
     }
 
     #[test]
-    fn pushes_damage_replacement_for_triggering_player() {
+    fn legacy_damage_replacement_binds_to_triggering_player() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::DamageDealt {
             source_id: ObjectId(7),
@@ -1682,7 +1750,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::TriggeringPlayer,
+                target: TargetFilter::TriggeringPlayer.into(),
             },
             Vec::new(),
             ObjectId(7),
@@ -1749,11 +1817,16 @@ mod tests {
         });
 
         let replacement = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-            .damage_modification(DamageModification::Double);
+            .damage_modification(DamageModification::Double)
+            .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: DamageTargetPlayerScope::InstallTarget,
+                permanent_type: None,
+                source_scope: SourceExclusion::Include,
+            });
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::TriggeringPlayer,
+                target: TargetFilter::TriggeringPlayer.into(),
             },
             Vec::new(),
             ObjectId(7),
@@ -1800,7 +1873,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             ObjectId(7),
@@ -1869,7 +1942,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             // Installing ability controlled by PlayerId(0) — the anchor source.
@@ -1956,7 +2029,7 @@ mod tests {
         let install_ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             cutpurse_id,
@@ -1986,6 +2059,7 @@ mod tests {
         let token_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Treasure".to_string(),
                 power: None,
@@ -2007,6 +2081,7 @@ mod tests {
             source_id: ObjectId(50),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2072,7 +2147,7 @@ mod tests {
         let install_ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             cutpurse_id,
@@ -2086,6 +2161,7 @@ mod tests {
         let token_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -2107,6 +2183,7 @@ mod tests {
             source_id: ObjectId(70),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2163,7 +2240,7 @@ mod tests {
         let install_ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             cutpurse_id,
@@ -2181,6 +2258,7 @@ mod tests {
         let token_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Saproling".to_string(),
                 power: Some(1),
@@ -2202,6 +2280,7 @@ mod tests {
             source_id: ObjectId(60),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2356,7 +2435,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
-                target: TargetFilter::None,
+                target: TargetFilter::None.into(),
             },
             Vec::new(),
             source,

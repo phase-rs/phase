@@ -33,7 +33,7 @@
     "commandZone": "Zona de comando",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Pular janelas de prioridade pouco usadas (experimental)",
-    "skipLowUsePriorityWindowsDescription": "Passe automaticamente suas próprias janelas de prioridade com a pilha vazia durante a manutenção, a etapa de compra e a etapa final. As paradas de fase e o Controle total continuam pausando.",
+    "skipLowUsePriorityWindowsDescription": "Passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo que você possa conjurar uma mágica instantânea ou usar uma habilidade. As paradas de fase e o Controle total continuam pausando.",
     "priorityAlerts": "Alertas de prioridade",
     "priorityAlertVisual": "Brilho",
     "priorityAlertSound": "Som",
@@ -478,6 +478,15 @@
       "coreVisuals": "Verso da carta e símbolos de mana",
       "nativeEngine": "Motor nativo"
     },
+    "nativeEngineFailures": {
+      "download": "O download não foi concluído. Verifique sua conexão e prepare novamente.",
+      "manifest": "Nenhum servidor foi encontrado para esta versão ou não foi possível ler suas informações.",
+      "verification": "Não foi possível verificar os arquivos do servidor, e eles não foram usados.",
+      "storage": "Não foi possível salvar os arquivos. Verifique o espaço livre e as permissões.",
+      "spawn": "Não foi possível iniciar o servidor local.",
+      "health": "O servidor local não respondeu ou outra versão dele ainda está em execução. Reinicie o aplicativo e prepare novamente.",
+      "other": "Não foi possível preparar o motor nativo."
+    },
     "capabilityStates": {
       "ready": "Pronto",
       "not-ready": "Não pronto",
@@ -564,6 +573,48 @@
       "timedOut": "O endpoint não respondeu a tempo.",
       "unreachable": "Não foi possível contactar o endpoint. Verifica o URL e se o fornecedor permite pedidos a partir do navegador.",
       "oversized": "O endpoint devolveu muitos mais dados do que uma resposta de chat."
+    }
+  },
+  "deckBuilder": {
+    "saveFailed": "Não foi possível salvar o layout.",
+    "title": "Construtor de deck",
+    "wideLayout": "Layout para computador e tablet",
+    "phoneLayout": "Layout para telefone",
+    "layouts": {
+      "rail": {
+        "label": "Deck lateral",
+        "description": "A reserva ocupa a tela; o deck é uma coluna estreita à direita."
+      },
+      "boards": {
+        "label": "Painéis",
+        "description": "O deck ocupa toda a largura acima de uma reserva menor que pode ser recolhida."
+      },
+      "columns": {
+        "label": "Colunas",
+        "description": "A reserva é uma fileira de cartas rolável acima do deck em largura total."
+      },
+      "stacks": {
+        "label": "Pilhas",
+        "description": "Pilhas por valor de mana de criaturas e outras mágicas, terrenos num painel, a reserva numa bandeja."
+      },
+      "list": {
+        "label": "Lista",
+        "description": "A reserva ocupa a tela; o deck é uma lista de texto à direita."
+      },
+      "inspector": {
+        "label": "Inspetor",
+        "description": "Filtros à esquerda, a reserva ao centro, a carta apontada e o deck à direita."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Abas",
+        "description": "Alterna entre as listas da reserva e do deck."
+      },
+      "drawer": {
+        "label": "Gaveta",
+        "description": "A reserva como grade de cartas, com o deck numa gaveta embaixo."
+      }
     }
   }
 }

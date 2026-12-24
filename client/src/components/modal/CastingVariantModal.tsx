@@ -9,6 +9,7 @@ import type {
   TopOfLibraryCastLatch,
   WaitingFor,
 } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
@@ -59,7 +60,7 @@ const VARIANT_KEYS: Partial<Record<CastingVariant["type"], ParseKeys<"game">>> =
 export function CastingVariantModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "CastingVariantChoice") return null;
   if (!canActForWaitingState) return null;
@@ -99,6 +100,7 @@ function CastingVariantContent({
               candidate.type === "ChooseCastingVariant" && candidate.data.index === index,
           );
           if (!action) return null;
+          const grantName = option.casting_permission_source_name;
           return <button
             key={`${option.variant.type}-${index}`}
             onClick={() => dispatch(action)}
@@ -122,6 +124,11 @@ function CastingVariantContent({
                   objects?.[option.authority.announcement.permission.source]?.name,
                   t,
                 )}
+              </span>
+            )}
+            {grantName && (
+              <span className="mt-1 block text-xs text-slate-300">
+                {t("castingVariant.viaSource", { name: grantName })}
               </span>
             )}
             {option.library_permission && (

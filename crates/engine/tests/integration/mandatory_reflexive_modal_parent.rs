@@ -35,6 +35,7 @@
 //! resolver — review round 1 asked for exactly this runtime pin, in both
 //! directions.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -288,7 +289,7 @@ fn resolve_counter_scholar(oracle_text: &str) -> CounterOutcome {
             .values()
             .find(|o| o.name == "Counter Scholar" && o.zone == Zone::Battlefield)
             .map(|o| {
-                o.counters
+                o.counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)

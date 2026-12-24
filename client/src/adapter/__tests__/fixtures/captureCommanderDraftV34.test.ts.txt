@@ -1,0 +1,185 @@
+import "fake-indexeddb/auto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { get } from "idb-keyval";
+import { expect, it, vi } from "vitest";
+import initDraft from "@wasm/draft";
+import { DraftAdapter, type PoolInput } from "../draft-adapter";
+import { P2PDraftGuest } from "../p2p-draft-guest";
+import { P2PDraftHost } from "../p2p-draft-host";
+import { makeVirtualBasicInstanceId } from "../../components/draft/workspace/workspaceProjection";
+import {
+  decodeDraftWireMessage,
+  DRAFT_PROTOCOL_VERSION,
+  encodeDraftWireMessage,
+  type DraftP2PMessage,
+} from "../../network/draftProtocol";
+import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
+import type { TransportConnection, TransportPeer } from "../../network/transport";
+import {
+  getDraftStore, loadDraftDeckSubmission, loadDraftGuestSession, type PersistedDraftHostSession,
+} from "../../services/draftPersistence";
+
+const peerId = "phase2-ABCDE";
+const roomCode = "ABCDE";
+const first = "Halana, Kessig Ranger";
+const latest = "Jared Carthalion, True Heir";
+const deck = (commander: string) => [commander, ...Array<string>(59).fill("Forest")];
+
+class CaptureConnection extends FakeDataConnection {
+  other?: CaptureConnection;
+  dropDeckAck = false;
+  messages: DraftP2PMessage[] = [];
+  private delivery = Promise.resolve();
+
+  override send(bytes: unknown): void {
+    if (!(bytes instanceof Uint8Array)) throw new Error("Expected draft wire bytes");
+    this.delivery = this.delivery.then(async () => {
+      const message = await decodeDraftWireMessage(bytes);
+      this.messages.push(message);
+      if (!this.dropDeckAck || message.type !== "draft_deck_submit_ack") {
+        void this.other?.simulateData(bytes);
+      }
+    });
+  }
+}
+
+const wire = (conn: CaptureConnection) => conn as unknown as TransportConnection;
+const printings = [
+  { name: first, set_code: "cmr", collector_number: "231", rarity: "uncommon", weight: 1 },
+  { name: latest, set_code: "cmr", collector_number: "281", rarity: "rare", weight: 1 },
+];
+const poolInput: PoolInput = {
+  type: "Set",
+  data: {
+    sequence: ["CMR", "CMR", "CMR"],
+    pools: [{
+      code: "CMR", name: "Commander Legends", release_date: "2020-11-20",
+      pack_variants: [{
+        weight: 1,
+        contents: printings.map(({ rarity }) => ({
+          slot: rarity, count: 1, choices: [{ sheet: rarity, weight: 1 }],
+        })),
+      }],
+      pack_variants_total_weight: 1,
+      sheets: Object.fromEntries(printings.map((printing) => [printing.rarity, {
+        cards: [printing], total_weight: 1, foil: false, balance_colors: false,
+      }])),
+      prints: [], basic_lands: [],
+    }],
+  },
+};
+
+it("captures a v34 Commander Draft checkpoint and its guest's lost-ACK outbox", async () => {
+  expect(DRAFT_PROTOCOL_VERSION).toBe(34);
+  await initDraft({ module_or_path: await WebAssembly.compile(readFileSync("src/wasm/draft_wasm_bg.wasm")) });
+  const adapter = new DraftAdapter();
+  const cards = ["f", "h", "j"].flatMap((initial) => readFileSync(
+    `../crates/engine/tests/fixtures/integration_cards/${initial}.jsonl`, "utf8",
+  ).trim().split("\n").map((line) => JSON.parse(line)))
+    .filter(({ card }) => ["Forest", first, latest].includes(card.name));
+  expect(cards).toHaveLength(3);
+  await adapter.loadCardDatabase(JSON.stringify(
+    Object.fromEntries(cards.map(({ key, card }) => [key, card])),
+  ));
+
+  const peer = { id: peerId, destroy() {} } as unknown as TransportPeer;
+  let accept!: (connection: TransportConnection) => void;
+  const host = new P2PDraftHost(peer, (handler) => {
+    accept = handler;
+    return () => {};
+  }, poolInput, "CommanderDraft", 3, "Host", "Swiss", "Competitive", undefined, peerId, roomCode);
+  const hostSide = new CaptureConnection();
+  const guestSide = new CaptureConnection();
+  hostSide.other = guestSide;
+  guestSide.other = hostSide;
+  hostSide.dropDeckAck = true;
+  const guest = new P2PDraftGuest(peer, peerId, wire(guestSide), {
+    kind: "new", roomCode, displayName: "Guest",
+  });
+  const otherSeat = new CaptureConnection();
+  const send = async (conn: CaptureConnection, message: DraftP2PMessage) => {
+    await conn.simulateData(await encodeDraftWireMessage(message));
+  };
+  let pending: Promise<unknown> | undefined;
+  try {
+    await host.initialize();
+    accept(wire(hostSide));
+    await guest.initialize(undefined, 1);
+    accept(wire(otherSeat));
+    await send(otherSeat, { type: "draft_join", displayName: "Third Seat", draftProtocolVersion: 34 });
+    await vi.waitFor(() => expect(otherSeat.messages).toContainEqual(expect.objectContaining({ type: "draft_welcome", seatIndex: 2 })));
+    await host.startDraft(false);
+    for (let round = 1; round <= 3; round++) {
+      const picks = await Promise.all([0, 1, 2].map(async (seat) =>
+        (await adapter.getViewForSeat(seat)).current_pack!.map(({ instance_id }) => instance_id)));
+      await host.submitHostPick(picks[0]);
+      await guest.submitPick(picks[1]);
+      await send(otherSeat, { type: "draft_pick", cardInstanceIds: picks[2] });
+      await vi.waitUntil(async () => {
+        const view = await host.getHostView();
+        return round === 3 ? view.status === "Deckbuilding"
+          : view.pool.length === round * 2 && view.current_pack?.length === 2;
+      });
+    }
+
+    pending = guest.submitDeck(deck(first), [first]).catch((error: unknown) => error);
+    const receivedAcks = () => hostSide.messages.filter(({ type }) => type === "draft_deck_submit_ack");
+    await vi.waitFor(() => expect(receivedAcks()).toHaveLength(1));
+    const outbox = await loadDraftDeckSubmission(peerId);
+    if (!outbox) throw new Error("Expected a retained deck command");
+    expect(outbox).toMatchObject({ mainDeck: deck(first), commanders: [first] });
+    expect(receivedAcks()[0]).toMatchObject({ submissionId: outbox.submissionId });
+
+    const store = getDraftStore();
+    const hostKey = "phase-draft-host:" + peerId;
+    const guestKey = "phase-draft-guest:" + peerId;
+    const outboxKey = "phase-draft-deck-submission:" + peerId;
+    const { pool } = await adapter.getViewForSeat(1);
+    const commanderCopy = pool.find(({ name }) => name === latest);
+    if (!commanderCopy) throw new Error("Expected a drafted copy of the later commander");
+    const virtualBasics = Array.from({ length: 59 }, (_, index) => ({
+      instanceId: makeVirtualBasicInstanceId(String(index)), name: "Forest",
+    }));
+    await guest.updateWorkspace({
+      schemaVersion: 1,
+      virtualBasics,
+      placements: Object.fromEntries([
+        ...pool.map(({ instance_id }) => ({
+          id: instance_id, zone: instance_id === commanderCopy.instance_id ? "deck" as const : "sideboard" as const,
+        })),
+        ...virtualBasics.map(({ instanceId }) => ({ id: instanceId, zone: "deck" as const })),
+      ].map(({ id, zone }, order) => [id, { zone, row: 0, column: 0, order }])),
+    });
+    await vi.waitUntil(async () => {
+      const saved = await get<PersistedDraftHostSession>(hostKey, store);
+      return saved?.perSeatWorkspaceSnapshots?.[1]?.virtualBasics.length === 59;
+    });
+
+    // Model a later submission from the same admitted seat while the first
+    // caller's durable outbox still awaits its lost acknowledgement.
+    await send(hostSide, {
+      type: "draft_submit_deck", submissionId: "later-accepted-deck", mainDeck: deck(latest), commanders: [latest],
+    });
+    await vi.waitFor(() => expect(receivedAcks()).toHaveLength(2));
+    expect(receivedAcks()[1]).toMatchObject({ submissionId: "later-accepted-deck" });
+
+    const [snapshot, guestSession, retained] = await Promise.all([
+      get<PersistedDraftHostSession>(hostKey, store), get(guestKey, store), get(outboxKey, store),
+    ]);
+    if (!snapshot?.draftSessionJson) throw new Error("Expected a persisted draft WASM snapshot");
+    expect(await loadDraftGuestSession(peerId)).not.toBeNull();
+    expect(guestSession).toMatchObject({ draftToken: outbox.draftToken, seatIndex: 1 });
+    expect(retained).toEqual(outbox);
+    expect(snapshot).not.toHaveProperty("acceptedDeckOwners");
+    expect(JSON.parse(snapshot.draftSessionJson).submitted_decks["1"]).toMatchObject({
+      main_deck: deck(latest), commanders: [latest],
+    });
+    writeFileSync(process.env.DRAFT_V34_OUTPUT!, JSON.stringify([
+      [hostKey, snapshot], [guestKey, guestSession], [outboxKey, retained],
+    ]));
+  } finally {
+    guest.dispose();
+    await pending;
+    await host.dispose();
+  }
+}, 30_000);

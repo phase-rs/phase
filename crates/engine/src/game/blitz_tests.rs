@@ -7,7 +7,10 @@ use crate::game::layers::evaluate_layers;
 use crate::game::stack::resolve_top;
 use crate::game::triggers::{check_delayed_triggers, process_triggers};
 use crate::game::zones::{create_object, move_to_zone};
-use crate::types::ability::{DelayedTriggerCondition, Effect, TargetFilter};
+use crate::types::ability::{
+    DelayedTriggerCondition, Effect, TargetFilter, TriggerDefinition, TriggerPrintedOrigin,
+};
+use crate::types::card::PrintedCardRef;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -16,6 +19,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
+use std::sync::Arc;
 
 /// Put a creature on the battlefield under player 0 and install the Blitz riders
 /// on it (as the stack resolution path does for a blitz-cast spell).
@@ -29,10 +33,10 @@ fn blitz_creature_on_battlefield(state: &mut GameState) -> ObjectId {
     );
     {
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.base_power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
     }
@@ -199,4 +203,46 @@ fn dies_draw_trigger_draws_on_death() {
         hand_before + 1,
         "controller draws a card when the blitz creature dies"
     );
+}
+
+/// CR 702.152a: the added dies-draw trigger is no card's printed slot. On a permanent that
+/// carries a printed origin per trigger, its origin is `None`, not an invented
+/// "this card, trigger number n".
+///
+/// No known card combination gives a blitz-cast permanent both a printed card
+/// reference and a list of origins, so the object is built by hand. The nearest
+/// real one is a conjured duplicate, which has the list but no reference
+/// (`face_down_trigger_origins`, the Gallant Fowlknight test).
+#[test]
+fn dies_draw_trigger_gets_no_printed_origin() {
+    let printed_ref = PrintedCardRef {
+        oracle_id: "card".to_string(),
+        face_name: "Card".to_string(),
+    };
+    let printed = TriggerPrintedOrigin {
+        printed_ref: printed_ref.clone(),
+        printed_occurrence: 0,
+    };
+    let mut state = GameState::new_two_player(42);
+    let id = create_object(
+        &mut state,
+        CardId(1),
+        PlayerId(0),
+        "Blitz Beater".to_string(),
+        Zone::Battlefield,
+    );
+    let obj = state.objects.get_mut(&id).unwrap();
+    obj.base_printed_ref = Some(printed_ref);
+    obj.install_copiable_trigger_base_definitions(
+        Arc::new(vec![TriggerDefinition::new(TriggerMode::Attacks)]),
+        Arc::new(vec![Some(printed.clone())]),
+    )
+    .unwrap();
+
+    install_blitz_riders(&mut state, id, PlayerId(0), &mut Vec::new());
+
+    let obj = &state.objects[&id];
+    assert_eq!(obj.base_trigger_definitions.len(), 2);
+    assert_eq!(obj.base_trigger_printed_origins, [Some(printed), None]);
+    assert_eq!(obj.validate_trigger_definitions(), Ok(()));
 }

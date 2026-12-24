@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3260
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::process_triggers;
@@ -40,7 +41,7 @@ fn destroy_with_lethal_damage(runner: &mut GameRunner, object_id: ObjectId) {
         .objects
         .get_mut(&object_id)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
@@ -171,7 +172,7 @@ fn issue_3260_phantasmal_image_copy_of_kitchen_finks_persists() {
     );
 
     let persisted_id = copy_id;
-    let counters = &runner.state().objects[&persisted_id].counters;
+    let counters = runner.state().objects[&persisted_id].counters(Reader::Outside);
     assert!(
         counters
             .get(&CounterType::Minus1Minus1)

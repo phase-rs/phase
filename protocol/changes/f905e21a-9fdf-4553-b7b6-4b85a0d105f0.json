@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolution state wire version 28: simultaneous multi-member battlefield entries (Genesis Ultimatum, Genesis Wave) are decided in a staged approval frame that carries the pre-entry board and each player's pre-choice life totals (StagedBatchDelivery.pre_choice_player_life). An older peer rejects the v28 wire before reading its state; unstaged v27-or-earlier batch pauses with a co-entrant still to deliver are refused at load by replacement class, without checking that the replacement matches a remaining entrant: an entering card's conditional entry replacement or its entry replacement for other objects, an existing source's entry replacement for other objects with a condition or a counter count read from the game, or a remaining entrant that needs a pre-entry board the save did not capture. Other v27-or-earlier pauses still load."
+}

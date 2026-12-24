@@ -14,6 +14,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::effects::attach::attach_to_player;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{add_to_zone, remove_from_zone};
@@ -213,7 +214,7 @@ fn newer_independent_effect_applies_after_the_loop_members() {
     runner.advance_until_stack_empty();
 
     assert!(runner.state().objects[&plains]
-        .counters
+        .counters(Reader::Outside)
         .keys()
         .any(|counter| format!("{counter:?}").to_lowercase().contains("blight")));
     assert_eq!(land_types(&runner), 0);

@@ -11,6 +11,7 @@
 //! nothing left on the stack is "that ability"; the copy is made from its
 //! last-known state (Rings of Brighthearth ruling).
 
+use engine::game::object_reads::Reader;
 use engine::types::game_state::CastPaymentMode;
 use std::collections::VecDeque;
 
@@ -946,12 +947,12 @@ fn bracers_copy_each_activation_not_an_earlier_one_of_the_same_source() {
     );
     drive(&mut runner, priority_with_empty_stack, VecDeque::new());
     assert_eq!(
-        runner.state().objects[&kavu].power,
+        runner.state().objects[&kavu].power(Reader::Outside),
         Some(5),
         "the first activation resolves twice (original + its own copy); the second trigger copies nothing of it"
     );
     assert_eq!(
-        runner.state().objects[&kavu].toughness,
+        runner.state().objects[&kavu].toughness(Reader::Outside),
         Some(4),
         "the countered white activation is copied once, by its own trigger"
     );

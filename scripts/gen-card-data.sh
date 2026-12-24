@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Load .env if present (for PHASE_FORGE_PATH, etc.)
+# Load .env if present
 if [ -f ".env" ]; then
   set -a; source .env; set +a
 fi
@@ -9,6 +9,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/mtgjson-fetch.sh
 source "$SCRIPT_DIR/lib/mtgjson-fetch.sh"
+# shellcheck source=scripts/lib/sha256.sh
+source "$SCRIPT_DIR/lib/sha256.sh"
 
 DATA_DIR="data"
 OUTPUT_DIR="client/public"
@@ -141,12 +143,7 @@ fi
 echo "Generating card data from MTGJSON via Oracle text parser..."
 mkdir -p "$(dirname "$OUTPUT")"
 
-# Enable Forge bridge when cardsfolder is available
 FEATURES="cli"
-if [ -n "${PHASE_FORGE_PATH:-}" ] || [ -d "$DATA_DIR/forge-cardsfolder" ]; then
-  FEATURES="cli,forge"
-  echo "Forge bridge enabled"
-fi
 
 # Write to a .tmp sibling first, and only promote to the final path on success.
 # Groups that validate are promoted eagerly, so a failure in one pipeline
@@ -382,7 +379,7 @@ cp "$PROVENANCE_OUTPUT" "$DATA_DIR/card-data.provenance.json"
 # so old WASM bundles continue resolving their own old hashed URL even after
 # new deploys publish new card-data. This makes WASM/card-data schema drift
 # across deploys structurally impossible.
-DATA_HASH=$(shasum -a 256 "$OUTPUT" | awk '{print substr($1, 1, 16)}')
+DATA_HASH=$("${SHA256_CMD[@]}" "$OUTPUT" | awk '{print substr($1, 1, 16)}')
 HASHED_OUTPUT="${OUTPUT_DIR}/card-data-${DATA_HASH}.json"
 # Prune older hashed copies from this directory so local public/ doesn't grow
 # unbounded across regenerations. Deploy targets (R2) keep their own history.

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "On a shared turn, a bare pass from the holding team answers the first eligible seat, holder first. An opposing controller's bare pass still records the whole team; a named pass records only the named seat. Replay v9 preserves the owner of an opaque interaction or ordinary AI priority pass."
+}

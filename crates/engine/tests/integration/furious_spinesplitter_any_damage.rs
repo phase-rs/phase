@@ -16,6 +16,7 @@
 //! A positive shape reach-guard confirms the trigger parsed to
 //! `PlayerCount { OpponentDealtDamage { kind: Any } }` with no `Unimplemented`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::counter::CounterType;
@@ -34,7 +35,11 @@ fn plus1_counters(state: &engine::types::game_state::GameState, id: ObjectId) ->
     state
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

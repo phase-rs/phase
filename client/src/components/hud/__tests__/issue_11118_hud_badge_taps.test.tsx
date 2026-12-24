@@ -45,8 +45,10 @@ import { PlayerHud } from "../PlayerHud.tsx";
 // stops taking pointer events while the button shows, so its badges always
 // open on a tap. The loop shortcut offer's badges sit in the modal's body.
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
+  dispatchAction: dispatchActionMock,
   dispatchInteraction: vi.fn(),
   previewInteractionResponse: vi.fn(),
 }));
@@ -112,7 +114,7 @@ function everyBadgeState(seat: PlayerId, waitingFor: WaitingFor = buildPriorityW
     pending_next_spell_cost_reductions: [{ player: seat, amount: 1 }],
     derived: {
       player_status: [{ player: seat, kind: { type: "CantGainLife" } }],
-      unbounded_families: [{ player: seat, family: "mana", state: { type: "Unscheduled" } }],
+      unbounded_families: [{ player: seat, family: "mana" }],
     },
     waiting_for: waitingFor,
   });
@@ -137,8 +139,8 @@ function targetPlayers(players: PlayerId[]): WaitingFor {
 }
 
 function seatGame(gameState: GameState) {
-  const dispatch = vi.fn().mockResolvedValue([]);
-  setGameStoreForTest({ gameState, dispatch });
+  const dispatch = dispatchActionMock.mockClear();
+  setGameStoreForTest({ gameState });
   return { dispatch };
 }
 
@@ -180,7 +182,7 @@ describe("issue #11118: HUD badges open their explanation on a tap where their h
       ],
       [
         "an unbounded resource",
-        (touch) => <UnboundedBadge family="mana" state={{ type: "Unscheduled" }} touch={touch} />,
+        (touch) => <UnboundedBadge family="mana" published touch={touch} />,
       ],
     ];
 

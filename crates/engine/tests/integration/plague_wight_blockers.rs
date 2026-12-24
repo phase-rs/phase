@@ -1,6 +1,7 @@
 //! Plague Wight: "Whenever this creature becomes blocked, each creature
 //! blocking it gets -1/-1 until end of turn." Oracle verified against Scryfall.
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -69,7 +70,7 @@ fn plague_wight_shrinks_only_its_blockers() {
 
     let pt = |id| {
         let o = &runner.state().objects[&id];
-        (o.power, o.toughness)
+        (o.power(Reader::Outside), o.toughness(Reader::Outside))
     };
     assert_eq!(pt(blocker_a), (Some(1), Some(3)));
     assert_eq!(pt(blocker_b), (Some(2), Some(4)));

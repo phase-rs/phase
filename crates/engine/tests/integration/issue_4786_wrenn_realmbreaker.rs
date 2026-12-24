@@ -23,7 +23,7 @@ fn activate_wrenn_minus_seven_emblem(runner: &mut GameRunner, wrenn: ObjectId) -
     {
         let wrenn_obj = runner.state_mut().objects.get_mut(&wrenn).unwrap();
         wrenn_obj.card_types.core_types = vec![CoreType::Planeswalker];
-        wrenn_obj.loyalty = Some(10);
+        wrenn_obj.set_loyalty(Some(10));
     }
 
     let minus_seven_index = runner.state().objects[&wrenn]

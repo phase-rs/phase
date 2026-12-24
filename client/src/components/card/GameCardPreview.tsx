@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import { usePreviewDismiss } from "../../hooks/usePreviewDismiss.ts";
@@ -5,13 +6,13 @@ import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
+import { isOpenlyNamed, namedOtherFace, shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
 import { faceDownMarkerName } from "./faceDownMarker.ts";
 import { CardPreview } from "./CardPreview.tsx";
 
 /**
  * In-game wrapper around <CardPreview> that owns the hover-frequency uiStore
- * subscriptions (inspectedObjectId / inspectedFaceIndex / isDragging / shiftHeld)
+ * subscriptions (inspectedObjectId / inspectedFaceName / isDragging / shiftHeld)
  * and resolves the inspected object's display names from game state.
  *
  * Isolating these subscriptions in a leaf keeps GamePageContent from
@@ -29,21 +30,67 @@ export function GameCardPreview() {
 
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const inspectedCardName = useUiStore((s) => s.inspectedCardName);
-  const inspectedFaceIndex = useUiStore((s) => s.inspectedFaceIndex);
+  const backCatalogName = useGameStore((s) => inspectedCardName == null
+    ? undefined
+    : s.gameState?.derived?.public_pile_back_catalog_names?.[inspectedCardName]);
+  const inspectedFaceName = useUiStore((s) => s.inspectedFaceName);
   const previewPlacement = useUiStore((s) => s.previewPlacement);
-  const isDragging = useUiStore((s) => s.isDragging);
+  const isDragging = useUiStore((s) =>
+    s.isDragging || s.cardCarrySettleOwners.size > 0 || s.mobileHandGesture?.phase === "return",
+  );
+  const isReturningRefusal = useUiStore((s) => s.cardReturnPreviewOwners.size > 0);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
+  const touchInspection = useUiStore((s) => s.previewInput === "touch");
+  const altHeld = useUiStore((s) => s.altHeld);
+  // A replaced game reuses object ids, so an open inspection would carry over to
+  // whatever now has the id. Close it; looking again is a new inspection. A live
+  // touch gesture is left alone: its release is decided by the hand, and closing
+  // here would hide the lifted card while the finger can still play it.
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const touchGestureLive = useUiStore((s) => s.mobileHandGesture != null);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
+  // The game an inspection began in. Taken while rendering, not in an effect, so
+  // the first render of a replaced game already knows the open inspection is
+  // from the old one; otherwise it would draw the new game's card for as long as
+  // the closing zoom stays on screen.
+  const inspectionTarget = inspectedObjectId ?? inspectedCardName;
+  const inspectionRef = useRef({ target: inspectionTarget, generation: sessionGeneration });
+  if (inspectionRef.current.target !== inspectionTarget) {
+    inspectionRef.current = { target: inspectionTarget, generation: sessionGeneration };
+  }
+  const inspectionReplaced = inspectionRef.current.generation !== sessionGeneration && !touchGestureLive;
+  // Every replacement also clears the store, which cancels a hover still waiting
+  // out its delay, whether or not anything was open.
+  const lastGenerationRef = useRef(sessionGeneration);
+  useEffect(() => {
+    if (lastGenerationRef.current === sessionGeneration) return;
+    lastGenerationRef.current = sessionGeneration;
+    if (useUiStore.getState().mobileHandGesture == null) dismissPreview();
+  }, [sessionGeneration, dismissPreview]);
+  const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
   const cardPreviewMode = usePreferencesStore((s) => s.cardPreviewMode);
-  const obj = useGameStore((s) =>
-    inspectedObjectId != null ? s.gameState?.objects[inspectedObjectId] ?? null : null,
+  // An inspection opened by a name (the game log) follows its object only while that is openly this card: the card can go into a
+  // library or come back face down while the preview is up.
+  const obj = useGameStore((s) => {
+    const object = inspectedObjectId != null ? s.gameState?.objects[inspectedObjectId] : undefined;
+    return object && (inspectedCardName == null || isOpenlyNamed(object, inspectedCardName)) ? object : null;
+  });
+
+  const promptCardName = useGameStore((s) =>
+    inspectedObjectId != null
+      ? s.gameState?.derived?.graveyard_arrangement_names?.[inspectedObjectId]
+      : undefined,
   );
 
   // Suppress the preview while a card is being dragged — the drag ghost is the
   // visual feedback, and the inspected object would otherwise flash behind it.
-  const inspectedObj = !isDragging ? obj : null;
+  const arrangementName = !isDragging && !inspectionReplaced ? promptCardName : undefined;
+  // An arrival's printed name is available through the prompt. Its live
+  // library object still carries masked display data.
+  const inspectedObj = !isDragging && !inspectionReplaced && arrangementName === undefined ? obj : null;
 
   // Scryfall lookups must use the front-face name (scryfall-data.json indexes
   // only front faces). When a permanent has transformed, the engine swaps
@@ -52,8 +99,8 @@ export function GameCardPreview() {
   const inspectedLookup = inspectedObj ? cardImageLookup(inspectedObj) : null;
   // A face-down permanent the viewer may look at (their own morph/manifest —
   // CR 708.5): the live face is blanked per CR 708.2a, so the PREVIEW is the
-  // peek — it always shows the stored real face, no matter which face index
-  // the hover carries (#7547). The battlefield tile keeps the cause marker.
+  // peek — it always shows the stored real face, no matter which face name
+  // the request carries (#7547). The battlefield tile keeps the cause marker.
   const inspectedPeekedFace =
     inspectedObj && !shouldRenderCardBack(inspectedObj) && inspectedObj.face_down
       ? (inspectedObj.back_face ?? null)
@@ -61,9 +108,7 @@ export function GameCardPreview() {
   const resolvedCardName = inspectedObj && !shouldRenderCardBack(inspectedObj)
     ? inspectedPeekedFace
       ? inspectedPeekedFace.name
-      : inspectedFaceIndex === 1 && inspectedObj.back_face
-        ? inspectedObj.back_face.name
-        : inspectedLookup?.name ?? inspectedObj.name
+      : inspectedLookup?.name ?? inspectedObj.name
     : // An OPPONENT's face-down permanent previews as its cause MARKER (full
       // size, reminder text included) — the identity stays hidden; the image
       // itself resolves inside `CardPreview` from the object's cause (#7547).
@@ -83,20 +128,36 @@ export function GameCardPreview() {
   // `back_face` is the stored real face already shown by the peek.
   const inspectedOtherFaceName =
     inspectedObj?.back_face && !shouldRenderCardBack(inspectedObj) && !inspectedPeekedFace
-      ? inspectedFaceIndex === 1 ? inspectedObj.name : inspectedObj.back_face.name
+      ? inspectedObj.back_face.name
       : null;
 
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
-  const previewSuppressed = cardPreviewMode === "shift" && !shiftHeld && !previewSticky;
+  const previewSuppressed =
+    isDragging || isReturningRefusal || inspectionReplaced
+    || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview
-      cardName={previewSuppressed ? null : resolvedCardName}
-      objectId={inspectedObj?.id ?? null}
+      cardName={previewSuppressed ? null : arrangementName ?? resolvedCardName}
+      // The same preview stays up when its object is no longer openly the named card; it then shows the card by its name.
+      objectId={inspectedObj?.id ?? (inspectedCardName != null ? inspectedObjectId : null)}
+      openedAs={inspectedCardName}
+      objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
+      backCatalogName={backCatalogName}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
+      showsOtherFace={inspectedObj != null && namedOtherFace(inspectedObj, inspectedFaceName) != null}
+      touchInspection={touchInspection}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
-      handSourceObjectId={inspectedObj?.zone === "Hand" ? inspectedObj.id : null}
+      fromDialog={previewPlacement === "side"}
+      mobileLayout={
+        !previewSticky && !altHeld && (previewSource === "pointerHover" || previewSource === "playerHand" || inspectedCardName != null)
+          ? "hover"
+          : "modal"
+      }
+      handSourceObjectId={
+        inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null
+      }
     />
   );
 }

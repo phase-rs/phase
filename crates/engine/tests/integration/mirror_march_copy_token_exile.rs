@@ -22,6 +22,7 @@
 //!   - CR 603.7c: the delayed exile affects only the created tokens.
 
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -93,8 +94,12 @@ fn mirror_march_exiles_only_copy_tokens_not_the_original() {
                 t.name, "Grizzly Bears",
                 "token copies the entering creature's name"
             );
-            assert_eq!(t.power, Some(2), "token copies power 2");
-            assert_eq!(t.toughness, Some(2), "token copies toughness 2");
+            assert_eq!(t.power(Reader::Outside), Some(2), "token copies power 2");
+            assert_eq!(
+                t.toughness(Reader::Outside),
+                Some(2),
+                "token copies toughness 2"
+            );
             assert!(
                 t.card_types
                     .subtypes
@@ -194,7 +199,7 @@ fn crazed_firecat_counters_after_etb(seed: u64) -> u32 {
         "Crazed Firecat must be on the battlefield"
     );
     state.objects[&firecat]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -304,6 +309,7 @@ fn mirror_march_copying_a_flip_doubler_doubles_each_flip_only_once() {
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 prompts += 1;
                 assert_eq!(player, P0, "the entering creature's controller flips");

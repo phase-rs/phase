@@ -12,8 +12,8 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, ManaAbilityResume, PendingCostMoveResume, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
-    ManaColor, ManaCost, ManaRestriction, ManaType, ManaUnit, PaymentContext, SpecialAction,
-    SpellMeta,
+    CostXSymbol, ManaColor, ManaCost, ManaRestriction, ManaType, ManaUnit, PaymentContext,
+    SpecialAction, SpellMeta,
 };
 use engine::types::phase::Phase;
 use engine::types::player::CompanionInfo;
@@ -169,12 +169,16 @@ fn companion_restricted_mana_routes_only_to_the_matching_special_action() {
     assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
 
     let spell = SpellMeta::default();
-    assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+    assert!(!restriction.allows(&PaymentContext::SpecialAction {
+        action: SpecialAction::UnlockDoor,
+        cost_x: CostXSymbol::Absent
+    }));
     assert!(!restriction.allows(&PaymentContext::Spell(&spell)));
     assert!(!restriction.allows(&PaymentContext::Activation {
         source_types: &[],
         source_subtypes: &[],
         ability_tag: None,
+        granted_mana_spending: None,
         mana_color_constraint: engine::types::mana::ActivationManaColorConstraint::Unrestricted,
     }));
     assert!(!restriction.allows(&PaymentContext::Effect));

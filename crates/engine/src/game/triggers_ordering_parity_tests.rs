@@ -129,6 +129,9 @@ const CATEGORY_1_ROWS: &[&str] = &[
     // "each creature without a rope counter" census then matches every creature —
     // which creatures are exiled depends on order (CR 603.3b + CR 608.2h).
     "fraying line",
+    // Springheart Nantuko: a copied Champion of the Parish only gets a counter
+    // from the other Nantuko's Human copy if Champion enters first (CR 603.3b + CR 603.6a).
+    "springheart nantuko",
 ];
 
 /// §7 documented-conservative over-prompts: cards whose sweep decision-diff is a
@@ -1242,6 +1245,7 @@ fn ordering_parity_sweep() {
             "promise of tomorrow",
             "sidequest: hunt the mark",
             "spawn of mayhem",
+            "springheart nantuko",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -1377,6 +1381,7 @@ fn self_departure(id: u64, co: &[u64]) -> Option<GameEvent> {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             co_departed: co.iter().map(|&x| ObjectId(x)).collect(),
             instruction_lead: None,
             ..ZoneChangeRecord::test_minimal(ObjectId(id), Some(Zone::Battlefield), Zone::Graveyard)
@@ -1734,6 +1739,7 @@ fn n_g_dropped_target_legacy_ref_retains_batch_prompt() {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     };
 
     let legacy_group = vec![
@@ -1922,6 +1928,7 @@ fn discard_hand(count: QuantityExpr, target: TargetFilter) -> Effect {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     }
 }
 fn obj_count_cmp(filter: TargetFilter, cmp: Comparator, rhs: i32) -> TriggerCondition {

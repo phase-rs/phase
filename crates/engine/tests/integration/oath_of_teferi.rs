@@ -21,6 +21,7 @@
 //! stack). Every negative carries its positive reach-guard in the same test.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityKind, ControllerRef, StaticDefinition, TargetFilter, TypeFilter,
@@ -97,7 +98,7 @@ fn assert_activation_refused(runner: &mut GameRunner, pw: ObjectId, ability_inde
 
 fn loyalty_of(runner: &GameRunner, pw: ObjectId) -> u32 {
     runner.state().objects[&pw]
-        .loyalty
+        .loyalty(Reader::Outside)
         .expect("a planeswalker under test carries loyalty")
 }
 
@@ -791,7 +792,7 @@ fn doubling_loyalty_counters_does_not_raise_cap() {
     runner.cast(skate).target_object(walker).resolve();
     assert!(runner.state().stack.is_empty());
     assert_eq!(
-        runner.state().objects[&walker].counters[&CounterType::Loyalty],
+        runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
         6,
         "reach-guard: the doubling resolved (3 counters became 6)"
     );

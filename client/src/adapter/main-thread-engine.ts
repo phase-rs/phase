@@ -54,8 +54,7 @@ export async function ensureCardDatabase(): Promise<number> {
       if (!resp.ok) {
         throw new Error(`Failed to load card-data.json (${resp.status})`);
       }
-      const text = await resp.text();
-      const loaded = await engine.load_card_database(text);
+      const loaded = await engine.load_card_database(new Uint8Array(await resp.arrayBuffer()));
       if (loaded <= 0) {
         throw new Error("Failed to load card-data.json (no cards loaded)");
       }

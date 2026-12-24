@@ -1,3 +1,5 @@
+import "fake-indexeddb/auto";
+import { clear as idbClear, set as idbSet } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   loadActiveDraftPod: vi.fn(),
   inspectActiveDraftPod: vi.fn(),
   clearActiveDraftPodIfCurrent: vi.fn(),
+  clearActiveDraftPodIfUnresumable: vi.fn<() => Promise<import("../../services/draftPersistence").DraftHostLocatorClear>>(
+    async () => ({ type: "cleared" }),
+  ),
   loadDraftHostSession: vi.fn(),
   draftProcedure: vi.fn<(kind: DraftKind, tournamentFormat: TournamentFormat) => Promise<DraftProcedure>>(),
   checkRestorableSession: vi.fn<(json: string) => Promise<RestorableDraftSessionVerdict>>(),
@@ -57,6 +62,8 @@ const mocks = vi.hoisted(() => ({
   recoveryHosts: [] as Array<{ dispose: ReturnType<typeof vi.fn> }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
   clearActiveDraftPod: mocks.clearActiveDraftPod,
@@ -64,6 +71,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   loadActiveDraftPod: mocks.loadActiveDraftPod,
   inspectActiveDraftPod: mocks.inspectActiveDraftPod,
   clearActiveDraftPodIfCurrent: mocks.clearActiveDraftPodIfCurrent,
+  clearActiveDraftPodIfUnresumable: mocks.clearActiveDraftPodIfUnresumable,
   loadDraftHostSession: mocks.loadDraftHostSession,
 }));
 
@@ -79,20 +87,70 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   hostRoom: mocks.recoveryHostRoom,
 }));
 
-vi.mock("../../adapter/p2p-draft-host", () => ({
-  P2PDraftHost: class {
-    readonly dispose = vi.fn(async () => {});
+vi.mock("../../adapter/p2p-draft-host", async () => {
+  const persistence = await import("../../services/draftPersistence");
+  return {
+    P2PDraftHost: class {
+      private persistenceId?: string;
+      private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+      private retired = false;
+      private blocked = false;
+      readonly dispose = vi.fn(async () => {
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      });
+      readonly terminateDraft = vi.fn(async () => {
+        if (this.storageOwner) {
+          await persistence.clearOwnedDraftHostSession(this.storageOwner);
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+        await this.dispose();
+      });
 
-    constructor() {
-      mocks.recoveryHosts.push(this);
-    }
+      constructor(...args: unknown[]) {
+        this.persistenceId = args[9] as string | undefined;
+        mocks.recoveryHosts.push(this);
+      }
 
-    onEvent() { return vi.fn(); }
-    async initialize() {}
-    async restoreFromPersisted() { return null; }
-    getHostWorkspaceState() { return null; }
-  },
-}));
+      get installedStorageOwner() { return this.storageOwner; }
+      get storageId() { return this.persistenceId ?? null; }
+      get canResumeInstallation() { return !this.retired && !this.blocked; }
+
+      onEvent() { return vi.fn(); }
+      async prepareProcedure() {}
+      async quiesceInstallation() {}
+      async captureInstallation() {}
+      async prepareInstallation() { return null; }
+      activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      publishInstallation() {}
+      resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      retireInstallation() {
+        this.retired = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      blockInstallation() {
+        this.blocked = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      async initialize() {}
+      async restoreFromPersisted() { return null; }
+      getHostWorkspaceState() { return null; }
+    },
+  };
+});
 
 vi.mock("../../services/brokerClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/brokerClient")>()),
@@ -114,7 +172,12 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   },
 }));
 
-import { isHostedPodRecoveryInFlight, useDraftPodStore } from "../draftPodStore";
+import {
+  isHostedPodRecoveryInFlight,
+  POD_SETUP_DISPLAY_NAME_ERROR,
+  POD_SETUP_SELECT_SET_ERROR,
+  useDraftPodStore,
+} from "../draftPodStore";
 import type { DraftSessionOpenOutcome, HostedDraftRecoveryOutcome } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import {
@@ -802,7 +865,73 @@ describe("draftPodStore", () => {
 
       expect(outcome).toBe("terminal");
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(mocks.clearActiveDraftPodIfCurrent).toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalled();
+    });
+
+    it("keeps a terminal pod's locator that its guarded clear finds leading to a pod, and reports a connection failure", async () => {
+      const capture = { id: activeMeta.id, roomCode: activeMeta.roomCode, updatedAt: activeMeta.updatedAt };
+      mocks.inspectActiveDraftPod.mockReturnValue({ type: "present", meta: activeMeta, capture });
+      mocks.loadDraftHostSession.mockResolvedValue({
+        type: "terminal",
+        session: { ...persistedSession, draftStarted: true, draftSessionJson: '{"status":"Complete"}' },
+      });
+      mocks.clearActiveDraftPodIfUnresumable.mockResolvedValueOnce({ type: "kept", capture });
+
+      const outcome = await useDraftPodStore.getState().resumeHostedPod({ routeToken: 2 });
+
+      expect(outcome).toBe("initializationFailure");
+      expect(useDraftPodStore.getState().hostRecoveryFailure?.kind).toBe("initializationFailure");
+      expect(useDraftPodStore.getState().configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalled();
+    });
+
+    it("keeps the locator of a pod saved under another room when its guarded clear finds it leading to a pod, and reports a connection failure", async () => {
+      const capture = { id: activeMeta.id, roomCode: activeMeta.roomCode, updatedAt: activeMeta.updatedAt };
+      const kept = { ...capture, updatedAt: capture.updatedAt + 1 };
+      mocks.inspectActiveDraftPod.mockReturnValue({ type: "present", meta: activeMeta, capture });
+      mocks.loadDraftHostSession.mockResolvedValue({ type: "admitted", session: { ...persistedSession, roomCode: "FGHJK" } });
+      mocks.clearActiveDraftPodIfUnresumable.mockResolvedValueOnce({ type: "kept", capture: kept });
+
+      const outcome = await useDraftPodStore.getState().resumeHostedPod({ routeToken: 2 });
+
+      // Reach: the record read named the pod under another room, so the resume reached the guarded clear.
+      expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalledWith(capture, expect.any(Function));
+      expect(outcome).toBe("initializationFailure");
+      const { hostRecoveryFailure, configError } = useDraftPodStore.getState();
+      expect(hostRecoveryFailure).toMatchObject({ kind: "initializationFailure", capture: kept });
+      expect(configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["absent", () => ({ type: "absent" as const })],
+      ["complete", () => ({
+        type: "terminal" as const,
+        session: { ...persistedSession, draftStarted: true, draftSessionJson: '{"status":"Complete"}' },
+      })],
+      ["another room's", () => ({ type: "admitted" as const, session: { ...persistedSession, roomCode: "FGHJK" } })],
+    ])("ends a resume whose route closes during the guarded clear after its %s record read as superseded, with no failure", async (_label, record) => {
+      const capture = { id: activeMeta.id, roomCode: activeMeta.roomCode, updatedAt: activeMeta.updatedAt };
+      mocks.inspectActiveDraftPod.mockReturnValue({ type: "present", meta: activeMeta, capture });
+      mocks.loadDraftHostSession.mockResolvedValue(record());
+      let settleClear!: (result: import("../../services/draftPersistence").DraftHostLocatorClear) => void;
+      mocks.clearActiveDraftPodIfUnresumable.mockImplementationOnce(() => new Promise((resolve) => {
+        settleClear = resolve;
+      }));
+      const route = new AbortController();
+
+      const resuming = useDraftPodStore.getState().resumeHostedPod({ routeToken: 2, signal: route.signal });
+      // Reach: the resume is inside its guarded clear when the route closes.
+      await vi.waitFor(() => expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalledWith(capture, expect.any(Function)));
+      route.abort();
+      settleClear({ type: "kept", capture });
+
+      await expect(resuming).resolves.toBe("superseded");
+      expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
+      expect(useDraftPodStore.getState().configError).not.toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -819,7 +948,7 @@ describe("draftPodStore", () => {
       await expect(useDraftPodStore.getState().resumeHostedPod({ routeToken: 66 })).resolves.toBe("incompatible");
 
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(useDraftPodStore.getState().hostRecoveryFailure).toMatchObject({
         kind: "incompatible",
         capture: { id: "draft-1", roomCode: "ABCDE" },
@@ -834,7 +963,7 @@ describe("draftPodStore", () => {
       await expect(useDraftPodStore.getState().resumeHostedPod({ routeToken: 67 })).resolves.toBe("readFailure");
 
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(useDraftPodStore.getState().hostRecoveryFailure).toMatchObject({ kind: "readFailure" });
     });
 
@@ -854,7 +983,7 @@ describe("draftPodStore", () => {
       expect(mocks.checkRestorableSession).toHaveBeenCalledWith(saved.text);
       expect(mocks.draftProcedure).not.toHaveBeenCalled();
       expect(mocks.multiplayerState.resumeHostedDraft).not.toHaveBeenCalled();
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(useDraftPodStore.getState().hostRecoveryFailure).toMatchObject({
         kind: "unreadable",
         capture: { id: "draft-1", roomCode: "ABCDE" },
@@ -882,7 +1011,7 @@ describe("draftPodStore", () => {
 
       expect(outcome).toBe("resumed");
       expect(mocks.multiplayerState.hostDraft).toHaveBeenCalledOnce();
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
     });
 
     it("does not publish a persisted pod after a newer procedure request", async () => {
@@ -1137,7 +1266,7 @@ describe("draftPodStore", () => {
       await expect(useDraftPodStore.getState().resumeHostedPod({ routeToken: 4 })).resolves.toBe("initializationFailure");
       expect(useDraftPodStore.getState().hostRecoveryFailure?.kind).toBe("initializationFailure");
       expect(useDraftPodStore.getState().configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
     });
 
     it("does not publish a recovery the lifecycle cannot answer", async () => {
@@ -1264,7 +1393,7 @@ describe("draftPodStore", () => {
       await expect(useDraftPodStore.getState().resumeHostedPod()).resolves.toBe(outcome);
 
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(useDraftPodStore.getState().configError).toBe(error);
     });
 
@@ -1288,7 +1417,7 @@ describe("draftPodStore", () => {
       resolveSession({ type: "admitted", session: persistedSession });
 
       await expect(resuming).resolves.toBe("offline");
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(mocks.draftProcedure).not.toHaveBeenCalled();
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
     });
@@ -1494,7 +1623,7 @@ describe("draftPodStore", () => {
           expect(mocks.inspectActiveDraftPod).not.toHaveBeenCalled();
           expect(mocks.loadDraftHostSession).not.toHaveBeenCalled();
           expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-          expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+          expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
           expect(useDraftPodStore.getState().configError).toBeNull();
         },
       );
@@ -1654,7 +1783,7 @@ describe("draftPodStore", () => {
         routeToken: 94,
         expectedFailure: failure,
       })).resolves.toBe("superseded");
-      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.clearActiveDraftPodIfUnresumable).not.toHaveBeenCalled();
       expect(mocks.loadDraftHostSession).toHaveBeenCalledOnce();
     });
 
@@ -1706,6 +1835,10 @@ describe("draftPodStore", () => {
         meta: { ...activeMeta, ...capture },
         capture,
       });
+      // The stored locator the reader shows leads to B, as B's own last
+      // progress write left it (the suite's mock replaces this writer).
+      const persistence = await vi.importActual<typeof import("../../services/draftPersistence")>("../../services/draftPersistence");
+      persistence.saveActiveDraftPod({ ...activeMeta, ...capture });
       const saved = savedSession("fifo_drafting");
       const refusedB = { ...ownerB, draftStarted: true, draftSessionJson: saved.text };
       mocks.loadDraftHostSession.mockResolvedValue({ type: "admitted", session: refusedB });
@@ -1732,6 +1865,9 @@ describe("draftPodStore", () => {
       });
       expect(hostA?.dispose).not.toHaveBeenCalled();
 
+      const { getDraftStore } = await import("../../services/draftPersistence");
+      await idbClear(getDraftStore());
+      await idbSet(`phase-draft-host:${ownerB.persistenceId}`, ownerB, getDraftStore());
       mocks.recoveryHostRoom.mockResolvedValueOnce(hostResult(ownerB.roomCode));
       await expect(useDraftPodStore.getState().resumeHostedPod({ routeToken: 703 })).resolves.toBe("resumed");
       expect(lifecycle.getState()).toMatchObject({
@@ -1740,6 +1876,7 @@ describe("draftPodStore", () => {
       });
       await vi.waitFor(() => expect(hostA?.dispose).toHaveBeenCalledOnce());
       await lifecycle.getState().leave(true);
+      await idbClear(getDraftStore());
     });
   });
 
@@ -2121,7 +2258,7 @@ describe("draftPodStore", () => {
       await useDraftPodStore.getState().createPod();
 
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(useDraftPodStore.getState().configError).toBe("Select a set first");
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_SELECT_SET_ERROR);
     });
 
     it("stops creation when loadProcedure fails", async () => {
@@ -2623,7 +2760,7 @@ describe("draftPodStore", () => {
       await useDraftPodStore.getState().createPod();
 
       expect(mocks.multiplayerConfig.rememberPodListingPublic).not.toHaveBeenCalled();
-      expect(useDraftPodStore.getState().configError).toBe("Enter a display name");
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_DISPLAY_NAME_ERROR);
     });
 
     it.each(SUPPORTED_LNGS)(

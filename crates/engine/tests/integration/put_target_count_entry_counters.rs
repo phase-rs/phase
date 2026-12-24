@@ -15,6 +15,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, LibraryPosition};
 use engine::types::actions::GameAction;
@@ -128,7 +129,10 @@ fn aberrant_return_moves_up_to_three_targets_each_with_a_counter() {
         );
         let object = &outcome.state().objects[&id];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(1), Some(1)),
             "a 2/2 with one -1/-1 counter is a 1/1 (CR 122.1)"
         );

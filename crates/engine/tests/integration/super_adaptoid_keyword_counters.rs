@@ -40,6 +40,7 @@ use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityDefinition, TargetRef};
@@ -83,7 +84,7 @@ fn super_adaptoid_trigger_execute() -> AbilityDefinition {
 
 fn keyword_counter_count(runner: &GameRunner, id: ObjectId, kind: KeywordKind) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Keyword(kind))
         .copied()
         .unwrap_or(0)
@@ -254,7 +255,7 @@ fn super_adaptoid_power_tracks_legendary_creature_count() {
     // Two legendary creatures controlled → SA power = 2. Flips if the CDA power
     // line fails to parse or counts the wrong objects.
     assert_eq!(
-        runner.state().objects[&sa].power,
+        runner.state().objects[&sa].power(Reader::Outside),
         Some(2),
         "CDA power = number of legendary creatures you control (2)"
     );
@@ -271,7 +272,7 @@ fn super_adaptoid_power_tracks_legendary_creature_count() {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&sa].power,
+        runner.state().objects[&sa].power(Reader::Outside),
         Some(3),
         "CDA power tracks the live legendary-creature count (now 3)"
     );

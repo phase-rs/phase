@@ -29,6 +29,7 @@
 //! member of that class each through real card data.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::PendingTriggerContext;
@@ -40,8 +41,8 @@ use engine::types::actions::{DebugAction, DebugCardCreationKind, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, LoopDetectionMode, StackEntry, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    CastPaymentMode, DeferredTriggerQueue, GameState, LoopDetectionMode, StackEntry,
+    StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -238,7 +239,13 @@ fn illusions(state: &GameState) -> Vec<(PlayerId, Option<i32>, Option<i32>)> {
         .iter()
         .filter_map(|id| state.objects.get(id))
         .filter(|object| object.name == "Illusion")
-        .map(|object| (object.controller, object.power, object.toughness))
+        .map(|object| {
+            (
+                object.controller,
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside),
+            )
+        })
         .collect()
 }
 
@@ -1968,13 +1975,13 @@ fn magma_jet_keeps_the_victim_alive_until_scry_settles() {
             assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
             assert_eq!(
                 r.state().objects[&calling]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Generic("verse".to_owned())),
                 Some(&1)
             );
             assert_eq!(
                 r.state().objects[&withengar]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or_default(),
@@ -2035,7 +2042,7 @@ fn magma_jet_loss_respects_the_stolen_observer_controller() {
         let expected = if victim == other { 13 } else { 0 };
         assert_eq!(
             r.state().objects[&withengar]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -2077,7 +2084,7 @@ fn terminal_magma_jet_loss_does_not_place_the_winners_trigger() {
     assert!(r.state().pending_trigger_order.is_none());
     assert!(r.state().stack.is_empty());
     assert!(!r.state().objects[&withengar]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }
 
@@ -2147,7 +2154,7 @@ fn bowmasters_waits_to_eliminate_the_victim_until_amass_finishes() {
         );
         assert!(loss_seats(&events).is_empty());
         assert_eq!(
-            r.state().objects[&army].counters[&CounterType::Plus1Plus1],
+            r.state().objects[&army].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
 
@@ -2155,7 +2162,7 @@ fn bowmasters_waits_to_eliminate_the_victim_until_amass_finishes() {
             .act(GameAction::ChooseReplacement { index })
             .expect("apply Hardened Scales before Doubling Season");
         assert_eq!(
-            r.state().objects[&army].counters[&CounterType::Plus1Plus1],
+            r.state().objects[&army].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             5
         );
         assert!(
@@ -2208,7 +2215,7 @@ fn bowmasters_waits_to_eliminate_the_victim_until_amass_finishes() {
         assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(
             r.state().objects[&withengar]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -2314,7 +2321,10 @@ fn terminal_loss_still_runs_during_a_parked_sandbox_entry() {
             .find(|object| object.name == "Comet, Stellar Pup")
             .expect("Comet remains");
         assert_eq!(comet.zone, Zone::Battlefield);
-        assert_eq!(comet.counters.get(&CounterType::Loyalty), Some(&5));
+        assert_eq!(
+            comet.counters(Reader::Outside).get(&CounterType::Loyalty),
+            Some(&5)
+        );
         assert!(state.resolution_stack.is_empty());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
@@ -2405,8 +2415,14 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
         Some(chieftain.into())
     );
     assert_eq!(runner.state().objects[&aura].owner, aura_owner);
-    assert_eq!(runner.state().objects[&chieftain].toughness, Some(2));
-    assert_eq!(runner.state().objects[&goblin].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&chieftain].toughness(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&goblin].toughness(Reader::Outside),
+        Some(1)
+    );
 
     if commander {
         make_commander(&mut runner, goblin);
@@ -2493,7 +2509,7 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
     assert!(
         matches!(
             watcher.condition,
-            DelayedTriggerCondition::WhenDies { filter: TargetFilter::SpecificObject { id } }
+            DelayedTriggerCondition::WhenDies { filter: TargetFilter::SpecificObject { id }, .. }
                 if id == goblin
         ),
         "the installed watcher must name the selected Goblin"
@@ -2507,8 +2523,14 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
     );
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().resolving_stack_entry.is_none());
-    assert_eq!(runner.state().objects[&chieftain].toughness, Some(2));
-    assert_eq!(runner.state().objects[&goblin].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&chieftain].toughness(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&goblin].toughness(Reader::Outside),
+        Some(1)
+    );
 
     // Start the real End-to-Cleanup transition with P1 holding priority.
     let state = runner.state_mut();
@@ -2536,7 +2558,9 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
             .expect("serialize setup context")
             .get("batch_origin")
             .is_none());
-        runner.state_mut().deferred_triggers.push(prefix.clone());
+        let mut queue = runner.state().deferred_triggers.to_vec();
+        queue.push(prefix.clone());
+        runner.state_mut().deferred_triggers = DeferredTriggerQueue::from_contexts_for_tests(queue);
     }
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     CleanupLossBoard {
@@ -2640,9 +2664,11 @@ fn lose_during_cleanup(board: &mut CleanupLossBoard) {
                 from: Some(Zone::Battlefield),
                 to: Zone::Graveyard,
                 record,
-            } if [board.chieftain, board.goblin].contains(object_id) => {
-                Some((*object_id, record.toughness, record.turn_zone_change_index))
-            }
+            } if [board.chieftain, board.goblin].contains(object_id) => Some((
+                *object_id,
+                record.toughness.read(Reader::Outside),
+                record.turn_zone_change_index,
+            )),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2696,7 +2722,7 @@ fn terminal_cleanup_loss_batches_later_sba_deaths_and_delayed_triggers() {
     assert!(state.pending_trigger_order.is_none());
     assert!(state.deferred_triggers.is_empty());
     assert_eq!(
-        state.objects[&board.withengar].counters[&CounterType::Plus1Plus1],
+        state.objects[&board.withengar].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         13
     );
     assert_eq!(life(&board.runner, P0), life_before - 2);
@@ -2706,7 +2732,9 @@ fn terminal_cleanup_loss_batches_later_sba_deaths_and_delayed_triggers() {
     assert_eq!(returned.zone, Zone::Hand);
     assert!(state.players[0].hand.contains(&board.goblin));
     assert!(returned.incarnation > old_incarnation);
-    assert!(!returned.counters.contains_key(&CounterType::Minus1Minus1));
+    assert!(!returned
+        .counters(Reader::Outside)
+        .contains_key(&CounterType::Minus1Minus1));
 }
 
 #[test]
@@ -2722,7 +2750,7 @@ fn terminal_cleanup_loss_parks_the_exact_sba_batch_for_the_commander_answer() {
         );
         assert!(state.pending_trigger_order.is_none());
         let konrad = board.konrad.expect("commander setup");
-        let mut captured = state.deferred_triggers.as_slice();
+        let mut captured = &state.deferred_triggers[..];
         if let Some(older) = &board.older {
             let (prefix, tail) = captured
                 .split_first()
@@ -2831,7 +2859,7 @@ fn terminal_cleanup_loss_parks_the_exact_sba_batch_for_the_commander_answer() {
         let state = board.runner.state();
         assert_eq!(state.objects[&board.goblin].zone, Zone::Command);
         assert_eq!(
-            state.objects[&board.withengar].counters[&CounterType::Plus1Plus1],
+            state.objects[&board.withengar].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             13
         );
         assert!(state.stack.is_empty());
@@ -2868,7 +2896,10 @@ fn cleanup_expiry_commander_choice_keeps_the_discard_and_death_batch_for_its_ans
         for spell in [growth, scars[0], scars[1]] {
             runner.cast(spell).target_object(grenzo).resolve();
         }
-        assert_eq!(runner.state().objects[&grenzo].toughness, Some(3));
+        assert_eq!(
+            runner.state().objects[&grenzo].toughness(Reader::Outside),
+            Some(3)
+        );
         let turn = runner.state().turn_number;
         for _ in 0..2 {
             runner.act(GameAction::PassPriority).expect("enter cleanup");

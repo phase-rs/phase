@@ -1,10 +1,12 @@
 use engine::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use engine::database::synthesis::build_oracle_face;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AttackDefenderMatch, ControllerRef, Effect, FilterProp, PlayerFilter,
-    QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AttackDefenderMatch, Comparator, ControllerRef, Effect, FilterProp, PlayerFilter,
+    PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, SubAbilityLink, TargetFilter,
+    TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -211,9 +213,24 @@ fn other_not_chosen_this_way_cards_keep_their_effect_structure() {
     );
     let draw = bounce.sub_ability.as_deref().expect("draw sibling");
     assert_eq!(draw.sub_link, SubAbilityLink::SequentialSibling);
+    let hand_size = |player| QuantityRef::HandSize { player };
     assert_eq!(
-        draw.effect.unimplemented_description(),
-        Some("draw a card for each opponent who has more cards in their hand than you")
+        *draw.effect,
+        Effect::Draw {
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Opponent,
+                        attr: Box::new(hand_size(PlayerScope::ScopedPlayer)),
+                        comparator: Comparator::GT,
+                        value: Box::new(QuantityExpr::Ref {
+                            qty: hand_size(PlayerScope::Controller),
+                        }),
+                    },
+                },
+            },
+            target: TargetFilter::Controller,
+        }
     );
 
     let wanderer = oracle_face(
@@ -282,7 +299,6 @@ fn seed_for_face(face: u8) -> u64 {
 fn force_next_roll(state: &mut GameState, face: u8) {
     let seed = seed_for_face(face);
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -436,9 +452,9 @@ fn thunderwave_middle_row_can_spare_an_opponents_creature() {
     assert_graveyard_moves(&selection.events, &[bears, corpse]);
     let objects = &runner.state().objects;
     assert_eq!(objects[&giant].zone, Zone::Battlefield);
-    assert_eq!(objects[&giant].damage_marked, 0);
+    assert_eq!(objects[&giant].damage_marked(Reader::Outside), 0);
     assert_eq!(objects[&wurm].zone, Zone::Battlefield);
-    assert_eq!(objects[&wurm].damage_marked, 3);
+    assert_eq!(objects[&wurm].damage_marked(Reader::Outside), 3);
     for id in [bears, corpse] {
         assert_eq!(objects[&id].zone, Zone::Graveyard);
     }
@@ -466,8 +482,14 @@ fn thunderwave_decline_publishes_a_fresh_empty_choice_after_an_earlier_cast() {
         .expect("spare Grizzly Bears on the first cast");
     assert_damage(&selection.events, spells[0], &[wurm, giant, corpse], 3);
     assert_graveyard_moves(&selection.events, &[giant, corpse]);
-    assert_eq!(runner.state().objects[&bears].damage_marked, 0);
-    assert_eq!(runner.state().objects[&wurm].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&wurm].damage_marked(Reader::Outside),
+        3
+    );
     assert_finished(&runner);
 
     let second = cast_with_roll(&mut runner, spells[1], 19);
@@ -512,7 +534,10 @@ fn thunderwave_low_row_damages_every_creature() {
         3,
     );
     assert_graveyard_moves(outcome.events(), &[bears, giant, corpse]);
-    assert_eq!(runner.state().objects[&wurm].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&wurm].damage_marked(Reader::Outside),
+        3
+    );
     assert_finished(&runner);
 }
 
@@ -533,7 +558,10 @@ fn thunderwave_twenty_damages_only_opponents_creatures() {
     assert_graveyard_moves(outcome.events(), &[giant, corpse]);
     for id in [bears, wurm] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&id].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&id].damage_marked(Reader::Outside),
+            0
+        );
     }
     assert_finished(&runner);
 }

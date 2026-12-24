@@ -278,6 +278,7 @@ fn static_condition_to_restriction_condition(
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
         }),
+        StaticCondition::CurrentPhaseIs { phases } => Some(ParsedCondition::CurrentPhaseIs { phases }),
         // CR 102.1: "it's your turn" — the active player is the scoped player.
         // The `Not` recursion arm above yields `Not(IsYourTurn)` for
         // "it's not your turn".

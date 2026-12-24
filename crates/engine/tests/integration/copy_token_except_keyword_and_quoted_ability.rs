@@ -28,6 +28,7 @@
 //!     of the copying process.
 
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::card_type::Supertype;
 use engine::types::keywords::KeywordKind;
@@ -146,12 +147,12 @@ fn copy_token_except_quoted_static_grants_static_ability() {
     let state = runner.state();
     let source_obj = state.objects.get(&source).expect("source Bear exists");
     assert_eq!(
-        source_obj.power,
+        source_obj.power(Reader::Outside),
         Some(4),
         "CR 707.9a: the token's quoted static ability must grant +1/+1 to other Bears"
     );
     assert_eq!(
-        source_obj.toughness,
+        source_obj.toughness(Reader::Outside),
         Some(4),
         "CR 707.9a: the token's quoted static ability must grant +1/+1 to other Bears"
     );

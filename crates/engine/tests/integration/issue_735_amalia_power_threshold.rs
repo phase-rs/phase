@@ -28,6 +28,7 @@
 //!     (no +1/+1 counter, no choice) — a land-on-top makes explore resolve with
 //!     no pause, so Amalia's staged power is unchanged by the explore.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
 use engine::types::actions::GameAction;
@@ -40,7 +41,9 @@ use engine::types::zones::Zone;
 
 /// Derived power of an object (counters/layers applied), read off live state.
 fn power_of(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.unwrap_or(0)
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .unwrap_or(0)
 }
 
 /// Current zone of an object.
@@ -94,6 +97,7 @@ fn gain_life_and_resolve(runner: &mut GameRunner) {
         player_id: P0,
         amount: 1,
         new_total: engine::types::events::LifeTotalReading::default(),
+        damage_source: Default::default(),
     }];
     process_triggers(runner.state_mut(), &events);
     drain_to_priority(runner);

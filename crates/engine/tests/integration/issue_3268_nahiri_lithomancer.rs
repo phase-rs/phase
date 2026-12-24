@@ -2,6 +2,7 @@
 //! +2 optional attach must not force equipment selection at activation time, and
 //! −10 Stoneforged Blade must enter with a working Equip {0} activated ability.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::ability_utils::{build_resolved_from_def, build_target_slots};
@@ -45,12 +46,13 @@ fn wire_nahiri_abilities(
     let obj = state.objects.get_mut(&nahiri).expect("nahiri");
     obj.card_types.core_types = vec![CoreType::Planeswalker];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(abilities);
     obj.base_abilities = Arc::new(obj.abilities.iter().cloned().collect());
 }

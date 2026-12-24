@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { keepActivationKeysLocal, useKeyboardShortcuts } from "../useKeyboardShortcuts";
-import { dispatchAction, undoLastAction } from "../../game/dispatch";
+import { dispatchAction, dispatchActionRun, undoLastAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   buildGameState,
   buildManaPaymentWaitingFor,
@@ -13,7 +15,7 @@ import {
   buildTargetSelectionSlot,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import type { GameAction, GameEvent } from "../../adapter/types";
+import type { GameAction } from "../../adapter/types";
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -22,6 +24,7 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
     undoLastAction: vi.fn(),
     // Real behaviour, observable: the shortcuts act through this seam.
     dispatchAction: vi.fn(actual.dispatchAction as never),
+    dispatchActionRun: vi.fn(),
   };
 });
 
@@ -46,7 +49,6 @@ function seedClickModeCase() {
     useGameStore.setState({
       gameState,
       waitingFor: gameState.waiting_for,
-      dispatch: vi.fn().mockResolvedValue([]),
       stateHistory: [],
     });
   });
@@ -68,10 +70,11 @@ describe("useKeyboardShortcuts", () => {
   afterEach(() => {
     cleanup();
     useUiStore.setState({ helpSheetOpen: false });
+    vi.mocked(dispatchAction).mockReset();
   });
 
   it("escape skips an optional trigger target through the engine action", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = vi.mocked(dispatchAction).mockReset().mockResolvedValueOnce(undefined);
     const gameState = buildGameState({
       waiting_for: buildTriggerTargetSelectionWaitingFor({
         data: {
@@ -87,7 +90,6 @@ describe("useKeyboardShortcuts", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -105,14 +107,12 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("escape clears card-selection state when no engine targeting step is active", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = buildGameState();
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -127,16 +127,16 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("escape cancels mana payment through the engine action", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = buildGameState({
       waiting_for: buildManaPaymentWaitingFor(),
     });
+    vi.mocked(dispatchAction).mockClear();
+    vi.mocked(dispatchAction).mockResolvedValueOnce(undefined as never);
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -147,22 +147,37 @@ describe("useKeyboardShortcuts", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
-  it("t dispatches the engine-authored mana-payment shortcut actions serially", async () => {
-    let resolveFirst!: (events: GameEvent[]) => void;
-    const firstDispatch = new Promise<GameEvent[]>(resolve => {
-      resolveFirst = resolve;
-    });
-    const dispatch = vi
-      .fn()
-      .mockImplementationOnce(() => firstDispatch)
-      .mockResolvedValueOnce([]);
+  it("escape does not cancel a committed mana payment", () => {
     const gameState = buildGameState({
+      allows_cancel_cast: false,
       waiting_for: buildManaPaymentWaitingFor(),
     });
-    const shortcutActions: GameAction[] = [17, 23].map((objectId) => ({
+    vi.mocked(dispatchAction).mockClear();
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        stateHistory: [],
+      });
+    });
+
+    render(<KeyboardHarness />);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    expect(dispatchAction).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    // Reach guard: the shortcut handler ran and fell through to card-selection clearing.
+    expect(useUiStore.getState().selectedCardIds).toEqual([]);
+  });
+
+  describe("t mana-payment shortcut run", () => {
+    const tapLand = (objectId: number): GameAction => ({
       type: "TapLandForMana",
       data: {
         selection: {
@@ -176,35 +191,59 @@ describe("useKeyboardShortcuts", () => {
           taps_for_mana: [],
         },
       },
-    }));
+    });
+    const offered = [tapLand(17), tapLand(23)];
 
-    act(() => {
-      useGameStore.setState({
-        gameState,
-        waitingFor: gameState.waiting_for,
-        legalActions: [{ type: "PassPriority" }],
-        manaPaymentShortcutActions: shortcutActions,
-        dispatch,
-        stateHistory: [],
+    /** Seeds a payment offering `offered`, presses T, and returns the run it started, still pending. */
+    function pressT() {
+      let settle!: () => void;
+      const run = vi.mocked(dispatchActionRun).mockReset()
+        .mockImplementation(() => new Promise<void>((done) => { settle = done; }));
+      const gameState = buildGameState({ waiting_for: buildManaPaymentWaitingFor() });
+      act(() => {
+        useGameStore.setState({
+          gameState,
+          waitingFor: gameState.waiting_for,
+          manaPaymentShortcutActions: offered,
+          stateHistory: [],
+          pendingUndoId: null,
+        });
       });
+      render(<KeyboardHarness />);
+      pressKey({ key: "T" });
+      expect(run).toHaveBeenCalledTimes(1);
+      return { run, next: run.mock.calls[0][0], settle: () => settle() };
+    }
+
+    it("yields the engine-authored actions one at a time, then ends", () => {
+      const { next } = pressT();
+      expect([next(), next(), next()]).toEqual([offered[0], offered[1], undefined]);
     });
 
-    render(<KeyboardHarness />);
-
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "T" }));
+    it("ignores a second press while the run is pending, and takes one once it settles", async () => {
+      const { run, settle } = pressT();
+      pressKey({ key: "T" });
+      expect(run).toHaveBeenCalledTimes(1);
+      await act(async () => settle());
+      pressKey({ key: "T" });
+      expect(run).toHaveBeenCalledTimes(2);
     });
 
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenNthCalledWith(1, shortcutActions[0]);
-
-    await act(async () => {
-      resolveFirst([]);
-      await firstDispatch;
+    it("ends with an action the engine no longer offers", () => {
+      const { next } = pressT();
+      expect(next()).toEqual(offered[0]);
+      act(() => useGameStore.setState({ manaPaymentShortcutActions: [offered[0]] }));
+      expect(next()).toBeUndefined();
     });
 
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch).toHaveBeenNthCalledWith(2, shortcutActions[1]);
+    it("ends when the game session was replaced during the run", () => {
+      const { next } = pressT();
+      expect(next()).toEqual(offered[0]);
+      act(() => useGameStore.setState({
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+      }));
+      expect(next()).toBeUndefined();
+    });
   });
 
   it("k toggles click mode when sandbox tools are available", () => {
@@ -281,7 +320,6 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch: vi.fn().mockResolvedValue([]),
         stateHistory: [],
       });
       useUiStore.setState({
@@ -359,7 +397,6 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
         useGameStore.setState({
           gameState,
           waitingFor: gameState.waiting_for,
-          dispatch: vi.fn().mockResolvedValue([]),
           stateHistory: [],
         });
         useUiStore.setState({ pendingAbilityChoice: { objectId: 1, actions: [] } });
@@ -411,5 +448,78 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
       keydownOn(dialogWithButton(true), "z");
       expect(undoLastAction).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe("useKeyboardShortcuts F (priority mode)", () => {
+  beforeEach(() => {
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
+  });
+  afterEach(() => {
+    cleanup();
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
+  });
+
+  it("flips the one persisted mode between Standard and Full Control", () => {
+    render(<KeyboardHarness />);
+    pressKey({ key: "f" });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+    pressKey({ key: "F" });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("enters Full Control from every other selected mode", () => {
+    render(<KeyboardHarness />);
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
+    pressKey({ key: "f" });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("ends a live engine Auto-pass for Full Control, though Full Control is already saved", () => {
+    const previousGameState = useGameStore.getState().gameState;
+    act(() => {
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+      useGameStore.setState({
+        gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }),
+      });
+    });
+    render(<KeyboardHarness />);
+
+    pressKey({ key: "f" });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+    expect(useGameStore.getState().priorityModeRequest).toMatchObject({
+      mode: "FullControl",
+      sent: false,
+    });
+    act(() => useGameStore.setState({ gameState: previousGameState, priorityModeRequest: null }));
+  });
+
+  it.each([
+    ["a spectate-mode game", () => useGameStore.setState({ gameMode: "spectate" })],
+    ["a spectating seat", () => useMultiplayerStore.setState({ isSpectator: true })],
+  ])("leaves the saved mode and browser storage alone in %s", (_label, becomeSpectator) => {
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
+    const stored = localStorage.getItem("phase-preferences");
+    act(() => becomeSpectator());
+    render(<KeyboardHarness />);
+    pressKey({ key: "f" });
+    pressKey({ key: "F" });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
+    expect(localStorage.getItem("phase-preferences")).toBe(stored);
+    act(() => {
+      useGameStore.setState({ gameMode: null });
+      useMultiplayerStore.setState({ isSpectator: false });
+    });
+  });
+
+  it("does not flip the mode while typing in a field", () => {
+    render(<KeyboardHarness />);
+    const input = document.body.appendChild(document.createElement("input"));
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+    });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+    input.remove();
   });
 });

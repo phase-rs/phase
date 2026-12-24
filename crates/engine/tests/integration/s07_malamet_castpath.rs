@@ -7,6 +7,7 @@
 //! when the increment-B wiring is reverted, plus the b2 dual-fight guard's
 //! non-regression on incumbent single-fighter `Fight` cards (Time to Feed).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -25,12 +26,16 @@ fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].damage_marked as i32
+    runner.state().objects[&id].damage_marked(Reader::Outside) as i32
 }
 
 /// Drive a free (no-mana-cost) spell cast to full resolution, answering every

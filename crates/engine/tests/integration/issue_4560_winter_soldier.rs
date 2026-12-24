@@ -1,6 +1,7 @@
 //! Regression for issue #4560: Winter Soldier, Reborn Avenger attack trigger must
 //! reanimate a legal graveyard creature and grant Heroes an extra +1/+1 counter.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, EffectKind, TargetFilter, TypeFilter};
@@ -24,7 +25,7 @@ fn p1p1_count(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

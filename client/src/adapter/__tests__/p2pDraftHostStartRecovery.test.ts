@@ -5,6 +5,12 @@ const { clearDraftHostSession, loadDraftHostSession, saveDraftHostSession } = vi
   loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
   saveDraftHostSession: vi.fn<(id: string, session: unknown) => Promise<void>>(async () => {}),
 }));
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
   loadDraftHostSession,
@@ -147,44 +153,41 @@ describe("P2PDraftHost start recovery", () => {
     expect(written).not.toContain("SESSION-A");
   });
 
-  /**
-   * THE ROLLBACK CLEAR, PINNED ON ITS OWN.
-   *
-   * `retainFailedDraftSnapshot: false` only governs whether THIS start's own
-   * failure queues a snapshot. A snapshot queued earlier — by any prior failed
-   * engine-backed save — is already sitting in `pendingDraftSnapshot`, and
-   * `enqueuePersistSession` flushes it AHEAD of newer state. The rollback has to
-   * drop it, or the abandoned draft still reaches IndexedDB by that route.
-   *
-   * REVERT-FAILING: delete `pendingDraftSnapshot = null` from the rollback and
-   * this reds while the row above stays green, which is the whole point of
-   * having both.
-   */
-  it("drops a snapshot queued before the failed start", async () => {
-    const { host, exportSession } = hostWithAdapter();
-    saveDraftHostSession.mockResolvedValue(undefined);
-    await host.initialize();
-
-    // Queued by something earlier than this start, so the option above cannot
-    // be what suppresses it.
-    (host as unknown as { pendingDraftSnapshot: unknown }).pendingDraftSnapshot = {
-      persistenceId: "start-recovery",
-      draftSessionJson: "SESSION-STALE",
-    };
+  it("flushes a prior pending lobby save before starting and keeps rollback clean across export and admission failures", async () => {
+    const { host, createMultiplayerDraft, exportSession } = hostWithAdapter();
     saveDraftHostSession
-      .mockRejectedValueOnce(new Error("IndexedDB unavailable"))
+      .mockRejectedValueOnce(new Error("lobby write unavailable"))
+      .mockRejectedValueOnce(new Error("lobby write still unavailable"))
       .mockResolvedValue(undefined);
 
-    await expect(host.startDraft(true)).rejects.toThrow("IndexedDB unavailable");
-    saveDraftHostSession.mockClear();
+    await expect(host.initialize()).rejects.toThrow("lobby write unavailable");
 
+    // A prior pending lobby snapshot must be flushed before startDraft mutates
+    // the engine; while storage stays unavailable, startDraft refuses cleanly.
+    await expect(host.startDraft(true)).rejects.toThrow("lobby write still unavailable");
+    expect(createMultiplayerDraft).not.toHaveBeenCalled();
+
+    // Once storage recovers, startDraft flushes the pending lobby snapshot
+    // first, then fails export during start and rolls back cleanly.
+    exportSession.mockRejectedValueOnce(new Error("export unavailable"));
+    await expect(host.startDraft(true)).rejects.toThrow("export unavailable");
+    expect(createMultiplayerDraft).toHaveBeenCalledOnce();
+    expect(host.isStarted).toBe(false);
+
+    // An admission rejection right after createMultiplayerDraft must also roll
+    // back cleanly instead of stranding the lobby host in a dirty state.
+    createMultiplayerDraft.mockResolvedValueOnce({ status: "Review" } as never);
+    await expect(host.startDraft(true)).rejects.toThrow();
+    expect(host.isStarted).toBe(false);
+
+    saveDraftHostSession.mockClear();
     exportSession.mockResolvedValue("SESSION-B");
     await expect(host.startDraft(true)).resolves.toBeUndefined();
 
     const written = saveDraftHostSession.mock.calls
       .map(([, snapshot]) => (snapshot as { draftSessionJson?: unknown }).draftSessionJson);
     expect(written).toContain("SESSION-B");
-    expect(written).not.toContain("SESSION-STALE");
+    expect(written).not.toContain("SESSION-A");
   });
 
   it("does not restart a draft that started cleanly", async () => {

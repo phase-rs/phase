@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useBannerTitleFit } from "../bannerTitle";
+import { fitScaleFor, useBannerTitleFit } from "../bannerTitle";
 import { stubBannerTitleLayout, type TitleWidths } from "../../../test/helpers/bannerTitleLayout";
 
 const LONG_TITLE = "ALPHINAUD LEVEILLEUR'S TURN";
@@ -139,5 +139,61 @@ describe("useBannerTitleFit", () => {
     widths.oneLine = 600;
     view.rerender(<FittedTitle text={LONG_TITLE} />);
     expect(parseFloat(screen.getByText(LONG_TITLE).style.fontSize)).toBeCloseTo((48 * 386) / 600);
+  });
+});
+
+// The turn banner's headline punches in from the largest scale (up to 1.6) at which its text still fits its line.
+describe("fitScaleFor", () => {
+  let widths: TitleWidths;
+  let layout: ReturnType<typeof stubBannerTitleLayout>;
+
+  beforeEach(() => {
+    widths = { line: 704, oneLine: 300, longestRun: 120 };
+    layout = stubBannerTitleLayout(widths);
+  });
+
+  afterEach(() => {
+    cleanup();
+    layout.restore();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const scaleFor = (maxScale = 1.6) => {
+    render(<span data-testid="title">TITLE</span>);
+    return fitScaleFor(screen.getByTestId("title"), maxScale);
+  };
+
+  it("gives the full punch-in to a title with room for it", () => {
+    // 300px scaled 1.6x is 480px, inside the 704px line.
+    expect(scaleFor()).toBe(1.6);
+  });
+
+  it("starts a longer title smaller, at the scale where its text just fills the line", () => {
+    widths.oneLine = 557;
+    // 704 / 557 = 1.263...: rounded down, so the scaled text is never wider than the line.
+    expect(scaleFor()).toBe(1.26);
+    expect(557 * 1.26).toBeLessThanOrEqual(704);
+  });
+
+  it("gives a title that fills its line no punch-in, and one that wraps (wider than its line) none either", () => {
+    widths.oneLine = 704;
+    expect(scaleFor()).toBe(1);
+    cleanup();
+    widths.oneLine = 1200;
+    expect(scaleFor()).toBe(1);
+  });
+
+  it("has no room to compute for a title that is not laid out, so it keeps the full punch-in", () => {
+    widths.line = 0;
+    expect(scaleFor()).toBe(1.6);
+  });
+
+  it("leaves the title's own measuring styles as it found them", () => {
+    render(<span data-testid="title" style={{ width: "50%" }}>TITLE</span>);
+    const title = screen.getByTestId("title");
+    fitScaleFor(title, 1.6);
+    expect(title.style.width).toBe("50%");
+    expect(title.style.position).toBe("");
   });
 });

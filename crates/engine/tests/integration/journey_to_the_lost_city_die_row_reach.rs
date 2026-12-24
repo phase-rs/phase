@@ -11,11 +11,16 @@
 //! drives the printed card through its real upkeep trigger, with two lands among
 //! the exiled cards, and pins that the row can never move both.
 //!
+//! "A land card from among those cards" now lowers to a one-card,
+//! resolution-timed pick (CR 608.2c + CR 608.2d), and the roll no longer hands
+//! its bound objects to a row that owns its own zone choice (CR 706.3a). Without
+//! that row gate the one-card pick would inherit the exiled cards as targets
+//! and move all of them, which this file's `<= 1` guard catches.
+//!
 //! RECORDED PRE-EXISTING DEFECT (same on `main`): the row's exile antecedent is
 //! not visible to the row at all, so accepting moves NEITHER land. Correct play
-//! is "exactly the chosen one". Fixing it needs both the exile producer to
-//! publish for the rows and a one-card choice lowering for "a land card from
-//! among those cards"; neither is in this PR's scope. When that lands, flip the
+//! is "exactly the chosen one". Fixing it needs the exile producer to publish
+//! for the rows, which is not in this change's scope. When that lands, flip the
 //! census below to expect the chosen land on the battlefield, deliberately.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
@@ -69,7 +74,6 @@ fn drive(seed: u64, accept: bool) -> JourneyRun {
     // belongs to the documented seed rather than to setup activity.
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 
     let mut events: Vec<GameEvent> = Vec::new();

@@ -17,6 +17,8 @@ use engine::types::match_config::MatchConfig;
 use engine::types::replay::ReplayHeader;
 
 const COMMANDER: &str = "Abdel Adrian, Gorion's Ward";
+// Stand-in pieces that exist in the committed `integration_cards` fixture: these tests
+// prove floor carriage through resolution, and a real combo would need fixture regeneration.
 const FIRST: &str = "Grizzly Bears";
 const SECOND: &str = "Runeclaw Bear";
 
@@ -91,11 +93,11 @@ fn resolve_deck_list_carries_combo_floors_into_the_pool() {
     };
     assert_eq!(
         pool.estimated_bracket_tier,
-        Some(CommanderBracketTier::Upgraded)
+        Some(CommanderBracketTier::Optimized)
     );
     assert_eq!(
         pool.effective_bracket_tier().tier(),
-        CommanderBracketTier::Upgraded
+        CommanderBracketTier::Optimized
     );
 }
 
@@ -122,10 +124,16 @@ fn resolve_deck_list_floors_each_seat_by_its_own_combo_declaration() {
         },
         ..undeclared.clone()
     };
+    let late_combo = PlayerDeckList {
+        combo_declaration: ComboDeclaration::Intended {
+            window: Some(ComboWindow::LateGame),
+        },
+        ..undeclared.clone()
+    };
     let list = DeckList {
-        player: early_combo.clone(),
+        player: early_combo,
         opponent: undeclared.clone(),
-        ai_decks: vec![early_combo, undeclared],
+        ai_decks: vec![late_combo, undeclared],
         ..Default::default()
     };
 
@@ -160,6 +168,7 @@ fn replay_resolves_with_the_table_it_is_given() {
     // empty database keeps this test focused on forwarding the supplied table.
     let db = Arc::new(engine::database::CardDatabase::default());
     let header = ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::commander(),
         match_config: MatchConfig::default(),
         player_count: 2,
@@ -172,7 +181,7 @@ fn replay_resolves_with_the_table_it_is_given() {
         .expect("measured replay reconstructs");
     assert_eq!(
         measured.deck_pools[0].estimated_bracket_tier,
-        Some(CommanderBracketTier::Upgraded)
+        Some(CommanderBracketTier::Optimized)
     );
 
     let unmeasured = reconstruct_initial_state(&header, Some(&db), &ComboTable::default())

@@ -18,6 +18,8 @@ const probe = vi.hoisted(() => ({
   controller: { start: vi.fn(), stop: vi.fn(), dispose: vi.fn() },
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: vi.fn(async (_signal?: AbortSignal, options?: { preferredRoomCode?: string }) => ({
@@ -44,7 +46,12 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
+    static forLease(_lease: unknown, binding: unknown) {
+      return binding;
+    }
     async loadCardDatabase() {}
     async draftProcedure() {
       return {
@@ -58,8 +65,11 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
     }
     async exportSession() {
       return JSON.stringify({
+        // Exported pools carry each drafted copy's instance, which the
+        // engine's registration reads.
         pools: Array.from({ length: 4 }, (_, seat) => [
-          { name: `Legend ${seat}` }, { name: `Spare ${seat}` },
+          { instance_id: `legend-${seat}`, name: `Legend ${seat}` },
+          { instance_id: `spare-${seat}`, name: `Spare ${seat}` },
         ]),
         submitted_decks: Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, {
           seat, main_deck: [`Legend ${seat}`, `Spell ${seat}`], commanders: [`Legend ${seat}`],
@@ -190,7 +200,7 @@ describe("Commander roster finalization through the real store and host", () => 
     probe.installGate = null;
     probe.kinds.clear();
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, text: async () => "{}" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   });
   afterEach(async () => {
     releases.splice(0).forEach((release) => release());

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -25,6 +26,33 @@ describe("MobilePhaseChip", () => {
     ).toHaveTextContent("Main Phase 1");
   });
 
+  it.each([
+    ["the viewer's seat color when the viewer shares the active team's turn", { active: 1, side: [0, 1], color: 0 }],
+    // LOTR: The Two Towers Horde: the two commanders take the side's turns alternately.
+    ["the active player's seat color on another side's shared turn", { active: 3, side: [2, 3], color: 3 }],
+    ["a lone opponent's seat color on their turn", { active: 3, side: [3], color: 3 }],
+  ])("uses %s", (_name, { active, side, color }) => {
+    const { gameMode, gameState } = useGameStore.getState();
+    useGameStore.setState({
+      gameMode: "ai",
+      gameState: buildGameState({
+        seat_order: [0, 1, 2, 3],
+        active_player: active,
+        derived: { turn: { owner: { type: "Team", data: side } } },
+      }),
+    });
+
+    try {
+      render(<MobilePhaseChip />);
+
+      const dot = screen.getByRole("button", { name: /Current phase/ }).querySelector<HTMLElement>("span");
+      expect(dot?.style.backgroundColor).toBe(SEAT_COLORS[color]);
+    } finally {
+      cleanup();
+      useGameStore.setState({ gameMode, gameState });
+    }
+  });
+
   it("shows the short phase name when compact, in its text and its accessible name", () => {
     render(<MobilePhaseChip compact />);
 
@@ -40,8 +68,10 @@ describe("MobilePhaseChip", () => {
     fireEvent.click(screen.getByRole("button", { name: /Current phase/ }));
 
     expect(screen.getByText("Turn phases")).toBeInTheDocument();
-    // Untap and Cleanup have no desktop PhaseDot — the sheet must still offer them.
-    expect(screen.getByRole("button", { name: /Untap step/ })).toBeInTheDocument();
+    // Untap grants no priority (CR 502.4): the sheet names it as information,
+    // not as a step that can hold a stop. Cleanup can have a priority window.
+    expect(screen.getByText(/Untap step/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Untap step/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Cleanup step/ })).toBeInTheDocument();
   });
 
@@ -88,5 +118,20 @@ describe("MobilePhaseChip", () => {
     const { container } = render(<MobilePhaseChip />);
 
     expect(container.querySelector(".bg-amber-400")).toBeNull();
+  });
+
+  it("keeps Enter and Space on the phase chip away from the table's shortcuts", () => {
+    const outer = vi.fn();
+    render(
+      <div onKeyDown={outer}>
+        <MobilePhaseChip />
+      </div>,
+    );
+    const chip = screen.getByRole("button", { name: /Current phase/ });
+    fireEvent.keyDown(chip, { key: "Enter" });
+    fireEvent.keyDown(chip, { key: " " });
+    expect(outer).not.toHaveBeenCalled();
+    fireEvent.keyDown(chip, { key: "Escape" });
+    expect(outer).toHaveBeenCalledTimes(1);
   });
 });

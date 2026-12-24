@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { useUiStore } from "../../../stores/uiStore.ts";
+import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   PASS_PRIORITY,
@@ -22,13 +22,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // real restored-automation notice under Priority. The notice is a live status
 // region over a live board, not a dialog.
 describe("ResolutionProgressOverlay global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -38,7 +36,7 @@ describe("ResolutionProgressOverlay global activation boundary", () => {
   });
 
   function mountNotice() {
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build());
     act(() => {
       useGameStore.setState({
         restoredStackAutomation: {
@@ -61,7 +59,6 @@ describe("ResolutionProgressOverlay global activation boundary", () => {
 
     expect(useGameStore.getState().restoredStackAutomation).toBeNull();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -84,10 +81,10 @@ describe("ResolutionProgressOverlay global activation boundary", () => {
     mountNotice();
     const dismiss = screen.getByRole("button", { name: "Dismiss" });
     dismiss.focus();
-    const before = useUiStore.getState().fullControl;
+    const before = holdsFullControl(usePreferencesStore.getState().priorityPassingMode);
 
     fireEvent.keyDown(dismiss, { key: "f" });
 
-    expect(useUiStore.getState().fullControl).toBe(!before);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(!before);
   });
 });

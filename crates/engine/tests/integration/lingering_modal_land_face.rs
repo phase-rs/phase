@@ -753,7 +753,7 @@ fn ban_board(named: &str, recovery_zone: Zone) -> Option<BanBoard> {
     let mut runner = s.build();
     // Production fills the nameable set from the card database at game start;
     // CR 201.4d lets a player name a back face, so its name must be in the set.
-    runner.state_mut().all_card_names = db.card_names().into();
+    runner.state_mut().all_card_names = db.card_names();
     resolve_conjurers_ban_naming(&mut runner, ban, named);
     if let Some(stage) = stage {
         put_on_top(&mut runner, P0, forest_in_batch);

@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ratioFromPointerX } from "./gridBandMath.ts";
 
@@ -23,17 +25,40 @@ export function ColumnEdgeHandle({
   onResizeEnd: () => void;
 }) {
   const setFlexLandSupportRatio = usePreferencesStore((s) => s.setFlexLandSupportRatio);
+  // The pointer that owns the drag (the latest press). A second finger or pen on the grip takes over; the others'
+  // moves, releases and cancels leave the drag, and the reorder suppression, alone.
+  const owner = useRef<number | null>(null);
+  // A grip removed mid-drag (leaving edit mode) gets no release: end the suppression it started.
+  const endRef = useRef(onResizeEnd);
+  useEffect(() => {
+    endRef.current = onResizeEnd;
+  }, [onResizeEnd]);
+  useEffect(
+    () => () => {
+      if (owner.current !== null) endRef.current();
+    },
+    [],
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Claim the press: stops the parent cell's onPointerDown → controls.start,
     // so pressing the grip resizes instead of starting a reorder.
     e.stopPropagation();
+    // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
+    if (e.button > 0) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    onResizeStart();
+    // A takeover keeps the drag that is already running: one start, one end.
+    if (owner.current === null) onResizeStart();
+    owner.current = e.pointerId;
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.buttons === 0) return;
+    if (owner.current !== e.pointerId || e.buttons === 0) return;
+    // Releasing the primary button while another is held arrives as a move, not a release: it ends the drag too.
+    if (!(e.buttons & 1)) {
+      handlePointerUp(e);
+      return;
+    }
     const lands = document.querySelector('[data-flex-zone="lands-col"]')?.getBoundingClientRect();
     const support = document.querySelector('[data-flex-zone="support-col"]')?.getBoundingClientRect();
     if (!lands || !support) return;
@@ -49,6 +74,8 @@ export function ColumnEdgeHandle({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (owner.current !== e.pointerId) return;
+    owner.current = null;
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
     onResizeEnd();
   };
@@ -64,6 +91,8 @@ export function ColumnEdgeHandle({
       // A canceled pointer (browser interruption) must still re-enable the
       // layout animation, else reorder stays frozen after the drag.
       onPointerCancel={handlePointerUp}
+      // Capture can be lost with neither of those; a no-op after them.
+      onLostPointerCapture={handlePointerUp}
       // Straddles the cell's right edge so it sits on the lands↔support seam.
       className="absolute -right-2 top-0 bottom-0 z-30 flex w-4 cursor-col-resize touch-none items-center justify-center"
     >

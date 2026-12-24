@@ -5,6 +5,7 @@
 //! omitted it, while Skeleton and Zombie still received the pump.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -16,8 +17,10 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let object = &runner.state().objects[&id];
     (
-        object.power.expect("creature has power"),
-        object.toughness.expect("creature has toughness"),
+        object.power(Reader::Outside).expect("creature has power"),
+        object
+            .toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 

@@ -27,6 +27,7 @@
 //! is deliberately NOT used here: the scenario driver auto-answers
 //! `CoinFlipKeepChoice`, which is exactly the prompt under test.
 
+use engine::game::object_reads::Reader;
 use engine::game::replacement::{replace_event, ReplacementResult};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -104,6 +105,7 @@ fn factor_coin_flip_replacement(factor: i32) -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Multiply {
                         factor,
                         inner: Box::new(QuantityExpr::Ref {
@@ -128,6 +130,7 @@ fn offset_coin_flip_replacement() -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Offset {
                         inner: Box::new(QuantityExpr::Ref {
                             qty: QuantityRef::EventContextAmount,
@@ -206,6 +209,7 @@ fn pause_at_keep(runner: &mut GameRunner) -> (Vec<bool>, Vec<GameEvent>) {
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
@@ -261,6 +265,7 @@ fn drive_coin_flips(
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
@@ -308,7 +313,7 @@ fn coin_flips_by(events: &[GameEvent], player: PlayerId) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } if *player_id == player => Some(*won),
+            GameEvent::CoinFlipped { player_id, won, .. } if *player_id == player => Some(*won),
             _ => None,
         })
         .collect()
@@ -330,7 +335,12 @@ fn plus_one_counters(runner: &GameRunner, object: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

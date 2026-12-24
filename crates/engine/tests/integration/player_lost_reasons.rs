@@ -1,6 +1,7 @@
 //! CR 104.3: every player who leaves the game by losing emits `PlayerLost` with why, and
 //! "whenever a player loses the game" observers see concessions and effect losses.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::effects::attach::attach_to_player;
@@ -46,7 +47,7 @@ fn enchant(runner: &mut GameRunner, curse: ObjectId, player: PlayerId, spite: u3
         .objects
         .get_mut(&curse)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("spite".to_string()), spite);
 }
 
@@ -118,7 +119,7 @@ fn resolve_triggers(runner: &mut GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

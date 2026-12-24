@@ -74,7 +74,10 @@
     "label": "Détecteur de combos (expérimental)",
     "title": "Détecter les boucles infinies : terminer automatiquement les boucles obligatoires, proposer des raccourcis pour les boucles qu'un joueur contrôle et afficher les ressources ∞ (désactivé par défaut)",
     "off": "Désactivé",
-    "interactive": "Interactif"
+    "interactive": "Interactif",
+    "tournament": "Tournoi",
+    "interactiveTitle": "Les boucles obligatoires se terminent automatiquement ; des raccourcis sont proposés pour les boucles qu'un joueur contrôle.",
+    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action de votre boucle jusqu'à la résolution de sa dernière étape ; seules les boucles que vous jouez pendant ce temps vous sont proposées. Les boucles obligatoires ne se terminent automatiquement que lorsqu'un joueur maintient la touche. Un joueur IA la maintient pendant chacun de ses propres tours."
   },
   "gameMenu": {
     "sections": {
@@ -230,8 +233,8 @@
         "body": "Résoudre signifie que vous passez la priorité afin que le sort ou la capacité du dessus de la pile puisse se résoudre si tout le monde passe aussi."
       },
       "passToEnd": {
-        "title": "Passer jusqu'à la fin",
-        "body": "Passer jusqu'à la fin continue de passer la priorité pour le tour sauf si un choix, un arrêt ou le Contrôle total interrompt."
+        "title": "Finir le tour / Tout passer",
+        "body": "« Finir le tour » pendant votre tour, ou « Tout passer » pendant le tour d'un autre joueur, continue de passer la priorité jusqu'à la fin du tour en cours, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre."
       },
       "manaPayment": {
         "title": "Paiement du mana",
@@ -306,6 +309,8 @@
     "versus": "VS",
     "skip": "Toucher pour passer",
     "continue": "Toucher pour continuer",
+    "skipClick": "Cliquer pour passer",
+    "continueClick": "Cliquer pour continuer",
     "you": "Vous",
     "youWonRoll": "Vous avez gagné le tirage",
     "playerWonRoll": "{{name}} a gagné le tirage",

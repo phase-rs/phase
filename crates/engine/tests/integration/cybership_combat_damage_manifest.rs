@@ -27,6 +27,7 @@
 //!   - CR 510.1c / CR 120.1: combat damage is dealt to the defending player.
 
 use super::rules::{run_combat, GameRunner, GameScenario, Phase, PlayerId, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::card_type::CoreType;
 
 const CYBERSHIP: &str = "Whenever this Vehicle deals combat damage to a player, \
@@ -110,8 +111,8 @@ fn cybership_combat_damage_manifests_top_two_under_controller() {
         assert_eq!(obj.owner, P1, "ownership stays with the library owner");
 
         // CR 708.2a: 2/2 Cyberman artifact creature face-down profile.
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(obj

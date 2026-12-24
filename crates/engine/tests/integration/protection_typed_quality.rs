@@ -35,6 +35,7 @@
 //! The Changeling-token witness creates the token through a phase trigger and
 //! resolves Unnatural Selection's activation before inspecting its layered types.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::database::CardDatabase;
@@ -219,7 +220,7 @@ fn damage_marked_on_blocker(attacker_name: &str, blocker_name: &str) -> u32 {
     runner.combat_damage();
     runner.advance_until_stack_empty();
     assert_settled(&runner);
-    runner.state().objects[&blockers[0]].damage_marked
+    runner.state().objects[&blockers[0]].damage_marked(Reader::Outside)
 }
 
 #[test]
@@ -347,7 +348,7 @@ fn ronom_hulk_is_not_a_legal_target_for_a_departed_snow_sources_dies_trigger() {
             assert_settled(&runner);
             assert_eq!(
                 runner.state().objects[&fiend]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Generic("ice".into())),
                 Some(&1),
                 "Owl's real activation must put an ice counter on Fiend"
@@ -436,11 +437,11 @@ fn ronom_hulk_is_not_a_legal_target_for_a_departed_snow_sources_dies_trigger() {
         }
         assert_settled(&runner);
         assert_eq!(
-            runner.state().objects[&bears].damage_marked,
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
             if make_snow { 1 } else { 0 }
         );
         assert_eq!(
-            runner.state().objects[&hulk].damage_marked,
+            runner.state().objects[&hulk].damage_marked(Reader::Outside),
             if make_snow { 0 } else { 1 }
         );
     }
@@ -554,8 +555,8 @@ fn assert_changeling_god(runner: &GameRunner, token: ObjectId) {
         object.has_keyword(&Keyword::Changeling),
         "the Mercenary token carries Changeling"
     );
-    assert_eq!(object.power, Some(3), "printed 3/2");
-    assert_eq!(object.toughness, Some(2), "printed 3/2");
+    assert_eq!(object.power(Reader::Outside), Some(3), "printed 3/2");
+    assert_eq!(object.toughness(Reader::Outside), Some(2), "printed 3/2");
     assert!(
         object
             .card_types
@@ -625,6 +626,14 @@ fn changeling_token_stays_a_bear_after_unnatural_selection() {
         "the Bear is no longer a God: {:?}",
         object.card_types.subtypes
     );
-    assert_eq!(object.power, Some(3), "the Bear keeps the printed P/T");
-    assert_eq!(object.toughness, Some(2), "the Bear keeps the printed P/T");
+    assert_eq!(
+        object.power(Reader::Outside),
+        Some(3),
+        "the Bear keeps the printed P/T"
+    );
+    assert_eq!(
+        object.toughness(Reader::Outside),
+        Some(2),
+        "the Bear keeps the printed P/T"
+    );
 }

@@ -17,6 +17,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::remove_from_zone;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -57,16 +58,25 @@ fn porcelain_gallery_creatures_become_count_and_track_changes() {
     // Three creatures you control → base P/T 3/3 for each (overwriting printed).
     for id in [&bear, &elf, &wolf] {
         assert_eq!(
-            runner.state().objects[id].power,
+            runner.state().objects[id].power(Reader::Outside),
             Some(3),
             "base power becomes the creature count (3), not the printed value"
         );
-        assert_eq!(runner.state().objects[id].toughness, Some(3));
+        assert_eq!(
+            runner.state().objects[id].toughness(Reader::Outside),
+            Some(3)
+        );
     }
 
     // Opponent's creature is untouched (not affected, not counted).
-    assert_eq!(runner.state().objects[&goblin].power, Some(4));
-    assert_eq!(runner.state().objects[&goblin].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&goblin].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&goblin].toughness(Reader::Outside),
+        Some(4)
+    );
 
     // Perturb the count: remove one of your creatures → count = 2 → base P/T
     // tracks down to 2/2. This is what discriminates the fix: with the line left
@@ -77,13 +87,19 @@ fn porcelain_gallery_creatures_become_count_and_track_changes() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(2),
         "base power tracks the count down to 2 after a creature leaves"
     );
-    assert_eq!(runner.state().objects[&bear].toughness, Some(2));
-    assert_eq!(runner.state().objects[&elf].power, Some(2));
-    assert_eq!(runner.state().objects[&elf].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&bear].toughness(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(runner.state().objects[&elf].power(Reader::Outside), Some(2));
+    assert_eq!(
+        runner.state().objects[&elf].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// Pupu UFO: "{3}: Until end of turn, this creature's base power becomes equal to
@@ -140,13 +156,13 @@ fn pupu_ufo_base_power_becomes_town_count_power_only() {
     // Three Towns you control → base power 3 (overwriting the printed 2 — the
     // count differs from the printed value, so the assertion discriminates).
     assert_eq!(
-        runner.state().objects[&pupu].power,
+        runner.state().objects[&pupu].power(Reader::Outside),
         Some(3),
         "base power becomes the Town count"
     );
     // Toughness untouched (power-only axis): still the printed 2.
     assert_eq!(
-        runner.state().objects[&pupu].toughness,
+        runner.state().objects[&pupu].toughness(Reader::Outside),
         Some(2),
         "toughness must remain the printed value (power-only set)"
     );
@@ -158,12 +174,12 @@ fn pupu_ufo_base_power_becomes_town_count_power_only() {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&pupu].power,
+        runner.state().objects[&pupu].power(Reader::Outside),
         Some(3),
         "base power was snapshotted at resolution (CR 608.2h) — stays 3 after a Town leaves"
     );
     assert_eq!(
-        runner.state().objects[&pupu].toughness,
+        runner.state().objects[&pupu].toughness(Reader::Outside),
         Some(2),
         "toughness still untouched"
     );
@@ -205,22 +221,34 @@ fn sita_varma_other_creatures_base_pt_become_source_power() {
     // Each OTHER creature you control: base P/T become 5/5 (Sita Varma's power).
     for id in [&ally_a, &ally_b] {
         assert_eq!(
-            runner.state().objects[id].power,
+            runner.state().objects[id].power(Reader::Outside),
             Some(5),
             "other creature base power becomes Sita Varma's power (5)"
         );
         assert_eq!(
-            runner.state().objects[id].toughness,
+            runner.state().objects[id].toughness(Reader::Outside),
             Some(5),
             "other creature base toughness becomes Sita Varma's power (5)"
         );
     }
 
     // Sita Varma itself is NOT affected ("each OTHER creature"): still 5/5.
-    assert_eq!(runner.state().objects[&sita].power, Some(5));
-    assert_eq!(runner.state().objects[&sita].toughness, Some(5));
+    assert_eq!(
+        runner.state().objects[&sita].power(Reader::Outside),
+        Some(5)
+    );
+    assert_eq!(
+        runner.state().objects[&sita].toughness(Reader::Outside),
+        Some(5)
+    );
 
     // The opponent's creature is untouched: still 4/4.
-    assert_eq!(runner.state().objects[&enemy].power, Some(4));
-    assert_eq!(runner.state().objects[&enemy].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&enemy].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&enemy].toughness(Reader::Outside),
+        Some(4)
+    );
 }

@@ -12,6 +12,7 @@
 //! `token_owner_scope(You)` owner gate are evaluated in
 //! `find_applicable_replacements` before the applier runs.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -112,8 +113,16 @@ fn creature_token_becomes_angel_under_your_control() {
     let tokens = token_objects(&state, P0);
     assert_eq!(tokens.len(), 1, "exactly one substituted token expected");
     let angel = tokens[0];
-    assert_eq!(angel.power, Some(4), "substituted token is 4/4");
-    assert_eq!(angel.toughness, Some(4), "substituted token is 4/4");
+    assert_eq!(
+        angel.power(Reader::Outside),
+        Some(4),
+        "substituted token is 4/4"
+    );
+    assert_eq!(
+        angel.toughness(Reader::Outside),
+        Some(4),
+        "substituted token is 4/4"
+    );
     assert!(
         angel.color.contains(&ManaColor::White),
         "substituted token is white, got {:?}",
@@ -197,7 +206,7 @@ fn opponent_creature_token_is_not_substituted() {
         soldier.card_types.subtypes
     );
     assert_ne!(
-        soldier.power,
+        soldier.power(Reader::Outside),
         Some(4),
         "opponent's token must not be a 4/4 Angel"
     );

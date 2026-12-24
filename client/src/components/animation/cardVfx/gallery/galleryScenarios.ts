@@ -164,19 +164,29 @@ function move(state: GameState, id: ObjectId, to: Zone, { visible = true } = {})
       );
       break;
   }
-  state.objects[id] = { ...object, zone: to, display_visible_to_viewer: visible };
+  const from = object.zone;
+  const incarnation = (object.incarnation ?? 0) + (to === "Battlefield" || from !== to ? 1 : 0);
+  state.objects[id] = { ...object, zone: to, incarnation, display_visible_to_viewer: visible };
 }
 
-const zoneChanged = (object_id: ObjectId, from: Zone | null, to: Zone): GameEvent => ({
+const zoneChanged = (object_id: ObjectId, from: Zone | null, to: Zone, entered_incarnation?: number): GameEvent => ({
   type: "ZoneChanged",
-  data: { object_id, from, to },
+  data: {
+    object_id, from, to,
+    ...(entered_incarnation !== undefined && { record: { entered_incarnation } }),
+  },
 });
 
 /** Casting `id` from its owner's hand: it goes to the stack, face up. */
 function cast(id: ObjectId, controller: number): GalleryBatch {
   return (state) => {
     move(state, id, "Stack");
-    return [{ type: "SpellCast", data: { card_id: id, controller, object_id: id } }, zoneChanged(id, "Hand", "Stack")];
+    return [
+      { type: "SpellCast", data: {
+        card_id: id, controller, object_id: id, cast_incarnation: state.objects[id].incarnation ?? 0,
+      } },
+      zoneChanged(id, "Hand", "Stack"),
+    ];
   };
 }
 
@@ -186,14 +196,15 @@ function moveAll(ids: ObjectId[], from: Zone, to: Zone, event?: (id: ObjectId) =
   return (state) =>
     ids.flatMap((id) => {
       move(state, id, to);
-      return event ? [zoneChanged(id, from, to), event(id)] : [zoneChanged(id, from, to)];
+      const entered = to === "Battlefield" ? state.objects[id].incarnation : undefined;
+      return event ? [zoneChanged(id, from, to, entered), event(id)] : [zoneChanged(id, from, to, entered)];
     });
 }
 
-function lifeChanged(player_id: number, amount: number, state: GameState): GameEvent {
+function lifeChanged(player_id: number, amount: number, state: GameState, damage_source?: ObjectId): GameEvent {
   const player = state.players[player_id];
   player.life += amount;
-  return { type: "LifeChanged", data: { player_id, amount, new_total: player.life } };
+  return { type: "LifeChanged", data: { player_id, amount, new_total: { total: player.life }, damage_source } };
 }
 
 const CREATURES = [BEARS, ANGEL, HILL_GIANT, AIR_ELEMENTAL];
@@ -209,6 +220,19 @@ const damage = (source_id: ObjectId, target: TargetRef, amount: number, is_comba
   type: "DamageDealt",
   data: { source_id, target, amount, is_combat },
 });
+
+/** A hit on a player as the engine reports it: the life it takes, naming its
+ *  source (CR 120.3a), then the damage. */
+const hitPlayer = (
+  source_id: ObjectId,
+  player_id: number,
+  amount: number,
+  state: GameState,
+  is_combat = false,
+): GameEvent[] => [
+  lifeChanged(player_id, -amount, state, source_id),
+  damage(source_id, { Player: player_id }, amount, is_combat),
+];
 
 export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
   castAndResolve: {
@@ -275,10 +299,14 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     title: "Play a land",
     description: "A Forest goes straight from hand to the battlefield.",
     batches: [
-      moveAll([FOREST_IN_HAND], "Hand", "Battlefield", (object_id) => ({
-        type: "LandPlayed",
-        data: { object_id, player_id: YOU, from_zone: "Hand" },
-      })),
+      (state) => {
+        const events = moveAll([FOREST_IN_HAND], "Hand", "Battlefield", (object_id) => ({
+          type: "LandPlayed",
+          data: { object_id, player_id: YOU, from_zone: "Hand" },
+        }))(state);
+        state.objects[FOREST_IN_HAND] = { ...state.objects[FOREST_IN_HAND], played_from_zone: "Hand" };
+        return events;
+      },
     ],
   },
   draw: {
@@ -420,8 +448,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     batches: [
       cast(BOLT, YOU),
       (state) => [
-        damage(BOLT, { Player: OPPONENT }, 3),
-        lifeChanged(OPPONENT, -3, state),
+        ...hitPlayer(BOLT, OPPONENT, 3, state),
         { type: "EffectResolved", data: { kind: "DealDamage", source_id: BOLT } },
         ...moveAll([BOLT], "Stack", "Graveyard")(state),
       ],
@@ -433,10 +460,8 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     batches: [
       cast(PSIONIC_BLAST, YOU),
       (state) => [
-        damage(PSIONIC_BLAST, { Player: OPPONENT }, 4),
-        lifeChanged(OPPONENT, -4, state),
-        damage(PSIONIC_BLAST, { Player: YOU }, 2),
-        lifeChanged(YOU, -2, state),
+        ...hitPlayer(PSIONIC_BLAST, OPPONENT, 4, state),
+        ...hitPlayer(PSIONIC_BLAST, YOU, 2, state),
         { type: "EffectResolved", data: { kind: "DealDamage", source_id: PSIONIC_BLAST } },
         ...moveAll([PSIONIC_BLAST], "Stack", "Graveyard")(state),
       ],
@@ -492,8 +517,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
       (state) => {
         state.objects[HILL_GIANT] = { ...state.objects[HILL_GIANT], damage_marked: 2 };
         return [
-          damage(ANGEL, { Player: OPPONENT }, 4, true),
-          lifeChanged(OPPONENT, -4, state),
+          ...hitPlayer(ANGEL, OPPONENT, 4, state, true),
           damage(BEARS, { Object: HILL_GIANT }, 2, true),
           damage(HILL_GIANT, { Object: BEARS }, 3, true),
           ...moveAll([BEARS], "Battlefield", "Graveyard", diedOfDamage)(state),
@@ -568,8 +592,7 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
         const sources = [BEARS, ANGEL];
         for (let hit = 0; hit < GROUPED_COMBAT_DAMAGE_THRESHOLD; hit++) {
           const source = sources[hit % sources.length];
-          events.push(damage(source, { Player: OPPONENT }, 1, true));
-          events.push(lifeChanged(OPPONENT, -1, state));
+          events.push(...hitPlayer(source, OPPONENT, 1, state, true));
         }
         return events;
       },

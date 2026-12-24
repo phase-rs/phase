@@ -222,7 +222,7 @@ fn controller_defaults_to_owner_after_dying_under_an_opponents_control() {
         .objects
         .get_mut(&creature)
         .expect("creature exists")
-        .toughness = Some(0);
+        .set_toughness(Some(0));
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
 

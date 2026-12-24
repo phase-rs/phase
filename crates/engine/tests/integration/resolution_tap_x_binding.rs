@@ -12,6 +12,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, Effect, ResolvedAbility, TapCreaturesRequirement, TapCreaturesSelectionMode,
@@ -107,7 +108,8 @@ fn run_trigger(pick: usize, cost_x_paid: Option<u32>) -> Outcome {
                 assert_eq!(
                     kind,
                     PayCostKind::TapCreatures {
-                        mode: TapCreaturesSelectionMode::VariableX
+                        mode: TapCreaturesSelectionMode::VariableX,
+                        direction: engine::types::ability::TapStateChange::Tap,
                     }
                 );
                 assert!(matches!(resume, CostResume::Resolution));
@@ -145,7 +147,7 @@ fn run_trigger(pick: usize, cost_x_paid: Option<u32>) -> Outcome {
     assert!(reached_prompt, "VariableX tap prompt never reached");
     let tapped = myr.iter().filter(|m| r.state().objects[*m].tapped).count();
     Outcome {
-        power: r.state().objects[&sphere].power,
+        power: r.state().objects[&sphere].power(Reader::Outside),
         life_delta: r.state().players[0].life - life0,
         tapped,
         untapped: myr.len() - tapped,
@@ -294,7 +296,7 @@ fn run_chain_inside(
     r.act(GameAction::DecideOptionalEffect { accept: true })
         .expect("optional prompt accepted");
     let WaitingFor::PayCost {
-        kind: PayCostKind::TapCreatures { mode },
+        kind: PayCostKind::TapCreatures { mode, .. },
         choices,
         resume,
         ..

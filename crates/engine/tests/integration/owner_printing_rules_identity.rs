@@ -187,7 +187,7 @@ fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
     let totals: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
+            GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
             _ => None,
         })
         .collect();
@@ -380,12 +380,15 @@ fn tap(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -785,7 +788,7 @@ fn discard_cast(code: &str) -> (GameRunner, ObjectId, ObjectId) {
     (runner, spell, fodder)
 }
 
-fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId, fodder: ObjectId) {
+fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -806,11 +809,8 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId, fodder: ObjectId)
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("choose to discard");
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![fodder],
-        })
-        .expect("discard the fodder");
+    // CR 701.9b + CR 400.2: the fodder is the only other card in hand, so the
+    // discard is forced and the cast goes straight to mana payment.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "reach: the cast waits at mana payment, got {:?}",
@@ -833,7 +833,7 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
         "reach: no record before the cast"
     );
 
-    pay_by_discarding(&mut runner, spell, fodder);
+    pay_by_discarding(&mut runner, spell);
     assert_eq!(
         runner.state().objects[&fodder].zone,
         Zone::Graveyard,
@@ -863,8 +863,8 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
     );
 
     // Twins that differ only in the discarded card's printing are one state.
-    let (mut twin, twin_spell, twin_fodder) = discard_cast("STBB");
-    pay_by_discarding(&mut twin, twin_spell, twin_fodder);
+    let (mut twin, twin_spell, _) = discard_cast("STBB");
+    pay_by_discarding(&mut twin, twin_spell);
     assert!(
         runner.state() == twin.state(),
         "CR 104.4b: printing-only discard casts are one state"
@@ -2018,13 +2018,16 @@ fn an_invalid_occurrence_stamp_is_repaired_as_today() {
     }
 }
 
-fn committed_dump(name: &str) -> &'static [u8] {
+fn committed_test_scenario(name: &str) -> Value {
     match name {
-        "dellian_emblem_conqueror_4p" => {
-            include_bytes!("../fixtures/dellian_emblem_conqueror_4p.json.gz").as_slice()
-        }
+        "dellian_emblem_conqueror_4p" => engine::types::game_state::dellian_loop_test_scenario(),
         "tenacity_exquisite_blood_4p" => {
-            include_bytes!("../fixtures/tenacity_exquisite_blood_4p.json.gz").as_slice()
+            let json = gunzip(include_bytes!(
+                "../fixtures/tenacity_exquisite_blood_4p.json.gz"
+            ));
+            let mut envelope: Value = serde_json::from_str(&json).unwrap();
+            engine::types::game_state::record_captured_onsets(&mut envelope);
+            envelope
         }
         other => panic!("no committed dump named {other}"),
     }
@@ -2052,14 +2055,7 @@ fn live_record_stamps(state: &GameState) -> Vec<(Vec<String>, Value, Value)> {
 #[test]
 fn real_saves_reconcile_as_before() {
     for name in ["dellian_emblem_conqueror_4p", "tenacity_exquisite_blood_4p"] {
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(committed_dump(name))
-            .read_to_string(&mut json)
-            .expect("fixture .json.gz inflates to UTF-8 JSON");
-        let mut envelope: Value =
-            serde_json::from_str(&json).expect("dump envelope parses as JSON");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-        engine::types::game_state::record_captured_onsets(&mut envelope);
+        let envelope = committed_test_scenario(name);
         let loaded = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
             .expect("gameState deserializes through the production decoder")
             .into_game_state()
@@ -2346,10 +2342,7 @@ fn prompt_identity_priority_native_vector() {
 
 #[test]
 fn prompt_identity_matches_real_delivered_trigger_for_every_viewer() {
-    let mut envelope: Value =
-        serde_json::from_str(&gunzip(committed_dump("dellian_emblem_conqueror_4p"))).unwrap();
-    // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-    engine::types::game_state::record_captured_onsets(&mut envelope);
+    let envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
         .unwrap()
         .into_game_state()
@@ -2397,7 +2390,7 @@ fn prompt_identity_ignores_nested_printing_but_not_lki_power() {
         if let Some(code) = code {
             stamp(&mut state, bear, code);
         }
-        state.objects.get_mut(&bear).unwrap().power = Some(power);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(power));
         let record = state.objects[&bear].snapshot_for_zone_change(
             bear,
             Some(Zone::Battlefield),

@@ -122,12 +122,16 @@ describe("WasmAdapter AI-pool subset lifecycle", () => {
     await adapter.initialize();
     await adapter.warmCardDatabase();
     await expect(adapter.getAiActionProposal("VeryHard", 0)).resolves.toEqual(PASS_PROPOSAL);
-    const gameA = mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as string;
+    const gameA = new TextDecoder().decode(
+      mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as Uint8Array,
+    );
     expect(gameA).toContain("Game A Card");
 
     await adapter.resetGameState();
     await expect(adapter.getAiActionProposal("VeryHard", 0)).resolves.toEqual(PASS_PROPOSAL);
-    const gameB = mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as string;
+    const gameB = new TextDecoder().decode(
+      mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as Uint8Array,
+    );
     expect(gameB).toContain("Game B Card");
     expect(gameB).not.toContain("Game A Card");
   });
@@ -243,7 +247,9 @@ describe("WasmAdapter AI-pool subset lifecycle", () => {
     resolveCurrentPlan(JSON.stringify({ kind: "subset", json: '{"Current Game Card":{}}', count: 1 }));
     await Promise.all([staleDecision, concurrentStaleDecision, currentDecision]);
 
-    const loaded = mockWorkerClient.loadCardDb.mock.calls.map(([text]) => text as string);
+    const loaded = mockWorkerClient.loadCardDb.mock.calls.map(
+      ([cardData]) => new TextDecoder().decode(cardData as Uint8Array),
+    );
     expect(loaded.some((text) => text.includes("Stale Game Card"))).toBe(false);
     expect(loaded[loaded.length - 1]).toContain("Current Game Card");
   });
@@ -270,7 +276,9 @@ describe("WasmAdapter AI-pool subset lifecycle", () => {
     await adapter.resetGameState();
     await adapter.getAiActionProposal("VeryHard", 0);
     expect(mockWorkerClient.buildAiCardSubset).toHaveBeenCalledTimes(2);
-    const bounded = mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as string;
+    const bounded = new TextDecoder().decode(
+      mockWorkerClient.loadCardDb.mock.calls[mockWorkerClient.loadCardDb.mock.calls.length - 1]?.[0] as Uint8Array,
+    );
     expect(bounded).toContain("Bounded Card");
   });
 });

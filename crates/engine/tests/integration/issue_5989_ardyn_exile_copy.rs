@@ -35,6 +35,7 @@
 //! test disproves: the parsed target filter carries no controller
 //! restriction.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -165,11 +166,14 @@ fn ardyn_combat_trigger_exiles_opponents_graveyard_creature_and_copies_it_as_dem
         demon_obj.name
     );
     assert_eq!(
-        (demon_obj.power, demon_obj.toughness),
+        (
+            demon_obj.power(Reader::Outside),
+            demon_obj.toughness(Reader::Outside)
+        ),
         (Some(5), Some(5)),
         "the copy must be a 5/5 (the \"except\" clause), got {:?}/{:?}",
-        demon_obj.power,
-        demon_obj.toughness
+        demon_obj.power(Reader::Outside),
+        demon_obj.toughness(Reader::Outside)
     );
     assert!(
         demon_obj

@@ -8,6 +8,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -101,13 +102,18 @@ beforeAll(async () => {
     set: "eld", set_name: "Throne of Eldraine", collector_number: "191", faces: [{ art_crop: garruk.crop }] }];
   const garrukEntry = { ...entry, oracle_id: garruk.oracle, name: garruk.name, face_names: [garruk.name.toLowerCase()],
     faces: [{ art_crop: garruk.crop }] };
-  const gate = new Promise<Response>((resolve) => {
-    admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
+  const gate = new Promise<void>((resolve) => {
+    admitCatalog = () => resolve();
   });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? gate : new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
-        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE }, [garruk.oracle]: garrukEntry }))));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const printings = printingsFixtureResponse(catalog, String(input));
+    if (printings) {
+      await gate;
+      return printings;
+    }
+    return new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
+      [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE }, [garruk.oracle]: garrukEntry }));
+  }));
   for (const id of [A, B, V]) {
     installed.set(encodeCandidateKey("english_printing", [id, 0, "art_crop", "art_crop"]), [{
       packId: packId("complete"), assetKey: assetKey("asset:v1:exact_printing:QQ"),

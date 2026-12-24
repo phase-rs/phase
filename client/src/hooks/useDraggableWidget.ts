@@ -31,6 +31,13 @@ export interface WidgetOffsetBounds {
   bottom: number;
 }
 
+/** Sideways limits applied where a drag lands and to a saved offset, without changing how the drag
+ *  itself follows the pointer (unlike `WidgetOffsetBounds`). */
+export interface WidgetReleaseLimits {
+  left: number;
+  right: number;
+}
+
 /** Props to spread onto the inner `motion.div` that wraps a widget's content.
  *  `x`/`y` apply the persisted offset at all times (so a customized layout
  *  survives normal play); `drag` is enabled only in Flex Layout edit mode. */
@@ -81,15 +88,21 @@ function useTargetScale(target: DraggableTarget): number {
 /**
  * Makes a board widget drag-repositionable in Flex Layout edit mode, persisting
  * its offset to `preferencesStore`. Net-new infrastructure built directly on
- * Framer Motion's `drag` (it is NOT a wrapper over `useDragToCast`, which only
- * exposes a threshold `onDragEnd`). Returns props for an inner `motion.div`;
+ * Framer Motion's `drag` (it is NOT a wrapper over the card gesture hook, which
+ * owns the card-cast release decision in `game/cardGesture`). Returns props for
+ * an inner `motion.div`;
  * the call site decides which node to wrap so existing transforms (e.g. a HUD's
  * `-translate-x-1/2`) on the outer node are never clobbered.
  */
-export function useDraggableWidget(target: DraggableTarget, offsetBounds?: WidgetOffsetBounds): DraggableWidgetProps {
+export function useDraggableWidget(
+  target: DraggableTarget,
+  offsetBounds?: WidgetOffsetBounds,
+  maxScale = Infinity,
+  releaseLimits?: WidgetReleaseLimits,
+): DraggableWidgetProps {
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   const offset = useTargetOffset(target);
-  const scale = useTargetScale(target);
+  const scale = Math.min(useTargetScale(target), maxScale);
   const ref = useRef<HTMLDivElement>(null);
   const x = useMotionValue(offset?.dx ?? 0);
   const y = useMotionValue(offset?.dy ?? 0);
@@ -101,6 +114,8 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     screenX: number; screenY: number;
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
+  const limitLeft = releaseLimits?.left;
+  const limitRight = releaseLimits?.right;
   const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
@@ -137,9 +152,18 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
       y.set(Math.max(top, Math.min(bottom, y.get())));
       return;
     }
+    // A saved offset outside the sideways limits is shown at the nearest limit; what was saved stays.
+    if (limitLeft !== undefined && limitRight !== undefined) x.set(Math.max(limitLeft, Math.min(limitRight, x.get())));
     const el = ref.current;
     if (!el || offset == null) return;
-    const rect = el.getBoundingClientRect();
+    // The offset was just re-applied, so the painted box may still show an earlier translation: it is
+    // taken less the translation it is painted with, then moved to where the offset will draw it.
+    const { width, height } = el.getBoundingClientRect();
+    const anchor = measureAnchor();
+    const rect = {
+      left: anchor.x + x.get(), right: anchor.x + x.get() + width,
+      top: anchor.y + y.get(), bottom: anchor.y + y.get() + height,
+    };
     let cx = x.get();
     let cy = y.get();
     if (rect.left > window.innerWidth - VIEWPORT_MARGIN) {
@@ -152,7 +176,7 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     if (rect.bottom < VIEWPORT_MARGIN) cy += VIEWPORT_MARGIN - rect.bottom;
     if (cx !== x.get()) x.set(cx);
     if (cy !== y.get()) y.set(cy);
-  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, dragging]);
+  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, limitLeft, limitRight, dragging, measureAnchor]);
 
   const persist = useCallback(
     (next: WidgetOffset) => {
@@ -215,6 +239,13 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
       // let it restore the pre-fit position after this drop takes ownership.
       x.stop();
       y.stop();
+    } else if (limitLeft !== undefined && limitRight !== undefined) {
+      const fitted = Math.max(limitLeft, Math.min(limitRight, dx));
+      if (fitted !== dx) {
+        // A drop past a limit lands at it; Framer's release animation must not restore the drop.
+        x.stop();
+        dx = fitted;
+      }
     }
     x.set(dx);
     y.set(dy);
@@ -222,7 +253,7 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);
-  }, [persist, x, y, measureAnchor, left, right, top, bottom]);
+  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.

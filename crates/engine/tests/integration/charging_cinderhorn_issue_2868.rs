@@ -8,6 +8,7 @@
 //!   equal to the number of fury counters on it to that player.
 
 use super::rules::{run_combat, GameRunner, GameScenario, Phase, WaitingFor, P0};
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -20,7 +21,7 @@ fn fury_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("cinderhorn on battlefield")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("fury".to_string()))
         .copied()
         .unwrap_or(0)

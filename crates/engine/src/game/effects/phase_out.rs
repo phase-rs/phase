@@ -415,6 +415,7 @@ pub(super) fn collect_object_targets(
                         | TargetFilter::AmassedArmy
                         | TargetFilter::ChosenCard
                         | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::ChoiceResult
                         | TargetFilter::ChoiceAssignment { .. }
                         | TargetFilter::TrackedSetFiltered { .. }
                         | TargetFilter::ExiledBySource
@@ -1361,6 +1362,7 @@ mod tests {
         // legitimately suspended; an exposed ready chain at Priority is not a save.
         for parked in [&mut state, &mut unbound] {
             parked.push_optional_effect_frame(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), fighter, P1)),
                 trigger_event: event.clone(),
@@ -1375,6 +1377,7 @@ mod tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: fighter,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,

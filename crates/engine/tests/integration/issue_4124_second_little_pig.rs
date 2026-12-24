@@ -4,6 +4,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -36,8 +37,8 @@ fn second_little_pig_perpetual_become_resolves_through_effect_chain() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Pig".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     runner.state_mut().all_creature_types = vec!["Pig".into(), "Boar".into(), "Spirit".into()];
 
@@ -81,7 +82,7 @@ fn second_little_pig_perpetual_become_resolves_through_effect_chain() {
         .subtypes
         .iter()
         .any(|s| s.eq_ignore_ascii_case("Pig")));
-    assert_eq!(obj.power, Some(4));
-    assert_eq!(obj.toughness, Some(4));
+    assert_eq!(obj.power(Reader::Outside), Some(4));
+    assert_eq!(obj.toughness(Reader::Outside), Some(4));
     assert!(obj.has_keyword(&Keyword::Flying));
 }

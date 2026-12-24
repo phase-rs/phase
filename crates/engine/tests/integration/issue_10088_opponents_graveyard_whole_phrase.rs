@@ -6,6 +6,7 @@
 //! bare opponents'-graveyard count. Supertype qualifiers must be preserved, and
 //! arithmetic forms must compose over the whole-phrase reading.
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, Effect};
 use engine::types::counter::CounterType;
@@ -96,7 +97,7 @@ fn issue_10088_extended_opponents_graveyard_tails_place_no_counter() {
         positive.assert_zone(&[control], Zone::Battlefield);
         assert_eq!(
             positive.state().objects[&control]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2),
             "positive reach guard for {quantity}"
@@ -107,7 +108,7 @@ fn issue_10088_extended_opponents_graveyard_tails_place_no_counter() {
         negative.assert_zone(&[witness], Zone::Battlefield);
         assert_eq!(
             negative.state().objects[&witness]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             None,
             "{quantity}"
@@ -139,7 +140,7 @@ fn issue_10088_detritivore_does_not_count_unqualified_opponent_graveyard_cards()
 
     let pt = |id: ObjectId| {
         let obj = &runner.state().objects[&id];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
 
     // Positive reach guard for the layer evaluation.

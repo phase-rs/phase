@@ -28,6 +28,7 @@
 //!
 //! CR 609.7 + CR 609.7a + CR 615.2 + CR 700.2d.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetFilter;
 use engine::types::actions::GameAction;
@@ -142,13 +143,13 @@ fn dromokas_command_drops_a_prevention_source_that_became_illegal() {
     );
     assert_eq!(
         runner.state().objects[&my_creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
         "reach guard: mode 3 must still resolve — CR 608.2b keeps the parts of \
          the effect whose targets stayed legal. Counters: {:?}",
-        runner.state().objects[&my_creature].counters
+        runner.state().objects[&my_creature].counters(Reader::Outside)
     );
 
     // The stamped slot is DROPPED, not bound to the stale referent: no
@@ -240,12 +241,12 @@ fn dromokas_command_mode_one_source_scoped_prevent_puts_counter_once_no_loop() {
     // The +1/+1 counter must land EXACTLY ONCE — no loop.
     assert_eq!(
         outcome.state().objects[&my_creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
         "mode 3 must place exactly one +1/+1 counter (no infinite loop); counters: {:?}",
-        outcome.state().objects[&my_creature].counters
+        outcome.state().objects[&my_creature].counters(Reader::Outside)
     );
 
     // The shield must be source-scoped: `And[SpecificObject, Typed]`, NOT a

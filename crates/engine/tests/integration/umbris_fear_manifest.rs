@@ -1,4 +1,5 @@
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -52,8 +53,8 @@ fn umbris_counts_all_opponents_cards_in_exile_regardless_of_exiler() {
     );
     assert_eq!(
         (
-            state.objects[&umbris].power,
-            state.objects[&umbris].toughness
+            state.objects[&umbris].power(Reader::Outside),
+            state.objects[&umbris].toughness(Reader::Outside)
         ),
         (Some(4), Some(4))
     );
@@ -72,8 +73,8 @@ fn umbris_excludes_teammate_owned_cards_in_exile() {
     assert_eq!(state.objects[&opponent].zone, Zone::Exile);
     assert_eq!(
         (
-            state.objects[&umbris].power,
-            state.objects[&umbris].toughness
+            state.objects[&umbris].power(Reader::Outside),
+            state.objects[&umbris].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -143,8 +144,14 @@ fn umbris_cast_recounts_opponent_owned_exile_after_its_enters_trigger() {
         ]
     );
     assert_eq!(runner.state().objects[&umbris].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&umbris].power, Some(1));
-    assert_eq!(runner.state().objects[&umbris].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&umbris].power(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        runner.state().objects[&umbris].toughness(Reader::Outside),
+        Some(1)
+    );
     runner
         .act(GameAction::ChooseTarget {
             target: Some(target),
@@ -169,8 +176,8 @@ fn umbris_cast_recounts_opponent_owned_exile_after_its_enters_trigger() {
     assert_eq!(state.objects[&below_land].zone, Zone::Library);
     assert_eq!(
         (
-            state.objects[&umbris].power,
-            state.objects[&umbris].toughness
+            state.objects[&umbris].power(Reader::Outside),
+            state.objects[&umbris].toughness(Reader::Outside)
         ),
         (Some(4), Some(4))
     );
@@ -184,8 +191,8 @@ fn umbris_cast_recounts_opponent_owned_exile_after_its_enters_trigger() {
     ));
     assert_eq!(
         (
-            state.objects[&umbris].power,
-            state.objects[&umbris].toughness
+            state.objects[&umbris].power(Reader::Outside),
+            state.objects[&umbris].toughness(Reader::Outside)
         ),
         (Some(4), Some(4))
     );
