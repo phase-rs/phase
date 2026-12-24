@@ -58,15 +58,7 @@ pub(crate) fn sacrifice_permanent(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<SacrificeOutcome, EngineError> {
-    let obj = state
-        .objects
-        .get(&object_id)
-        .ok_or_else(|| EngineError::InvalidAction("Sacrifice target not found".to_string()))?;
-    if obj.zone != Zone::Battlefield {
-        return Err(EngineError::ActionNotAllowed(
-            "Cannot sacrifice: permanent is not on the battlefield".to_string(),
-        ));
-    }
+    require_on_battlefield(state, object_id)?;
 
     // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
     // barred actor — no graveyard move, no leaves-the-battlefield triggers,
@@ -76,35 +68,58 @@ pub(crate) fn sacrifice_permanent(
         return Ok(SacrificeOutcome::Prohibited);
     }
 
+    Ok(
+        match sacrifice_payment_member(state, object_id, player, events)? {
+            SacrificeApply::Complete => SacrificeOutcome::Complete,
+            SacrificeApply::NeedsChoice(choice_player) => {
+                SacrificeOutcome::NeedsReplacementChoice(choice_player)
+            }
+        },
+    )
+}
+
+fn require_on_battlefield(state: &GameState, object_id: ObjectId) -> Result<(), EngineError> {
+    let obj = state
+        .objects
+        .get(&object_id)
+        .ok_or_else(|| EngineError::InvalidAction("Sacrifice target not found".to_string()))?;
+    if obj.zone != Zone::Battlefield {
+        return Err(EngineError::ActionNotAllowed(
+            "Cannot sacrifice: permanent is not on the battlefield".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 601.2h: Sacrifice one permanent of a payment whose whole selection was found
+/// legal before its first permanent left. A cost is paid in full or not at all, so
+/// a "can't be sacrificed" that returns because an earlier permanent of the same
+/// payment left (Dress Down, named before a creature Jon Irenicus gave away) doesn't
+/// stop the rest: this never asks for it again.
+pub(crate) fn sacrifice_payment_member(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<SacrificeApply, EngineError> {
+    require_on_battlefield(state, object_id)?;
     let proposed = ProposedEvent::Sacrifice {
         object_id,
         player_id: player,
         applied: HashSet::new(),
     };
-
-    match replacement::replace_event(state, proposed, events) {
+    Ok(match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
-            match apply_sacrifice_after_replacement(state, event, events) {
-                SacrificeApply::Complete => {}
-                SacrificeApply::NeedsChoice(player) => {
-                    // `state.waiting_for` is already set by the inner pass.
-                    return Ok(SacrificeOutcome::NeedsReplacementChoice(player));
-                }
-            }
+            apply_sacrifice_after_replacement(state, event, events)
         }
-        ReplacementResult::Prevented => {}
-        ReplacementResult::NeedsChoice(choice_player) => {
-            return Ok(SacrificeOutcome::NeedsReplacementChoice(choice_player));
-        }
-    }
-
-    Ok(SacrificeOutcome::Complete)
+        ReplacementResult::Prevented => SacrificeApply::Complete,
+        ReplacementResult::NeedsChoice(choice_player) => SacrificeApply::NeedsChoice(choice_player),
+    })
 }
 
-/// Outcome of delivering an accepted Sacrifice proposed event through the inner
-/// graveyard-move replacement pass. `NeedsChoice` carries the player who must
-/// order/choose among multiple applicable graveyard replacements (CR 616.1);
-/// `state.waiting_for` is already set when it is returned.
+/// Outcome of a sacrifice that nothing prohibits. `NeedsChoice` carries the player
+/// who must order/choose among multiple applicable replacements (CR 616.1). When the
+/// inner graveyard-move pass returns it, `state.waiting_for` is already set.
 pub(crate) enum SacrificeApply {
     Complete,
     NeedsChoice(PlayerId),

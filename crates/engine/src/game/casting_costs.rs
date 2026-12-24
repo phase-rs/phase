@@ -9304,19 +9304,14 @@ pub(crate) fn resume_sacrifice_for_cost(
             state,
             &departure_snapshots,
             chosen[index],
-            |state| super::sacrifice::sacrifice_permanent(state, chosen[index], player, events),
+            |state| {
+                super::sacrifice::sacrifice_payment_member(state, chosen[index], player, events)
+            },
         )
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
-            super::sacrifice::SacrificeOutcome::Complete => {}
-            // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
-            // fails the payment instead of recording an unsacrificed cost as paid.
-            super::sacrifice::SacrificeOutcome::Prohibited => {
-                return Err(EngineError::ActionNotAllowed(
-                    "Cannot sacrifice this permanent as a cost".to_string(),
-                ));
-            }
-            super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            super::sacrifice::SacrificeApply::Complete => {}
+            super::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                 return Ok(pause_sacrifice_for_cost(
                     state,
                     player,
@@ -9674,19 +9669,12 @@ pub(crate) fn handle_sacrifice_for_cost(
             state,
             &departure_snapshots,
             id,
-            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+            |state| super::sacrifice::sacrifice_payment_member(state, id, player, events),
         )
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
-            super::sacrifice::SacrificeOutcome::Complete => {}
-            // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
-            // fails the payment instead of recording an unsacrificed cost as paid.
-            super::sacrifice::SacrificeOutcome::Prohibited => {
-                return Err(EngineError::ActionNotAllowed(
-                    "Cannot sacrifice this permanent as a cost".to_string(),
-                ));
-            }
-            super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            super::sacrifice::SacrificeApply::Complete => {}
+            super::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                 return Ok(pause_sacrifice_for_cost(
                     state,
                     player,
@@ -9842,19 +9830,12 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
             state,
             &departure_snapshots,
             id,
-            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+            |state| super::sacrifice::sacrifice_payment_member(state, id, player, events),
         )
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
-            super::sacrifice::SacrificeOutcome::Complete => {}
-            // CR 118.3: a mid-payment bar on the chosen victim fails the
-            // cost instead of recording an unsacrificed cost as paid.
-            super::sacrifice::SacrificeOutcome::Prohibited => {
-                return Err(EngineError::ActionNotAllowed(
-                    "Cannot sacrifice this permanent as a cost".to_string(),
-                ));
-            }
-            super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            super::sacrifice::SacrificeApply::Complete => {}
+            super::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                 return Ok(pause_sacrifice_for_cost(
                     state,
                     player,

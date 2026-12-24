@@ -881,21 +881,13 @@ fn pay_turn_face_up_cost_object(
             }
         }
         // CR 701.21a: Sacrifice is attributed to the sacrificing player, not a source
-        // object; `sacrifice_permanent` takes no source, matching every other
+        // object; `sacrifice_payment_member` takes no source, matching every other
         // sacrifice-as-cost payment path (`costs.rs`, `casting_costs.rs`).
         TurnFaceUpMoveKind::Sacrifice => {
-            match super::sacrifice::sacrifice_permanent(state, id, player, events)? {
-                super::sacrifice::SacrificeOutcome::Complete => Ok(None),
-                super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            match super::sacrifice::sacrifice_payment_member(state, id, player, events)? {
+                super::sacrifice::SacrificeApply::Complete => Ok(None),
+                super::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                     Ok(Some(choice_player))
-                }
-                // CR 118.3: a mid-payment bar on the chosen victim fails the
-                // turn-face-up cost instead of recording an unsacrificed
-                // permanent as paid.
-                super::sacrifice::SacrificeOutcome::Prohibited => {
-                    Err(EngineError::ActionNotAllowed(
-                        "Cannot sacrifice this permanent as a cost".to_string(),
-                    ))
                 }
             }
         }
@@ -1087,6 +1079,18 @@ pub(crate) fn move_turn_face_up_cost_objects(
         remaining_cost,
     } = request;
     if start_at_index == 0 {
+        // CR 118.3 + CR 601.2h: a selection with a permanent that can't be
+        // sacrificed doesn't pay this cost. Ask for all of them before the first
+        // one leaves.
+        if move_kind == TurnFaceUpMoveKind::Sacrifice
+            && chosen
+                .iter()
+                .any(|&id| super::static_abilities::object_cant_be_sacrificed_by(state, player, id))
+        {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot sacrifice this permanent as a cost".to_string(),
+            ));
+        }
         ledger.capture_departures(state, &chosen);
     }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {

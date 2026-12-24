@@ -33,12 +33,13 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::object_has_static_other;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
     give_control_recipient_slot_filter, AbilityKind, ContinuousModification, Effect, EffectKind,
     FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
@@ -957,6 +958,215 @@ fn dress_down_lets_p2_sacrifice_the_creature_jon_gave_away() {
         "the bear is in the graveyard of its owner P0"
     );
     assert_priority_and_empty_stack(&runner, "Village Rites");
+}
+
+/// P2's first turn with the bear Jon gave away, which can't be sacrificed. P2 has
+/// eight Islands and whatever `setup` adds.
+fn p2_turn_with_jons_bear<T>(
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, ObjectId, T) {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    for _ in 0..8 {
+        scenario.add_basic_land(P2, ManaColor::Blue);
+    }
+    let added = setup(&mut scenario);
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    next_turn(&mut runner, P2);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    assert!(
+        object_has_static_other(runner.state(), bear, "CantBeSacrificed"),
+        "the bear can't be sacrificed"
+    );
+    (runner, bear, added)
+}
+
+/// P2 casts Sludge Monster and puts its slime counter on the bear. "Non-Horror
+/// creatures with slime counters on them lose all abilities and have base power
+/// and toughness 2/2."
+fn slime_the_bear(runner: &mut GameRunner, sludge: ObjectId, bear: ObjectId) {
+    runner.cast(sludge).commit();
+    runner.resolve_top();
+    choose_target(runner, Some(TargetRef::Object(bear)));
+    pass_until_stack_empty(runner);
+    let counters = runner.state().objects[&bear].counters(Reader::Outside);
+    assert_eq!(
+        counters.get(&CounterType::Generic("slime".to_string())),
+        Some(&1)
+    );
+}
+
+/// P2 sacrifices `payment`, named in that order, and the stack resolves. The
+/// permanents end in their owners' graveyards, or in exile when P1 has Rest in
+/// Peace and Leyline of the Void. Then each of them waits for P2 to choose which
+/// of the two exiles it (CR 616.1).
+#[track_caller]
+fn sacrifice_as_one_payment(runner: &mut GameRunner, payment: &[ObjectId], exiled: bool) {
+    runner
+        .act(GameAction::SelectCards {
+            cards: payment.to_vec(),
+        })
+        .expect("the selection pays the cost");
+    let mut choices = 0;
+    for _ in 0..60 {
+        match &runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => {
+                choices += 1;
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("the payment goes on after the choice");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt after the payment: {other:?}"),
+        }
+    }
+    assert_priority_and_empty_stack(runner, "the payment");
+    let (zone, asked) = if exiled {
+        (Zone::Exile, payment.len())
+    } else {
+        (Zone::Graveyard, 0)
+    };
+    assert_eq!(choices, asked, "replacement choices");
+    for id in payment {
+        assert_eq!(runner.state().objects[id].zone, zone, "{id:?} is paid");
+    }
+}
+
+/// CR 601.2h: a cost is paid in full or not at all, so the ten sacrifices are legal
+/// when they were legal before the first one. P2 pays Bolas's Citadel ("{T},
+/// Sacrifice ten nonland permanents: Each opponent loses 10 life.") and names Dress
+/// Down, which took the bear's ability away, before the bear.
+#[test]
+fn citadel_is_paid_with_dress_down_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+        let (mut runner, bear, (citadel, dress_down, others)) =
+            p2_turn_with_jons_bear(|scenario| {
+                for name in exilers {
+                    scenario.add_real_card(P1, name, Zone::Battlefield, db);
+                }
+                let others: Vec<ObjectId> = (0..8)
+                    .map(|_| scenario.add_creature(P2, "Grizzly Bears", 2, 2).id())
+                    .collect();
+                (
+                    scenario.add_real_card(P2, "Bolas's Citadel", Zone::Battlefield, db),
+                    scenario.add_real_card(P2, "Dress Down", Zone::Hand, db),
+                    others,
+                )
+            });
+        runner
+            .cast(dress_down)
+            .resolve()
+            .assert_zone(&[dress_down], Zone::Battlefield);
+        let life_before = [runner.life(P0), runner.life(P1)];
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: citadel,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Bolas's Citadel activates");
+        let payment = [vec![dress_down, bear], others].concat();
+        sacrifice_as_one_payment(&mut runner, &payment, !exilers.is_empty());
+        assert_eq!(
+            [runner.life(P0), runner.life(P1)],
+            life_before.map(|life| life - 10),
+            "each opponent loses 10 life"
+        );
+    }
+}
+
+/// CR 118.12a: P2 may sacrifice other creatures for Phyrexian Dreadnought
+/// ("sacrifice it unless you sacrifice any number of creatures with total power 12
+/// or greater"). Sludge Monster (5), the bear (4) and Hill Giant (3) pay together,
+/// also when P2 names Sludge Monster, which took the bear's ability away, first.
+#[test]
+fn dreadnought_is_paid_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+        let (mut runner, bear, (giant, sludge, dreadnought)) = p2_turn_with_jons_bear(|scenario| {
+            for name in exilers {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+            (
+                scenario.add_creature(P2, "Hill Giant", 3, 3).id(),
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Phyrexian Dreadnought", Zone::Hand, db),
+            )
+        });
+        slime_the_bear(&mut runner, sludge, bear);
+        runner.cast(dreadnought).commit();
+        runner.resolve_top();
+        runner.resolve_top();
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("P2 pays to keep the Dreadnought");
+        sacrifice_as_one_payment(&mut runner, &[sludge, bear, giant], !exilers.is_empty());
+        assert_eq!(
+            runner.state().objects[&dreadnought].zone,
+            Zone::Battlefield,
+            "the cost is paid, so the Dreadnought stays"
+        );
+    }
+}
+
+/// CR 702.37e: Skirk Volcanist ("Morph—Sacrifice two Mountains.") turns face up for
+/// Sludge Monster and the bear, named in that order. Ashaya, Soul of the Wild
+/// ("Nontoken creatures you control are Forest lands in addition to their other
+/// types.") and Prismatic Omen ("Lands you control are every basic land type in
+/// addition to their other types.") make both Mountains.
+#[test]
+fn volcanist_is_turned_up_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut runner, bear, (sludge, volcanist)) = p2_turn_with_jons_bear(|scenario| {
+        for name in ["Ashaya, Soul of the Wild", "Prismatic Omen"] {
+            scenario.add_real_card(P2, name, Zone::Battlefield, db);
+        }
+        (
+            scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+            scenario.add_real_card(P2, "Skirk Volcanist", Zone::Hand, db),
+        )
+    });
+    slime_the_bear(&mut runner, sludge, bear);
+    let card_id = runner.state().objects[&volcanist].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: volcanist,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Skirk Volcanist is announced");
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("P2 casts it face down");
+    runner.resolve_top();
+    assert!(runner.state().objects[&volcanist].face_down);
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: volcanist,
+            x: Some(0),
+        })
+        .expect("P2 turns it face up");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![sludge, bear],
+        })
+        .expect("two Mountains pay the morph cost");
+    assert!(!runner.state().objects[&volcanist].face_down);
+    for id in [sludge, bear] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
 }
 
 /// CR 608.2b: P2 gains hexproof (CR 702.11c), so the opponent is an illegal

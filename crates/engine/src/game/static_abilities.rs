@@ -3061,7 +3061,8 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// CR 109.5 + CR 701.21a: actor-aware object sacrifice prohibition — the
 /// single legality authority for "can't be sacrificed" shared by selection
 /// (`find_eligible_sacrifice_targets`), cost guards, and execution
-/// (`sacrifice_permanent`).
+/// (`sacrifice_permanent`). A payment of several permanents asks for all of them
+/// before the first one leaves, then moves them with `sacrifice_payment_member`.
 ///
 /// A resolution-created "you can't sacrifice those <objects>" (Call for Aid)
 /// binds its "you" to the installing caster (CR 109.5): the installed TCE
