@@ -2083,6 +2083,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SpellCastWithVariantThisTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -8066,6 +8067,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp

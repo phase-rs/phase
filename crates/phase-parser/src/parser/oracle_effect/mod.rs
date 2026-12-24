@@ -2287,7 +2287,12 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(AbilityCondition::QuantityCheck {
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+}
+
+// CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
+fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
                 filter: Box::new(filter),
@@ -2297,7 +2302,7 @@ fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Fixed { value: 1 },
-    })
+    }
 }
 
 /// CR 603.12 + CR 608.2c: whether the instructions before a reveal-this-way
@@ -9629,6 +9634,7 @@ fn try_parse_unless_player_have_deal_damage(
         return None;
     }
     clause.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::AllPlayers,
     });
@@ -11342,7 +11348,7 @@ fn carry_nested_clause_history(
 /// `ParsedEffectClause` as a nested branch/sub-definition rather than as a chain link:
 /// `try_parse_unless_three_branch_choice` (×3, one per branch), `try_parse_put_counter_choice`,
 /// `try_parse_compound_subject_each`, and `subject.rs`'s
-/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_same_name_pump_clause`.
+/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_relative_pump_clause`.
 ///
 /// The clause is destructured EXHAUSTIVELY on purpose. A field-by-field copy off a still-owned
 /// `clause` silently drops any field its author forgets, which is exactly how `unless_pay` came
@@ -12766,6 +12772,45 @@ fn try_parse_for_each_target_copy_token(
         additional_modifications,
     });
     clause.multi_target = Some(MultiTargetSpec::exact(target_count));
+    Some(clause)
+}
+
+/// CR 608.2c + CR 707.2: "For each of those <noun>, create a token that's a
+/// copy of that <noun>" after an instruction that chose targets (Hate Mirage).
+/// The noun restates the chosen targets, so this is the "for each of them"
+/// distributor with its antecedent spelled out: the copy step makes one token
+/// for each target. Any other instruction keeps its own reading, because its
+/// resolver may not act once per target.
+fn try_parse_for_each_restated_target_copy_token(
+    tp: TextPair<'_>,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> Option<ParsedEffectClause> {
+    let Some(TargetFilter::Typed(chosen)) = ctx.chain_prior_chosen_target.as_ref() else {
+        return None;
+    };
+    let (nom_quantity::PopulationAnaphor::Restated(noun), body) =
+        lower::strip_for_each_population_prefix(tp.original)?
+    else {
+        return None;
+    };
+    // non-dispatch: membership in the typed filter's Vec<TypeFilter>
+    if !chosen.type_filters.contains(&noun) {
+        return None;
+    }
+    let mut body_ctx = ctx.clone();
+    let clause = parse_effect_clause_with_damage_context(&body, &mut body_ctx, damage_context);
+    if !matches!(
+        clause.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            source_filter: None,
+            ..
+        }
+    ) {
+        return None;
+    }
+    *ctx = body_ctx;
     Some(clause)
 }
 
@@ -14883,6 +14928,12 @@ fn parse_effect_clause_inner_with_damage_context(
         .parse(input)
     }) {
         return parse_effect_clause_with_damage_context(rest, ctx, damage_context);
+    }
+
+    // "For each of those <noun>, [token copy]" — the same distributor with the
+    // chosen targets named by their type (Hate Mirage).
+    if let Some(clause) = try_parse_for_each_restated_target_copy_token(tp, ctx, damage_context) {
+        return clause;
     }
 
     // CR 109.5 + CR 608.2c + CR 800.4g: "you and that player each <body>" —
@@ -28615,12 +28666,8 @@ fn try_parse_targeted_damage_fanout_inner(
     // silently widen beyond the selected target. CR 608.2c.
     let valid_relation = matches!(relation, FilterProp::SameNameAsParentTarget)
         || matches!(
-            &relation,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color | SharedQuality::CreatureType,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(reference.as_ref(), TargetFilter::ParentTarget)
+            positive_parent_quality(&relation),
+            Some(SharedQuality::Color | SharedQuality::CreatureType)
         );
     if !valid_relation {
         return None;
@@ -28659,6 +28706,20 @@ fn try_parse_targeted_damage_fanout_inner(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// CR 608.2c: "shares ... with it" must affirmatively relate the other
+/// objects to the chosen target, not the source or an unspecified object.
+fn positive_parent_quality(prop: &FilterProp) -> Option<&SharedQuality> {
+    let FilterProp::SharesQuality {
+        quality,
+        reference: Some(reference),
+        relation: SharedQualityRelation::Shares,
+    } = prop
+    else {
+        return None;
+    };
+    (reference.as_ref() == &TargetFilter::ParentTarget).then_some(quality)
 }
 
 /// CR 115.10a + CR 608.2c: in the fixed-amount targeted fan-out family the
@@ -34213,6 +34274,30 @@ fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
             !population.is_tracked_set_population() && is_broadcast_population_filter(population)
         })
         .map(|_| TrackedSetId(0))
+}
+
+/// CR 608.2c + CR 608.2d: what "the chosen number" names in the next instruction of this chain:
+/// the number the ability's controller chose in the nearest earlier number choice. `None` when
+/// there is none, when another player makes it, or when it is repeated and leaves several.
+fn chain_chosen_number_antecedent(clauses: &[ClauseIr]) -> Option<QuantityRef> {
+    let (choice, chooser) =
+        clauses
+            .iter()
+            .rev()
+            .find_map(|clause| match &clause.parsed.effect {
+                Effect::Choose {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    chooser,
+                    ..
+                } => Some((clause, chooser)),
+                _ => None,
+            })?;
+    let chosen_once_by_controller = matches!(chooser, ControllerRef::You)
+        && choice.player_scope.is_none()
+        && choice.repeat_for.is_none();
+    chosen_once_by_controller.then_some(QuantityRef::PlayerChosenNumber {
+        player: PlayerScope::Controller,
+    })
 }
 
 /// CR 608.2c + CR 611.2c: does this mass effect record, as the chain's tracked
@@ -41916,14 +42001,9 @@ fn exiled_cast_target_with_type_gate(rest: &str) -> TargetFilter {
     }
 }
 
-/// CR 701.17c + CR 601.3: a bare "from among them" cast after a same-chain
-/// producer names that producer's batch, wherever its cards went, gated by the
-/// clause's card type when one is printed.
-fn batch_cast_target_with_type_gate(rest: &str, cause: ThisWayCause) -> TargetFilter {
-    let filter = match parse_cast_type_gate(rest) {
-        Some(gate) => gate,
-        None => TargetFilter::Any,
-    };
+/// CR 400.7j + CR 701.17c: bind a cast to the instruction that moved the
+/// card or batch, retaining any printed card-type restriction (CR 601.3).
+fn produced_cast_target(cause: ThisWayCause, filter: TargetFilter) -> TargetFilter {
     TargetFilter::TrackedSetFiltered {
         id: TrackedSetId(0),
         filter: Box::new(filter),
@@ -43398,10 +43478,7 @@ fn parse_owned_plus_lesser_exiled_subject(i: &str) -> OracleResult<'_, ()> {
 /// This is the plural analogue of the singular `"the exiled card"` split that
 /// [`resolve_singular_exiled_card_target`] already performs: a permission
 /// naming its own source refers to that source's DURABLE exile ledger
-/// (CR 607.1/607.2a linked abilities), which spans resolutions, whereas the
-/// sibling `"cards exiled this way"` tail refers only to the cards the SAME
-/// resolution just produced and must keep its same-chain `ParentTarget`
-/// binding.
+/// (CR 607.1/607.2a linked abilities), which spans resolutions.
 ///
 /// Deliberately accepts only `TargetFilter::SelfRef` — the HOST self-reference
 /// tokens (`~`, "this creature", "this Class", …) that `normalize_card_name_refs`
@@ -43761,7 +43838,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // anaphor. The `OneOfBatch` arms live in the shared
     // `match_one_of_batch_anaphor` (tried first, same longer-first order);
     // every other arm is unchanged.
-    let anaphor_match: Option<(&str, CastAnaphor)> = match_one_of_linked_anaphor(rest)
+    let anaphor_match = match_one_of_linked_anaphor(rest)
         .or_else(|| match_one_of_batch_anaphor(rest))
         .or_else(|| {
             alt((
@@ -43779,8 +43856,17 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             ))
             .parse(rest)
             .ok()
+        })
+        .map(|(tail, kind)| (tail, (kind, None)))
+        .or_else(|| {
+            value(
+                (CastAnaphor::ThatCard, Some(ThisWayCause::Discarded)),
+                |input| super::oracle_target::parse_word_bounded(input, "the discarded card"),
+            )
+            .parse(rest)
+            .ok()
         });
-    if let Some((after_anaphor, matched_anaphor)) = anaphor_match {
+    if let Some((after_anaphor, (matched_anaphor, producer))) = anaphor_match {
         let linked_one_of_target = if matches!(matched_anaphor, CastAnaphor::OneOfLinked) {
             match ctx.plural_object_pronoun_ref.as_ref() {
                 Some(TargetFilter::ExiledBySource) => Some(TargetFilter::ExiledBySource),
@@ -44006,9 +44092,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // with this enchantment" — Urianger Augurelt's Play Arcanum, Rogue
         // Class, Pick Up the Pace) names the permission's own source and so
         // reads that source's durable exile ledger across resolutions; it gets
-        // the same treatment as the singular anaphor. The sibling "cards exiled
-        // this way" form (Chandra, Heart of Fire; Dream Harvest) refers to the
-        // batch this very resolution produced and must keep `ParentTarget`.
+        // the same treatment as the singular anaphor.
         // Both still defer to `chain_prior_publishers`, so a
         // source-anchored tail in a chain that ALSO exiles keeps its
         // same-chain binding.
@@ -44026,13 +44110,37 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             | CastAnaphor::ThatSpell => false,
             CastAnaphor::OneOfLinked => true,
         };
-        let target = if anchors_to_source_exile_ledger {
+        let target = if let Some(cause) = producer {
+            // CR 701.9a + CR 608.2g + CR 118.9: this singular reference
+            // authorizes only an immediate free cast of the discard.
+            if mode != CardPlayMode::Cast
+                || !one_cast_window
+                || ctx.stated_clause_duration.is_some()
+                || all_consuming(terminated(
+                    tag::<_, _, E>(" without paying its mana cost"),
+                    opt(tag(".")),
+                ))
+                .parse(after_anaphor)
+                .is_err()
+            {
+                return Some(Effect::unimplemented("unsupported_discard_cast", lower));
+            }
+            produced_cast_target(cause, TargetFilter::Any)
+        } else if anchors_to_source_exile_ledger {
             linked_one_of_target.unwrap_or_else(|| {
                 resolve_singular_exiled_card_target(
                     ctx.chain_prior_publishers,
                     TargetFilter::ParentTarget,
                 )
             })
+        } else if matches!(matched_anaphor, CastAnaphor::PluralCardsExiled)
+            && tag::<_, _, E>(" this way").parse(after_anaphor).is_ok()
+            && ctx.chain_prior_publishers.includes_exile()
+        {
+            // CR 400.7j + CR 608.2c: "cards exiled this way" names the cards an
+            // earlier exile of this resolution moved, published as the chain's
+            // Exiled-caused tracked set.
+            exiled_caused_tracked_set()
         } else {
             TargetFilter::ParentTarget
         };
@@ -44276,7 +44384,10 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             (
                 FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { .. }),
                 Some(cause),
-            ) => batch_cast_target_with_type_gate(rest, cause),
+            ) => produced_cast_target(
+                cause,
+                parse_cast_type_gate(rest).unwrap_or(TargetFilter::Any),
+            ),
             _ => exiled_cast_target_with_type_gate(rest),
         };
         return Some(from_among_batch_cast_effect(
@@ -55050,6 +55161,11 @@ struct SearchDeliveryEvidence {
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
+    clause.parsed.sub_ability.is_none() && is_plain_clause_head(clause)
+}
+
+// A possessive subject can carry its only instruction as a wrapped child.
+fn is_plain_clause_head(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
@@ -55059,7 +55175,6 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
         && clause.unless_pay.is_none()
         && clause.parsed.unless_pay.is_none()
         && clause.parsed.duration.is_none()
-        && clause.parsed.sub_ability.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
         && clause.player_scope.is_none()
@@ -55237,6 +55352,105 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
     ) && body.multi_target.is_none()
         && body.sub_ability.is_none()
         && !is_ownership_candidate(GuardReading::State, body)
+}
+
+struct LeadingRevealGuard {
+    gate: AbilityCondition,
+    body: String,
+    named_hand: bool,
+}
+
+/// A recognized outcome check whose producer is not proven.
+struct UnboundRevealGuard;
+
+/// CR 608.2c + CR 701.20a: bind a leading "if … is revealed this way" to the
+/// reveal that produced it.
+// Out of line to keep these values off the recursive parser's stack frame.
+#[inline(never)]
+fn leading_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    hand_or_search: bool,
+) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
+    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let guard = conditions::single_reveal_guard(text, |description| {
+        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+            Some(gate)
+        } else if hand_or_search {
+            None
+        } else if adjacent {
+            conditions::adjacent_reveal_condition(description)
+        } else {
+            // A look followed by "reveal that card" reads the ledger.
+            // Recognize object-only guards here solely to refuse them below.
+            conditions::revealed_card_type_condition(description)
+                .or_else(|| conditions::single_reveal_object_condition(description))
+        }
+    });
+    let Some((gate, body)) = guard else {
+        return Ok(None);
+    };
+    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
+    let bound = if named_hand {
+        named_hand_reveal(clauses)
+    } else if hand_or_search {
+        return Ok(None);
+    } else {
+        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    };
+    if bound {
+        Ok(Some(LeadingRevealGuard {
+            gate,
+            body,
+            named_hand,
+        }))
+    } else {
+        Err(UnboundRevealGuard)
+    }
+}
+
+/// CR 608.2c + CR 608.2d + CR 117.2e: the name and disclosure must be
+/// consecutive mandatory instructions in this resolution. A possessive
+/// subject declares the spell without replacing it with a revealed card.
+fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
+    use crate::types::ability::whole_hand_reveal_target;
+    let [.., choice, reveal] = clauses else {
+        return false;
+    };
+    if !is_plain_effect_clause(choice)
+        || !choice.disposition.is_plain_emit()
+        || !is_plain_clause_head(reveal)
+        || !reveal.disposition.is_plain_emit()
+        || !matches!(
+            choice.parsed.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    match (&reveal.parsed.effect, reveal.parsed.sub_ability.as_deref()) {
+        (
+            Effect::TargetOnly {
+                target: TargetFilter::StackSpell,
+            },
+            Some(inner),
+        ) => {
+            inner.sub_ability.is_none()
+                && inner.condition.is_none()
+                && !inner.optional
+                && inner.player_scope.is_none()
+                && inner.repeat_for.is_none()
+                && inner.multi_target.is_none()
+                && whole_hand_reveal_target(&inner.effect)
+                    == Some(&TargetFilter::ParentTargetController)
+        }
+        (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
+        _ => false,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
@@ -57994,25 +58208,15 @@ fn parse_effect_chain_ir_body(
             builder.clauses().last().map(|c| &c.parsed.effect),
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
-        let (condition, text) = if condition.is_none() && !hand_or_search {
-            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
-            let guard = conditions::single_reveal_guard(&text, |description| {
-                if adjacent {
-                    conditions::adjacent_reveal_condition(description)
-                } else {
-                    // A look followed by "reveal that card" reads the ledger.
-                    // Recognize object-only guards here solely to refuse them below.
-                    conditions::revealed_card_type_condition(description)
-                        .or_else(|| conditions::single_reveal_object_condition(description))
+        let mut named_hand_guard = false;
+        let (condition, text) = if condition.is_none() {
+            match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
+                Ok(None) => (None, text),
+                Ok(Some(guard)) => {
+                    named_hand_guard = guard.named_hand;
+                    (Some(guard.gate), guard.body)
                 }
-            });
-            match guard {
-                Some((gate, body))
-                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
-                {
-                    (Some(gate), body)
-                }
-                Some(_) => {
+                Err(UnboundRevealGuard) => {
                     unimplemented_clause(
                         &mut builder,
                         "reveal_outcome_unbound",
@@ -58021,7 +58225,6 @@ fn parse_effect_chain_ir_body(
                     );
                     continue;
                 }
-                None => (None, text),
             }
         } else {
             (condition, text)
@@ -58826,7 +59029,17 @@ fn parse_effect_chain_ir_body(
                         last.boundary = chunk.boundary_after;
                     }
                 }
-                for clause in &mut body_ir.clauses {
+                // CR 701.23a + CR 701.23b + CR 701.24a: even a search
+                // finding nothing shuffles. Test the hand once, before the
+                // search can replace it with the found population.
+                let dependent_shuffle = named_hand_guard
+                    && body_ir.clauses.len() == 2
+                    && search_closed_by_shuffle(&body_ir.clauses, 1) == Some(0);
+                for (index, clause) in body_ir.clauses.iter_mut().enumerate() {
+                    if dependent_shuffle && index == 1 {
+                        clause.incoming_link = Some(SubAbilityLink::ContinuationStep);
+                        continue;
+                    }
                     apply_outer_condition_to_clause(outer_condition, clause);
                     // CR 115.1 + CR 608.2c: the outer gate governs every body
                     // clause, so each one that announces its own target is
@@ -59795,6 +60008,8 @@ fn parse_effect_chain_ir_body(
                 }
             }),
             pending_choice_type: chain_pending_choice_type.clone(),
+            // This chain's own choices: a nested chain starts without one.
+            chosen_number_antecedent: chain_chosen_number_antecedent(builder.clauses()),
             // CR 201.4a: propagate the card-name choice's dropped characteristic.
             pending_card_name_characteristic: chain_pending_card_name_characteristic.clone(),
             // CR 105.4: this is the ONE context that WRITES this gate, because it is the
@@ -64619,6 +64834,7 @@ pub(super) fn parse_battlefield_entry_qualifiers(tail_lower: &str) -> (bool, boo
 /// `effects/counter.rs` did.
 pub(super) fn counter_unless_pay_modifier(cost: AbilityCost) -> UnlessPayModifier {
     UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::ParentTargetController,
     }
@@ -65227,6 +65443,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: AbilityCost::say_phrase(phrase.trim().to_string()),
                     payer,
                 }),
@@ -65251,6 +65468,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::AllPlayers,
                 }),
@@ -65297,7 +65515,14 @@ fn extract_resolution_unless_pay_modifier(
                 } else {
                     TargetFilter::Controller
                 };
-                return (cleaned, Some(UnlessPayModifier { cost, payer }));
+                return (
+                    cleaned,
+                    Some(UnlessPayModifier {
+                        kind: Default::default(),
+                        cost,
+                        payer,
+                    }),
+                );
             }
         }
         if let Some((cost, payer)) = parse_unless_have_deal_damage_cost(after_unless_lower) {
@@ -65308,7 +65533,14 @@ fn extract_resolution_unless_pay_modifier(
             // preceding word. The mask preserves byte length, so `.len()` indexes
             // the original text exactly.
             let cleaned = text[..before_unless.len()].trim().to_string();
-            return (cleaned, Some(UnlessPayModifier { cost, payer }));
+            return (
+                cleaned,
+                Some(UnlessPayModifier {
+                    kind: Default::default(),
+                    cost,
+                    payer,
+                }),
+            );
         }
         if let Some(cost) = parse_unless_have_you_draw_cost(after_unless_lower) {
             // Slice the ORIGINAL text at the (untrimmed) `unless` offset, then trim.
@@ -65321,6 +65553,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::ParentTargetController,
                 }),
@@ -65362,6 +65595,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: alt_cost.cost,
                     payer,
                 }),
@@ -65402,7 +65636,14 @@ fn extract_resolution_unless_pay_modifier(
 
     // See the note above: slice original at the untrimmed offset (mask-safe).
     let cleaned = text[..before.len()].trim().to_string();
-    (cleaned, Some(UnlessPayModifier { cost, payer }))
+    (
+        cleaned,
+        Some(UnlessPayModifier {
+            kind: Default::default(),
+            cost,
+            payer,
+        }),
+    )
 }
 
 /// Un-card: the payer of an "unless <payer> says" clause, through the trailing

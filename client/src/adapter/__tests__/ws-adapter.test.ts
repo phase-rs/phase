@@ -445,7 +445,7 @@ describe("WebSocketAdapter", () => {
   });
 
   it("sounds a native pregame reply once, through the remote-update listener", async () => {
-    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches, dispatchAction }, { audioManager }] = await Promise.all([
       import("../../stores/gameStore"), import("../../stores/preferencesStore"),
       import("../../game/dispatch"), import("../../audio/AudioManager"),
     ]);
@@ -468,7 +468,7 @@ describe("WebSocketAdapter", () => {
     useGameStore.setState({ gameMode: "online", gameState: createMockState(), adapter });
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
     try {
-      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      const answered = dispatchAction({ type: "PassPriority" }, 0);
       await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
       const commandId = lastSubmissionCommandId(ws);
       expect(commandId).toBeDefined();
@@ -771,7 +771,11 @@ describe("WebSocketAdapter", () => {
       expect(adapter.playerId).toBe(chooser);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
       expect(wait.data.player).toBe(0);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
+      expect(active.derived?.choice_presentation).toEqual(view);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      if (interaction) expect(snapshot.legalResult.viewerInteraction).toEqual(interaction);
       const before = ws.send.mock.calls.length;
       const pending = adapter.submitAction(structuredClone(action), chooser);
       update(createMockState());

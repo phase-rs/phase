@@ -164,7 +164,6 @@ function seedPriorityState() {
     useGameStore.setState({
       gameState,
       waitingFor: gameState.waiting_for,
-      dispatch: vi.fn().mockResolvedValue([]),
       stateHistory: [],
     });
   });

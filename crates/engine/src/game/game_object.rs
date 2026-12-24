@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -954,6 +954,124 @@ impl CastOrigin {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct KeywordOrigins(KeywordOriginState);
+
+#[derive(Debug, Clone, Default)]
+enum KeywordOriginState {
+    #[default]
+    Uncaptured,
+    /// The captured prefix is characteristic. A direct append cannot extend
+    /// this proof. Removals and replacements must use the keyword helpers.
+    OwnPrefix(usize),
+    Tracked(Arc<TrackedKeywordOrigins>),
+}
+
+#[derive(Debug, Clone)]
+struct TrackedKeywordOrigins {
+    /// None until capture if a perpetual grant or another early writer ran.
+    characteristic: Option<Vec<Keyword>>,
+    /// One entry per inserted keyword instance, in insertion order.
+    grants: Vec<KeywordGrant>,
+}
+
+pub(super) enum LiveKeywordOrigin {
+    Characteristic,
+    Granted(KeywordGrantSource),
+    Unknown,
+}
+
+impl KeywordOrigins {
+    pub(super) fn origin_at(
+        &self,
+        keywords: &[Keyword],
+        index: usize,
+        keyword: &Keyword,
+    ) -> LiveKeywordOrigin {
+        use LiveKeywordOrigin::*;
+
+        match &self.0 {
+            KeywordOriginState::Uncaptured => Unknown,
+            KeywordOriginState::OwnPrefix(len) if index < *len => Characteristic,
+            KeywordOriginState::OwnPrefix(_) => Granted(KeywordGrantSource::Unnamed),
+            KeywordOriginState::Tracked(origins) => {
+                let Some(characteristic) = &origins.characteristic else {
+                    return Unknown;
+                };
+                let ordinal = keywords[..index]
+                    .iter()
+                    .filter(|seen| *seen == keyword)
+                    .count();
+                let own = characteristic.iter().filter(|own| *own == keyword).count();
+                if ordinal < own {
+                    Characteristic
+                } else {
+                    Granted(
+                        origins
+                            .grants
+                            .iter()
+                            .filter(|grant| &grant.keyword == keyword)
+                            .nth(ordinal - own)
+                            .map_or(KeywordGrantSource::Unnamed, |grant| grant.source),
+                    )
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct KeywordGrant {
+    keyword: Keyword,
+    source: KeywordGrantSource,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum KeywordGrantSource {
+    Object(ObjectIncarnationRef),
+    Transient(u64),
+    Unnamed,
+    /// A legacy perpetual edit whose insertion is not known.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PerpetualKeywordOrigin {
+    Added,
+    AlreadyPresent,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PerpetualKeywordRecord {
+    keyword: Keyword,
+    origin: PerpetualKeywordOrigin,
+}
+
+fn perpetual_keywords(
+    modification: &crate::types::ability::PerpetualModification,
+) -> impl Iterator<Item = &Keyword> {
+    use crate::types::ability::{PerpetualGrantModification, PerpetualModification};
+
+    let (keywords, grants): (&[_], &[_]) = match modification {
+        PerpetualModification::ModifyPowerToughness { keywords, .. }
+        | PerpetualModification::GrantKeywords { keywords }
+        | PerpetualModification::Become { keywords, .. } => (keywords, &[]),
+        PerpetualModification::GrantAbility { modifications } => (&[], modifications),
+        PerpetualModification::SetBasePowerToughness { .. }
+        | PerpetualModification::ModifyCost { .. } => (&[], &[]),
+    };
+    keywords
+        .iter()
+        .chain(grants.iter().filter_map(|grant| match grant {
+            PerpetualGrantModification::AddKeyword { keyword } => Some(keyword),
+            PerpetualGrantModification::AddStaticMode { .. }
+            | PerpetualGrantModification::GrantAbility { .. }
+            | PerpetualGrantModification::GrantTrigger { .. } => None,
+        }))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameObject {
     pub id: ObjectId,
@@ -994,6 +1112,25 @@ pub struct GameObject {
     /// Read it gated on `face_down`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_cause: Option<crate::types::ability::FaceDownCause>,
+    /// Whether the Class level or solved status this face-down card carries is public:
+    /// `Some(true)` if it was turned face down on the battlefield, where everyone had
+    /// seen it (CR 716.2b + CR 719.3b: both outlast the visible card), `Some(false)` if
+    /// it entered face down (CR 708.3). It never depends on what the hidden card is.
+    /// `None` for a face-up card, a copy, and a face-down card in a game saved before
+    /// the field.
+    ///
+    /// Written by `zone_pipeline::apply_face_down_entry_profile` and
+    /// `turn_face_down::turn_permanent_face_down`; read through
+    /// `public_class_level` and `public_case_solved`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_down_marks_public: Option<bool>,
+    /// Whether this permanent gained its current Class level, and below it its solved status,
+    /// in front of everyone (CR 716.2b + CR 719.3b), whatever is known of the card itself.
+    /// While false, `face_down_marks_public` decides.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub class_level_public: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub case_solved_public: bool,
     pub flipped: bool,
     pub transformed: bool,
     /// CR 701.27f: Number of successful transforms/conversions of this object.
@@ -1090,6 +1227,9 @@ pub struct GameObject {
     /// rebuilds it.
     #[serde(skip)]
     pub protection_provenance: Vec<ProtectionProvenance>,
+    /// Display provenance rebuilt with the live keyword list on a layer pass.
+    #[serde(skip)]
+    pub keyword_origins: DisplayOnly<KeywordOrigins>,
     /// CR 702.95b-d: Soulbond pair relationship. Pairing is symmetric:
     /// if `A.paired_with == Some(B)`, then `B.paired_with == Some(A)`.
     /// This is independent from attachments; paired creatures are not
@@ -1124,6 +1264,10 @@ pub struct GameObject {
     /// through hand/library/stack/battlefield for the rest of the game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub perpetual_mods: Vec<crate::types::ability::PerpetualModification>,
+    /// The first origin of each perpetual keyword. Absent in legacy saves;
+    /// an explicitly empty list ignores an inherited spell copy's edit history.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    perpetual_keyword_origins: DisplayOnly<Option<Arc<Vec<PerpetualKeywordRecord>>>>,
 
     // Characteristics
     pub name: String,
@@ -2230,6 +2374,9 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         tapped: _,
         face_down: _,
         face_down_cause: _,
+        face_down_marks_public: _,
+        class_level_public: _,
+        case_solved_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -2247,6 +2394,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         counters: _,
         intensity: _,
         perpetual_mods: _,
+        perpetual_keyword_origins: _,
         name: _,
         power: _,
         toughness: _,
@@ -2435,6 +2583,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         legacy_protection_start_exempt_attachments: _,
         // OMITTED, LAYER-DERIVED: re-derived with `keywords` by every layer flush.
         protection_provenance: _,
+        keyword_origins: _,
         protection_start_grants: _,
         // Activation-cost-payment latch — same omission class as
         // `mana_spent_to_cast`/`colors_spent_to_cast` above: drained
@@ -3060,6 +3209,76 @@ impl GameObject {
         self.validate_trigger_definitions()
     }
 
+    fn install_perpetual_base_keyword(&mut self, keyword: &Keyword) {
+        let already_present = self.base_keywords.contains(keyword);
+        let records = self
+            .perpetual_keyword_origins
+            .get_mut()
+            .get_or_insert_with(|| {
+                let mut records: Vec<PerpetualKeywordRecord> = Vec::new();
+                for old in self.perpetual_mods.iter().flat_map(perpetual_keywords) {
+                    if !records.iter().any(|record| &record.keyword == old) {
+                        records.push(PerpetualKeywordRecord {
+                            keyword: old.clone(),
+                            origin: PerpetualKeywordOrigin::Unknown,
+                        });
+                    }
+                }
+                Arc::new(records)
+            });
+        if !records.iter().any(|record| &record.keyword == keyword) {
+            Arc::make_mut(records).push(PerpetualKeywordRecord {
+                keyword: keyword.clone(),
+                origin: if already_present {
+                    PerpetualKeywordOrigin::AlreadyPresent
+                } else {
+                    PerpetualKeywordOrigin::Added
+                },
+            });
+        }
+        if !already_present {
+            self.base_keywords.push(keyword.clone());
+        }
+    }
+
+    /// CR 707.2: the spell copy's copied keywords are its own values, not
+    /// instances of the original's grants. Do not change the rules ledger.
+    pub(crate) fn reset_copied_keyword_origins(&mut self) {
+        self.keyword_origins = DisplayOnly::default();
+        static EMPTY_HISTORY: LazyLock<Arc<Vec<PerpetualKeywordRecord>>> =
+            LazyLock::new(|| Arc::new(Vec::new()));
+        self.perpetual_keyword_origins =
+            DisplayOnly::new((!self.perpetual_mods.is_empty()).then(|| Arc::clone(&EMPTY_HISTORY)));
+    }
+
+    pub(super) fn has_perpetual_keyword_origins(&self) -> bool {
+        !self.perpetual_keyword_origins.is_none()
+    }
+
+    pub(crate) fn perpetual_keyword_origins_forget(&mut self) {
+        self.perpetual_keyword_origins = DisplayOnly::default();
+    }
+
+    fn perpetual_keyword_origin(&self, keyword: &Keyword) -> Option<KeywordGrantSource> {
+        match self.perpetual_keyword_origins.get() {
+            Some(records) => match records
+                .iter()
+                .find(|record| &record.keyword == keyword)?
+                .origin
+            {
+                PerpetualKeywordOrigin::Added => Some(KeywordGrantSource::Unnamed),
+                PerpetualKeywordOrigin::AlreadyPresent => None,
+                PerpetualKeywordOrigin::Unknown => Some(KeywordGrantSource::Unknown),
+            },
+            None => self
+                .perpetual_mods
+                .iter()
+                .flat_map(perpetual_keywords)
+                .any(|old| old == keyword)
+                .then_some(KeywordGrantSource::Unknown),
+        }
+    }
+
     /// Apply an Alchemy "perpetually" modification to this card: record it on the
     /// object (so it persists across zones/serialization and can be re-applied
     /// after a copy rebuilds base characteristics) and edit the corresponding
@@ -3129,9 +3348,7 @@ impl GameObject {
                     if !self.keywords.contains(keyword) {
                         self.keywords.push(keyword.clone());
                     }
-                    if !self.base_keywords.contains(keyword) {
-                        self.base_keywords.push(keyword.clone());
-                    }
+                    self.install_perpetual_base_keyword(keyword);
                 }
             }
             PerpetualModification::GrantKeywords { keywords } => {
@@ -3142,9 +3359,7 @@ impl GameObject {
                     // CR 613.1: perpetual keyword grants must survive the layer
                     // pass's `keywords = base_keywords.clone()` reset — mirror
                     // base_* P/T edits and the crew-keyword test seeding pattern.
-                    if !self.base_keywords.contains(keyword) {
-                        self.base_keywords.push(keyword.clone());
-                    }
+                    self.install_perpetual_base_keyword(keyword);
                 }
             }
             PerpetualModification::Become {
@@ -3184,9 +3399,7 @@ impl GameObject {
                 self.layer_base_power = Some(*power);
                 self.layer_base_toughness = Some(*toughness);
                 for keyword in keywords {
-                    if !self.base_keywords.contains(keyword) {
-                        self.base_keywords.push(keyword.clone());
-                    }
+                    self.install_perpetual_base_keyword(keyword);
                 }
             }
             PerpetualModification::ModifyCost { mode, amount } => {
@@ -3246,9 +3459,7 @@ impl GameObject {
                             if !self.keywords.contains(keyword) {
                                 self.keywords.push(keyword.clone());
                             }
-                            if !self.base_keywords.contains(keyword) {
-                                self.base_keywords.push(keyword.clone());
-                            }
+                            self.install_perpetual_base_keyword(keyword);
                         }
                         PerpetualGrantModification::AddStaticMode { mode } => {
                             let mut synthetic =
@@ -3425,7 +3636,7 @@ impl GameObject {
     /// CR 709.4. `room_unlocks` is populated on any Room card regardless of zone
     /// (see `apply_card_face_to_object`), so the gate keys on the actual zone —
     /// a Room card in hand/graveyard/exile has `zone != Battlefield` and combines.
-    fn split_half_to_combine(&self, zone: Zone) -> Option<&BackFaceData> {
+    pub(super) fn split_half_to_combine(&self, zone: Zone) -> Option<&BackFaceData> {
         let bf = self.back_face.as_ref()?;
         if bf.layout_kind != Some(LayoutKind::Split) {
             return None;
@@ -3933,6 +4144,9 @@ impl GameObject {
             tapped: false,
             face_down: false,
             face_down_cause: None,
+            face_down_marks_public: None,
+            class_level_public: false,
+            case_solved_public: false,
             flipped: false,
             transformed: false,
             transformation_count: 0,
@@ -3946,12 +4160,14 @@ impl GameObject {
             protection_start_snapshots: HashMap::new(),
             legacy_protection_start_exempt_attachments: HashMap::new(),
             protection_provenance: Vec::new(),
+            keyword_origins: DisplayOnly::default(),
             protection_start_grants: Vec::new(),
             paired_with: None,
             pair_controller: None,
             counters: HashMap::new(),
             intensity: 0,
             perpetual_mods: Vec::new(),
+            perpetual_keyword_origins: DisplayOnly::default(),
             name: name.clone(),
             power: None,
             toughness: None,
@@ -4576,9 +4792,147 @@ impl GameObject {
     /// CR 702.16 + CR 613.1f: replace the live keyword set with the printed
     /// baseline and drop the provenance that described the previous live set.
     pub(crate) fn reset_keywords_to_base(&mut self) {
-        self.keywords = self.base_keywords.clone();
+        self.keywords.clone_from(&self.base_keywords);
         self.protection_provenance.clear();
+        self.keyword_origins = DisplayOnly::default();
+        if self.zone == Zone::Battlefield
+            && (self.bestow_form.is_some() || !self.perpetual_mods.is_empty())
+        {
+            let grants: Vec<_> = self
+                .base_keywords
+                .iter()
+                .filter_map(|keyword| {
+                    // Bestow's installed Enchant is a grant, not printed text.
+                    let source =
+                        if self.bestow_form.is_some() && matches!(keyword, Keyword::Enchant(_)) {
+                            KeywordGrantSource::Unnamed
+                        } else {
+                            self.perpetual_keyword_origin(keyword)?
+                        };
+                    Some(KeywordGrant {
+                        keyword: keyword.clone(),
+                        source,
+                    })
+                })
+                .collect();
+            if !grants.is_empty() {
+                self.keyword_origins.get_mut().0 =
+                    KeywordOriginState::Tracked(Arc::new(TrackedKeywordOrigins {
+                        characteristic: None,
+                        grants,
+                    }));
+            }
+        }
         self.protection_start_grants.clear();
+    }
+
+    /// CR 613.1f: separate the characteristics established before ability grants
+    /// from earlier materialized grants (for example, ability stickers).
+    pub(crate) fn capture_characteristic_keywords(&mut self) {
+        let state = &mut self.keyword_origins.get_mut().0;
+        if let KeywordOriginState::Tracked(origins) = state {
+            let origins = Arc::make_mut(origins);
+            // Early grants consume the last equal occurrences. Clone only
+            // the keywords that survive into the characteristic set.
+            let keywords = &self.keywords;
+            let grants = &origins.grants;
+            origins.characteristic = Some(
+                keywords
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, keyword)| {
+                        let granted = grants.iter().filter(|g| &g.keyword == keyword).count();
+                        granted == 0
+                            || keywords[index + 1..]
+                                .iter()
+                                .filter(|later| *later == keyword)
+                                .count()
+                                >= granted
+                    })
+                    .map(|(_, keyword)| keyword.clone())
+                    .collect(),
+            );
+        } else {
+            *state = KeywordOriginState::OwnPrefix(self.keywords.len());
+        }
+    }
+
+    pub(crate) fn push_granted_keyword(&mut self, keyword: Keyword, source: KeywordGrantSource) {
+        self.keywords.push(keyword);
+        if self.zone == Zone::Battlefield {
+            self.record_keyword_grant(self.keywords.len() - 1, source);
+        }
+    }
+
+    pub(crate) fn grant_layer_keyword(&mut self, keyword: Keyword, source: KeywordGrantSource) {
+        let track = self.zone == Zone::Battlefield;
+        if track
+            && keyword.grant_policy()
+                == crate::types::keywords::KeywordGrantPolicy::ReplaceSameVariant
+        {
+            let variant = std::mem::discriminant(&keyword);
+            self.retain_keyword_origins(|old| std::mem::discriminant(old) != variant);
+        }
+        if super::keywords::grant_keyword_instance_into(
+            &mut self.keywords,
+            keyword,
+            |keyword| keyword,
+            super::keywords::RedundantGrant::KeepEarlier,
+        ) && track
+        {
+            self.record_keyword_grant(self.keywords.len() - 1, source);
+        }
+    }
+
+    fn record_keyword_grant(&mut self, index: usize, source: KeywordGrantSource) {
+        let grant = KeywordGrant {
+            keyword: self.keywords[index].clone(),
+            source,
+        };
+        let state = &mut self.keyword_origins.get_mut().0;
+        let characteristic = match state {
+            KeywordOriginState::Tracked(origins) => {
+                Arc::make_mut(origins).grants.push(grant);
+                return;
+            }
+            KeywordOriginState::Uncaptured => None,
+            KeywordOriginState::OwnPrefix(len) => Some(self.keywords[..(*len).min(index)].to_vec()),
+        };
+        *state = KeywordOriginState::Tracked(Arc::new(TrackedKeywordOrigins {
+            characteristic,
+            grants: vec![grant],
+        }));
+    }
+
+    pub(super) fn rewrite_keyword_origins(&mut self, mut rewrite: impl FnMut(&mut Keyword)) {
+        if let KeywordOriginState::Tracked(origins) = &mut self.keyword_origins.get_mut().0 {
+            let origins = Arc::make_mut(origins);
+            if let Some(characteristic) = &mut origins.characteristic {
+                characteristic.iter_mut().for_each(&mut rewrite);
+            }
+            for grant in &mut origins.grants {
+                rewrite(&mut grant.keyword);
+            }
+        }
+    }
+
+    fn retain_keyword_origins(&mut self, keep: impl Fn(&Keyword) -> bool) {
+        match &mut self.keyword_origins.get_mut().0 {
+            KeywordOriginState::Uncaptured => {}
+            KeywordOriginState::OwnPrefix(len) => {
+                *len = self.keywords[..(*len).min(self.keywords.len())]
+                    .iter()
+                    .filter(|keyword| keep(keyword))
+                    .count();
+            }
+            KeywordOriginState::Tracked(origins) => {
+                let origins = Arc::make_mut(origins);
+                if let Some(characteristic) = &mut origins.characteristic {
+                    characteristic.retain(&keep);
+                }
+                origins.grants.retain(|grant| keep(&grant.keyword));
+            }
+        }
     }
 
     /// CR 613.1f: remove every live keyword and the provenance that described it.
@@ -4589,6 +4943,7 @@ impl GameObject {
     pub(crate) fn clear_keywords(&mut self) {
         self.keywords.clear();
         self.protection_provenance.clear();
+        self.keyword_origins = DisplayOnly::new(KeywordOrigins(KeywordOriginState::OwnPrefix(0)));
     }
 
     /// CR 613.1a + CR 707.2: replace the live keyword set with another
@@ -4599,11 +4954,13 @@ impl GameObject {
     pub(crate) fn replace_keywords(&mut self, keywords: Vec<Keyword>) {
         self.keywords = keywords;
         self.protection_provenance.clear();
+        self.keyword_origins = DisplayOnly::default();
     }
 
     /// CR 613.1f: keep only the live keywords `keep` accepts, and drop the
     /// provenance of every protection instance it removed.
     pub(crate) fn retain_keywords(&mut self, keep: impl Fn(&Keyword) -> bool) {
+        self.retain_keyword_origins(&keep);
         self.keywords.retain(&keep);
         self.protection_provenance
             .retain(|entry| keep(&Keyword::Protection(entry.quality.clone())));
@@ -4905,6 +5262,7 @@ impl GameObject {
         self.pre_merge_is_token = None;
         // CR 730.2e + CR 400.7: component status belongs to this battlefield object.
         self.component_face_down = None;
+        self.forget_face_down_marks();
         // CR 730.3 + CR 400.7: merge copy effects are battlefield-scoped and are
         // pruned at the battlefield-exit seam before this reset. Clear the stored
         // id so a re-entering object cannot point at a stale transient effect.
@@ -5114,6 +5472,93 @@ impl GameObject {
     /// CR 730.2e + CR 708.2: the component's own status, before adopting its topmost's.
     pub fn is_face_down_component(&self) -> bool {
         self.component_face_down.unwrap_or(self.face_down)
+    }
+
+    /// Whether everyone saw the card itself, and with it a starting level, before it was
+    /// turned face down. CR 708.5 + CR 708.6 distinguish looking at a card from tracking
+    /// what happened to it in public.
+    fn turned_down_in_public(&self) -> bool {
+        self.face_down_marks_public.unwrap_or_else(|| {
+            // A game saved before the record. Turning a pile face down stamped this cause on
+            // a component that was already hidden too. So a pile proves nothing, unless it
+            // was never turned down itself: it is face up, has had one merge, and still has
+            // the Class as its stored face, which turning the pile up again used up.
+            self.face_down_cause == Some(crate::types::ability::FaceDownCause::TurnedFaceDown)
+                && (self.component_face_down != Some(true)
+                    || !self.face_down
+                        && self.merged_components.len() == 2
+                        && self.back_face.as_ref().is_some_and(|face| {
+                            face.card_types.subtypes.iter().any(|kind| kind == "Class")
+                        }))
+        })
+    }
+
+    /// Whether an observer may see the level of this face-down card. It can outlast the
+    /// visible Class (CR 716.2b).
+    pub(crate) fn public_class_level(&self) -> bool {
+        self.class_level_public
+            || self.turned_down_in_public()
+            // A game saved before the record: in a pile, only an ability that everyone saw
+            // can have raised the level.
+            || self.face_down_marks_public.is_none()
+                && self.component_face_down == Some(true)
+                && self.level() >= 2
+    }
+
+    /// The same for a solved Case (CR 719.3b). An unsolved one has nothing public to show:
+    /// that it has a solve condition at all would tell what the hidden card is.
+    pub(crate) fn public_case_solved(&self) -> bool {
+        self.case_state.as_ref().is_some_and(|case| case.is_solved)
+            && (self.case_solved_public
+                || self.turned_down_in_public()
+                || self.face_down_marks_public.is_none() && self.component_face_down == Some(true))
+    }
+
+    /// Keeps the answer for the current marks. In an older save it depends on the stored
+    /// face, which turning up and hiding the card from a viewer both remove.
+    pub(crate) fn record_public_marks(&mut self) {
+        self.class_level_public = self.class_level.is_some() && self.public_class_level();
+        self.case_solved_public = self.public_case_solved();
+    }
+
+    /// Writes down what a game saved before the record still proves, as it is loaded. The proof
+    /// is in the shape of the pile and in the stored face, and a merge, a copy or turning the
+    /// pile over can take it away (CR 716.2b + CR 719.3b: the level and "solved" stay). What the
+    /// save doesn't prove stays open: an ability on the stack can still give a public mark.
+    pub(crate) fn settle_marks_of_an_older_save(&mut self) {
+        let hidden = self.face_down || self.component_face_down == Some(true);
+        if self.zone != Zone::Battlefield || !hidden || self.face_down_marks_public.is_some() {
+            return;
+        }
+        self.record_public_marks();
+        if self.turned_down_in_public() {
+            self.face_down_marks_public = Some(true);
+        }
+    }
+
+    /// Records, before this permanent is turned over, what everyone knows of its marks.
+    pub(crate) fn record_what_everyone_saw(&mut self) {
+        self.record_public_marks();
+        self.face_down_marks_public =
+            Some(!self.is_face_down_component() || self.turned_down_in_public());
+    }
+
+    pub(crate) fn forget_face_down_marks(&mut self) {
+        self.face_down_marks_public = None;
+        self.class_level_public = false;
+        self.case_solved_public = false;
+    }
+
+    /// The permanent is about to be turned face up, so it has no hidden marks to record. A
+    /// pile whose component was already hidden when it was turned down keeps the record: that
+    /// card's face is not rebuilt when the pile turns up, so none of its marks are published.
+    /// In an older save that is settled here, while the pile still shows that it was down.
+    pub(crate) fn clear_face_down_marks_record(&mut self) {
+        if self.component_face_down == Some(true) {
+            self.record_what_everyone_saw();
+        } else {
+            self.forget_face_down_marks();
+        }
     }
 
     pub fn has_keyword_kind(&self, kind: KeywordKind) -> bool {
@@ -7707,7 +8152,7 @@ mod tests {
     /// is classified, so a serde reconstruction cannot drop it silently.
     #[test]
     fn decoder_skipped_object_fields_are_carried_or_derived() {
-        const DERIVED: [&str; 11] = [
+        const DERIVED: [&str; 12] = [
             "unimplemented_mechanics",
             "has_summoning_sickness",
             "devotion",
@@ -7718,6 +8163,7 @@ mod tests {
             "commander_tax",
             // CR 702.16 + CR 613.1f: rebuilt by every layer flush.
             "protection_provenance",
+            "keyword_origins",
             // CR 702.16p: rebuilt by every layer flush.
             "protection_start_grants",
             // CR 613.7a: rebuilt from live granting effects by every layer flush.

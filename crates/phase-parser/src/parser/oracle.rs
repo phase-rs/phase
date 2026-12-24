@@ -123,6 +123,7 @@ pub use super::oracle_keyword::keyword_display_name;
 use super::oracle_keyword::{
     is_keyword_cost_line, is_kicker_family_line, parse_kicker_additional_cost_line,
     parse_router_keyword_fragment, parse_router_keyword_line, parse_router_keyword_list,
+    raise_suspend_x_floor,
 };
 use super::oracle_level::parse_level_blocks;
 use super::oracle_modal::{
@@ -7771,7 +7772,7 @@ fn parse_normalized_oracle_ir(
                     emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
-                    emitter.keyword_at(item_line, __item);
+                    emitter.keyword_at(item_line, raise_suspend_x_floor(__item, min_x_value));
                 }
                 i += 1;
                 continue;
@@ -9610,7 +9611,7 @@ fn parse_normalized_oracle_ir(
         // the is_spell branch and produce an Unimplemented effect.
         if lower_starts_with(&lower, "suspend ") {
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
-                emitter.keyword_at(item_line, kw);
+                emitter.keyword_at(item_line, raise_suspend_x_floor(kw, min_x_value));
                 i += 1;
                 continue;
             }
@@ -15383,7 +15384,8 @@ fn x_annotation_min_value(line: &str) -> u32 {
 /// consumed as a keyword plus an additional cost and a permanent spell has no
 /// spell node to carry the floor, so it rides the object as
 /// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
-/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f),
+/// so `raise_suspend_x_floor` puts it on the keyword instead.
 fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
     if min_x_value > 0 {
         emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });

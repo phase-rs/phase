@@ -149,6 +149,7 @@ export function GameCardPreview() {
       showsOtherFace={inspectedObj != null && namedOtherFace(inspectedObj, inspectedFaceName) != null}
       touchInspection={touchInspection}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
+      fromDialog={previewPlacement === "side"}
       mobileLayout={
         !previewSticky && !altHeld && (previewSource === "pointerHover" || previewSource === "playerHand" || inspectedCardName != null)
           ? "hover"
