@@ -46229,9 +46229,9 @@ pub enum TriggerConstraint {
     /// OncePerTurn to arbitrary limits. OncePerTurn remains for backward compatibility.
     /// Counts *firings*, like `OncePerTurn { spent_by: Triggering }`.
     MaxTimesPerTurn { max: u32 },
-    /// CR 603.2: "for the first time during each of their turns" — fires once
-    /// per opponent per turn. Used by Valgavoth, Harrower of Souls: "Whenever
-    /// an opponent loses life for the first time during each of their turns, ..."
+    /// Fires once per opponent per turn. Kept for saves from builds that lowered
+    /// "for the first time during each of their turns" (Valgavoth, Harrower of
+    /// Souls) to a firing limit; the parser now uses `event_occurrence` (CR 603.2).
     OncePerOpponentPerTurn,
     /// CR 109.5 + CR 603.2: Fires only when the triggering event was caused by a
     /// spell or ability controlled by `controller` relative to the trigger's
@@ -46530,10 +46530,10 @@ impl DamageReceivedGrouping {
     }
 }
 
-/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// CR 603.1 + CR 603.2c: which matching events qualify,
 /// independent of how often the ability triggers on a qualifying event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ZoneChangeOccurrence {
+pub enum EventOccurrence {
     #[default]
     Any,
     /// The first matching group this turn, even if it preceded the source.
@@ -46689,8 +46689,13 @@ pub struct TriggerDefinition {
     /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
     /// arrival from anywhere with a triggering-spent OncePerTurn must encode
     /// Any explicitly to distinguish it from the legacy first-event encoding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
+    /// Keep the original zone-change key for existing saves and exports.
+    #[serde(
+        default,
+        rename = "zone_change_occurrence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_occurrence: Option<EventOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47661,7 +47666,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -55417,7 +55422,7 @@ mod tests {
 
     #[test]
     fn zone_change_occurrence_roundtrip() {
-        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        use EventOccurrence::{Any, FirstEachTurn};
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
         trigger.batched = true;
         trigger.destination = Some(Zone::Graveyard);
@@ -55426,7 +55431,7 @@ mod tests {
             (Some(Any), Some("Any")),
             (Some(FirstEachTurn), Some("FirstEachTurn")),
         ] {
-            trigger.zone_change_occurrence = occurrence;
+            trigger.event_occurrence = occurrence;
             let wire = serde_json::to_value(&trigger).unwrap();
             assert_eq!(
                 wire.get("zone_change_occurrence"),
@@ -55481,7 +55486,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,

@@ -2603,6 +2603,7 @@ mod tests {
             Zone::Hand,
         );
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),

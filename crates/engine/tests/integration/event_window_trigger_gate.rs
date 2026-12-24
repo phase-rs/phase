@@ -17,9 +17,11 @@
 //! controlled by P1 while P0 is the active player — so no test writes
 //! `active_player` or `waiting_for` through `state_mut()`.
 
+use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -998,4 +1000,146 @@ fn ninth_doctor_window_holds_the_trigger_until_upkeep() {
     assert_clear(&runner);
     runner.pass_both_players();
     assert_eq!(runner.state().phase, Phase::Draw);
+}
+
+/// A late source misses the first gain, but a printed trigger limit is still available.
+#[test]
+fn life_gain_before_entry_and_once_each_turn() {
+    let mut s = window_scenario(Phase::PreCombatMain);
+    s.with_library_top(P0, &["Island"; 8]);
+    for _ in 0..8 {
+        s.add_basic_land(P0, ManaColor::White);
+        s.add_basic_land(P0, ManaColor::Green);
+    }
+    let db = shared_card_db().unwrap();
+    let [first, later, last, next] =
+        [(); 4].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+    let healer = s.add_real_card(P0, "Attended Healer", Zone::Hand, db);
+    let brute = s.add_creature_to_hand_from_oracle(P0, "Bloombrute", 4, 4,
+        "Whenever you gain life, draw a card. This ability triggers only once each turn.\n{4}{G}{W}: Target creature gains trample and lifelink until end of turn.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}{W}")).id();
+    let mut r = s.build();
+    for spell in [first, healer, brute] {
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+    }
+    assert_eq!(r.life(P0), 23);
+    for (spell, draws, cats) in [(later, 2, 0), (last, 1, 0), (next, 2, 1)] {
+        if spell == next {
+            advance_empty_to(&mut r, P1, Phase::PreCombatMain);
+            advance_empty_to(&mut r, P0, Phase::PreCombatMain);
+        }
+        let hand = hand_size(&r, P0);
+        let life = r.life(P0);
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+        assert_eq!(r.life(P0), life + 3);
+        assert_eq!(hand_size(&r, P0), hand - 1 + draws);
+        assert_eq!(
+            r.battlefield_names().iter().filter(|n| *n == "Cat").count(),
+            cats
+        );
+    }
+}
+
+/// A level gained after the turn's first gain waits for the next turn's first gain.
+#[test]
+fn life_gain_before_gourmands_talent_reaches_level_two() {
+    let db = shared_card_db().unwrap();
+    let mut s = window_scenario(Phase::PreCombatMain);
+    for _ in 0..4 {
+        s.add_basic_land(P0, ManaColor::White);
+        s.add_basic_land(P0, ManaColor::Green);
+    }
+    let talent = s.add_real_card(P0, "Gourmand's Talent", Zone::Battlefield, db);
+    let [first, later, next] = [(); 3].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+    let mut r = s.build();
+    r.cast(first).commit();
+    resolve_window_stack(&mut r);
+    r.activate(talent, 0).resolve();
+    assert_eq!(r.state().objects[&talent].class_level, Some(2));
+    for (spell, life, raccoons) in [(later, 26, 0), (next, 29, 1)] {
+        if spell == next {
+            advance_empty_to(&mut r, P1, Phase::PreCombatMain);
+            advance_empty_to(&mut r, P0, Phase::PreCombatMain);
+        }
+        r.cast(spell).commit();
+        resolve_window_stack(&mut r);
+        assert_eq!(r.life(P0), life);
+        let names = r.battlefield_names();
+        assert_eq!(names.iter().filter(|n| *n == "Raccoon").count(), raccoons);
+    }
+}
+
+/// A loss before entry counts, and each opponent must lose life on their own turn.
+#[test]
+fn life_loss_valgavoth_late_entry_and_triggering_player_window() {
+    let db = shared_card_db().unwrap();
+    let owner = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let [a, b] = [P0, P1].map(|player| {
+        s.with_library_top(player, &LIBRARY);
+        for _ in 0..3 {
+            s.add_basic_land(player, ManaColor::Black);
+        }
+        s.add_real_card(player, "Greed", Zone::Battlefield, db)
+    });
+    s.with_library_top(owner, &LIBRARY);
+    s.add_basic_land(owner, ManaColor::Red);
+    for _ in 0..3 {
+        s.add_basic_land(owner, ManaColor::Black);
+    }
+    s.add_real_card(owner, "Vedalken Orrery", Zone::Battlefield, db);
+    let demon = s.add_creature_to_hand_from_oracle(owner, "Valgavoth, Harrower of Souls", 4, 4,
+        "Flying\nWard—Pay 2 life.\nWhenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{R}")).id();
+    let mut r = s.build();
+    for (turn, payer, greed, fires) in [
+        (P0, P0, a, false),
+        (P0, P0, a, false),
+        (P1, P0, a, false),
+        (P1, P1, b, true),
+    ] {
+        advance_empty_to(&mut r, turn, Phase::PreCombatMain);
+        for _ in 0..2 {
+            if r.state().priority_player == payer {
+                break;
+            }
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        let life = r.life(payer);
+        let hand = hand_size(&r, payer);
+        let before = hand_size(&r, owner);
+        r.act(GameAction::ActivateAbility {
+            source_id: greed,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert_eq!(r.life(payer), life - 2);
+        assert_eq!(r.state().stack.len(), 1 + usize::from(fires));
+        if fires {
+            assert!(matches!(
+                assert_window_trigger(&r, demon),
+                GameEvent::LifeChanged {
+                    player_id: P1,
+                    amount: -2,
+                    ..
+                }
+            ));
+        }
+        resolve_window_stack(&mut r);
+        assert_eq!(hand_size(&r, payer), hand + 1);
+        assert_eq!(hand_size(&r, owner), before + usize::from(fires));
+        assert_eq!(plus_one_counters(&r, demon), u32::from(fires));
+        if zone_of(&r, demon) == Zone::Hand {
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+            r.cast(demon).commit();
+            resolve_window_stack(&mut r);
+            assert_eq!(zone_of(&r, demon), Zone::Battlefield);
+        }
+    }
 }

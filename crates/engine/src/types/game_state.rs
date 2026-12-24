@@ -41745,7 +41745,7 @@ fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
                         .as_ref()
                         .is_some_and(|arrival| arrival.origin.is_any())
                     {
-                        return def.zone_change_occurrence.is_none();
+                        return def.event_occurrence.is_none();
                     }
                     let Some(description) = def.description.as_deref() else {
                         return false;
@@ -70411,6 +70411,7 @@ mod tests {
     fn resolving_trigger_context_captures_plural_events_without_singular_event() {
         let mut state = GameState::new_two_player(42);
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -92369,6 +92370,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
 
     fn life_changed(amount: i32) -> GameEvent {
         GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount,
             new_total: crate::types::events::LifeTotalReading::default(),

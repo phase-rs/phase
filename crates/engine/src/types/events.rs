@@ -1162,6 +1162,22 @@ impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
     }
 }
 
+/// CR 119.3 + CR 603.2c: position among this player's gains or losses this turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeChangePosition {
+    #[default]
+    Unreported,
+    First,
+    Later,
+}
+
+impl LifeChangePosition {
+    /// Older events and zero changes have no position.
+    fn is_unreported(&self) -> bool {
+        *self == Self::Unreported
+    }
+}
+
 /// A life total reported alongside the change that produced it, for display.
 ///
 /// Outside `RenderingStrict` its `PartialEq` is always true, which is what makes it safe to carry
@@ -1634,6 +1650,8 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        #[serde(default, skip_serializing_if = "LifeChangePosition::is_unreported")]
+        position: LifeChangePosition,
         /// CR 119.3: the life gained (positive) or lost (negative). The rules
         /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
@@ -4083,6 +4101,7 @@ mod damage_result_source_tests {
     #[test]
     fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
         let loss = |amount, source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount,
             new_total: Default::default(),
@@ -4102,6 +4121,7 @@ mod damage_result_source_tests {
     #[test]
     fn an_unnamed_life_change_omits_the_damage_source_key_and_a_named_gain_round_trips() {
         let gain = |source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 2,
             new_total: Default::default(),
