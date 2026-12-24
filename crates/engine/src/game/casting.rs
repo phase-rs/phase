@@ -10177,6 +10177,7 @@ pub fn for_each_structurally_selectable_alternate_spell_payload(
 
     if ((owned_hand_card || owned_commander) && alternative_spell_layout(object).is_some())
         || graveyard_adventure_face_offered(state, object, player)
+        || warped_adventure_face_offered(state, object, player)
     {
         if let Some(back_face) = object.back_face.as_ref() {
             visit(StructurallySelectableAlternateSpellPayload::BackFace(
@@ -20482,6 +20483,29 @@ fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player:
         && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
 }
 
+/// CR 702.185a + CR 715.3 / CR 720.3: a warped card in exile may be cast by its owner
+/// on a later turn, and that permission doesn't name a face, so the owner may cast it
+/// as its Adventure or Omen. The permission an Adventure grants as it resolves never
+/// does: the card "can't be cast as an Adventure this way" (CR 715.3d).
+fn warped_adventure_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    obj.zone == Zone::Exile
+        && alternative_spell_layout(obj).is_some()
+        && obj
+            .casting_permissions
+            .iter()
+            .enumerate()
+            .any(|(index, permission)| {
+                matches!(permission, CastingPermission::WarpExile { .. })
+                    && object_permission_grants_cast(
+                        state,
+                        obj,
+                        player,
+                        CastingPermissionIndex(index),
+                        state.turn_number,
+                    )
+            })
+}
+
 /// CR 715.3a / CR 720.3a: A library permission can admit either face
 /// using that face's own characteristics.
 fn adventure_face_choice_offered_from_zone(
@@ -20494,6 +20518,7 @@ fn adventure_face_choice_offered_from_zone(
     }
     cast_face_choice_offered_from_zone(state, obj)
         || graveyard_adventure_face_offered(state, obj, player)
+        || warped_adventure_face_offered(state, obj, player)
         || (obj.zone == Zone::Library
             && (top_of_library_grant_for_object(state, player, obj.id, CardPlayMode::Cast)
                 .is_some()
@@ -20625,10 +20650,15 @@ pub fn handle_adventure_choice_with_payment_mode(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let zone = state.objects.get(&object_id).map(|obj| obj.zone);
-    // CR 715.3 + CR 601.2a + CR 601.2b: casting a graveyard, library or hand
-    // creature face is an ordinary cast whose permission or alternative cost (a
-    // granted warp) is announced through the variant election.
-    if creature && matches!(zone, Some(Zone::Graveyard | Zone::Library | Zone::Hand)) {
+    // CR 715.3 + CR 601.2a + CR 601.2b: casting a graveyard, library, exile or
+    // hand creature face is an ordinary cast whose permission or alternative cost
+    // (a granted warp) is announced through the variant election.
+    if creature
+        && matches!(
+            zone,
+            Some(Zone::Graveyard | Zone::Library | Zone::Exile | Zone::Hand)
+        )
+    {
         return continue_cast_after_face_choice(
             state,
             player,
@@ -26984,23 +27014,18 @@ pub fn can_cast_adventure_face_now(
     object_id: ObjectId,
     creature: bool,
 ) -> bool {
-    if creature
-        && state
-            .objects
-            .get(&object_id)
-            .is_some_and(|obj| graveyard_adventure_face_offered(state, obj, player))
-    {
+    if creature {
         // CR 715.2a + CR 601.2f: The front still has an Adventure, so its
-        // cost must be determined with the original back-face data present.
+        // cost must be determined with the original back-face data present, as
+        // the cost menu determines it once this face is chosen.
         return castable_spell_verdict(state, player, object_id, None, PrintedFaceFallback::Skip)
             .is_some();
     }
 
-    if !creature
-        && state
-            .objects
-            .get(&object_id)
-            .is_some_and(|obj| obj.zone == Zone::Graveyard)
+    if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Graveyard)
     {
         return prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual)
             .is_ok_and(|candidate| {
@@ -27016,11 +27041,7 @@ pub fn can_cast_adventure_face_now(
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
     };
-    if creature {
-        obj.back_face = None;
-    } else {
-        swap_to_alternative_spell_face(obj);
-    }
+    swap_to_alternative_spell_face(obj);
     can_cast_object_now(&sim, player, object_id)
 }
 
@@ -27103,57 +27124,47 @@ fn castable_alternative_spell_face_verdict(
 ) -> Option<CastableSpellVerdict> {
     let obj = state.objects.get(&object_id)?;
 
-    // CR 715.3a / CR 720.3a: An Adventure instant/sorcery face may be
-    // castable even when `prepare_spell_cast` fails on the creature face —
-    // most commonly the sorcery-speed timing gate outside main phases.
-    if adventure_face_choice_offered_from_zone(state, player, obj) {
-        let candidate = if obj.zone == Zone::Graveyard {
-            prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual)
-        } else {
-            let mut transformed_state = state.clone();
-            swap_to_alternative_spell_face(transformed_state.objects.get_mut(&object_id)?);
-            prepare_spell_cast(&transformed_state, player, object_id).map(|prepared| {
-                PreparedCastingVariant {
-                    transformed_state,
-                    prepared,
-                }
-            })
-        };
-        if let Ok(PreparedCastingVariant {
+    let adventure_offered = adventure_face_choice_offered_from_zone(state, player, obj);
+    if adventure_offered && obj.zone == Zone::Graveyard {
+        let PreparedCastingVariant {
             transformed_state,
             prepared,
-        }) = candidate
-        {
-            if can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None) {
-                return Some(CastableSpellVerdict {
-                    payment_state: prepared_payment_terms_state(
-                        &transformed_state,
-                        player,
-                        &prepared,
-                    )
+        } = prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual).ok()?;
+        return can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None).then(
+            || CastableSpellVerdict {
+                payment_state: prepared_payment_terms_state(&transformed_state, player, &prepared)
                     .or(Some(transformed_state)),
-                    prepared_cost: Some(prepared.mana_cost),
-                });
-            }
-        }
+                prepared_cost: Some(prepared.mana_cost),
+            },
+        );
     }
 
-    // CR 709.3 + CR 712.11b: Spell//spell split cards and spell//spell
-    // MDFCs may be castable via the other face even when preparation fails
-    // on the current face — e.g. a graveyard permission cast of Life //
-    // Death when only Death is affordable (#3987).
-    if cast_spell_face_choice_offered_from_zone(state, player, obj) {
-        let mut transformed_state = state.clone();
-        simulate_chosen_split_spell_back_face(transformed_state.objects.get_mut(&object_id)?);
-        let mut verdict =
-            castable_spell_verdict_with_probe(&transformed_state, player, object_id, None)?;
-        if verdict.payment_state.is_none() {
-            verdict.payment_state = Some(transformed_state);
-        }
-        return Some(verdict);
+    if !adventure_offered && !cast_spell_face_choice_offered_from_zone(state, player, obj) {
+        return None;
     }
-
-    None
+    let mut transformed_state = state.clone();
+    let transformed = transformed_state.objects.get_mut(&object_id)?;
+    if adventure_offered {
+        // CR 715.3a / CR 720.3a: An Adventure instant/sorcery face may be
+        // castable even when `prepare_spell_cast` fails on the creature face —
+        // most commonly the sorcery-speed timing gate outside main phases.
+        swap_to_alternative_spell_face(transformed);
+    } else {
+        // CR 709.3 + CR 712.11b: Spell//spell split cards and spell//spell
+        // MDFCs may be castable via the other face even when preparation fails
+        // on the current face — e.g. a graveyard permission cast of Life //
+        // Death when only Death is affordable (#3987).
+        simulate_chosen_split_spell_back_face(transformed);
+    }
+    let mut verdict = castable_spell_verdict(
+        &transformed_state,
+        player,
+        object_id,
+        None,
+        PrintedFaceFallback::Skip,
+    )?;
+    verdict.payment_state.get_or_insert(transformed_state);
+    Some(verdict)
 }
 
 fn castable_spell_verdict_with_probe(
@@ -27165,8 +27176,12 @@ fn castable_spell_verdict_with_probe(
     castable_spell_verdict(state, player, object_id, probe, PrintedFaceFallback::Allow)
 }
 
+/// Whether a castability verdict may be met by the card's other castable face.
 enum PrintedFaceFallback {
+    /// CR 715.3 / CR 720.3 / CR 709.3 / CR 712.11b: no face is chosen yet, so either
+    /// one makes the card castable.
     Allow,
+    /// CR 715.3a / CR 720.3a: this face is the chosen one; only it is evaluated.
     Skip,
 }
 
@@ -27254,14 +27269,14 @@ fn castable_spell_verdict(
         });
     }
     // CR 715.3a + CR 712.11c + CR 709.3a: a permitted alternative face can
-    // be affordable even when the normal face prepares but cannot be paid for.
-    if matches!(printed_face_fallback, PrintedFaceFallback::Skip) {
-        return None;
+    // be affordable even when the normal face prepares but cannot be paid for
+    // (Esika, God of the Tree needs {1}{G}{G}, The Prismatic Bridge {W}{U}{B}{R}{G}).
+    match printed_face_fallback {
+        PrintedFaceFallback::Allow => {
+            castable_alternative_spell_face_verdict(state, player, object_id)
+        }
+        PrintedFaceFallback::Skip => None,
     }
-    state.objects.get(&object_id).filter(|obj| {
-        obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
-    })?;
-    castable_alternative_spell_face_verdict(state, player, object_id)
 }
 
 /// CR 113.2c + CR 601.2g-h: a sole elected option is the cast that goes ahead
@@ -27738,6 +27753,11 @@ fn alternative_cast_mana_is_payable(
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
+/// Whether `prepared` can be cast now for the cost it was prepared with. Only the
+/// face it was prepared on is judged (CR 715.3a / CR 720.3a / CR 709.3a / CR 712.11c),
+/// so a cost menu never offers a cost that only the card's other face could pay
+/// (CR 601.2h). Whether the card can be cast by either face is
+/// [`castable_spell_verdict`]'s question.
 fn can_cast_prepared_now_with_probe(
     state: &GameState,
     player: PlayerId,
@@ -28196,39 +28216,6 @@ fn can_cast_prepared_now_with_probe(
     // permission, can't also take a granted one.
     if targets_ok && granted_alternative_cost(state, player, prepared).is_some() {
         return true;
-    }
-
-    if obj.zone == Zone::Library {
-        return false;
-    }
-
-    // CR 715.3a / CR 720.3a: For Adventure-family cards, also evaluate the
-    // alternative spell face. The creature face may be unaffordable while the
-    // spell face is castable; in that case the card is still legally castable
-    // and will prompt AdventureCastChoice.
-    // The graveyard's independent Adventure proposal has its own verdict.
-    // A prepared permanent permission cannot borrow its affordability.
-    if obj.zone != Zone::Graveyard && adventure_face_choice_offered_from_zone(state, player, obj) {
-        return can_cast_adventure_face_now(state, player, prepared.object_id, false);
-    }
-
-    // CR 712.11c: For a spell//spell Modal DFC, only the face that will be face
-    // up on the stack is evaluated to determine if it can be cast — so the back
-    // face must be tested independently. The front face may be unaffordable
-    // (Esika, God of the Tree needs {1}{G}{G}) while the back face is castable
-    // (The Prismatic Bridge needs {W}{U}{B}{R}{G}); the card is still legally
-    // castable and will prompt ModalFaceChoice (CR 712.11b). Mirror the Adventure
-    // recursion: swap to the back face and re-test. #7565: the recursion stops
-    // because `simulate_chosen_split_spell_back_face` sets `cast_face_committed`,
-    // which `cast_spell_face_choice_available` reads (CR 601.2b — a choice already
-    // made for the current cast is not offered again). The swap itself no longer
-    // erases the stashed `layout_kind`, so that erasure can no longer be the guard.
-    if cast_spell_face_choice_available(obj) {
-        let mut sim = state.clone();
-        if let Some(sim_obj) = sim.objects.get_mut(&prepared.object_id) {
-            simulate_chosen_split_spell_back_face(sim_obj);
-        }
-        return can_cast_object_now_with_probe(&sim, player, prepared.object_id, None);
     }
 
     false

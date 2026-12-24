@@ -15,6 +15,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -1189,6 +1190,25 @@ fn printed_cost_offer_beside_granted_warp_keeps_its_payment_mode() {
     }
 }
 
+/// CR 601.2g-h + CR 715.3a: a card that only its other face can be cast for is
+/// classified by that face's cost. Stormshriek Feral ({4}{R}) with Lotus Petal can be
+/// cast only as Flush Out ({1}{R}): {R}{R} in the pool pays for it, {R} needs the Petal.
+#[test]
+fn omen_only_offer_takes_its_payment_mode_from_the_omens_cost() {
+    for (pool, expected) in [
+        ("RR", CastPaymentMode::Auto),
+        ("R", CastPaymentMode::AutoExceptSacrificialMana),
+    ] {
+        let (runner, feral) = granted_warp_board(&["Lotus Petal"], "Stormshriek Feral", pool);
+        match offered_cast(&runner, feral) {
+            Some(GameAction::CastSpell { payment_mode, .. }) => {
+                assert_eq!(payment_mode, expected, "{pool}");
+            }
+            other => panic!("{pool}: offered {other:?}"),
+        }
+    }
+}
+
 /// CR 715.3 + CR 118.9b: a creature face cast from hand elects its cost like any
 /// other cast. Bonecrusher Giant's mana cost and Tannuk's warp are both {2}{R}, so
 /// `Normal` must be the cast that stays and `Alternative` the one that is exiled.
@@ -1233,6 +1253,245 @@ fn bonecrusher_giant_creature_face_asks_between_mana_cost_and_granted_warp() {
         runner.advance_until_stack_empty();
         assert_eq!(zone_after_end_step(&mut runner, giant), end_zone);
     }
+}
+
+/// Take the offered cast of the Adventure-family card `card` to its face prompt and
+/// return the faces `legal_actions` offers there: `true` for the creature.
+fn open_face_choice(runner: &mut GameRunner, card: ObjectId) -> Vec<bool> {
+    let offered = offered_cast(runner, card).expect("legal_actions must offer the cast");
+    runner.act(offered).expect("the offered cast is accepted");
+    let mut faces: Vec<bool> = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseAdventureFace { creature } => Some(creature),
+            _ => None,
+        })
+        .collect();
+    faces.sort_unstable();
+    faces
+}
+
+fn choose_face(runner: &mut GameRunner, creature: bool) {
+    runner
+        .act(GameAction::ChooseAdventureFace { creature })
+        .expect("the offered face is castable");
+}
+
+/// CR 715.3a + CR 601.2h: once the creature face is chosen, its cost menu holds only
+/// costs that face can be cast for. Rimrock Knight ({1}{R}) under Tannuk is castable
+/// for {R} as Boulder Rush (Tannuk is a legal target), which must not make the warp
+/// cost {2}{R} look payable.
+#[test]
+fn rimrock_knight_creature_face_offers_only_costs_it_can_pay() {
+    use engine::types::actions::AlternativeCastDecision;
+    let tannuk = &["Tannuk, Steadfast Second"];
+
+    let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "R");
+    assert_eq!(open_face_choice(&mut runner, knight), [false]);
+
+    let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "RR");
+    assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, knight),
+        Some(CastingVariant::Normal),
+        "the mana cost is the only payable one: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(&mut runner, knight), Zone::Battlefield);
+
+    for (choice, variant, left, end_zone) in [
+        (
+            AlternativeCastDecision::Normal,
+            CastingVariant::Normal,
+            1,
+            Zone::Battlefield,
+        ),
+        (
+            AlternativeCastDecision::Alternative,
+            CastingVariant::Warp,
+            0,
+            Zone::Exile,
+        ),
+    ] {
+        let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "RRR");
+        assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+        choose_face(&mut runner, true);
+        runner
+            .act(GameAction::ChooseAlternativeCast { choice })
+            .expect("both costs are payable");
+        assert_eq!(stacked_variant(&runner, knight), Some(variant));
+        assert_eq!(pool_total(&runner), left, "{variant:?}");
+        runner.advance_until_stack_empty();
+        assert_eq!(zone_after_end_step(&mut runner, knight), end_zone);
+    }
+}
+
+/// CR 715.2a + CR 601.2f: the face prompt and the cost menu price the creature face
+/// alike. Beluna Grandsquall ("Permanent spells you cast that have an Adventure cost
+/// {1} less to cast.") makes Rimrock Knight cost {R} and its warp cost {1}{R}.
+#[test]
+fn rimrock_knight_creature_face_is_priced_as_a_card_with_an_adventure() {
+    let grantors = &["Tannuk, Steadfast Second", "Beluna Grandsquall"];
+
+    let (mut runner, knight) = granted_warp_board(grantors, "Rimrock Knight", "R");
+    assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, knight),
+        Some(CastingVariant::Normal)
+    );
+    assert_eq!(pool_total(&runner), 0);
+
+    let (mut runner, knight) = granted_warp_board(grantors, "Rimrock Knight", "RR");
+    open_face_choice(&mut runner, knight);
+    choose_face(&mut runner, true);
+    match &runner.state().waiting_for {
+        WaitingFor::AlternativeCastChoice {
+            keyword: AlternativeCastKeyword::Warp,
+            normal_cost,
+            alternative_cost,
+            ..
+        } => {
+            assert_eq!(*normal_cost, cost(0, vec![ManaCostShard::Red]));
+            assert_eq!(*alternative_cost, Some(cost(1, vec![ManaCostShard::Red])));
+        }
+        other => panic!("both costs are payable, got {other:?}"),
+    }
+}
+
+/// Cast `card`'s creature face for Tannuk's warp and let the end step exile it.
+fn warp_creature_face_into_exile(runner: &mut GameRunner, card: ObjectId) {
+    open_face_choice(runner, card);
+    choose_face(runner, true);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseAlternativeCast {
+                choice: engine::types::actions::AlternativeCastDecision::Alternative,
+            })
+            .expect("warp elected");
+    }
+    assert_eq!(stacked_variant(runner, card), Some(CastingVariant::Warp));
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(runner, card), Zone::Exile);
+}
+
+/// CR 702.185a + CR 715.3: "Its owner may cast this card after the current turn has
+/// ended", as the creature or as its Adventure. Bonecrusher Giant is warped and
+/// exiled, then cast as Stomp for exactly {1}{R}; the card Stomp exiles as it
+/// resolves can be cast only as the creature (CR 715.3d).
+#[test]
+fn warped_bonecrusher_giant_is_cast_from_exile_as_stomp() {
+    let (mut runner, giant) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Bonecrusher Giant", "RRR");
+    warp_creature_face_into_exile(&mut runner, giant);
+    add_colors(&mut runner, "RR");
+    assert!(
+        offered_cast(&runner, giant).is_none(),
+        "Stomp is an instant, but the turn hasn't ended"
+    );
+
+    advance_turns(&mut runner, 2, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_colors(&mut runner, "R");
+    assert!(offered_cast(&runner, giant).is_none(), "{{R}} pays neither");
+    add_colors(&mut runner, "R");
+    assert_eq!(open_face_choice(&mut runner, giant), [false]);
+    choose_face(&mut runner, false);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+
+    // CR 733.1: backing out leaves the warped card in exile, still castable.
+    runner.act(GameAction::CancelCast).expect("cancelled");
+    let exiled = &runner.state().objects[&giant];
+    assert_eq!(
+        (exiled.zone, exiled.name.as_str()),
+        (Zone::Exile, "Bonecrusher Giant")
+    );
+    assert_eq!(open_face_choice(&mut runner, giant), [false]);
+    choose_face(&mut runner, false);
+
+    let life = runner.state().players[1].life;
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("Stomp targets the opponent");
+    assert_eq!(
+        stacked_variant(&runner, giant),
+        Some(CastingVariant::Adventure)
+    );
+    assert_eq!(pool_total(&runner), 0, "{{1}}{{R}} is spent");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[1].life, life - 2);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+
+    add_colors(&mut runner, "RR");
+    assert!(
+        offered_cast(&runner, giant).is_none(),
+        "an Adventure's own exile doesn't allow the Adventure again"
+    );
+    add_colors(&mut runner, "R");
+    assert_eq!(
+        perform_offered_cast(&mut runner, giant),
+        CastingVariant::Normal
+    );
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+}
+
+/// CR 702.185a + CR 715.3a: with {2}{R} the exiled Giant can be cast either way, and
+/// the creature is cast for its mana cost, to stay. Stomp is an instant, so it is
+/// also castable on the opponent's turn, when the creature is not.
+#[test]
+fn warped_bonecrusher_giant_offers_each_face_when_it_is_castable() {
+    let (mut runner, giant) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Bonecrusher Giant", "RRR");
+    warp_creature_face_into_exile(&mut runner, giant);
+
+    advance_turns(&mut runner, 1, Phase::End);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    let mut response = GameRunner::from_state(runner.state().clone());
+    add_colors(&mut response, "RRR");
+    assert_eq!(open_face_choice(&mut response, giant), [false]);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+
+    advance_turns(&mut runner, 0, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_colors(&mut runner, "RRR");
+    assert_eq!(open_face_choice(&mut runner, giant), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, giant),
+        Some(CastingVariant::Normal)
+    );
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(&mut runner, giant), Zone::Battlefield);
+}
+
+/// CR 702.185a + CR 720.3: the same permission casts an omen card as its Omen.
+/// Stormshriek Feral ({4}{R}) is warped and exiled, then cast as Flush Out for
+/// {1}{R}, which shuffles it into its owner's library (CR 720.3d).
+#[test]
+fn warped_stormshriek_feral_is_cast_from_exile_as_its_omen() {
+    let (mut runner, feral) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Stormshriek Feral", "RRR");
+    warp_creature_face_into_exile(&mut runner, feral);
+    advance_turns(&mut runner, 2, Phase::PreCombatMain);
+    add_colors(&mut runner, "RR");
+    assert_eq!(open_face_choice(&mut runner, feral), [false]);
+    choose_face(&mut runner, false);
+    assert_eq!(stacked_variant(&runner, feral), Some(CastingVariant::Omen));
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&feral].zone, Zone::Library);
 }
 
 /// CR 601.2b + CR 702.37c: Canyon Lurkers ({4}{R}, Morph) under Tannuk with {R}{R}{R}
@@ -1328,7 +1587,7 @@ fn phyrexian_metamorph_warped_as_a_copy_is_exiled_once() {
     );
     runner
         .act(GameAction::ChooseTarget {
-            target: Some(engine::types::ability::TargetRef::Object(ornithopter)),
+            target: Some(TargetRef::Object(ornithopter)),
         })
         .expect("copy Ornithopter");
     runner.advance_until_stack_empty();
