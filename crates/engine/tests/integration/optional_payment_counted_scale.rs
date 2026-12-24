@@ -10,7 +10,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    AutoMayChoice, GameState, ManaChoice, MayTriggerAutoChoiceScope, PayCostKind, WaitingFor,
+    AutoMayChoice, GameState, ManaChoice, MayTriggerAutoChoiceScope, PayCostKind, PayableResource,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType};
@@ -187,7 +188,7 @@ fn sacrifice_for_mana(
     assert!(!runner.state().battlefield.contains(&artifact));
 }
 
-/// Activate a mana ability of `source` at an offer, for as much mana as it can add.
+/// Activate a mana ability of `source` at an offer.
 fn make_mana(runner: &mut GameRunner, source: ObjectId, ability_index: usize) {
     runner
         .act(GameAction::ActivateAbility {
@@ -196,11 +197,6 @@ fn make_mana(runner: &mut GameRunner, source: ObjectId, ability_index: usize) {
             payment_mode: Default::default(),
         })
         .expect("activate the mana ability at the offer");
-    if let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for {
-        runner
-            .act(GameAction::SubmitPayAmount { amount: max })
-            .expect("choose the largest amount");
-    }
 }
 
 fn pool(runner: &GameRunner, player: PlayerId) -> usize {
@@ -638,13 +634,49 @@ fn payment_offer_counts_signets_that_pay_for_each_other() {
 /// {4}: CR 107.1c: P0 chooses how many storage counters to remove.
 #[test]
 fn payment_offer_counts_a_chosen_number_of_storage_counters() {
-    pays_by_hand(1, 0, |scenario| {
-        let vault = scenario
-            .add_land_from_oracle(P0, "Bottomless Vault", BOTTOMLESS_VAULT)
-            .id();
-        scenario.with_counter(vault, CounterType::Generic("storage".to_string()), 4);
-        vec![(vault, 0)]
-    });
+    let storage = CounterType::Generic("storage".to_string());
+    let (mut scenario, rogue) = rogue_skycaptain(1);
+    let vault = scenario
+        .add_land_from_oracle(P0, "Bottomless Vault", BOTTOMLESS_VAULT)
+        .id();
+    scenario.with_counter(vault, storage.clone(), 5);
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    to_trigger(&mut runner, rogue, P0, Phase::Upkeep);
+    to_offer(&mut runner, rogue, P0, Phase::Upkeep);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: vault,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Bottomless Vault at the offer");
+    match runner.state().waiting_for {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource: PayableResource::Counters,
+            min,
+            max,
+            source_id,
+            ..
+        } => assert_eq!((player, min, max, source_id), (P0, 0, 5, vault)),
+        ref other => panic!("expected the counter choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 4 })
+        .expect("remove four of the five counters");
+    assert_offer(&runner, rogue, P0, Phase::Upkeep);
+
+    answer(&mut runner, true);
+    assert_eq!(pool(&runner, P0), 0);
+    assert_eq!(runner.state().objects[&rogue].controller, P0);
+    assert_eq!(
+        runner.state().objects[&vault]
+            .counters(Reader::Outside)
+            .get(&storage),
+        Some(&1)
+    );
 }
 
 /// {4}: the second ability of Crystal Vein adds {C}{C}.

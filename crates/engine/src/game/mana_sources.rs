@@ -3898,8 +3898,8 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
 /// by hand than auto-tap, which can activate it, finds:
 /// - its cost asks for mana, so one such ability can pay for the next (two Boros
 ///   Signets) or be activated after the mana it multiplies (Doubling Cube);
-/// - its cost lets the player choose an amount (Bottomless Vault's "Remove any
-///   number of storage counters", CR 107.1c + CR 107.3a);
+/// - its cost lets the player choose an amount, such as an announced X (CR 107.3a)
+///   or Bottomless Vault's "Remove any number of storage counters" (CR 107.1c);
 /// - its permanent has another usable mana ability that adds a different amount
 ///   (Crystal Vein) or doesn't need {T} (Horn of Ramos).
 ///
