@@ -56328,6 +56328,98 @@ fn effect_for_each_opponent_exile_up_to_one_preserves_optional_fanout_slots() {
     }
 }
 
+const WINDGRACES_JUDGMENT: &str =
+    "For any number of opponents, destroy target nonland permanent that player controls.";
+
+/// CR 107.1c + CR 601.2c: "any number of opponents" announces zero or one
+/// target for each opponent.
+fn assert_any_number_of_opponents_target_fanout(def: &AbilityDefinition) {
+    let Effect::Destroy {
+        target: TargetFilter::Typed(target),
+        ..
+    } = &*def.effect
+    else {
+        panic!("expected a destroy instruction, got {:?}", def.effect);
+    };
+    assert_eq!(
+        target.type_filters,
+        [
+            TypeFilter::Permanent,
+            TypeFilter::Non(Box::new(TypeFilter::Land))
+        ]
+    );
+    assert_eq!(target.controller, Some(ControllerRef::TargetPlayer));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::bounded(
+            0,
+            QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            },
+        ))
+    );
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.player_scope, None);
+    assert_eq!(def.sub_ability, None);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_parser_shape() {
+    let parsed = parse_oracle_text(
+        WINDGRACES_JUDGMENT,
+        "Windgrace's Judgment",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one spell ability: {parsed:#?}");
+    };
+    assert_any_number_of_opponents_target_fanout(ability);
+    assert_eq!(parsed.parse_warnings, []);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_stays_one_clause() {
+    assert_eq!(
+        super::sequence::split_clause_sequence(WINDGRACES_JUDGMENT).len(),
+        1
+    );
+}
+
+/// SYNTHETIC: no printed card gives this head a counted or further-restricted
+/// target. The nearest is Windgrace's Judgment, whose text is the reach guard.
+#[test]
+fn any_number_of_opponents_target_fanout_rejects_unsupported_bodies() {
+    assert_any_number_of_opponents_target_fanout(&parse_effect_chain(
+        WINDGRACES_JUDGMENT,
+        AbilityKind::Spell,
+    ));
+    for body in [
+        "destroy two target nonland permanents that player controls.",
+        "destroy up to one target nonland permanent that player controls.",
+        "destroy target nonland permanent that player controls without reminder text.",
+    ] {
+        let def = parse_effect_chain(
+            &format!("For any number of opponents, {body}"),
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::Unimplemented { name, .. } if name == "each_player_target_fanout"
+            ),
+            "{body}: {def:#?}"
+        );
+        assert_eq!(def.multi_target, None, "{body}");
+        assert_eq!(def.repeat_for, None, "{body}");
+        assert_eq!(def.sub_ability, None, "{body}");
+    }
+}
+
 #[test]
 fn effect_target_player_gains_life_for_each_creature_on_the_battlefield() {
     let e = parse_effect("target player gains 2 life for each creature on the battlefield");

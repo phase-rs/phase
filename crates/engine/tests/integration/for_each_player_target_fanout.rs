@@ -1,3 +1,4 @@
+use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::object_reads::Reader;
@@ -8,9 +9,10 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, ManaChoice, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -18,6 +20,7 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 const NILS: &str = "Nils, Discipline Enforcer";
 const HELVAULT: &str = "Battle at the Helvault";
 const VAULT_13: &str = "Vault 13: Dweller's Journey";
@@ -26,6 +29,8 @@ const JUNKER: &str = "Demonic Junker";
 const ABSENCE: &str = "Unexplained Absence";
 const DESECRATE: &str = "Desecrate Reality";
 const VRONOS: &str = "Vronos, Masked Inquisitor";
+const JUDGMENT_TEXT: &str =
+    "For any number of opponents, destroy target nonland permanent that player controls.";
 
 fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     let db = shared_card_db().expect("printed card fixture");
@@ -75,7 +80,18 @@ fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone
 }
 
 fn table(players: u8, phase: Phase) -> GameScenario {
-    let mut scenario = GameScenario::new_n_player(players, 42);
+    funded(GameScenario::new_n_player(players, 42), phase)
+}
+
+/// Two-Headed Giant with teams {P0, P1} and {P2, P3}.
+fn team_table(phase: Phase) -> GameScenario {
+    funded(
+        GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42),
+        phase,
+    )
+}
+
+fn funded(mut scenario: GameScenario, phase: Phase) -> GameScenario {
     scenario.at_phase(phase);
     scenario.with_mana_pool(
         P0,
@@ -92,6 +108,16 @@ fn table(players: u8, phase: Phase) -> GameScenario {
         .collect(),
     );
     scenario
+}
+
+fn judgment(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Windgrace's Judgment", true, JUDGMENT_TEXT)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+        })
+        .id()
 }
 
 fn bear(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
@@ -151,16 +177,24 @@ fn slots(runner: &GameRunner) -> &[TargetSelectionSlot] {
 }
 
 fn assert_slots(runner: &GameRunner, expected: &[(PlayerId, &[ObjectId])]) {
+    assert_object_slots(runner, expected, true);
+}
+
+fn assert_mandatory_slots(runner: &GameRunner, expected: &[(PlayerId, &[ObjectId])]) {
+    assert_object_slots(runner, expected, false);
+}
+
+fn assert_object_slots(runner: &GameRunner, expected: &[(PlayerId, &[ObjectId])], optional: bool) {
     let offered = slots(runner);
     assert_eq!(
         offered.len(),
         expected.len() * 2,
-        "one optional object slot per eligible seat"
+        "one object slot per eligible seat"
     );
     for (pair, (seat, objects)) in offered.as_chunks::<2>().0.iter().zip(expected) {
         assert!(!pair[0].optional);
         assert_eq!(pair[0].legal_targets, [TargetRef::Player(*seat)]);
-        assert!(pair[1].optional);
+        assert_eq!(pair[1].optional, optional);
         assert_eq!(pair[1].legal_targets.len(), objects.len());
         assert!(objects
             .iter()
@@ -1196,4 +1230,176 @@ fn desecrate_reality_all_declined_resolves_adamant() {
     complete(&mut runner);
     assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 2]);
     assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
+}
+
+/// CR 601.2c: each opponent's slot offers only that player's nonland
+/// permanents, and a seat without one has no slot.
+#[test]
+fn judgment_destroys_one_nonland_permanent_per_opponent() {
+    let mut scenario = table(4, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let own = bear(&mut scenario, P0);
+    let creature = bear(&mut scenario, P1);
+    let ring = printed(&mut scenario, P2, "Sol Ring", Zone::Battlefield);
+    let forests =
+        [P1, P2, P3].map(|player| printed(&mut scenario, player, "Forest", Zone::Battlefield));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P1, &[creature]), (P2, &[ring])]);
+    let offered: Vec<_> = legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseTarget { target } => Some(target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offered.len(), 2, "{offered:?}");
+    assert!(offered.contains(&Some(TargetRef::Object(creature))));
+    assert!(offered.contains(&None));
+
+    choose_seats(&mut runner, &[(P1, Some(creature)), (P2, Some(ring))]);
+    assert_eq!(
+        targets(&runner, spell).1,
+        [creature, ring].map(TargetRef::Object)
+    );
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, [creature, ring, spell]),
+        [Zone::Graveyard; 3]
+    );
+    assert_eq!(zones(&runner, [own]), [Zone::Battlefield]);
+    assert_eq!(zones(&runner, forests), [Zone::Battlefield; 3]);
+}
+
+fn announce_judgment_against_two_bears() -> (GameRunner, ObjectId, [ObjectId; 3]) {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let creatures = [P0, P1, P2].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P1, &[creatures[1]]), (P2, &[creatures[2]])]);
+    (runner, spell, creatures)
+}
+
+/// CR 107.1c: the caster may pick any subset of the opponents.
+#[test]
+fn judgment_can_skip_an_opponent() {
+    let (mut runner, spell, creatures) = announce_judgment_against_two_bears();
+    choose_seats(&mut runner, &[(P1, None), (P2, Some(creatures[2]))]);
+    assert_eq!(targets(&runner, spell).1, [TargetRef::Object(creatures[2])]);
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, creatures),
+        [Zone::Battlefield, Zone::Battlefield, Zone::Graveyard]
+    );
+}
+
+/// CR 107.1c + CR 115.6: "any number" includes zero, and the untargeted spell
+/// still resolves.
+#[test]
+fn judgment_can_skip_every_opponent() {
+    let (mut runner, spell, creatures) = announce_judgment_against_two_bears();
+    choose_seats(&mut runner, &[(P1, None), (P2, None)]);
+    let (entry, announced) = targets(&runner, spell);
+    assert_eq!(announced, []);
+    let events = complete(&mut runner);
+    assert!(events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == entry)
+    ));
+    assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
+    assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 3]);
+}
+
+/// CR 115.6: a spell that allows zero targets can be cast with none available.
+#[test]
+fn judgment_can_be_cast_without_an_eligible_permanent() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let own = bear(&mut scenario, P0);
+    let forests =
+        [P1, P2].map(|player| printed(&mut scenario, player, "Forest", Zone::Battlefield));
+    let mut runner = scenario.build();
+    assert!(legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell)
+    ));
+    cast(&mut runner, spell);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(targets(&runner, spell).1, []);
+    complete(&mut runner);
+    assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
+    assert_eq!(zones(&runner, [own]), [Zone::Battlefield]);
+    assert_eq!(zones(&runner, forests), [Zone::Battlefield; 2]);
+}
+
+/// CR 608.2b: a permanent its chosen opponent no longer controls is an illegal
+/// target, and the other target is still destroyed.
+#[test]
+fn judgment_loses_a_target_that_changes_controller() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let ray = printed(&mut scenario, P0, "Ray of Command", Zone::Hand);
+    let creatures = [P1, P2].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P1, &[creatures[0]]), (P2, &[creatures[1]])]);
+    choose_seats(
+        &mut runner,
+        &[(P1, Some(creatures[0])), (P2, Some(creatures[1]))],
+    );
+    runner.cast(ray).target_object(creatures[0]).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&creatures[0]].controller, P0);
+    assert_eq!(
+        zones(&runner, creatures),
+        [Zone::Battlefield, Zone::Graveyard]
+    );
+}
+
+/// CR 102.3: a teammate is not an opponent, so their permanent is not offered.
+#[test]
+fn judgment_offers_no_slot_for_a_teammate() {
+    let mut scenario = team_table(Phase::PreCombatMain);
+    let spell = judgment(&mut scenario);
+    let creatures = [P0, P1, P2, P3].map(|player| bear(&mut scenario, player));
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P2, &[creatures[2]]), (P3, &[creatures[3]])]);
+    choose_seats(
+        &mut runner,
+        &[(P2, Some(creatures[2])), (P3, Some(creatures[3]))],
+    );
+    complete(&mut runner);
+    assert_eq!(
+        zones(&runner, creatures),
+        [
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Graveyard
+        ]
+    );
+}
+
+/// CR 102.3 + CR 601.2c: "for each opponent" requires no target from a
+/// teammate, so one without permanents does not stop the cast.
+#[test]
+fn blatant_thievery_requires_no_target_from_a_teammate() {
+    let mut scenario = team_table(Phase::PreCombatMain);
+    let spell = printed(&mut scenario, P0, "Blatant Thievery", Zone::Hand);
+    let [stolen, kept] = [P2, P2].map(|player| bear(&mut scenario, player));
+    let other = bear(&mut scenario, P3);
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_mandatory_slots(&runner, &[(P2, &[stolen, kept]), (P3, &[other])]);
+    choose_seats(&mut runner, &[(P2, Some(stolen)), (P3, Some(other))]);
+    complete(&mut runner);
+    assert_eq!(
+        [stolen, other, kept].map(|id| runner.state().objects[&id].controller),
+        [P0, P0, P2]
+    );
+    assert_eq!(zones(&runner, [spell]), [Zone::Graveyard]);
 }

@@ -3498,6 +3498,8 @@ fn starts_prefix_clause(current_lower: &str) -> bool {
         tag("when "),
         tag("whenever "),
         tag("for each "),
+        // CR 601.2c: the head's comma belongs to the instruction it opens.
+        tag("for any number of opponents"),
         tag("otherwise"),
         tag("if not"),
         tag("the next time "),

@@ -95,6 +95,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sphinx of foresight",
     "spoils of the vault",
     "voltaic visionary",
+    "windgrace's judgment",
     "witherbloom apprentice",
     "yamabushi's flame",
     "zimone the calculating",

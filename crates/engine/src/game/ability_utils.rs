@@ -10292,7 +10292,9 @@ fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Ve
     players::apnap_order_from(state, None, ability.controller)
         .into_iter()
         .filter(|&id| {
-            (*population == PlayerFilter::All || id != ability.controller)
+            // CR 102.3: in a game between teams a teammate is not an opponent.
+            (*population == PlayerFilter::All
+                || players::is_opponent(state, ability.controller, id))
                 && players::player_exists_for_choice(state, id)
         })
         .collect()
