@@ -9511,41 +9511,48 @@ impl IfExtraction {
     }
 }
 
-/// CR 508.1a + CR 508.4: These conditions refer to declared attackers in the
-/// current combat, including creatures subsequently removed from combat.
-fn parse_attacked_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
+/// CR 508.1a + CR 509.1g: These conditions refer to creatures that attacked or
+/// blocked in the current combat, including creatures since removed from combat
+/// (CR 506.4). A creature that entered attacking or blocking never "attacked" or
+/// "blocked" (CR 508.4 + CR 509.4).
+fn parse_declared_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
     use super::oracle_nom::condition::parse_ge_threshold;
 
-    let source = map(
-        preceded(
-            tag("~"),
-            opt(preceded(
-                tag(" and "),
-                terminated(parse_ge_threshold, tag("other creatures")),
-            )),
-        ),
-        |count| match count {
+    let source_history = map(
+        preceded(tag("~ attacked"), opt(tag(" or blocked"))),
+        |or_blocked| match or_blocked {
             None => TriggerCondition::SourceAttackedThisCombat,
-            Some(count) => TriggerCondition::And {
+            Some(_) => TriggerCondition::Or {
                 conditions: vec![
                     TriggerCondition::SourceAttackedThisCombat,
-                    TriggerCondition::AttackersDeclaredCount {
-                        subject: AttackersDeclaredCountSubject::CurrentCombat {
-                            exclude_source: SourceExclusion::Exclude,
-                        },
-                        comparator: Comparator::GE,
-                        count,
-                    },
+                    TriggerCondition::SourceBlockedThisCombat,
                 ],
             },
         },
     );
-    preceded(
-        tag("if "),
-        terminated(
-            source,
-            pair(tag(" attacked this combat"), peek(alt((tag(","), eof)))),
+    let source_and_others = map(
+        delimited(
+            tag("~ and "),
+            parse_ge_threshold,
+            tag("other creatures attacked"),
         ),
+        |count| TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::SourceAttackedThisCombat,
+                TriggerCondition::AttackersDeclaredCount {
+                    subject: AttackersDeclaredCountSubject::CurrentCombat {
+                        exclude_source: SourceExclusion::Exclude,
+                    },
+                    comparator: Comparator::GE,
+                    count,
+                },
+            ],
+        },
+    );
+    delimited(
+        tag("if "),
+        alt((source_history, source_and_others)),
+        pair(tag(" this combat"), peek(alt((tag(","), eof)))),
     )
     .parse(input)
 }
@@ -9975,7 +9982,7 @@ fn extract_if_condition_with_card_name(
     }
 
     // CR 603.4: Only a leading if-clause gates the trigger and its resolution.
-    if let Ok((rest, condition)) = parse_attacked_this_combat_condition(&lower) {
+    if let Ok((rest, condition)) = parse_declared_this_combat_condition(&lower) {
         return IfExtraction::hoisted(
             strip_condition_clause(text, 0, lower.len() - rest.len()),
             condition,
