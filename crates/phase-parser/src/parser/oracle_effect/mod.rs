@@ -55365,7 +55365,7 @@ fn leading_reveal_guard(
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
     let adjacent = clauses.last().is_some_and(single_top_reveal);
     let guard = conditions::single_reveal_guard(text, |description| {
-        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+        if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
         } else if hand_or_search {
             None
@@ -55381,13 +55381,20 @@ fn leading_reveal_guard(
     let Some((gate, body)) = guard else {
         return Ok(None);
     };
-    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
-    let bound = if named_hand {
-        named_hand_reveal(clauses)
-    } else if hand_or_search {
-        return Ok(None);
-    } else {
-        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    let (bound, named_hand) = match &gate {
+        AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+            ..
+        } if crate::types::ability::is_card_with_literal_name(filter) => {
+            (placed_library_reveal(clauses), false)
+        }
+        AbilityCondition::QuantityCheck { .. } => (named_hand_reveal(clauses), true),
+        _ if hand_or_search => return Ok(None),
+        AbilityCondition::RevealedHasCardType { .. } => (true, false),
+        _ => (adjacent, false),
     };
     if bound {
         Ok(Some(LeadingRevealGuard {
@@ -55440,6 +55447,33 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
                     == Some(&TargetFilter::ParentTargetController)
         }
         (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
+/// its members. Before assembly a public library reveal can still be a Dig.
+fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
+    let [reveal, placement] = clauses else {
+        return false;
+    };
+    if !clauses
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !crate::types::ability::places_whole_tracked_set(&placement.parsed.effect)
+    {
+        return false;
+    }
+    match &reveal.parsed.effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count,
+        } => *count > 1,
+        effect @ Effect::Dig {
+            count: QuantityExpr::Fixed { value },
+            source,
+            ..
+        } => *value > 1 && source.is_library() && is_plain_reveal_top_dig(effect),
         _ => false,
     }
 }
