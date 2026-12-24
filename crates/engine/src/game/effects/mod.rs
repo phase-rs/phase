@@ -38599,9 +38599,9 @@ fn resolve_chain_body(
             // consumer but keep resolving trailing sequential siblings (Samwise
             // the Stouthearted → Ring tempts you).
 
-            // CR 608.2c + CR 609.3: the skipped instruction made no token, so a later "those
-            // tokens" names none, and not the tokens an earlier spell made.
-            if crate::analysis::ability_graph::resolution_token_mint(&sub.effect).is_some() {
+            // CR 608.2c + CR 609.3: the skipped instruction created nothing, so a later "those
+            // tokens" names nothing, and not the tokens an earlier spell made.
+            if sub.effect.publishes_created_referent() {
                 state.last_created_token_ids.clear();
             }
             if let Some(trailing) = sub.sub_ability.as_ref() {
