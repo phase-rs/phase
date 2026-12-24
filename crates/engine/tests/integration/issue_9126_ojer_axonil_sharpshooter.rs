@@ -95,6 +95,11 @@ fn sharpshooter_ping_at_creature_with_ojer_stays_one() {
 /// Announce Goblin Sharpshooter's `{T}` ping and leave it on the stack without
 /// resolving, so a spell can be cast in response (CR 602.2b: the ability is on
 /// the stack at the post-announcement priority window).
+///
+/// CR 601.2c: "The player announces their choice of an appropriate object or
+/// player for each target the spell requires." This test unconditionally asserts
+/// the TargetSelection prompt appears, chooses P1, then confirms the ability is
+/// on the stack at P0's priority.
 fn arm_ping(runner: &mut GameRunner, sharpshooter: ObjectId, ability_index: usize) {
     runner
         .act(GameAction::ActivateAbility {
@@ -103,20 +108,26 @@ fn arm_ping(runner: &mut GameRunner, sharpshooter: ObjectId, ability_index: usiz
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Sharpshooter {T} activation announces");
-    for _ in 0..16 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .expect("ChooseTarget names the ping's recipient");
-            }
-            WaitingFor::Priority { .. } => return,
-            other => panic!("unexpected waiting_for while arming the ping: {other:?}"),
-        }
+
+    // CR 601.2c: the controller must announce targets. Assert the prompt appears.
+    match runner.state().waiting_for.clone() {
+        WaitingFor::TargetSelection { .. } => {}
+        other => panic!("expected TargetSelection for Sharpshooter ping, got {other:?}"),
     }
-    panic!("the ping never reached a priority window on the stack");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("ChooseTarget names the ping's recipient");
+
+    // CR 602.2b: after targets are chosen, the ability is on the stack and
+    // priority passes. Confirm we reach P0's priority with the ping on stack.
+    match runner.state().waiting_for.clone() {
+        WaitingFor::Priority { player, .. } => {
+            assert_eq!(player, P0, "expected P0 priority after targeting");
+        }
+        other => panic!("expected Priority for P0 after targeting, got {other:?}"),
+    }
 }
 
 /// CR 614.1a with the "when the damage would be dealt" ruling: Ojer Axonil's
