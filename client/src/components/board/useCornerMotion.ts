@@ -12,6 +12,8 @@ interface Shown {
   move?: { from: Box; animation: Animation };
   /** A new button's fade-in, while it may still be running. */
   enter?: Animation;
+  /** A button lighting up under other words: its colour coming back, while it may still be running. */
+  lift?: Animation;
 }
 /** One fading picture, still tracked by its place so a later change can take over from it. */
 interface Picture {
@@ -147,6 +149,9 @@ function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, f
 /** Each move's inverse scale on its label, so stopping the move also stops the label's: no squashed words are left behind. */
 const labelMoves = new WeakMap<Animation, Animation>();
 
+/** The fill a dimmed button shows: its idle colour at the dimmed strength, over the panel's own. */
+const DIM_FILL = "color-mix(in srgb, var(--corner-idle-fill) 40%, var(--color-slate-950))";
+
 /** Stops a place's move and its label's counter-scale together. */
 function stop(move: Shown["move"]) {
   if (!move) return;
@@ -276,6 +281,8 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         place.move = undefined;
         place.enter?.cancel();
         place.enter = undefined;
+        place.lift?.cancel();
+        place.lift = undefined;
         unreveal(place.el);
       }
       for (const slot of [...active.keys()]) dropPicture(slot);
@@ -328,12 +335,14 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
       const was = before.get(slot);
       const place = placeOf(el, panel);
       const box = place.box;
-      const next: Shown = { face: el.dataset.cornerFace ?? "", ...place, copy: pictureOf(el), el, enter: was?.enter };
+      const next: Shown = { face: el.dataset.cornerFace ?? "", ...place, copy: pictureOf(el), el, enter: was?.enter, lift: was?.lift };
       after.set(slot, next);
       if (!duration) {
         stop(was?.move);
         was?.enter?.cancel();
         next.enter = undefined;
+        was?.lift?.cancel();
+        next.lift = undefined;
         unreveal(el);
         dropPicture(slot);
         continue;
@@ -427,6 +436,12 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         // throughout: any fade-in still running on them stops.
         unreveal(el);
         if (copy.textContent !== next.copy.textContent) reveal(el, duration);
+        // Under new words the dimmed picture is gone by half time, so the button brings its colour back itself, over the
+        // whole movement. No opacity, which the press guard would read as words still hidden.
+        was.lift?.cancel();
+        next.lift = was.face.startsWith("dim ") && !next.face.startsWith("dim ") && was.copy.textContent !== next.copy.textContent
+          ? el.animate([{ backgroundColor: DIM_FILL, offset: 0 }], { duration, easing: "linear" })
+          : undefined;
       }
       if (!same(from, box)) {
         next.move = { from, animation: slide(el, box, from, box, duration) };
