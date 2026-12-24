@@ -1060,8 +1060,9 @@ fn declaration_offerable_reserving(
     )
 }
 
-/// CR 118.3 + CR 118.9d + CR 601.2h: the cast's required costs still owed
-/// beside the one being declared or paid, each listed once. The cast variant's
+/// CR 118.3 + CR 118.9d + CR 601.2h: the cast's unpaid variant residual,
+/// deferred required cost and required flow beside the one being declared or
+/// paid, each listed once. The cast variant's
 /// residual rides the pending once the declaration tail stashes it; before that
 /// it is `declared_residual`, or, for a cast still deferring its targets (the
 /// tail runs after them), recomputed from the variant.
