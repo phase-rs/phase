@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "LoopRecordingKey::Held carries a turn scope; loop_keys_held maps each seat to its scope"
+}

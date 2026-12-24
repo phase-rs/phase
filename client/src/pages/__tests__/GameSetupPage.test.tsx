@@ -324,6 +324,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       return {
         off: within(label).getByText("Off", { selector: "button" }),
         interactive: within(label).getByText("Interactive", { selector: "button" }),
+        tournament: within(label).getByText("Tournament", { selector: "button" }),
       };
     }
 
@@ -344,6 +345,26 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
       expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=interactive");
+    });
+
+    it("offers Tournament for an AI game and carries it into the game URL", async () => {
+      act(() => {
+        usePreferencesStore.setState({ lastFormat: "Momir", lastPlayerCount: 2 });
+      });
+      renderGameSetupPage();
+      const user = userEvent.setup();
+
+      const { tournament } = await comboDetectorSegments();
+      expect(tournament).toBeEnabled();
+      expect(tournament).toHaveAttribute(
+        "title",
+        "Hold Ctrl (⌘ on Mac) from your loop's first play until its last step resolves; only loops you play while holding it are offered to you. Mandatory loops end automatically only while a player is holding the key. An AI player holds it through each of its own turns.",
+      );
+      await user.click(tournament);
+      expect(usePreferencesStore.getState().lastLoopDetection).toEqual({ type: "Tournament" });
+
+      await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
+      expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=tournament");
     });
 
     it("persists each toggle, the last one written winning", async () => {

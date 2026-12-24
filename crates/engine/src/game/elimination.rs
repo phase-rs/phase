@@ -2858,7 +2858,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 // CR 601.2c + CR 601.2e + CR 733.1: a required declaration lost
                 // every legal target, so no rebuilt set exists and the illegal
                 // cast returns to the moment before it was proposed. Reverse it as
-                // a cancel would and give the caster priority.
+                // a cancel would.
                 Err(build_error) => {
                     tracing::debug!(
                         %error,
@@ -3018,8 +3018,8 @@ fn rebuild_cast_target_selection_prompt_after_departure(
 /// walk has nothing left to answer, so an `Err` cancels the announcement
 /// instead — an engine-fallback rollback, not a rules-mandated cancellation:
 /// undo everything the partial settlement touched, then return the
-/// spell/ability to before it was proposed and give its controller priority
-/// (the same outcome `CancelCast` has at this prompt).
+/// spell/ability to before it was proposed, with the outcome `CancelCast` has
+/// at this prompt.
 fn complete_rebuilt_cast_target_selection(
     state: &mut GameState,
     pending_cast: &PendingCast,
@@ -3085,7 +3085,7 @@ fn try_departure_announcement_tail(
 /// undoing the concession (CR 104.3a), so the cast is reversed with the same
 /// authority a `CancelCast` uses at this prompt: the announcement's placeholder
 /// stack entry is removed, its payments are restored, and the controller
-/// receives priority.
+/// receives priority, or the madness or miracle offer the cast came from.
 fn cancel_after_failed_rebuild(
     state: &mut GameState,
     pending_cast: &PendingCast,

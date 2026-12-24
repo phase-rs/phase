@@ -74,7 +74,10 @@
     "label": "Rilevatore di combo (sperimentale)",
     "title": "Rileva i loop infiniti: termina automaticamente i loop obbligatori, offre scorciatoie per i loop controllati da un giocatore e mostra le risorse ∞ (disattivato per impostazione predefinita)",
     "off": "Disattivato",
-    "interactive": "Interattivo"
+    "interactive": "Interattivo",
+    "tournament": "Torneo",
+    "interactiveTitle": "I loop obbligatori terminano automaticamente; per i loop controllati da un giocatore vengono offerte scorciatoie.",
+    "tournamentTitle": "Tieni premuto Ctrl (⌘ su Mac) dalla prima giocata del tuo loop finché il suo ultimo passo non si risolve; ti vengono offerti solo i loop che giochi mentre lo tieni premuto. I loop obbligatori terminano automaticamente solo mentre un giocatore tiene premuto il tasto. Un giocatore IA lo tiene premuto durante ciascuno dei propri turni."
   },
   "gameMenu": {
     "sections": {
