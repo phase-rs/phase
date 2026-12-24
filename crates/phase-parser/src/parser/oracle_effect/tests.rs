@@ -128799,8 +128799,9 @@ fn counter_pronoun_after_resolution_exile_pick_binds_the_exiled_card() {
     );
 }
 
-/// CR 608.2c: after the same resolution-time exile pick, "that creature" names an
-/// earlier target, and "it" across a sentence break keeps its own referent.
+/// Regression guard for the existing parser binding in these synthetic clauses:
+/// after the same resolution-time exile pick, "that creature" and a conditional
+/// "it" keep the referent they had.
 ///
 /// Both texts are synthetic. No printed card puts a counter on "that creature" in
 /// the same sentence as an untargeted exile; the nearest is Heated Argument, whose

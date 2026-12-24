@@ -4952,9 +4952,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
 
             // CR 400.7j + CR 608.2c: in "exile a card from your hand and put a counter on
             // it", "it" is the card this effect just exiled. The pick was not a target
-            // (CR 115.10a), so read it from the chain's exiled set. A sentence break or
-            // "that creature" keeps its own referent.
-            if defs.last().is_some_and(is_resolution_exile_pick)
+            // (CR 115.10a), so read it from the chain's exiled set. This applies only to
+            // an unconditional continuation with a bare object-pronoun counter recipient.
+            if env
+                .resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+                .is_some_and(|index| is_resolution_exile_pick(&defs[index]))
                 && counter_recipient_is_object_pronoun(&source_text_lower)
             {
                 for current in &mut current_defs {

@@ -379,13 +379,14 @@ fn the_master_puts_a_takeover_counter_on_the_picked_creature() {
     assert_eq!(total_counters(&runner, master), 0);
 }
 
-/// Across a sentence break the counter's "it" stays on the triggering creature.
+/// Regression guard for the existing parser binding in this synthetic clause: the
+/// conditional counter's "it" stays on the triggering creature.
 ///
 /// Synthetic text: no printed card has this shape. The nearest printed card is
 /// Imoen, Honorable Trickster ("you may exile an instant or sorcery card from your
 /// graveyard. If you do, put a +1/+1 counter on each creature you control").
 #[test]
-fn counter_after_a_sentence_break_stays_on_the_triggering_creature() {
+fn conditional_counter_after_exile_pick_stays_on_the_triggering_creature() {
     let mut scenario = main_phase();
     scenario.add_creature_from_oracle(
         P0,
