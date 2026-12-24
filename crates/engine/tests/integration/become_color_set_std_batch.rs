@@ -19,8 +19,9 @@
 //!
 //! Also here: spell-cast triggers that filter on the cast spell's colors
 //! (Questing Druid; Battlegate, Nightsky, Riverfall, Shorecrasher and Woodlurker
-//! Mimic). Those tests cast real spells and assert whether the trigger resolved;
-//! a test labeled as a guard also passes without the parser arm.
+//! Mimic). Those tests cast spells through the real cast pipeline and assert
+//! whether the trigger resolved; a test labeled as a guard also passes without the
+//! parser arm.
 
 use engine::game::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
 use engine::game::combat::can_block_pair;
@@ -836,7 +837,6 @@ fn add_printed_creature_to_hand(scenario: &mut GameScenario, card: &PrintedCreat
     if !card.oracle.is_empty() {
         builder.from_oracle_text(card.oracle);
     }
-    // After the Oracle text: applying the parsed face would overwrite the cost.
     builder.with_mana_cost(ManaCost::Cost {
         generic: card.generic,
         shards: card.shards.to_vec(),
