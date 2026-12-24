@@ -25422,13 +25422,8 @@ pub fn is_hand_or_top_reveal(effect: &Effect) -> bool {
     else {
         return false;
     };
-    let [first, second] = branches.as_slice() else {
+    let [hand, top] = branches.as_slice() else {
         return false;
-    };
-    let (hand, top) = if matches!(*first.effect, Effect::RevealTop { .. }) {
-        (second, first)
-    } else {
-        (first, second)
     };
     plain(top)
         && top.sub_ability.is_none()

@@ -66561,6 +66561,8 @@ fn hand_or_top_reveal_binds_one_present_object_gate() {
     assert!(!next.optional && next.multi_target.is_none() && next.sub_ability.is_none());
 }
 
+// Synthetic: no printed card has these forms; the nearest is Eladamri,
+// Korvecdal. Without the gap the text after "or" would be dropped silently.
 #[test]
 fn hand_or_top_reveal_refuses_an_unread_source() {
     for text in [

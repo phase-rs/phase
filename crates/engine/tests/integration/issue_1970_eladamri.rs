@@ -19,6 +19,8 @@ use engine::types::zones::Zone;
 const SOURCE: &str = "Eladamri, Korvecdal";
 const BEARS: &str = "Grizzly Bears";
 const LAND: &str = "Forest";
+const HAND: &str = "a card from your hand";
+const TOP: &str = "the top card of your library";
 
 struct Table {
     runner: GameRunner,
@@ -144,7 +146,8 @@ impl Table {
         }
     }
 
-    fn choose_source(&mut self, index: usize) {
+    // CR 608.2d: only a zone with a card in it is offered.
+    fn choose_source(&mut self, source: &str) {
         self.assert_private();
         self.reload();
         self.assert_private();
@@ -157,19 +160,26 @@ impl Table {
         else {
             panic!("source choice: {:?}", state.waiting_for)
         };
-        assert_eq!(
-            branch_descriptions,
-            &["a card from your hand", "the top card of your library"]
-        );
+        let mut offered = vec![];
+        if !self.hand.is_empty() {
+            offered.push(HAND);
+        }
+        if !self.library.is_empty() {
+            offered.push(TOP);
+        }
+        assert_eq!(branch_descriptions, &offered);
+        let index = offered.iter().position(|label| *label == source).unwrap();
         let actions = candidate_actions(state);
-        for index in 0..2 {
+        for index in 0..offered.len() {
             assert!(actions
                 .iter()
                 .any(|a| a.action == GameAction::ChooseBranch { index }));
         }
         assert!(self
             .runner
-            .act(GameAction::ChooseBranch { index: 2 })
+            .act(GameAction::ChooseBranch {
+                index: offered.len()
+            })
             .is_err());
         self.act(GameAction::ChooseBranch { index });
     }
@@ -286,7 +296,7 @@ fn hand_creature_keeps_the_nonfirst_pick() {
     let mut t = table(&[LAND, BEARS], &[LAND, BEARS]);
     t.activate();
     t.resolve();
-    t.choose_source(0);
+    t.choose_source(HAND);
     t.choose_hand(1);
     t.check(t.hand[1], BEARS, Zone::Hand, Zone::Battlefield);
 }
@@ -296,7 +306,7 @@ fn hand_land_is_public_but_stays_in_hand() {
     let mut t = table(&[BEARS, LAND], &[BEARS, LAND]);
     t.activate();
     t.resolve();
-    t.choose_source(0);
+    t.choose_source(HAND);
     t.choose_hand(1);
     t.check(t.hand[1], LAND, Zone::Hand, Zone::Hand);
 }
@@ -306,7 +316,7 @@ fn top_land_stays_above_the_second_card() {
     let mut t = table(&[BEARS], &[LAND, BEARS]);
     t.activate();
     t.resolve();
-    t.choose_source(1);
+    t.choose_source(TOP);
     t.check(t.library[0], LAND, Zone::Library, Zone::Library);
 }
 
@@ -317,33 +327,34 @@ fn top_creature_enters_including_a_land_creature() {
         let mut t = table(&[LAND], &[name, LAND]);
         t.activate();
         t.resolve();
-        t.choose_source(1);
+        t.choose_source(TOP);
         t.check(t.library[0], name, Zone::Library, Zone::Battlefield);
     }
 }
 
 #[test]
-fn empty_library_forces_hand() {
+fn empty_library_offers_only_the_hand() {
     let mut t = table(&[BEARS], &[]);
     t.activate();
     t.resolve();
+    t.choose_source(HAND);
     t.choose_hand(0);
     t.check(t.hand[0], BEARS, Zone::Hand, Zone::Battlefield);
 }
 
 #[test]
-fn empty_hand_forces_top() {
+fn empty_hand_offers_only_the_top() {
     let mut t = table(&[], &[BEARS, LAND]);
     t.activate();
     t.resolve();
+    t.choose_source(TOP);
     t.check(t.library[0], BEARS, Zone::Library, Zone::Battlefield);
 }
 
 #[test]
-fn neither_source_ignores_a_prior_reveal() {
+fn no_cards_reveals_and_moves_nothing() {
     let mut t = table(&[], &[]);
     t.activate();
-    t.runner.state_mut().last_revealed_ids = vec![t.helpers[0]];
     t.resolve();
     assert_complete(t.runner.state());
     assert!(t.runner.state().resolution_stack.is_empty());
@@ -382,6 +393,6 @@ fn removal_in_response_leaves_a_blind_top_choice() {
         filter_state_for_viewer(t.runner.state(), P0).objects[&t.library[0]].name,
         "Hidden Card"
     );
-    t.choose_source(1);
+    t.choose_source(TOP);
     t.check(t.library[0], BEARS, Zone::Library, Zone::Battlefield);
 }
