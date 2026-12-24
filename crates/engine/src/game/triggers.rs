@@ -10139,6 +10139,7 @@ fn collect_pending_triggers_with_collection(
                                     );
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
+                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
                                             cost: unless_cost,
                                             payer: TargetFilter::TriggeringSpellController,
                                         });
@@ -19062,9 +19063,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
 /// not.
 ///
 /// The `Priority` test keeps the guard off genuine CR 117.5 boundaries, where a
-/// batch must be ordered promptly rather than deferred; an unconditional guard
-/// is measurably rejected by
-/// `analysis::corpus_tests::drive_row_classifies_corpus_via_shared_pipeline`.
+/// batch must be ordered promptly rather than deferred.
 /// The `resolution_stack` test is a deliberate narrowing to non-`Priority`
 /// waits that own a live frame — CR 508.2b / CR 510.3a put declare-attackers
 /// and combat-damage triggers on the stack before the active player gets
@@ -22474,6 +22473,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. } => false,
@@ -58554,6 +58554,7 @@ pub mod tests {
         contexts.push(candidate(&mut state, "(a) accepted", &|_| {}));
         contexts.push(candidate(&mut state, "(b) unless_pay", &|pending| {
             pending.ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
@@ -60665,8 +60666,10 @@ pub mod tests {
         // The coin-keep prompt is the pause this helper's coin-flip caller leaves behind.
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![
+                crate::types::ability::CoinFlipResult::Won,
+                crate::types::ability::CoinFlipResult::Lost,
+            ]],
             call: None,
         };
         (state, events)
@@ -62316,7 +62319,7 @@ pub mod tests {
             fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::Cost {
                         generic: 0,
                         shards: vec![],
@@ -62393,7 +62396,7 @@ pub mod tests {
                 (
                     id,
                     Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::generic(1),
                     },
                 )
@@ -62654,7 +62657,7 @@ pub mod tests {
         // A printed Suspend card carries the keyword and the two triggers that
         // `synthesize_suspend` gives every printed Suspend card (CR 702.62a).
         let suspend = Keyword::Suspend {
-            count: 4,
+            count: crate::types::keywords::SuspendCount::Fixed(4),
             cost: ManaCost::generic(1),
         };
         let mut face = crate::types::card::CardFace {
@@ -62814,7 +62817,7 @@ pub mod tests {
                 .any(|keyword| keyword.kind() == KeywordKind::Suspend)
         };
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: crate::types::keywords::SuspendCount::Fixed(0),
             cost: ManaCost::generic(1),
         };
 
@@ -63466,7 +63469,7 @@ pub mod tests {
                 source,
                 suspended,
                 Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::generic(1),
                 },
             ));
@@ -63546,7 +63549,7 @@ pub mod tests {
                 fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::default(),
                     },
                 }],
@@ -63693,7 +63696,7 @@ pub mod tests {
                     fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Suspend {
-                            count: 0,
+                            count: crate::types::keywords::SuspendCount::Fixed(0),
                             cost: ManaCost::Cost {
                                 generic: 0,
                                 shards: vec![],
@@ -64606,7 +64609,7 @@ pub mod tests {
             Keyword::DoubleTeam,
             Keyword::Soulbond,
             Keyword::Suspend {
-                count: 1,
+                count: crate::types::keywords::SuspendCount::Fixed(1),
                 cost: ManaCost::default(),
             },
             Keyword::Afflict(1),
@@ -72867,6 +72870,7 @@ mod milled_observer_life_gain_tests {
                 "unless_pay",
                 edited(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })

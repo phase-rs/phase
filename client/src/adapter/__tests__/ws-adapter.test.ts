@@ -529,7 +529,9 @@ describe("WebSocketAdapter", () => {
     }
   });
 
-  it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])("repeatable_version join %s", async (version) => {
+  it.each((["Teamwork", "Conspire"] as const).flatMap(current =>
+      [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION].map(version => [version, current] as const)))(
+      "repeatable_version join %s %s", async (version, current) => {
     MockWebSocket.last = null;
     const joining = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
       "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
@@ -549,7 +551,7 @@ describe("WebSocketAdapter", () => {
         expect(socket.close).toHaveBeenCalledOnce();
         expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
       } else {
-        const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1);
+        const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1, current);
         socket.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: {
           state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
           your_player: 0, player_token: "token", full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 1,
@@ -747,7 +749,7 @@ describe("WebSocketAdapter", () => {
     },
   );
 
-  it.each(actionFrames)("submits each captured declaration once for %s", async (name) => {
+  it.each(actionFrames.flatMap(name => kickerActions.map(action => [name, action] as const)))("submits each captured declaration once for %s %j", async (name, action) => {
     const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
     if (chooser !== adapter.playerId) {
@@ -764,14 +766,18 @@ describe("WebSocketAdapter", () => {
     const update = (state: unknown, derived = {}) => ws.dispatchSynthetic("message", JSON.stringify({
       type: "StateUpdate", data: { state, derived, viewer_interaction: interaction, events: [], log_entries: [], legal_actions: [] },
     }));
-    for (const action of kickerActions) {
+    {
       update({ ...createMockState(), waiting_for: wait }, { choice_presentation: view });
       const active = await adapter.getState();
       expect(active.waiting_for).toEqual(wait);
       expect(adapter.playerId).toBe(chooser);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
       expect(wait.data.player).toBe(0);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
+      expect(active.derived?.choice_presentation).toEqual(view);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      if (interaction) expect(snapshot.legalResult.viewerInteraction).toEqual(interaction);
       const before = ws.send.mock.calls.length;
       const pending = adapter.submitAction(structuredClone(action), chooser);
       update(createMockState());
@@ -2918,8 +2924,9 @@ describe("WebSocketAdapter", () => {
       return { subject, socket };
     }
 
-    it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])(
-      "repeatable_version reconnect %s", async (version) => {
+    it.each((["Teamwork", "Conspire"] as const).flatMap(current =>
+      [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION].map(version => [version, current] as const)))(
+      "repeatable_version reconnect %s %s", async (version, current) => {
         vi.useFakeTimers();
         const { subject, socket } = await liveReconnectFixture();
         try {
@@ -2927,7 +2934,7 @@ describe("WebSocketAdapter", () => {
           await vi.advanceTimersByTimeAsync(1000);
           const hello = JSON.parse(HEARTBEAT_HELLO);
           hello.data.protocol_version = version;
-          const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1);
+          const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1, current);
           const candidate = MockWebSocket.last!;
           const adopted = await completeHandshake(subject, JSON.stringify(hello), JSON.stringify({
             type: "GameStarted", data: {

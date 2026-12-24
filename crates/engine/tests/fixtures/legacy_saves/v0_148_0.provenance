@@ -159,3 +159,27 @@ fn generate_copied_key_drafts_v1480_fixture() {
     std::fs::write(&path, &json).unwrap();
     println!("GEN FIXTURE written to {path} ({} bytes)", json.len());
 }
+
+------------------------------------------------------------------------
+
+Frozen v0.148.0 save for the equip-numbering check (resolution-state wire version 26).
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_148_0/sturdy_shield_puresteel_metalcraft_pool_cc.json.gz
+  gzip size: 123091 bytes
+  gzip SHA-256: 571927da318d5d83e6b01982368090dea29bac18ebdc5a9b78ea4ec5b3b2fd27
+  JSON size: 760302 bytes
+  JSON SHA-256: 925dfb80fcdc8f0f544a51c782ad18131a5cd53bfeb0d2de5f364af30b6b4c3b
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
+
+State: game A of ../token_equip_v0_148_v12.provenance, P0's main phase with an empty
+  stack, right after Sol Ring was tapped for {C}{C} and before the Shield's index 1 was
+  activated. U.S.Agent, John Walker carries Sturdy Shield; Puresteel Paladin and
+  Ornithopter are on the battlefield (metalcraft). The released engine listed the
+  Shield's equips as {2}, {2}, {0}.
+  GEN save: P0_battlefield=["Plains", "Sol Ring", "Ornithopter", "Plains", "Plains", "Plains", "Plains", "Plains", "Plains", "Plains", "Plains", "U.S.Agent, John Walker", "Sturdy Shield", "Puresteel Paladin"] attached=["Sturdy Shield->Some(Object(ObjectId(13)))"] P0_pool=2 P0_hand=2 turn=17 phase=PreCombatMain stack_len=0 waiting_for="Priority"
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with serde_json::to_string.
+
+Commit, command, output and generator source: ../token_equip_v0_148_v12.provenance,
+  game A. Never regenerate it with a newer engine.

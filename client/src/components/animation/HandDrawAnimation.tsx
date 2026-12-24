@@ -16,7 +16,7 @@ import { GAME_Z } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
-import { createHandSettleTracker, createDrawRaiseFollower, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { createHandSettleTracker, createDrawRaiseFollower, drawHandRaise, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 import { useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -119,6 +119,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     let tracking = false;
     const fanSettled = createHandSettleTracker(ownerId);
     const raiseNow = createDrawRaiseFollower(ownerId);
+    // Stated before the first frame: a slow page can commit the hand before it paints one.
+    node.setAttribute("data-draw-aim", poseBox({ ...to, y: to.y + drawHandRaise(ownerId) }));
     const paint = (pose: CardPose) => {
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
