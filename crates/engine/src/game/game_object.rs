@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::arithmetic::saturating_pt_add;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     additional_cost_instance_payment_count, additional_cost_instance_payment_count_for_ordinal,
@@ -2650,6 +2651,44 @@ impl GameObject {
         self.toughness = toughness;
     }
 
+    /// The perpetual +N/+M still in force on this object. A perpetual set of base
+    /// power and toughness overwrites every earlier bonus. Digital-only Alchemy,
+    /// no CR entry.
+    pub(crate) fn perpetual_pt_bonus(&self) -> (i32, i32) {
+        use crate::types::ability::{PerpetualModification, QuantityExpr};
+        self.perpetual_mods
+            .iter()
+            .fold((0, 0), |bonus, modification| match modification {
+                PerpetualModification::ModifyPowerToughness {
+                    power: QuantityExpr::Fixed { value: power },
+                    toughness: QuantityExpr::Fixed { value: toughness },
+                    keywords: _,
+                } => (
+                    saturating_pt_add(bonus.0, *power),
+                    saturating_pt_add(bonus.1, *toughness),
+                ),
+                PerpetualModification::SetBasePowerToughness { .. }
+                | PerpetualModification::Become { .. } => (0, 0),
+                // `apply_perpetual_modification` never records a live expression.
+                PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::GrantKeywords { .. }
+                | PerpetualModification::ModifyCost { .. }
+                | PerpetualModification::GrantAbility { .. } => bonus,
+            })
+    }
+
+    /// Set live power to `value` plus the perpetual bonus. CR 613.4c: an effect
+    /// that modifies without setting applies after layers 7a and 7b.
+    pub(crate) fn set_power_with_perpetual_bonus(&mut self, value: i32) {
+        self.power = Some(saturating_pt_add(value, self.perpetual_pt_bonus().0));
+    }
+
+    /// Toughness counterpart of [`Self::set_power_with_perpetual_bonus`]
+    /// (CR 613.4c).
+    pub(crate) fn set_toughness_with_perpetual_bonus(&mut self, value: i32) {
+        self.toughness = Some(saturating_pt_add(value, self.perpetual_pt_bonus().1));
+    }
+
     /// CR 510.1a + CR 101.1 + CR 613.11: Record a rule effect that changes the
     /// basis this creature uses to assign combat damage. Toughness takes
     /// precedence when both bases apply (Loot, the Anomaly ruling 2026-08-21),
@@ -3282,7 +3321,9 @@ impl GameObject {
     /// Apply an Alchemy "perpetually" modification to this card: record it on the
     /// object (so it persists across zones/serialization and can be re-applied
     /// after a copy rebuilds base characteristics) and edit the corresponding
-    /// persistent characteristic. Increment 1: base power/toughness.
+    /// persistent characteristic. Increment 1: base power/toughness. A +N/+M bonus
+    /// is baked into the base; effects that set power or toughness restore it
+    /// through `perpetual_pt_bonus`.
     pub fn apply_perpetual_modification(
         &mut self,
         modification: &crate::types::ability::PerpetualModification,

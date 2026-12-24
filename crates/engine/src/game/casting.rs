@@ -20923,8 +20923,8 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
         return false;
     };
     obj.mana_cost = form.mana_cost.clone();
-    obj.set_power(Some(form.power));
-    obj.set_toughness(Some(form.toughness));
+    obj.set_power_with_perpetual_bonus(form.power);
+    obj.set_toughness_with_perpetual_bonus(form.toughness);
     obj.color = form.colors.clone();
     obj.prototype_form = Some(form);
     true

@@ -9,9 +9,11 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{PerpetualModification, QuantityExpr};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::game_state::WaitingFor;
 use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
@@ -24,6 +26,11 @@ const MURDER: &str = "Destroy target creature.";
 const LAST_GASP: &str = "Target creature gets -3/-3 until end of turn.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const GRIM_HARVEST: &str = "Return target creature card from your graveyard to your hand.\nRecover {2}{B} (When a creature is put into your graveyard from the battlefield, you may pay {2}{B}. If you do, return this card from your graveyard to your hand. Otherwise, exile this card.)";
+const DIMINISH: &str = "Target creature has base power and toughness 1/1 until end of turn.";
+const URBORG_LHURGOYF: &str = "Kicker {U} and/or {B} (You may pay an additional {U} and/or {B} as you cast this spell.)\nAs this creature enters, mill three cards for each time it was kicked.\nUrborg Lhurgoyf's power is equal to the number of creature cards in your graveyard and its toughness is equal to that number plus 1.";
+const ANGRY_MOB: &str = "Trample\nDuring your turn, Angry Mob's power and toughness are each equal to 2 plus the number of Swamps your opponents control. During turns other than yours, Angry Mob's power and toughness are each 2.";
+const BLITZ_AUTOMATON: &str = "Prototype {2}{R} — 3/2 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nHaste";
+const HIGH_FAE_PRANKSTER: &str = "Flying, Deathtouch\nWhen this creature enters, choose up to one —\n• Perpetually exchange target creature's base power with another target creature's base power.\n• This creature perpetually has base power and toughness 4/1.";
 
 fn add_dina(scenario: &mut GameScenario, plus_counters: u32) -> ObjectId {
     let mut dina = scenario.add_creature(P0, "Dina, Flesh Sower", 1, 1);
@@ -338,4 +345,211 @@ fn by_elspeths_command_mode_two_edits_the_chosen_soldier_card() {
         [frozen(1, 1, vec![Keyword::Vigilance])]
     );
     assert!(records(&runner, bears).is_empty());
+}
+
+/// Murders a 1/1 Dina and gives the +1/+1 and trample to `add_card`'s creature.
+/// Also returns the id of the spell held beside it.
+fn boost_holding(
+    add_card: impl FnOnce(&mut GameScenario) -> ObjectId,
+    (name, text): (&str, &str),
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut spell = None;
+    let (mut runner, card) = murder_dina_holding(|scenario| {
+        spell = Some(add_spell(scenario, name, true, text));
+        add_card(scenario)
+    });
+    choose_from_hand(&mut runner, &[card], card);
+    assert_eq!(
+        records(&runner, card),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+    (runner, card, spell.expect("the spell was added"))
+}
+
+/// CR 613.4a + CR 613.4c: the bonus applies on top of the power and toughness the
+/// creature's own ability defines, and it follows that ability as the count changes.
+#[test]
+fn dina_bonus_stays_on_urborg_lhurgoyf() {
+    use engine::game::object_reads::Reader;
+    let (mut runner, lhurgoyf, harvest) = boost_holding(
+        |scenario| {
+            scenario
+                .add_creature_to_hand(P0, "Urborg Lhurgoyf", 0, 0)
+                .with_subtypes(vec!["Lhurgoyf"])
+                .from_oracle_text_with_keywords(&["Kicker"], URBORG_LHURGOYF)
+                .id()
+        },
+        ("Grim Harvest", GRIM_HARVEST),
+    );
+    let dina = *runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.name == "Dina, Flesh Sower")
+        .expect("Dina exists")
+        .0;
+
+    runner.cast(lhurgoyf).decline_optional().resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&lhurgoyf].zone, Zone::Battlefield);
+    // Dina is the only creature card in the graveyard: 1/2, plus 1/1.
+    assert_eq!(power_toughness(&runner, lhurgoyf), (Some(2), Some(3)));
+    assert!(has_trample(&runner, lhurgoyf));
+    // CR 208.4b: base power ignores an effect that modifies without setting.
+    assert_eq!(
+        runner.state().objects[&lhurgoyf].effective_base_power(Reader::Outside),
+        Some(1)
+    );
+
+    runner.cast(harvest).target_object(dina).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&dina].zone, Zone::Hand);
+    // No creature card is left in the graveyard: 0/1, plus 1/1.
+    assert_eq!(power_toughness(&runner, lhurgoyf), (Some(1), Some(2)));
+    assert!(has_trample(&runner, lhurgoyf));
+    assert_eq!(
+        records(&runner, lhurgoyf),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+}
+
+/// CR 613.4b + CR 613.4c: Diminish sets the base, then the bonus applies.
+#[test]
+fn dina_bonus_stays_on_top_of_a_base_power_setter() {
+    let (mut runner, bears, diminish) = boost_holding(add_bears, ("Diminish", DIMINISH));
+    runner.cast(bears).resolve();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, bears), (Some(3), Some(3)));
+
+    runner.cast(diminish).target_object(bears).resolve();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, bears), (Some(2), Some(2)));
+    assert!(has_trample(&runner, bears));
+}
+
+/// CR 613.4b + CR 613.4c: Angry Mob's conditional ability sets 2/2 on your turn
+/// with no opposing Swamp, then the bonus applies.
+#[test]
+fn dina_bonus_stays_on_a_dynamic_base_power_setter() {
+    let (mut runner, mob) = murder_dina_holding(|scenario| {
+        scenario
+            .add_creature_to_hand(P0, "Angry Mob", 2, 2)
+            .with_subtypes(vec!["Human"])
+            .from_oracle_text_with_keywords(&["Trample"], ANGRY_MOB)
+            .id()
+    });
+    choose_from_hand(&mut runner, &[mob], mob);
+    // Trample is printed, so the record is what proves the grant landed.
+    assert_eq!(
+        records(&runner, mob),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+
+    runner.cast(mob).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&mob].zone, Zone::Battlefield);
+    assert_eq!(power_toughness(&runner, mob), (Some(3), Some(3)));
+}
+
+/// CR 718.3b + CR 613.4c: a prototyped spell and its permanent are 3/2, and the
+/// bonus applies to both.
+#[test]
+fn dina_bonus_stays_on_a_prototyped_creature() {
+    let (mut runner, automaton) = murder_dina_holding(|scenario| {
+        scenario.with_mana_pool(
+            P0,
+            (0..3)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        scenario
+            .add_creature_to_hand(P0, "Blitz Automaton", 6, 4)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Construct"])
+            .from_oracle_text_with_keywords(&["Prototype", "Haste"], BLITZ_AUTOMATON)
+            .with_mana_cost(ManaCost::generic(7))
+            .id()
+    });
+    choose_from_hand(&mut runner, &[automaton], automaton);
+    assert_eq!(
+        records(&runner, automaton),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+
+    drop(
+        runner
+            .cast(automaton)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .commit(),
+    );
+    let on_stack = &runner.state().objects[&automaton];
+    assert_eq!(on_stack.zone, Zone::Stack);
+    assert!(on_stack.prototype_form.is_some(), "cast prototyped");
+    assert_eq!(
+        power_toughness(&runner, automaton),
+        (Some(4), Some(3)),
+        "on the stack"
+    );
+
+    runner.pass_both_players();
+    assert_settled(&runner);
+    let permanent = &runner.state().objects[&automaton];
+    assert_eq!(permanent.zone, Zone::Battlefield);
+    assert!(permanent.prototype_form.is_some(), "still prototyped");
+    assert_eq!(
+        power_toughness(&runner, automaton),
+        (Some(4), Some(3)),
+        "on the battlefield"
+    );
+    assert!(has_trample(&runner, automaton));
+}
+
+/// A later perpetual base power and toughness overwrites the earlier bonus, so a
+/// setter must not bring that bonus back.
+#[test]
+fn a_perpetual_base_power_setter_replaces_dinas_bonus() {
+    let (mut runner, prankster, diminish) = boost_holding(
+        |scenario| {
+            scenario
+                .add_creature_to_hand(P0, "High Fae Prankster", 1, 4)
+                .with_subtypes(vec!["Faerie", "Rogue"])
+                .from_oracle_text_with_keywords(&["Flying", "Deathtouch"], HIGH_FAE_PRANKSTER)
+                .id()
+        },
+        ("Diminish", DIMINISH),
+    );
+
+    runner.cast(prankster).resolve();
+    assert_eq!(power_toughness(&runner, prankster), (Some(2), Some(5)));
+    match &runner.state().waiting_for {
+        WaitingFor::AbilityModeChoice { player, modal, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(modal.mode_count, 2);
+        }
+        other => panic!("expected AbilityModeChoice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the second mode");
+    runner.pass_both_players();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, prankster), (Some(4), Some(1)));
+
+    runner.cast(diminish).target_object(prankster).resolve();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, prankster), (Some(1), Some(1)));
+}
+
+/// The parser drops the "wasn't chosen during your last combat" limit, so the
+/// card must stay listed as a known misparse.
+#[test]
+fn by_elspeths_command_is_listed_for_its_last_combat_limit() {
+    let row = ConfirmedMisparses::committed()
+        .get("by elspeth's command")
+        .expect("By Elspeth's Command is listed");
+    assert_eq!(row.class, MisparseClass::DroppedQualifier);
+    assert_eq!(
+        row.clauses,
+        ["At the beginning of combat on your turn, choose one that wasn't chosen during your last combat —"]
+    );
 }

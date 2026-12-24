@@ -8346,8 +8346,8 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.set_power(Some(form.power));
-        obj.set_toughness(Some(form.toughness));
+        obj.set_power_with_perpetual_bonus(form.power);
+        obj.set_toughness_with_perpetual_bonus(form.toughness);
         obj.color = form.colors;
     }
 }
@@ -14452,13 +14452,13 @@ fn apply_continuous_effect_filtered(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.set_power(Some(*value));
+                obj.set_power_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
                 obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.set_toughness(Some(*value));
+                obj.set_toughness_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base toughness.
                 obj.set_layer_base_toughness(Some(*value));
             }
@@ -14709,7 +14709,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
                     obj.set_layer_base_power(Some(val));
@@ -14717,7 +14717,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
                     obj.set_layer_base_toughness(Some(val));
@@ -14726,7 +14726,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
                     obj.set_layer_base_power(Some(val));
@@ -14735,7 +14735,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
                     obj.set_layer_base_toughness(Some(val));
