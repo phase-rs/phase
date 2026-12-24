@@ -1190,7 +1190,7 @@ fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
 /// CR 205.3g + CR 702.6a: whether `modifications` both make their recipient an
 /// Equipment and grant it an equip ability ("… are Equipment in addition to
 /// their other types and have … equip {N}"), the grant shape whose reading
-/// changed in replay format 15.
+/// changed in replay format 16.
 fn grants_equipment_and_equip(modifications: &[ContinuousModification]) -> bool {
     let adds_equipment = modifications.iter().any(|modification| {
         matches!(
@@ -1239,7 +1239,7 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 
 /// CR 113.2c + CR 702.6a: a recording older than
 /// `EQUIP_NUMBERING_FORMAT_VERSION` names an activated ability by its index in
-/// the source's list, and that list changed in format 15 in two places.
+/// the source's list, and that list changed in format 16 in two places.
 ///
 /// - A token (or a copy of one, CR 707.2) whose own text gives it equip had that
 ///   equip once as its own ability and again as a granted instance from its own

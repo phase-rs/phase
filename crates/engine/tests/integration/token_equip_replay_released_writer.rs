@@ -1,6 +1,6 @@
 //! Replays recorded by the released v0.148.0 writer (replay format version
 //! 12), read through the production loader `ReplayPlayer::load` and seeked
-//! across the equip-numbering change that replay format version 15 records.
+//! across the equip-numbering change that replay format version 16 records.
 //!
 //! Cards (verbatim Oracle text):
 //!
@@ -27,7 +27,7 @@
 //! Proof's grant without its equip, so a Clue under Puresteel Paladin was
 //! `[{2} sacrifice-draw, {0}]` and is now `[{2} sacrifice-draw, {2}, {0}]`. The
 //! loader refuses an older recording at an activation whose index could name a
-//! different ability, naming replay format version 15, and replays the rest.
+//! different ability, naming replay format version 16, and replays the rest.
 //!
 //! How the fixtures were produced (full record, including the generator source
 //! and its verbatim output, in `tests/fixtures/token_equip_v0_148_v12.provenance`):
@@ -197,7 +197,7 @@ fn attached_to(state: &GameState, id: ObjectId) -> Option<AttachTarget> {
     state.objects[&id].attached_to
 }
 
-/// The recorded activation is rejected with the format-15 compatibility error,
+/// The recorded activation is rejected with the format-16 compatibility error,
 /// at the activation's own seq.
 fn assert_refused_at_activation(released: &mut Released) {
     let act_seq = released.act_seq;
