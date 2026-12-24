@@ -2389,7 +2389,7 @@ test("the board and preview keep each protection's own origin", async ({ page })
     await card(page, target).hover();
     const preview = page.locator("[data-card-preview]");
     for (const { color, source } of protections) {
-      const row = preview.getByText(`Protection from ${color}`, { exact: true }).locator("..");
+      const row = preview.getByText(`Protection from ${color}`, { exact: true }).locator("../..");
       if (source) await expect(row.getByText(`(from ${source})`, { exact: true })).toBeVisible();
       else {
         await expect(row).toBeVisible();
