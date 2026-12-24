@@ -114,13 +114,15 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
       expect(labels()).toEqual(["Go to Combat", "End turn"]);
     });
 
-    it("keeps a one-time pass beside End turn in the last step, as main does", () => {
+    it("keeps a one-time pass beside End turn in the last step, as main does", async () => {
       const { container } = mount({ seats, owner: seat(0), derived: toNextTurn });
       expect(rows(container)).toHaveLength(2);
       expect(labels()).toEqual(["Go to Next Turn", "End turn"]);
       fireEvent.click(screen.getByRole("button", { name: "Go to Next Turn" }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
       vi.mocked(dispatchAction).mockClear();
+      // While that pass is on its way End turn takes nothing; it is answered here, and the window is still this one.
+      await act(async () => {});
       fireEvent.click(screen.getByRole("button", { name: "End turn" }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "SetAutoPass", data: { mode: PASS_REST } });
     });

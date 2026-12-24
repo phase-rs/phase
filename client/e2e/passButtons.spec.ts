@@ -139,7 +139,11 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
   };
 }
 
-type Observation = Window & { passCompleted: string[]; passPending: number; passAsked: number };
+type Observation = Window & {
+  passCompleted: string[]; passPending: number; passAsked: number;
+  /** While set, the viewer's pass is kept from the engine; `releasePass` hands it over. */
+  holdPass?: boolean; releasePass?: () => void;
+};
 
 /** Records which typed actions the engine worker has completed, and how many requests are still in flight (as stackReview.spec.ts does). */
 async function observeEngine(page: Page) {
@@ -153,8 +157,15 @@ async function observeEngine(page: Page) {
     const workers = new WeakMap<Worker, Map<number, string | null>>();
     const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      send.apply(this, args);
       const request = args[0] as Request | null;
+      const asked = request?.type === "mutateLocal" ? request.request?.command : undefined;
+      // The viewer's pass goes as the submission the engine offered, or as the plain action.
+      const passes = asked?.kind === "interaction" || (asked?.kind === "action" && asked.action?.type === "PassPriority");
+      if (passes || asked?.action?.type === "SetAutoPass") seen.passAsked++;
+      if (passes && seen.holdPass) {
+        seen.holdPass = false;
+        seen.releasePass = () => send.apply(this, args);
+      } else send.apply(this, args);
       if (typeof request?.id !== "number") return;
       let pending = workers.get(this);
       if (!pending) {
@@ -172,8 +183,6 @@ async function observeEngine(page: Page) {
         });
       }
       const command = request.type === "mutateLocal" ? request.request?.command : undefined;
-      // The viewer's pass goes as the submission the engine offered, or as the plain action.
-      if (command?.kind === "interaction" || (command?.kind === "action" && command.action?.type === "PassPriority")) seen.passAsked++;
       if (!pending.has(request.id)) {
         pending.set(request.id, command?.kind === "action" ? (command.action?.type ?? null) : null);
         seen.passPending++;
@@ -199,28 +208,39 @@ async function load(page: Page, st: unknown, language = "en", fullControl = fals
   await page.getByTestId("player-area-0").waitFor();
 }
 
-/** The pass requests the page has made of the engine for the viewer: the AI seats send theirs another way. */
+/** The passes and Pass turns the page has asked the engine for on the viewer's behalf: the AI seats send theirs another way. */
 const viewerPasses = (page: Page) => page.evaluate(() => (window as unknown as Observation).passAsked);
 
-/** Passes by the main button and at once presses it again by click, Space and Enter: it takes none of them. */
+/**
+ * Passes by the main button and presses again by click, Space and Enter, on the page and on the button: it takes none of
+ * them, and nothing beside it does either. The pass is held back from the engine meanwhile, so no answer can come first.
+ */
 async function passAndPressAgain(page: Page, label: string) {
   const button = page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
   await expect(button).toHaveText(label);
   await expect(button).toBeEnabled();
   const box = (await button.boundingBox())!;
   const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.evaluate(() => { (window as unknown as Observation).holdPass = true; });
   await page.mouse.click(...at);
   await expect(button).toHaveAttribute("aria-disabled", "true");
-  // End turn, or Pass All on another player's turn, is off once another player is deciding.
+  // End turn, or Pass All on another player's turn, is off from the press.
   await expect(page.locator('[data-action-button-panel] [data-corner-slot="turn"]:not(.corner-action-fading *)')).toHaveAttribute("aria-disabled", "true");
   await page.mouse.click(...at);
   await page.keyboard.press(" ");
+  await page.keyboard.press("Enter");
   // Reached by keyboard, the button owns Enter and Space.
   await page.keyboard.press("Tab");
   await button.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.press(" ");
-  await expect.poll(() => viewerPasses(page)).toBe(1);
+  // The page makes its requests of the engine one at a time, so a press it took would still be waiting behind the held
+  // one: the count that says it took none is the one read after the next decision is there.
+  await page.waitForFunction(() => !!(window as unknown as Observation).releasePass);
+  await page.evaluate(() => (window as unknown as Observation).releasePass!());
+  await expect(button).toBeEnabled({ timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passPending)).toBe(0);
+  expect(await viewerPasses(page)).toBe(1);
 }
 
 /** Visible controls, the log panel, the status row and line, and the hand cards that intersect either pass button; empty when nothing overlaps. */
@@ -397,7 +417,7 @@ test.describe("the change between button sets", () => {
     { turn: "another player's turn", active: 1, stack: true, name: /^Pass Priority$/ },
     { turn: "your own turn", active: 0, stack: false, name: /^Go to / },
   ]) {
-    test(`on ${turn}, only one label is readable at a time`, async ({ page }) => {
+    test(`on ${turn}, the words cross-fade and never leave a button blank`, async ({ page }) => {
       // Four times slower, so the 160ms change spans enough frames to see its middle.
       await load(page, state(4, "PreCombatMain", { populated: true, active, stack }), "en", true, 4);
       const panel = page.locator("[data-action-button-panel]");
@@ -418,10 +438,15 @@ test.describe("the change between button sets", () => {
           seen.frames++;
           const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
             .filter((label) => label.text && label.box.width && label.opacity > 0.2);
-          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-            }
+          for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+            // A button that is fading in or out has nothing to say yet, or any more.
+            if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+            const box = slot.getBoundingClientRect();
+            const here = new Set(labels.filter((label) => {
+              const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+              return x > box.left && x < box.right && y > box.top && y < box.bottom;
+            }).map((label) => label.text));
+            if (box.width && (here.size === 0 || here.size > 2)) seen.overlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
           }
           if (seen.recording) requestAnimationFrame(frame);
         };
@@ -513,7 +538,7 @@ test.describe("the change between button sets", () => {
   // Selecting a creature changes the panel; clicking it again in the middle of that change must not stack a second
   // picture on the same place. Every frame is read until the fading layer is gone.
   for (const { half, at } of [{ half: "first", at: 0.25 }, { half: "second", at: 0.75 }]) {
-    test(`interrupting a crossfade in the ${half} half keeps one picture per place and one readable label`, async ({ page }) => {
+    test(`interrupting a crossfade in the ${half} half keeps one picture per place and a word on every button`, async ({ page }) => {
       await load(page, attackerPrompt(), "en", false, 4);
       const panel = page.locator("[data-action-button-panel]");
       const bears = page.locator('[data-permanent-card="101"]');
@@ -533,10 +558,15 @@ test.describe("the change between button sets", () => {
           seen.frames++;
           const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
             .filter((label) => label.text && label.box.width && label.opacity > 0.2);
-          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-            }
+          for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+            // A button that is fading in or out has nothing to say yet, or any more.
+            if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+            const box = slot.getBoundingClientRect();
+            const here = new Set(labels.filter((label) => {
+              const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+              return x > box.left && x < box.right && y > box.top && y < box.bottom;
+            }).map((label) => label.text));
+            if (box.width && (here.size === 0 || here.size > 2)) seen.overlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
           }
           const slots = Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"), (el) => ({ slot: el.dataset.cornerSlot!, box: el.getBoundingClientRect() }));
           const counts = new Map<string, number>();
@@ -631,10 +661,15 @@ test.describe("the change between button sets", () => {
       const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({
         text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el),
       })).filter((label) => label.text && label.box.width && label.opacity > 0.2);
-      for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-        if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-          seen.labelOverlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-        }
+      for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+        // A button that is fading in or out has nothing to say yet, or any more.
+        if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+        const box = slot.getBoundingClientRect();
+        const here = new Set(labels.filter((label) => {
+          const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+          return x > box.left && x < box.right && y > box.top && y < box.bottom;
+        }).map((label) => label.text));
+        if (box.width && (here.size === 0 || here.size > 2)) seen.labelOverlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
       }
       if (seen.recording) requestAnimationFrame(frame);
     };
@@ -646,7 +681,7 @@ test.describe("the change between button sets", () => {
     return { overlaps: seen.labelOverlaps, frames: seen.labelFrames };
   });
 
-  // Resolve all and Resolving Stack... are one control: the change shows one label at a time, and a press in the
+  // Resolve all and Resolving Stack... are one control: the change never leaves it blank, and a press in the
   // first half waits for the incoming words.
   for (const direction of ["resolveAll", "resolvingStack"] as const) {
     test(`Resolve all and Resolving Stack... swap in one place (${direction} first)`, async ({ page }) => {
@@ -1414,7 +1449,7 @@ test.describe("one press, one pass", () => {
     expect(seen.length, seen.join(" > ")).toBeLessThanOrEqual(9);
   });
 
-  test("somebody else decides for longer than two seconds: the button says Waiting, and takes nothing", async ({ page }) => {
+  test("somebody else decides for longer than a second: the button says Waiting, and takes nothing", async ({ page }) => {
     const mine = state(2, "PreCombatMain", { populated: true, stack: true });
     const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
     const { passes: passed, deliver } = await openOnlineFixture(page, mine, {
@@ -1424,18 +1459,159 @@ test.describe("one press, one pass", () => {
     await expect(button).toBeEnabled({ timeout: 30_000 });
     await page.waitForTimeout(1500);
     const word = (await button.textContent())!.trim();
+    // Every face in turn, frame by frame, so that no check depends on when it happens to look.
+    await watchFaces(page);
     await button.click();
-    await page.waitForTimeout(1000);
-    // Dimmed by now, still under its own word.
-    await expect(button).toHaveText(word);
-    await expect(button).toHaveAttribute("aria-disabled", "true");
-    await expect(button).not.toHaveAttribute("data-corner-still");
     await expect(button).toHaveText("Waiting");
+    // It was switched off under its own word before it said so.
+    expect(await faces(page)).toEqual([word, `${word} (off)`, "Waiting (off)"]);
     await page.keyboard.press(" ");
     expect(passed).toHaveLength(1);
     deliver(mine, []);
     await expect(button).toHaveText(word);
     await expect(button).toBeEnabled();
+  });
+
+  // Every animation the panel starts is held, and then stepped through, so that each frame of a change is looked at
+  // however slow the machine is. `strength` is how strongly each word on the main button shows: a picture of the old
+  // button lies over the new one and takes that much from it.
+  type Held = Window & { hold?: boolean };
+  const holdAnimations = (page: Page) => page.addInitScript(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if ((window as unknown as Held).hold) animation.pause();
+      return animation;
+    };
+  });
+  // Steps every held animation through one change. Each frame gives how strongly the old and the new words show (a
+  // picture of the old button lies over the new one and takes that much from it) and, from the pixels of the button, how
+  // much ink is on it and how far it is from the frame before.
+  const FRAMES = 20;
+  const mainBox = async (page: Page) => (await mainButton(page).boundingBox())!;
+  const seek = (page: Page, ms: number | null, part = 0) => page.evaluate(({ ms, part }) => {
+    const panel = document.querySelector("[data-action-button-panel]")!;
+    for (const each of panel.getAnimations({ subtree: true })) {
+      if (each instanceof CSSTransition || each instanceof CSSAnimation) continue;
+      each.currentTime = ms ?? Number(each.effect!.getComputedTiming().duration) * part * 0.999;
+    }
+  }, { ms, part });
+  const strengths = (page: Page) => page.evaluate(() => {
+    const panel = document.querySelector("[data-action-button-panel]")!;
+    const main = panel.querySelector('[data-corner-slot="main"]:not(.corner-action-fading *)')!;
+    const box = main.getBoundingClientRect();
+    const opacity = (el: Element) => Number(getComputedStyle(el).opacity);
+    let old = 0, cover = 1;
+    // A picture may carry the picture it took over from on top of itself.
+    const walk = (picture: Element, above: number) => {
+      const over = picture.querySelector(":scope > [data-corner-over]");
+      const share = over ? opacity(over) : 0;
+      const label = picture.querySelector(":scope > [data-corner-label]");
+      if (label) old = Math.max(old, above * (1 - share) * opacity(label));
+      if (over) walk(over, above * share);
+    };
+    for (const picture of Array.from(panel.querySelectorAll(".corner-action-fading > *"))) {
+      if (Math.abs(picture.getBoundingClientRect().top - box.top) >= box.height / 2) continue;
+      walk(picture, opacity(picture));
+      cover *= 1 - opacity(picture);
+    }
+    return { old, new: opacity(main.querySelector("[data-corner-label]")!) * cover };
+  });
+  const pixels = (page: Page, shots: Buffer[]) => page.evaluate(async (pngs) => {
+    const images = await Promise.all(pngs.map(async (png) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height).data;
+    }));
+    const light = (data: Uint8ClampedArray, i: number) => (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+    return images.map((data, frame) => {
+      const lights = Array.from({ length: data.length / 4 }, (_, i) => light(data, i * 4));
+      const fill = [...lights].sort((a, b) => a - b)[lights.length >> 1]!;
+      let step = 0;
+      const before = images[Math.max(0, frame - 1)]!;
+      for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) step += Math.abs(data[i + c]! - before[i + c]!);
+      // Words are what stands out from the button's own fill.
+      return { ink: lights.filter((each) => each - fill > 25).length, step: step / (data.length / 4 * 3) };
+    });
+  }, shots.map((shot) => shot.toString("base64")));
+  const throughChange = async (page: Page, name: string, lead?: Buffer) => {
+    const clip = await mainBox(page);
+    const shots = lead ? [lead] : [];
+    const words: { old: number; new: number }[] = [];
+    for (let frame = 0; frame <= FRAMES; frame++) {
+      await seek(page, null, frame / FRAMES);
+      words.push(await strengths(page));
+      shots.push(await page.screenshot({ clip }));
+    }
+    const seen = await pixels(page, shots);
+    console.log(`${name}: old/new ${words.map((each) => `${each.old.toFixed(2)}/${each.new.toFixed(2)}`).join(" ")}`);
+    console.log(`${name}: ink ${seen.map((each) => each.ink).join(" ")}`);
+    console.log(`${name}: step ${seen.map((each) => each.step.toFixed(1)).join(" ")}`);
+    // In every frame a word can be read,
+    expect(Math.min(...words.map((each) => Math.max(each.old, each.new)))).toBeGreaterThan(0.3);
+    expect(Math.min(...seen.map((each) => each.ink))).toBeGreaterThan(Math.max(...seen.map((each) => each.ink)) / 5);
+    // and the change is spread over the frames: none takes a large part of it.
+    const steps = seen.map((each) => each.step);
+    expect(Math.max(...steps)).toBeLessThan(steps.reduce((sum, each) => sum + each, 0) * 0.2 + 0.5);
+    return { seen, shots };
+  };
+
+  test("words change with a cross-fade, also when the answer comes as Waiting is appearing", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    const { deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs, preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const word = (await button.textContent())!.trim();
+    await button.click();
+    await page.mouse.move(0, 0);
+    await expect(button).not.toHaveAttribute("data-corner-still");
+    await page.evaluate(() => { (window as unknown as Held).hold = true; });
+
+    await expect(button).toHaveText("Waiting");
+    await throughChange(page, "to Waiting");
+    // Back to 50 ms after the word appeared, in the middle of its fade, and the answer comes then.
+    await seek(page, 50);
+    const then = await page.screenshot({ clip: await mainBox(page) });
+    deliver(mine, []);
+    await expect(button).toHaveText(word);
+    const back = await throughChange(page, "Waiting turned back", then);
+    // The first frame of the way back is what was on screen.
+    expect(back.seen[1]!.step).toBeLessThan(3);
+
+    await seek(page, null, 1);
+    deliver(state(2, "PreCombatMain", { populated: true }), []);
+    await expect(button).toHaveText("Go to Combat");
+    await throughChange(page, "to Go to Combat");
+  });
+
+  test("the pointer's colour stays under it until the button dims", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs, preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const colour = () => button.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const plain = await colour();
+    await button.hover();
+    await expect.poll(colour).not.toBe(plain);
+    await page.waitForTimeout(500);
+    const hovered = await colour();
+    await page.evaluate(() => { (window as unknown as Held).hold = true; });
+    await button.click();
+    // The main button's action goes by its word.
+    const picture = page.locator(`[data-action-button-panel] .corner-action-fading > [data-corner-was="${(await button.textContent())!.trim()}"]`);
+    await expect(picture).toBeAttached();
+    expect(await picture.evaluate((el) => (el as HTMLElement).style.backgroundColor)).toBe(hovered);
   });
 
   // Online the next window can be on screen before the second half of a double click: this stand-in server answers at once.

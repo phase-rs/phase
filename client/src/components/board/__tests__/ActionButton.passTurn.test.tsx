@@ -619,22 +619,54 @@ describe("End turn while its own look is still fading", () => {
     }
   }
 
-  it("brings a dimmed button's colour back over the whole movement when its words change too", () => {
+  it("cross-fades new words over the whole movement, never less than half there", () => {
     withFakeMotion(1, () => {
       seatLocalPlayer(0, priorityState(0));
       render(<ActionButton />);
       const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
-      const colour = () => vi.mocked(main().animate).mock.calls.filter(([frames]) => JSON.stringify(frames).includes("backgroundColor"));
+      const frames = (of: Element) => vi.mocked(of.animate).mock.calls
+        .flatMap(([keyframes], i) => vi.mocked(of.animate).mock.contexts[i] === of ? [keyframes as Keyframe[]] : []);
 
       act(() => seatLocalPlayer(0, priorityState(1)));
       act(() => { vi.advanceTimersByTime(2500); });
       expect(main()).toHaveTextContent("Waiting");
-      expect(colour()).toHaveLength(0);
+      vi.mocked(main().animate).mockClear();
       act(() => seatLocalPlayer(0, priorityState(0)));
       expect(main()).toHaveTextContent("Go to Combat");
-      expect(colour()).toHaveLength(1);
-      // No opacity: the press guard would take it for words still hidden.
-      expect(JSON.stringify(colour()[0]![0])).not.toContain("opacity");
+
+      const picture = document.querySelector(".corner-action-fading > *")!;
+      const fade = frames(picture).at(-1)!.map((frame) => Number(frame.opacity));
+      // Even, to the end: at half time the old words are still half there.
+      expect(fade).toEqual(fade.map((_, i) => 1 - i / (fade.length - 1)));
+      const reveal = frames(main().querySelector("[data-corner-label]")!).at(-1)!;
+      expect(reveal.map((frame) => Number(frame.opacity))).toEqual([0.5, 1, 1]);
+    });
+  });
+
+  it("turns back from Waiting out of what is on screen when the answer comes as the word appears", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
+      const picture = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
+        .find((each) => each.dataset.cornerWas !== "endTurn")!;
+
+      act(() => seatLocalPlayer(0, priorityState(1)));
+      act(() => { vi.advanceTimersByTime(999); });
+      expect(main()).not.toHaveTextContent("Waiting");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(main()).toHaveTextContent("Waiting");
+      // The fade is faked, so the strength the old look would show 50 ms on is written out.
+      picture().style.opacity = "0.69";
+      act(() => { vi.advanceTimersByTime(50); });
+      act(() => seatLocalPlayer(0, priorityState(0)));
+
+      expect(main()).toHaveTextContent("Go to Combat");
+      const under = picture(), over = under.querySelector<HTMLElement>("[data-corner-over]")!;
+      // The picture that fades now is the whole of what showed: Waiting, with the old look still over it.
+      expect(under.querySelector(":scope > [data-corner-label]")).toHaveTextContent("Waiting");
+      expect(over).toHaveTextContent("Go to Combat");
+      expect(over.style.opacity).toBe("0.69");
     });
   });
 

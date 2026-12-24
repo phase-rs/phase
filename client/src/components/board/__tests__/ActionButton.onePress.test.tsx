@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
@@ -229,9 +230,9 @@ describe("one press makes one visible change", () => {
     expect([off(), dim()]).toEqual([true, true]);
     // The next player's window is no new wait.
     commit(board(2));
-    later(1500);
+    later(700);
     expect(main()).toHaveTextContent("Go to Combat");
-    later(400);
+    later(100);
     expect(main()).toHaveTextContent("Waiting");
     commit(board(0, 1));
     expect(main()).toHaveTextContent("Resolve");
@@ -247,9 +248,9 @@ describe("one press makes one visible change", () => {
     expect(passes()).toBe(1);
     commit(board(1));
     await settle();
-    later(1500);
+    later(900);
     expect(main()).toHaveTextContent("Go to Combat");
-    later(600);
+    later(100);
     expect(main()).toHaveTextContent("Waiting");
   });
 
@@ -404,6 +405,9 @@ describe("a button that stops acting keeps its look for a moment", () => {
     later(1000);
     const lit = [look(), look(turn()), look(all())];
     press();
+    // Off from the press itself, while the window on screen is still the one that was passed.
+    expect([off(), off(turn()), off(all())]).toEqual([true, true, true]);
+    expect([look(), look(turn()), look(all())]).toEqual(lit);
     commit(board(1, 1));
     await settle();
     expect([off(), off(turn()), off(all())]).toEqual([true, true, true]);
@@ -467,14 +471,17 @@ describe("a button that stops acting keeps its look for a moment", () => {
     const before = usePreferencesStore.getState().animationSpeedMultiplier;
     const matchMedia = window.matchMedia;
     if (speed) window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
-    act(() => usePreferencesStore.setState({ animationSpeedMultiplier: speed }));
-    press();
-    later(249);
-    expect([off(), dim()]).toEqual([true, false]);
-    later(1);
-    expect(dim()).toBe(true);
-    window.matchMedia = matchMedia;
-    act(() => usePreferencesStore.setState({ animationSpeedMultiplier: before }));
+    try {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: speed }));
+      press();
+      later(249);
+      expect([off(), dim()]).toEqual([true, false]);
+      later(1);
+      expect(dim()).toBe(true);
+    } finally {
+      window.matchMedia = matchMedia;
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: before }));
+    }
   });
 });
 
@@ -574,13 +581,13 @@ describe("Waiting comes in the end", () => {
     press();
     commit(board(1));
     await settle();
-    later(1200);
+    later(500);
     act(() => setAutomaticPass(true));
     commit(board(0), true);
     later(100);
     commit(board(2));
     act(() => setAutomaticPass(false));
-    later(699);
+    later(399);
     expect(main()).toHaveTextContent("Go to Combat");
     later(1);
     expect(main()).toHaveTextContent("Waiting");
@@ -597,7 +604,7 @@ describe("Waiting comes in the end", () => {
     press();
     commit(board(1));
     await settle();
-    later(1200);
+    later(500);
     act(() => setAutomaticPass(true));
     commit(board(0), true);
     act(() => useMultiplayerStore.setState({ actionPending: true }));
@@ -607,7 +614,7 @@ describe("Waiting comes in the end", () => {
     act(() => setAutomaticPass(false));
     later(50);
     act(() => useMultiplayerStore.setState({ actionPending: false }));
-    later(649);
+    later(349);
     expect(main()).toHaveTextContent("Go to Combat");
     later(1);
     expect(main()).toHaveTextContent("Waiting");
@@ -617,31 +624,135 @@ describe("Waiting comes in the end", () => {
     press();
     commit(board(1));
     await settle();
-    later(1500);
+    later(500);
     act(() => useMultiplayerStore.setState({ actionPending: true }));
     later(100);
     act(() => useMultiplayerStore.setState({ actionPending: false }));
-    later(1900);
+    later(900);
     expect(main()).not.toHaveTextContent("Waiting");
     later(100);
     expect(main()).toHaveTextContent("Waiting");
-  });
-
-  it("Enter on the page after a click is the End turn shortcut, as before, and passes nothing", () => {
-    press();
-    later(100);
-    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
-    expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
   });
 
   it("starts the wait again after a window that is the player's to decide", async () => {
     press();
     commit(board(1));
     await settle();
-    later(1500);
+    later(900);
     commit(board(0));
     commit(board(1));
-    later(1500);
+    later(900);
     expect(main()).not.toHaveTextContent("Waiting");
+  });
+});
+
+describe("after a pass press only what stops something acts", () => {
+  const slot = (name: string) => document.querySelector<HTMLButtonElement>(`[data-corner-slot="${name}"]`)!;
+  const enter = () => {
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    fireEvent.keyUp(document.body, { key: "Enter", code: "Enter" });
+  };
+  const click = (button: HTMLElement) => {
+    fireEvent.pointerDown(button, { clientX: 0, clientY: 0 });
+    fireEvent.click(button, { detail: 1 });
+  };
+
+  it("End turn, Resolve all and an offer take nothing while the pass plays out", () => {
+    commit(board(0, 1));
+    act(() => useGameStore.setState({ legalActions: [{ type: "CompanionToHand" }] as never }));
+    later(1000);
+    const offer = () => slot("offer-companion");
+    const lit = [look(slot("turn")), look(slot("all")), look(offer())];
+    press();
+    for (const button of [slot("turn"), slot("all"), offer()]) click(button);
+    expect(sent()).toEqual(["PassPriority"]);
+    expect([off(slot("turn")), off(slot("all")), off(offer())]).toEqual([true, true, true]);
+    later(249);
+    expect([look(slot("turn")), look(slot("all")), look(offer())]).toEqual(lit);
+    later(1);
+    expect([dim(), dim(slot("turn")), dim(slot("all")), dim(offer())]).toEqual([true, true, true, true]);
+  });
+
+  it("stays so over a window the game passes by itself, until the player decides again", async () => {
+    press();
+    act(() => setAutomaticPass(true));
+    commit(board(0, 1), true);
+    await settle();
+    expect([off(slot("turn")), off(slot("all"))]).toEqual([true, true]);
+    later(250);
+    expect([dim(), dim(slot("turn")), dim(slot("all"))]).toEqual([true, true, true]);
+    click(slot("turn"));
+    enter();
+    expect(sent()).toEqual(["PassPriority"]);
+    act(() => setAutomaticPass(false));
+    commit(board(0, 1));
+    expect([off(), off(slot("turn")), off(slot("all"))]).toEqual([false, false, false]);
+  });
+
+  it("Enter does nothing from the press to the next decision, then ends the turn again", async () => {
+    press();
+    enter();
+    commit(board(1));
+    await settle();
+    later(1000);
+    enter();
+    later(2000);
+    enter();
+    expect(sent()).toEqual(["PassPriority"]);
+    commit(board(0));
+    enter();
+    expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
+  });
+
+  it.each([["a click", () => press()], ["Space", () => space()]])("%s, then Enter at once, passes once and does not end the turn", (_, pass) => {
+    pass();
+    enter();
+    expect(sent()).toEqual(["PassPriority"]);
+  });
+
+  it("Enter does nothing while End turn is off because somebody else decides, and ends the turn once it is lit", () => {
+    commit(board(1));
+    later(3000);
+    expect(off(slot("turn"))).toBe(true);
+    enter();
+    expect(sent()).toEqual([]);
+    commit(board(0));
+    enter();
+    expect(sent()).toEqual(["SetAutoPass"]);
+  });
+
+  it("Enter ends the turn in a window the game passes by itself, where End turn still acts", () => {
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    expect(off(slot("turn"))).toBe(false);
+    enter();
+    expect(sent()).toEqual(["SetAutoPass"]);
+  });
+});
+
+describe("a window that passes itself with no lit look to keep is never lit", () => {
+  const attack = (): GameState => ({
+    ...board(0), phase: "DeclareAttackers",
+    waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1], valid_attack_targets: [{ type: "Player", data: 1 }] } },
+  }) as unknown as GameState;
+
+  it.each([["", false], [" under StrictMode", true]])("after an attack declaration%s", (_, strict) => {
+    cleanup();
+    render(strict ? <StrictMode><Page /></StrictMode> : <Page />);
+    commit(attack());
+    later(1000);
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    expect(dim()).toBe(true);
+    for (let n = 0; n < 3; n++) {
+      later(60);
+      // Anything at all draws the panel again.
+      act(() => useGameStore.setState({ lastCommittedSeq: ++seq }));
+      expect(dim()).toBe(true);
+    }
+    // Nor after another player's moment in between.
+    commit(board(1));
+    commit(board(0), true);
+    expect(dim()).toBe(true);
   });
 });

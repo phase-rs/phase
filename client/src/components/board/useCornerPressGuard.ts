@@ -15,6 +15,10 @@ const wordsHidden = (button: HTMLElement) =>
   [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
     .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
 
+/** A picture in the second half of its fade: the words under it are showing. */
+const pastHalf = (picture: HTMLElement) =>
+  picture.getAnimations?.().some((animation) => (animation.effect?.getComputedTiming().progress ?? 0) >= 0.5) ?? false;
+
 /** Whether a picture of an old label is still showing where the pointer went down: the press would land on words not yet shown. */
 const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
   const panel = event.currentTarget as Element;
@@ -27,7 +31,7 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
     // A picture inside the offers list shows only where the list does.
     const host = picture.parentElement?.parentElement;
     // A picture of the very button under the pointer (only its look changes, as when an online game answers) hides no words.
-    return !sameAsButton(picture) && Number(getComputedStyle(picture).opacity) > 0 && within(picture.getBoundingClientRect())
+    return !sameAsButton(picture) && Number(getComputedStyle(picture).opacity) > 0 && !pastHalf(picture) && within(picture.getBoundingClientRect())
       && (!host || host === panel || within(host.getBoundingClientRect()));
   });
 };
@@ -37,7 +41,7 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
  * pointer as the game moves on, so a click is dropped when:
  * - the button offered another action when the pointer went down than it does on release;
  * - the pointer went down in the first half of a crossfade on that button, while its old words still showed, or over a
- *   picture of an old button that is still fading out (the offer that slid into its place shows its own words already);
+ *   picture of an old button in the first half of its fade (the offer that slid into its place shows its own words already);
  * - it is the fast second click of a double click, and the first one landed on another action (End turn turns into
  *   Stop passing in the same place, and Attack with None into its confirmation: the second click would act on words
  *   the player had not read). On a combat confirmation (`data-corner-confirmation`) only one click is spent this way: the

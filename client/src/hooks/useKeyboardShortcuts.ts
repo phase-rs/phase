@@ -23,6 +23,12 @@ import {
   exportAuthoritativeGameStateZip,
 } from "../services/gameStateExport";
 
+/** Enter follows its button: while End turn or Pass All is drawn switched off, the key arms nothing either. */
+function passTurnButtonOff(): boolean {
+  const button = document.querySelector<HTMLButtonElement>('[data-corner-press="endTurn"], [data-corner-press="passAll"]');
+  return button !== null && (button.disabled || button.getAttribute("aria-disabled") === "true");
+}
+
 function isActivationKey(key: string): boolean {
   return key === "Enter" || key === " " || key === "Spacebar";
 }
@@ -287,7 +293,7 @@ export function useKeyboardShortcuts({
           // current turn's end.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal) {
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal && !passTurnButtonOff()) {
             // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
             // still arm its own auto-pass.
             void dispatchPassTurn();

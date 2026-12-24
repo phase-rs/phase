@@ -41,7 +41,7 @@ export function passOnce(began: number): void {
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
   passPresses.last = { at: began, game };
   const send = ++passPresses.sends;
-  usePassPress.setState({ sending: game });
+  usePassPress.setState({ sending: game, unanswered: game });
   // Every way a dispatch ends settles it: applied, dropped, abandoned with its game, or refused (reported there).
   const settled = () => { if (send === passPresses.sends) usePassPress.setState({ sending: null }); };
   void Promise.resolve(dispatchAction({ type: "PassPriority" })).then(settled, settled);
