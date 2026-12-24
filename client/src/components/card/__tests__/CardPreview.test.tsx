@@ -1721,14 +1721,22 @@ describe("battlefield preview scrolling", () => {
       observe() {}
       disconnect() {}
     });
-    const object = battlefieldObject();
-    useGameStore.setState({ gameState: gameStateWithObject(object) });
-    const { container } = render(<CardPreview cardName={object.name} objectId={object.id} dockSide {...opened} />);
-    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
-    Object.defineProperty(info, "scrollHeight", { value: 350 });
-    act(() => measure());
-    expect(screen.queryAllByText("PgUp / PgDn")).toHaveLength(hints);
-    expect(screen.queryAllByText("Alt")).toHaveLength(hints);
+    const mock = vi.mocked(useCardImage);
+    const previous = mock.getMockImplementation()!;
+    mock.mockImplementation((...args) => ({ ...previous(...args), isFlip: true }));
+    try {
+      const object = battlefieldObject();
+      useGameStore.setState({ gameState: gameStateWithObject(object) });
+      const { container } = render(<CardPreview cardName={object.name} objectId={object.id} dockSide {...opened} />);
+      const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+      Object.defineProperty(info, "scrollHeight", { value: 350 });
+      act(() => measure());
+      for (const hint of ["PgUp / PgDn", "Alt", "Hold Ctrl to flip"]) {
+        expect(screen.queryAllByText(hint)).toHaveLength(hints);
+      }
+    } finally {
+      mock.mockImplementation(previous);
+    }
   });
 
   it("pages from the dialog whose card opened the preview unless its focused part scrolls", () => {

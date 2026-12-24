@@ -851,6 +851,8 @@ function CardPreviewInner({
           top: dockTop,
         };
 
+  // A finger has no keys, and a dialog's preview needs every row it can show.
+  const keyHints = !(fromDialog && touchInspection);
   const docksAtTop = dockSide && dockPosition !== "middle-right" && !position
     && !usesOverlay && !handOrigin && !touchHoldCard;
   useLayoutEffect(() => {
@@ -1416,8 +1418,7 @@ function CardPreviewInner({
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
             fromDialog={fromDialog}
-            // A finger has no keys, and a dialog's preview needs every row it can show.
-            keyHints={!(fromDialog && touchInspection)}
+            keyHints={keyHints}
             // A dialog keeps the pointer, so its preview can't be scrolled by touch.
             // Let it use the bottom margin too.
             maxPreviewHeight={`calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
@@ -1433,12 +1434,12 @@ function CardPreviewInner({
             art={activeArt}
             underlaySrc={showOtherFace ? undefined : handArtSrc}
             flip180={flip180}
-            backFaceHint={primaryImage.isFlip
+            backFaceHint={!keyHints ? null : primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
               : !suppressArtLookup && backFaceName != null && !showOtherFace
                 ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
-            altAvailable={Boolean(frontParseDetails || engineFrontFace)}
+            altAvailable={keyHints && Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
         )}
@@ -1933,7 +1934,7 @@ function CardImagePreview({
         <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog} keyHints={keyHints}>
           <CardInfoPanel
             obj={obj}
-            altAvailable={altAvailable && keyHints}
+            altAvailable={altAvailable}
             activateLabels={activateLabels}
             gameReads={gameReads}
           />
