@@ -4681,8 +4681,8 @@ pub struct PendingDamagePostCounter {
 /// were dealt combat damage by ~ or a Dragon this turn" (Estinien Varlineau)
 /// must match the source's qualities *as they were when damage was dealt* — the
 /// source may have since changed type, left the battlefield, or been removed.
-/// The `source_*` snapshot fields mirror `CounterAddedRecord`'s event-time
-/// characteristic capture and feed `matches_target_filter_on_damage_record_source`.
+/// The `source_*` snapshot fields capture the source's event-time characteristics
+/// and feed `matches_target_filter_on_damage_record_source`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageRecord {
     pub source_id: ObjectId,
