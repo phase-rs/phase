@@ -1070,6 +1070,9 @@ thread_local! {
             applied: 0,
             settled: 0,
             recorded: 0,
+            slice_commands: 0,
+            reappended: 0,
+            folded: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -2183,6 +2186,12 @@ pub struct PeriodBatchCounters {
     pub settled: u64,
     /// Settle points a slice application recorded without settling.
     pub recorded: u64,
+    /// Commands a slice application applied, and summed commands a fold applied.
+    pub slice_commands: u64,
+    /// Kept entries a fold re-appended, the fold check's included.
+    pub reappended: u64,
+    /// Repetitions a take's commit folded.
+    pub folded: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2194,6 +2203,9 @@ impl PeriodBatchCounters {
             applied: self.applied - earlier.applied,
             settled: self.settled - earlier.settled,
             recorded: self.recorded - earlier.recorded,
+            slice_commands: self.slice_commands - earlier.slice_commands,
+            reappended: self.reappended - earlier.reappended,
+            folded: self.folded - earlier.folded,
         }
     }
 }

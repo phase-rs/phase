@@ -1479,18 +1479,51 @@ impl Marks {
         }
     }
 
+    /// These marks `steps` repetitions on; `None` on overflow or when the serial would roll over
+    /// into the next generation.
+    pub(crate) fn advanced(&self, strides: &Strides, steps: u64) -> Option<Self> {
+        let mut serial = self.interaction_serial.clone();
+        for _ in 0..strides.interaction_serial.checked_mul(steps)? {
+            serial = crate::game::interaction::increment_decimal(&serial)?;
+        }
+        Some(Self {
+            numeric: self
+                .numeric
+                .iter()
+                .map(|(&allocator, &mark)| {
+                    Some((
+                        allocator,
+                        mark.checked_add(strides.numeric[&allocator].checked_mul(steps)?)?,
+                    ))
+                })
+                .collect::<Option<_>>()?,
+            interaction_generation: self.interaction_generation,
+            interaction_serial: serial,
+        })
+    }
+
+    /// Sets every mark of `state` to this one but the journal cursors, which only the journal
+    /// moves.
+    pub(crate) fn restore(&self, state: &mut GameState) {
+        for (&allocator, &mark) in &self.numeric {
+            allocator.write(state, mark);
+        }
+        state.interaction_generation = self.interaction_generation;
+        state.next_interaction_serial = self.interaction_serial.clone();
+    }
+
+    /// The journal cursors these marks hold.
+    pub(crate) fn journal_cursors(&self) -> (ResolvedCommandOrdinal, SettlementNodeOrdinal) {
+        (
+            ResolvedCommandOrdinal(self.numeric[&Allocator::CommandOrdinal]),
+            SettlementNodeOrdinal(self.numeric[&Allocator::NodeOrdinal]),
+        )
+    }
+
     /// Sets every mark of `state` to this one advanced by `strides`; `None` when the serial would
     /// roll over into the next generation.
     pub(crate) fn restore_advanced(&self, strides: &Strides, state: &mut GameState) -> Option<()> {
-        let mut serial = self.interaction_serial.clone();
-        for _ in 0..strides.interaction_serial {
-            serial = crate::game::interaction::increment_decimal(&serial)?;
-        }
-        for (&allocator, &mark) in &self.numeric {
-            allocator.write(state, mark.checked_add(strides.numeric[&allocator])?);
-        }
-        state.interaction_generation = self.interaction_generation;
-        state.next_interaction_serial = serial;
+        self.advanced(strides, 1)?.restore(state);
         Some(())
     }
 }
@@ -1547,6 +1580,26 @@ pub(crate) struct Rebase {
 }
 
 impl Rebase {
+    /// [`Rebase::steady`] `steps` repetitions on: the same window, offset `steps` strides; `None`
+    /// on overflow.
+    pub(crate) fn steady_by(marks: &Marks, strides: &Strides, steps: u64) -> Option<Self> {
+        Some(Self {
+            moves: marks
+                .numeric
+                .iter()
+                .map(|(&allocator, &mark)| {
+                    let stride = strides.numeric[&allocator];
+                    Some((
+                        allocator,
+                        (mark.saturating_sub(stride), stride.checked_mul(steps)?),
+                    ))
+                })
+                .collect::<Option<_>>()?,
+            correspondence: BTreeMap::new(),
+            draws: None,
+        })
+    }
+
     /// The strided advance: the window is the stride below the mark, and the offset the stride.
     /// The window holds only the previous repetition's mints because certification requires
     /// equal strides over both measured pairs. It draws nothing.
@@ -8411,17 +8464,53 @@ fn advance_values(
     plan: &[Planned],
     repetition: i128,
 ) -> Result<(), BatchRefusal> {
+    let growth = growths(slice, positional, plan);
+    advance_slots(slice, positional, plan, &growth, repetition, 1)
+}
+
+/// Each balance the amounts of `slice` move, with how far they move it per repetition.
+fn growths(
+    slice: &mut RepetitionSlice,
+    positional: &[ObjectId],
+    plan: &[Planned],
+) -> Vec<(Balance, i128)> {
     let mut tracks = Vec::new();
     value_slots(slice, positional, |_, track, _, _| tracks.push(track));
+    let mut growth: Vec<(Balance, i128)> = Vec::new();
+    for (planned, track) in plan.iter().zip(&tracks) {
+        if let Some(Track::Moves(moved, sign)) = track {
+            match growth.iter_mut().find(|(balance, _)| balance == moved) {
+                Some((_, by)) => *by += sign * planned.by,
+                None => growth.push((moved.clone(), sign * planned.by)),
+            }
+        }
+    }
+    growth
+}
+
+/// Moves each value operand of `slice` by its plan summed over the `steps` repetitions ending at
+/// `repetition`; a reading of a balance also rises by that balance's `growth` times each of those
+/// repetitions' indices.
+fn advance_slots(
+    slice: &mut RepetitionSlice,
+    positional: &[ObjectId],
+    plan: &[Planned],
+    growth: &[(Balance, i128)],
+    repetition: i128,
+    steps: i128,
+) -> Result<(), BatchRefusal> {
     let growth = |balance: &Balance| -> i128 {
-        plan.iter()
-            .zip(&tracks)
-            .filter_map(|(planned, track)| match track {
-                Some(Track::Moves(moved, sign)) if moved == balance => Some(sign * planned.by),
-                _ => None,
-            })
-            .sum()
+        growth
+            .iter()
+            .find(|(moved, _)| moved == balance)
+            .map_or(0, |(_, by)| *by)
     };
+    // The indices `repetition - steps + 1 ..= repetition` summed.
+    let indices = repetition
+        .checked_mul(2)
+        .and_then(|twice| twice.checked_sub(steps - 1))
+        .and_then(|ends| ends.checked_mul(steps))
+        .map(|doubled| doubled / 2);
     let mut planned = plan.iter();
     let mut represented = true;
     value_slots(slice, positional, |slot, track, _, mut value| {
@@ -8429,13 +8518,15 @@ fn advance_values(
             represented = false;
             return;
         };
+        let moved = steps.checked_mul(step.by);
         let by = match track {
-            Some(Track::Reads(balance)) => step.by + repetition * growth(&balance),
-            Some(Track::Moves(..)) | None => step.by,
+            Some(Track::Reads(balance)) => moved.zip(indices).and_then(|(moved, indices)| {
+                moved.checked_add(indices.checked_mul(growth(&balance))?)
+            }),
+            Some(Track::Moves(..)) | None => moved,
         };
-        represented &= value
-            .get()
-            .checked_add(by)
+        represented &= by
+            .and_then(|by| value.get().checked_add(by))
             .and_then(|advanced| value.set(advanced))
             .is_some();
     });
@@ -8991,6 +9082,19 @@ pub struct CertifiedDelta {
     budget: (ResourceVector, ResourceVector),
     stride: Stride,
 }
+
+/// How a take commits the repetitions between its first and last applied one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Applies {
+    /// Each is applied from its advanced slice.
+    EachRepetition,
+    /// Their measured per-repetition delta is applied in closed form.
+    Folded,
+}
+
+/// The repetitions the fold check commits each way; a take folds only when its fold skips more
+/// repetitions than the check applies.
+pub(crate) const FOLD_CHECK_REPETITIONS: u32 = 4;
 
 /// What a certified delta's repetitions advance from.
 // Held inline, one per certified delta and never in a collection, so boxing would only add an
@@ -12100,6 +12204,38 @@ impl CertifiedDelta {
         self.settles
     }
 
+    /// CR 732.1b: how a take of `k` repetitions from `start` commits those between its first and
+    /// last: folded only when the fold skips more repetitions than its check applies, the stride
+    /// is steady with no positional, carried or pool parts and a constant or linear leaf, and the
+    /// fold reproduces committing each repetition from `start`.
+    pub(crate) fn applies(&self, start: &GameState, k: u32) -> Applies {
+        // The check applies `FOLD_CHECK_REPETITIONS` one way and the fold's first and last the
+        // other.
+        if k.saturating_sub(2) <= FOLD_CHECK_REPETITIONS + 2 {
+            return Applies::EachRepetition;
+        }
+        let eligible = match &self.stride {
+            Stride::Steady {
+                positional,
+                carried,
+                pool,
+                leaf,
+                ..
+            } => {
+                positional.is_empty()
+                    && carried.is_empty()
+                    && pool.is_empty()
+                    && matches!(leaf, GrowthLeaf::Constant | GrowthLeaf::Linear)
+            }
+            Stride::Grouped(_) | Stride::Occurrences(_) => false,
+        };
+        if eligible && crate::game::period_batch::folds_like_commit(self, start) {
+            Applies::Folded
+        } else {
+            Applies::EachRepetition
+        }
+    }
+
     /// The life rates `repetition_budget` reads: a repetition's gain and the rise per later
     /// repetition.
     pub(crate) fn budget(&self) -> (&ResourceVector, &ResourceVector) {
@@ -12157,6 +12293,34 @@ impl CertifiedDelta {
 
 /// The last applied repetition of a certified delta, which the next one advances from.
 pub(crate) struct Advancing<'a>(Next<'a>);
+
+/// Records of the repetition an [`Advancing`] last advanced, moved later repetitions on by the
+/// delta's strides and plan alone, without the rest of its slice.
+pub(crate) struct Carry<'a> {
+    records: RepetitionSlice,
+    plan: Vec<Planned>,
+    growth: Vec<(Balance, i128)>,
+    marks: Marks,
+    strides: &'a Strides,
+    repetition: i128,
+}
+
+impl Carry<'_> {
+    /// The records `steps` repetitions after the one they were taken from.
+    pub(crate) fn at(
+        &self,
+        frame: &GameState,
+        steps: u64,
+    ) -> Result<RepetitionSlice, BatchRefusal> {
+        const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+        let rebase = Rebase::steady_by(&self.marks, self.strides, steps).ok_or(REFUSED)?;
+        let mut slice = advance_identities(&self.records, &rebase, &[], &[], &[], frame)?;
+        let steps = i128::from(steps);
+        let repetition = self.repetition.checked_add(steps).ok_or(REFUSED)?;
+        advance_slots(&mut slice, &[], &self.plan, &self.growth, repetition, steps)?;
+        Ok(slice)
+    }
+}
 
 // One per walk or application, never in a collection, so boxing would only add an allocation.
 #[allow(clippy::large_enum_variant)]
@@ -12346,6 +12510,109 @@ impl Advancing<'_> {
                 Ok(slice)
             }
         }
+    }
+
+    /// Moves the last advanced repetition `steps` repetitions on without applying those it
+    /// passes, so the next advance follows the repetition `steps` on.
+    pub(crate) fn skip(&mut self, frame: &GameState, steps: u64) -> Result<(), BatchRefusal> {
+        const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+        let template = self.template().ok_or(REFUSED)?.clone();
+        let moved = self.carry(template)?.at(frame, steps)?;
+        let Next::Steady {
+            strides,
+            template,
+            marks,
+            repetition,
+            ..
+        } = &mut self.0
+        else {
+            return Err(REFUSED);
+        };
+        *template = moved;
+        *marks = marks.advanced(strides, steps).ok_or(REFUSED)?;
+        *repetition = repetition.checked_add(i128::from(steps)).ok_or(REFUSED)?;
+        Ok(())
+    }
+
+    /// The last advanced repetition's slice, in plan order.
+    pub(crate) fn template(&self) -> Option<&RepetitionSlice> {
+        match &self.0 {
+            Next::Steady { template, .. } => Some(template),
+            Next::Grouped { .. } | Next::Occurrences { .. } => None,
+        }
+    }
+
+    /// `records`, taken from the last advanced repetition, with their part of its plan; refused
+    /// for a stride with positional, carried or pool parts and for records carrying produced or
+    /// spent mana.
+    pub(crate) fn carry(&self, records: RepetitionSlice) -> Result<Carry<'_>, BatchRefusal> {
+        const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+        let Next::Steady {
+            strides,
+            plan,
+            template,
+            marks,
+            positional,
+            carried,
+            pool,
+            repetition,
+            ..
+        } = &self.0
+        else {
+            return Err(REFUSED);
+        };
+        if !positional.is_empty()
+            || !carried.is_empty()
+            || !pool.is_empty()
+            || !records.produced.is_empty()
+            || !records.spent.is_empty()
+        {
+            return Err(REFUSED);
+        }
+        let slots = |mut slice: RepetitionSlice| {
+            let mut n = 0usize;
+            value_slots(&mut slice, &[], |_, _, _, _| n += 1);
+            n
+        };
+        let mut offset = 0;
+        let mut entries = BTreeMap::new();
+        for entry in &template.entries {
+            let n = slots(RepetitionSlice {
+                entries: im::vector![entry.clone()],
+                ..RepetitionSlice::default()
+            });
+            entries.insert(entry.ordinal, offset..offset + n);
+            offset += n;
+        }
+        let mut nodes = BTreeMap::new();
+        for node in &template.nodes {
+            let n = slots(RepetitionSlice {
+                nodes: im::vector![node.clone()],
+                ..RepetitionSlice::default()
+            });
+            nodes.insert(node.identity, offset..offset + n);
+            offset += n;
+        }
+        let mut sub = Vec::new();
+        let part = |range: Option<&std::ops::Range<usize>>| {
+            range
+                .and_then(|range| plan.get(range.clone()))
+                .ok_or(REFUSED)
+        };
+        for entry in &records.entries {
+            sub.extend_from_slice(part(entries.get(&entry.ordinal))?);
+        }
+        for node in &records.nodes {
+            sub.extend_from_slice(part(nodes.get(&node.identity))?);
+        }
+        Ok(Carry {
+            records,
+            plan: sub,
+            growth: growths(&mut template.clone(), &[], plan),
+            marks: marks.clone(),
+            strides,
+            repetition: *repetition,
+        })
     }
 
     /// The strides the last advanced repetition moved the marks by.

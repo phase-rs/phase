@@ -277,6 +277,9 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
         record.cycles.len(),
         record.applied
     );
+    // CR 732.1b: a fold skips token creation, so the fold check refuses this Treasure-making take.
+    assert!(large.reappended > 0, "the fold check ran: {large:?}");
+    assert_eq!(large.folded, 0, "{large:?}");
 
     let counted = engine::game::perf_counters::period_batch_counters();
     let (batched, batched_events, _) = recorded_take(&offer, 6);
