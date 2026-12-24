@@ -340,7 +340,19 @@ test("the effects layer is ready before anything moved, and draws the first card
     sample();
   });
   await expect(layer).not.toHaveAttribute("data-test-drew");
-  await hand.first().dblclick();
+  // The hand only peeks over the board's edge, so aim at a spot where the card is the thing on top.
+  const spot = () => page.evaluate(() => {
+    const card = document.querySelectorAll("[data-hand-card]")[3];
+    const { left, top, width, height } = card.getBoundingClientRect();
+    for (let fy = 0.05; fy <= 0.9; fy += 0.05) {
+      const x = left + width / 2, y = top + height * fy;
+      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
+    }
+    return null;
+  });
+  await expect.poll(spot).not.toBeNull();
+  const { x, y } = (await spot())!;
+  await page.mouse.dblclick(x, y);
   await expect(hand).toHaveCount(6);
   await expect(layer).toHaveAttribute("data-test-drew");
 });
