@@ -2364,7 +2364,7 @@ fn carried_cause(
     carrying: &im::HashMap<PlayerId, CarryingIndex>,
 ) -> Option<NamingCause> {
     let node = span.trace.find(&span.key)?;
-    // CR 732.4 + CR 732.2a: a carried trigger's period holding an optional answer and no play is
+    // CR 732.1b + CR 732.2a: a carried trigger's period holding an optional answer and no play is
     // one its player may shortcut; its key's return in a later window is the recurrence.
     let answered_only = || {
         span.trace.last_optional.is_some()
@@ -3148,7 +3148,7 @@ mod tests {
         }
     }
 
-    /// CR 732.4 + CR 732.2a: a carried trigger's span holding an optional answer and no play is
+    /// CR 732.1b + CR 732.2a: a carried trigger's span holding an optional answer and no play is
     /// named at the trigger's return when its cycle is all triggers; a play in the span, a cycle
     /// with a play, or only mandatory answers names nothing. No card text is exercised.
     #[test]
