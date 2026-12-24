@@ -5,7 +5,7 @@ import type React from "react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
+import type { GameObject, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
@@ -16,10 +16,10 @@ import {
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
 } from "../../game/unTouch.ts";
-import { ArtCropCard } from "../card/ArtCropCard.tsx";
-import { artCropArtTop } from "../card/artCropGeometry.ts";
+import { ArtCropCard, artCropNameFontSize } from "../card/ArtCropCard.tsx";
 import { CardImage } from "../card/CardImage.tsx";
-import { PTBox } from "./PTBox.tsx";
+import { FULL_CARD_PT_INSET, PTBox } from "./PTBox.tsx";
+import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
@@ -47,8 +47,9 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
-import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
-import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
+import { buildPTSources } from "../../viewmodel/attribution.ts";
+import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType } from "../../viewmodel/cardProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { getCardDisplayColors } from "../card/cardFrame.ts";
 import { ManaFontIcon } from "../icons/ManaFontIcon.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
@@ -56,6 +57,7 @@ import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
+import { PermanentStatuses } from "./PermanentStatuses.tsx";
 import {
   boardChoiceMaxSelection,
   buildBoardChoiceAction,
@@ -67,7 +69,8 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
+import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
@@ -75,6 +78,9 @@ interface PermanentCardProps {
   objectId: number;
   attachmentsLiftedByAncestor?: boolean;
   attachmentRenderPath?: readonly number[];
+  /** Members counted by a fan, pile or folded row; null suppresses the marker, omitted shows this card alone. */
+  statusMemberIds?: readonly ObjectId[] | null;
+  keywordMemberIds?: readonly ObjectId[];
   onPrimaryClickOverride?: () => void;
   /** When this card is the visible representative of a collapsed identical-permanent
    *  group (see GroupedPermanent collapsed mode), the full list of object ids it
@@ -86,9 +92,8 @@ interface PermanentCardProps {
   movesWithPile?: boolean;
   /** A counted pile's outline, for every card in it. Drawn on this card in place of its own, so that it turns with it. */
   pileRingClass?: string;
-  /** A counted pile's count, drawn on the card at the top-left of its art, just below the name bar: clear of the
-   *  name, mana cost, power and toughness and counters, and of the edges of the row it sits in. It turns with the card. */
-  pileCount?: React.ReactNode;
+  /** A face-local count, or the first face under its staggered fan's count. */
+  countBadge?: PermanentCount | "fan";
   /** Stationary mixed fronts keep their marks but never carry the pile in a lunge. */
   pileAttack?: "advancing" | "stationary";
 }
@@ -119,7 +124,6 @@ function attachmentReachPx(card: Element): number {
 // via the recursive PermanentCard's existing handlers.
 const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
-const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
 
 interface SeenTap {
@@ -258,28 +262,6 @@ function BlockedAbilitiesBadge({ obj }: { obj: GameObject }) {
   );
 }
 
-// CR 509.1b: compact display of the engine-authored temporary evasion marker.
-// The component only renders the derived map and resolves a supplied public
-// source object for its tooltip; it never determines whether blocking is legal.
-function CantBeBlockedBadge({ sourceName }: { sourceName?: string }) {
-  const { t } = useTranslation("game");
-  return (
-    <span className="group absolute bottom-1 left-1/2 z-30 inline-flex -translate-x-1/2">
-      <span
-        style={{ zoom: "var(--screen-scale)" }}
-        className="flex items-center rounded bg-cyan-600/90 px-1 py-0.5 text-[10px] font-bold text-cyan-50 shadow ring-1 ring-cyan-200/60"
-        aria-label={t("permanent.cantBeBlocked")}
-      >
-        <span aria-hidden>↯</span>
-      </span>
-      <GameplayTooltip>
-        {t("permanent.cantBeBlocked")}
-        {sourceName ? ` ${t("preview.fromSource", { source: sourceName })}` : ""}
-      </GameplayTooltip>
-    </span>
-  );
-}
-
 // Subtype glyphs sit in the top-right of the peek (where the mana pips
 // would normally be) so the player can identify the attachment's role
 // without parsing the title. Glyph palette matches the original chip
@@ -399,11 +381,13 @@ export const PermanentCard = memo(function PermanentCard({
   objectId,
   attachmentsLiftedByAncestor = false,
   attachmentRenderPath = [],
+  statusMemberIds,
+  keywordMemberIds,
   onPrimaryClickOverride,
   coveredIds,
   movesWithPile = false,
   pileRingClass = "",
-  pileCount,
+  countBadge,
   pileAttack = "advancing",
 }: PermanentCardProps) {
   const { t } = useTranslation("game");
@@ -418,17 +402,7 @@ export const PermanentCard = memo(function PermanentCard({
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const sleeve = useObjectBack(objectId);
-  const battlefieldKeywordBadges = useGameStore(
-    (s) =>
-      s.gameState?.derived?.battlefield_keyword_badges?.[String(objectId)]
-      ?? EMPTY_KEYWORD_BADGES,
-  );
-  const temporaryCantBeBlockedSourceId = useGameStore(
-    (s) => s.gameState?.derived?.temporary_cant_be_blocked?.[String(objectId)],
-  );
-  const cantBeBlocked = useGameStore((s) =>
-    (s.gameState?.derived?.cant_be_blocked ?? []).includes(objectId),
-  );
+  const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
   // copiable values. Engine-classified because a copy of a permanent lives in a
   // Layer 1a continuous effect, not on the object — and the copy overrides
@@ -450,36 +424,24 @@ export const PermanentCard = memo(function PermanentCard({
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );
-  const isRingBearer = useGameStore((s) => {
-    const object = s.gameState?.objects[objectId];
-    return object ? s.gameState?.ring_bearer?.[String(object.controller)] === objectId : false;
-  });
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
-  // Narrow subscriptions so a non-attribution state change (mana pool, phase,
-  // animation tick) doesn't re-render every PermanentCard on the board.
+  // Only cards with P/T refs need to watch lasting effects.
   const objectAttribution = useGameStore(
-    (s) => s.gameState?.attribution?.[String(objectId)],
+    (s) => {
+      const attribution = s.gameState?.attribution?.[objectId];
+      return attribution?.by_layer?.ModifyPT?.length ? attribution : undefined;
+    },
   );
   const transientContinuousEffects = useGameStore(
-    (s) => s.gameState?.transient_continuous_effects,
+    (s) => objectAttribution ? s.gameState?.transient_continuous_effects : undefined,
   );
   const objId = obj?.id;
-  const keywordSourceMap = useMemo(
-    () =>
-      objId !== undefined
-        ? buildGrantedKeywordSources(objectAttribution, objId, {
-            objects: gameObjects,
-            transientContinuousEffects,
-          })
-        : undefined,
-    [objectAttribution, transientContinuousEffects, gameObjects, objId],
-  );
   const ptSources = useMemo(
     () =>
-      objId !== undefined
+      objId !== undefined && objectAttribution
         ? buildPTSources(objectAttribution, objId, {
             objects: gameObjects,
             transientContinuousEffects,
@@ -1159,10 +1121,6 @@ export const PermanentCard = memo(function PermanentCard({
     !obj.face_down && obj.is_token === true && obj.display_source !== "Token";
   const isNontokenCopy =
     !obj.face_down && obj.is_token !== true && isCopiedPermanent;
-  const temporaryCantBeBlockedSourceName =
-    temporaryCantBeBlockedSourceId == null
-      ? undefined
-      : gameObjects?.[String(temporaryCantBeBlockedSourceId)]?.name;
 
   // CR 306.5c: the engine already split the loyalty TOTAL out of the pill strip, so this site
   // classifies nothing — it renders the rows it is given, in the order it is given them.
@@ -1327,7 +1285,14 @@ export const PermanentCard = memo(function PermanentCard({
   };
 
   const useArtCrop = battlefieldCardDisplay === "art_crop";
-  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, battlefieldKeywordBadges.length);
+  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, keywordMarkers?.length ?? 0);
+  const countedCorner = countBadge !== undefined && !(isRotatedFull && tapAngle === 90);
+  // The keyword button cancels seat/row zoom; the label uses screen zoom.
+  // Convert the strip's painted inner edge (plus its ring and a pixel) to label units.
+  const copyLabelInset = countedCorner && keywordStrip
+    ? `max(0.25rem, calc((${keywordStrip.badgeSize} * ${1 - KEYWORD_STRIP_GEOMETRY.leftOverlap} + 2px) / (var(--seat-zoom, 1) * var(--row-zoom, 1) * var(--screen-scale))))`
+    : undefined;
+  const tiltInset = holdsTapRoom && !isAttachment ? tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline : undefined;
   const highlightRadiusClass = useArtCrop ? "rounded-[6px]" : "rounded-lg";
 
   // ⧉ badge scales with the active card width var (same idiom as the keyword
@@ -1341,7 +1306,7 @@ export const PermanentCard = memo(function PermanentCard({
     ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
     : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
-  return (
+  const face = (
     <motion.div
       ref={cardRef}
       data-object-id={objectId}
@@ -1350,6 +1315,7 @@ export const PermanentCard = memo(function PermanentCard({
       data-fan-reserve={fanReserve || undefined}
       data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
+      data-permanent-count-anchor={countBadge === "fan" ? countBadge : countBadge?.kind}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
       data-grouped-ids={coveredIds && coveredIds.length > 1 ? coveredIds.join(" ") : undefined}
       data-grouped-occurrences={coveredIds?.map((id) => {
@@ -1361,7 +1327,7 @@ export const PermanentCard = memo(function PermanentCard({
       layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
       // The class keeps the veil: a shared-layout projection resets an inline
       // visibility, and a landing veils the card just after it mounts.
-      className={`relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
+      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
       style={{
         // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
@@ -1370,16 +1336,12 @@ export const PermanentCard = memo(function PermanentCard({
         // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
         // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
         // Attachments are positioned by their host.
-        ...(holdsTapRoom && attachmentRenderPath.length === 0
-          ? { marginInline: tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline }
-          : {}),
+        marginInline: tiltInset,
         // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
         // peeks into past its right edge, so it cannot cover the next permanent.
         ...(fanReserve > 0
           ? {
-            marginRight: holdsTapRoom
-              ? `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
-              : `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)))`,
+            marginRight: `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tiltInset ?? "0px"})`,
           }
           : {}),
         marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
@@ -1445,6 +1407,7 @@ export const PermanentCard = memo(function PermanentCard({
               objectId={attachId}
               attachmentsLiftedByAncestor={attachmentsLifted}
               attachmentRenderPath={[...attachmentRenderPath, objectId]}
+              statusMemberIds={null}
             />
             <AttachmentTypeBadge attachId={attachId} />
           </div>
@@ -1497,20 +1460,12 @@ export const PermanentCard = memo(function PermanentCard({
               className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
             />
           )}
-          {isRingBearer && (
-            <div
-              className="absolute bottom-1 left-1 z-20 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-amber-950 shadow ring-1 ring-amber-100/70"
-              title={t("permanent.ringBearerTooltip")}
-            >
-              {t("permanent.ringBearer")}
-            </div>
-          )}
           <BlockedAbilitiesBadge obj={obj} />
         </div>
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1550,38 +1505,21 @@ export const PermanentCard = memo(function PermanentCard({
             />
           )}
 
-          {/* Class level badge (CR 716) — gold-leaf bookmark */}
-          {obj.class_level != null && (
-            <div className="game-scaled-chrome absolute -bottom-[3px] -left-[3px] z-20">
-              <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-md clip-bookmark">
-                <span className="font-serif text-[10px] font-bold text-amber-300 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-                  {toRoman(obj.class_level)}
-                </span>
-              </div>
-            </div>
-          )}
-
           {/* Under-attack badge — ⚔×N in top-left. A single attacker shows
               just ⚔ (the ring carries the count of 1 well enough); multiple
               attackers show the count so gang-attack lethality is parseable
               at a glance. */}
           {isUnderAttack && (
             <div
-              className="absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow"
-              style={{ zoom: "var(--screen-scale)" }}
+              className={`absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow${countedCorner ? " tabular-nums" : ""}`}
+              style={{
+                zoom: "var(--screen-scale)",
+                left: countedCorner ? "var(--permanent-count-sword-left)" : undefined,
+              }}
               title={t("permanent.underAttack", { count: incomingAttackerCount })}
             >
               <span aria-hidden>⚔</span>
               {incomingAttackerCount > 1 && <span>×{incomingAttackerCount}</span>}
-            </div>
-          )}
-
-          {isRingBearer && (
-            <div
-              className="absolute bottom-1 left-1 z-20 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-amber-950 shadow ring-1 ring-amber-100/70"
-              title={t("permanent.ringBearerTooltip")}
-            >
-              {t("permanent.ringBearer")}
             </div>
           )}
 
@@ -1623,35 +1561,26 @@ export const PermanentCard = memo(function PermanentCard({
         </>
       )}
 
-      {/* Keyword badges: a vertical column of square glyph badges straddling
-          the card's top-left edge. Rendered at the SHARED motion.div level
-          (after the art-crop/full-card ternary) so it appears in BOTH display
-          modes, and — being at the overflow-visible level, outside the rounded
-          overflow-hidden art wrapper — the half-off-card portion isn't clipped.
-          Badge size scales off the active card width var.
-
-          Face-down permanents render the strip too. CR 708.2 + CR 708.2a: a
-          face-down permanent has "no characteristics other than those listed by
-          the ability or rules that allowed" it to be face down, and the plain
-          default carries "no text" — so none of the hidden card's own abilities.
-          The engine strips them into `back_face` and reseeds the face-down
-          profile every layer pass, so what is left in this list is public
-          either way: the face-down rules' OWN grant (cloak enters with ward {2},
-          CR 701.58a; disguise likewise, CR 702.168a) or an external effect (an Aura's menace, a
-          lord's flying). A cloaked or disguised permanent therefore shows a
-          ward badge — that is the mechanic, not the hidden card. Suppressing
-          the strip here hid a keyword the blocker prompt already announced
-          ("needs 2") and that the rules make public. The engine owns and
-          documents the contract on `battlefield_keyword_badges` itself and pins
-          both halves (`face_down_keyword_badges_carry_only_granted_keywords`,
-          `a_face_down_profile_ward_is_badged_like_any_public_keyword`). */}
-      {keywordStrip && (
+      {/* The engine's rows include public keywords on face-down permanents. */}
+      {keywordStrip && keywordMarkers && (
         <KeywordStrip
-          keywords={battlefieldKeywordBadges}
-          baseKeywords={obj.base_keywords}
-          sourceByKeyword={keywordSourceMap}
+          cardName={obj.face_down ? t("card.faceDownName") : obj.name}
+          keywords={keywordMarkers}
+          objectId={objectId}
+          memberIds={keywordMemberIds}
           badgeSize={keywordStrip.badgeSize}
-          maxVisible={keywordStrip.maxVisible}
+          availableHeight={keywordStrip.availableHeight}
+          counted={countBadge !== undefined}
+        />
+      )}
+      {statusMemberIds !== null && (
+        <PermanentStatuses
+          object={obj}
+          memberIds={statusMemberIds}
+          display={battlefieldCardDisplay}
+          nameFontSize={useArtCrop ? artCropNameFontSize(isCompactHeight) : undefined}
+          ptInset={ptDisplay ? (useArtCrop ? ART_CROP_PT_INSET : FULL_CARD_PT_INSET) : undefined}
+          keywordSize={keywordStrip?.badgeSize}
         />
       )}
 
@@ -1689,18 +1618,6 @@ export const PermanentCard = memo(function PermanentCard({
           data-pile-ring=""
           className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${pileRingClass}`}
         />
-      )}
-
-      {pileCount != null && (
-        // Top-left of the art, so the hand strip over the bottom of the viewer's lowest row cannot cover it. In art
-        // crop the name bar is a band across the top of the crop and the art starts just below it; on a full card the
-        // printed art box starts about a tenth of the way down.
-        <div data-pile-count="" className="absolute z-40 flex"
-          style={useArtCrop
-            ? { left: "calc(var(--art-crop-w) * 0.06)", top: artCropArtTop(isCompactHeight) }
-            : { left: "calc(var(--card-w) * 0.1)", top: "calc(var(--card-h) * 0.12)" }}>
-          {pileCount}
-        </div>
       )}
 
       {glowClass && !(pileRingClass && COMBAT_MARKS.has(glowClass)) && !choosing && (
@@ -1742,16 +1659,15 @@ export const PermanentCard = memo(function PermanentCard({
           attack to clear the ⚔ badge. */}
       {(isTokenCopy || isNontokenCopy) && (
         <div
-          style={{ zoom: "var(--screen-scale)" }}
-          className={`pointer-events-none absolute left-1 ${isUnderAttack ? "top-7" : "top-1"} z-20 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-black/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
+          style={{
+            zoom: "var(--screen-scale)",
+            ...(countedCorner && { left: copyLabelInset }),
+          }}
+          className={`pointer-events-none absolute left-1 ${isUnderAttack || countedCorner ? "top-7" : "top-1"}${countedCorner ? " permanent-counted-copy-label" : ""} z-20 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-black/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
           title={t(isTokenCopy ? "permanent.tokenTooltip" : "permanent.copyTooltip")}
         >
           {t(isTokenCopy ? "permanent.token" : "permanent.copy")}
         </div>
-      )}
-
-      {cantBeBlocked && (
-        <CantBeBlockedBadge sourceName={temporaryCantBeBlockedSourceName} />
       )}
 
       {/* Debug-panel preview highlight — fuchsia neon ring + animated pulse.
@@ -1796,9 +1712,7 @@ export const PermanentCard = memo(function PermanentCard({
           at `z-40` and steal its clicks, and growing inward would swallow most
           of a 56px card — either way re-creating, in miniature, the click theft
           this branch exists to undo. A sub-44px target that takes only its own
-          corner is the better trade; the floor needs a layout-level answer
-          (badge sizes are shared with `+N` and the group-expand control at
-          `GroupedPermanent.tsx:279`, which caps its own overhang at 12px). */}
+          corner is the better trade; the floor needs a layout-level answer. */}
       {/* Gated on the projected count, not on `obj.attachments`: the control
           opens a fan built from the projection, so if the engine published no
           membership there is nothing behind the badge to show. */}
@@ -1825,6 +1739,14 @@ export const PermanentCard = memo(function PermanentCard({
       )}
 
     </motion.div>
+  );
+  if (!countBadge || countBadge === "fan") return face;
+  return (
+    <div className="permanent-count-slot relative flex self-end"
+      style={permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value)}>
+      {face}
+      <PermanentCountBadge {...countBadge} />
+    </div>
   );
 });
 
@@ -1912,7 +1834,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
       {useArtCrop ? (
         <ArtCropCard objectId={objectId} foilHidden={flightHidden} />
       ) : (
-        <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={flightHidden} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
+        <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={flightHidden} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
       )}
     </div>
   );

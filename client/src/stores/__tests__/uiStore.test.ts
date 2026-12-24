@@ -15,7 +15,7 @@ describe("uiStore", () => {
         hoveredObjectId: null,
         inspectedObjectId: null,
         inspectedCardName: null,
-        inspectedFaceIndex: 0,
+        inspectedFaceName: null,
         altHeld: false,
         selectedCardIds: [],
         autoPass: false,
@@ -40,7 +40,7 @@ describe("uiStore", () => {
   });
 
   it("keeps a public log card name when its live object is unavailable", () => {
-    act(() => useUiStore.getState().inspectObjectSticky(99, 0, "cursor", "Pithing Needle"));
+    act(() => useUiStore.getState().inspectObjectSticky(99, undefined, "cursor", "Pithing Needle"));
 
     expect(useUiStore.getState()).toMatchObject({
       inspectedObjectId: 99,
@@ -72,9 +72,9 @@ describe("uiStore", () => {
     });
 
     // Re-hover / face flip on the same card keeps the reader pinned.
-    act(() => useUiStore.getState().inspectObject(5, 1));
+    act(() => useUiStore.getState().inspectObject(5, "Back"));
     expect(useUiStore.getState().inspectedObjectId).toBe(5);
-    expect(useUiStore.getState().inspectedFaceIndex).toBe(1);
+    expect(useUiStore.getState().inspectedFaceName).toBe("Back");
     expect(useUiStore.getState().altHeld).toBe(true);
   });
 
@@ -84,10 +84,10 @@ describe("uiStore", () => {
       useUiStore.getState().setAltHeld(true);
     });
 
-    act(() => useUiStore.getState().inspectObjectSticky(5, 1));
+    act(() => useUiStore.getState().inspectObjectSticky(5, "Back"));
     expect(useUiStore.getState()).toMatchObject({
       inspectedObjectId: 5,
-      inspectedFaceIndex: 1,
+      inspectedFaceName: "Back",
       previewSticky: true,
       altHeld: true,
     });

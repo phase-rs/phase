@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../../adapter/types.ts";
@@ -50,6 +50,22 @@ describe("hand drawer wings", () => {
     expect(screen.queryByRole("button")?.textContent).toBe("Hand 0+2");
     fireEvent.click(screen.getByRole("button"));
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
+  });
+
+  it("is gone with nothing to open, and where it keeps its place it can be neither seen nor pressed", () => {
+    setGameStoreForTest({
+      gameState: gameStateFactory.withPlayers(playerFactory.withId(0).build(), 1).priority().build({}),
+      legalActions: [], legalActionsByObject: {},
+    });
+    const { container, rerender } = render(<HandBadge />);
+    expect(container.childElementCount).toBe(0);
+    rerender(<HandBadge keepsPlace />);
+    expect(container.querySelector("button")).toHaveClass("invisible");
+    // A transition would leave it on screen, and open to a press, while it ran.
+    expect(container.querySelector("button")!.className).not.toContain("transition");
+    // A player out of the game has no hand to come.
+    act(() => setGameStoreForTest({ gameState: gameStateFactory.withPlayers(playerFactory.withId(0).build({ is_eliminated: true }), 1).priority().build({}) }));
+    expect(container.childElementCount).toBe(0);
   });
 
   it("names the wing zones in its title, and each card that has no art", () => {

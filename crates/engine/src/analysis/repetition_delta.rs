@@ -20,6 +20,7 @@ use crate::analysis::resource::{
     bound_comparators, functioning_comparators, AnnouncedLead, ChargeBound, FunctioningComparator,
     ObjectGrowthVerdict, PeriodicDelta, RecurrenceCover, ResourceVector, SegmentLegs,
 };
+use crate::game::ability_scan::DefinitionPart;
 use crate::game::combat::{
     AttackTarget, AttackerInfo, BlockHistoryPair, CombatParticipation, DamageAssignment,
     DamageTarget,
@@ -640,6 +641,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         state_revision: _,
         // A presentation count of opened priority windows, excluded from `PartialEq`.
         priority_windows_opened: _,
+        // A hold's identity counter, excluded from `PartialEq`.
+        loop_key_edges: _,
         // A presentation-only touch receipt, excluded from `PartialEq`.
         touch_receipt: _,
         transient_continuous_effects,
@@ -719,6 +722,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         unimplemented_oracle_ids,
         pending_trigger_abandons,
         loop_detection,
+        loop_keys_held,
         match_config,
         match_phase,
         match_score,
@@ -872,6 +876,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_face_registry,
         meld_pair_registry,
         card_db,
+        card_identity_rules,
+        copied_card_data,
         booster_shelf,
         booster_pack_pool,
         log_player_names,
@@ -1047,7 +1053,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
         debug_permitted,
         debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
-        unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
+        unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, loop_keys_held, match_config,
         match_phase, match_score, match_forfeit_result, game_number, current_starting_player,
         next_game_chooser, deck_pools, outside_game_cards_brought_in, sideboard_submitted,
         pending_attack_trigger_events, pending_permanent_type_slot, pending_miracle_offers,
@@ -1076,7 +1082,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
-        all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
+        all_creature_types, all_card_names, card_identity_rules, copied_card_data, booster_shelf,
+        booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
@@ -4357,6 +4364,7 @@ impl AdvanceOperands for SpellContext {
             triggering_spell,
             source_ability_provenance: _,
             announced_this_ability: _,
+            copied_face: _,
             linked_exile_reader,
             prior_player_choices: _,
             table_quality_choice_seat: _,
@@ -4758,6 +4766,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             end_permission,
             granting_object,
             source_name: _,
+            public_source_name: _, // Display only; contains no advancing operands.
             bound_actor: _,
         } = self;
         f(Operand::Id(Allocator::ContinuousEffect, id));
@@ -5877,6 +5886,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::SetMayTriggerAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }
@@ -6642,7 +6652,11 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 object_id,
             }
-            | Self::ObjectConjured { object_id, name: _ }
+            | Self::ObjectConjured {
+                object_id,
+                name: _,
+                audience: _,
+            }
             | Self::CardCopyCreated { object_id, name: _ }
             | Self::ControllerChanged {
                 object_id,
@@ -7048,6 +7062,7 @@ impl AdvanceOperands for GameEvent {
                 count,
                 actor: _,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             }
             | Self::CounterRemoved {
@@ -7055,6 +7070,7 @@ impl AdvanceOperands for GameEvent {
                 counter_type: _,
                 count,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             } => {
                 object_id.operands(f);
@@ -11106,12 +11122,16 @@ pub fn two_frame(frames: [&GameState; 3]) -> Option<MeasuredRepetition> {
     let mut reads: Vec<FunctioningComparator> = Vec::new();
     let pushed = [slice_between(s0, s1), slice_between(s1, s2)];
     for frame in frames {
-        let found = functioning_comparators(frame).into_iter().chain(
-            pushed
-                .iter()
-                .flatten()
-                .flat_map(|slice| pushed_comparators(slice, frame)),
-        );
+        // CR 603.4 + CR 608.2c: a fired trigger's effect conditions are read from its pushed entry
+        // below.
+        let found = functioning_comparators(frame, DefinitionPart::Gate)
+            .into_iter()
+            .chain(
+                pushed
+                    .iter()
+                    .flatten()
+                    .flat_map(|slice| pushed_comparators(slice, frame)),
+            );
         for record in found {
             if !reads.contains(&record) {
                 reads.push(record);
@@ -11391,7 +11411,9 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
     }
     let [s0, s1, s2] = frames;
     let mut watches = Vec::new();
-    for record in functioning_comparators(s2)
+    // CR 603.4 + CR 608.2c: a fired trigger's effect conditions are read from its pushed entry
+    // below.
+    for record in functioning_comparators(s2, DefinitionPart::Gate)
         .into_iter()
         .chain(pushed_comparators(slice, s2))
     {

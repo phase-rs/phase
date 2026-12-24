@@ -13,7 +13,7 @@ describe("uiStore hover-clear timer does not outlive its test", () => {
   });
 
   it("leaves a deferred preview clear pending at test end", () => {
-    useUiStore.getState().inspectObject(7, 0, "immediate");
+    useUiStore.getState().inspectObject(7, undefined, "immediate");
     expect(useUiStore.getState().inspectedObjectId).toBe(7);
     useUiStore.getState().inspectObject(null);
     armed = true;

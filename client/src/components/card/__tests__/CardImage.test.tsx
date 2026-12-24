@@ -451,3 +451,80 @@ it("uses per-seat private images while respecting the opponent sleeve preference
     });
   }
 });
+
+describe("CardImage as a battlefield tile", () => {
+  it("shows the card's name instead of the pulse while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<CardImage battlefieldTile cardName="Grizzly Bears" />);
+
+    expect(screen.getByRole("img", { name: "Grizzly Bears" })).toHaveTextContent("Grizzly Bears");
+  });
+
+  it("keeps the name tile under the art; other surfaces have none", () => {
+    mockUseCardImage.mockReturnValue({ src: "bears.png", isLoading: false, isRotated: false, isFlip: false });
+
+    const { rerender } = render(<CardImage battlefieldTile cardName="Grizzly Bears" />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(screen.getByAltText("Grizzly Bears")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // jsdom does not paint: only a positioned image draws over the absolutely positioned tile.
+    expect(screen.getByAltText("Grizzly Bears")).toHaveClass("relative");
+
+    rerender(<CardImage cardName="Grizzly Bears" />);
+    expect(screen.getByAltText("Grizzly Bears")).toBeInTheDocument();
+    expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<CardImage battlefieldTile cardName="Grizzly Bears" faceDown faceDownCause="Morph" />);
+
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Grizzly Bears")).toBeNull();
+  });
+});
+
+describe("CardImage name labels", () => {
+  const labels = (container: HTMLElement) => Array.from(container.querySelectorAll("[data-card-label='name']"));
+  const shows = (image: { isRotated?: boolean; isFlip?: boolean; src?: string | null }) => mockUseCardImage.mockReturnValue({
+    src: "/card.jpg", isLoading: false, isRotated: false, isFlip: false, ...image,
+  });
+
+  it("marks one name on an ordinary card, another place on one printed on its side, and both of a flip card", () => {
+    const placesOf = (image: Parameters<typeof shows>[0]) => {
+      shows(image);
+      const { container, unmount } = render(<CardImage cardName="Grizzly Bears" labelsName />);
+      const places = labels(container).map(({ className }) => className);
+      unmount();
+      return places;
+    };
+    const upright = placesOf({});
+    const sideways = placesOf({ isRotated: true });
+    const flip = placesOf({ isFlip: true });
+    expect([upright.length, sideways.length, flip.length]).toEqual([1, 1, 2]);
+    expect(sideways[0]).not.toBe(upright[0]);
+    expect(flip[0]).toBe(upright[0]);
+  });
+
+  it("leaves the text tile to its own heading, and marks nothing on a face-down card or where nobody asks", () => {
+    shows({ src: null });
+    const tile = render(<CardImage cardName="Grizzly Bears" labelsName />);
+    expect(labels(tile.container).map(({ textContent }) => textContent)).toEqual(["Grizzly Bears"]);
+    shows({});
+    expect(labels(render(<CardImage cardName="Grizzly Bears" labelsName faceDown />).container)).toEqual([]);
+    expect(labels(render(<CardImage cardName="Grizzly Bears" />).container)).toEqual([]);
+  });
+
+  it("marks no name on the tile the art covers", () => {
+    shows({});
+    const { container } = render(<CardImage battlefieldTile cardName="Grizzly Bears" labelsName />);
+    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    expect(labels(container)).toHaveLength(1);
+    expect(screen.getByTestId("card-art-fallback").querySelector("[data-card-label]")).toBeNull();
+  });
+});

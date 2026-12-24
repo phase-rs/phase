@@ -1,12 +1,13 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, AttackerInfo, GameObject } from "../../../adapter/types.ts";
+import type { AttackTarget, AttackerInfo, DerivedViews, GameObject } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { groupByName } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
@@ -66,11 +67,12 @@ function row(objects: GameObject[], attackers: AttackerInfo[] = [], fitted = fal
   }}><BattlefieldRow groups={groups} rowType="creatures" fitted={fitted} /></BoardInteractionContext.Provider>, { container });
 }
 
-function overflowRow(objects: GameObject[], attackers: AttackerInfo[], laneSize = { width: 120, height: 90 }) {
+function overflowRow(objects: GameObject[], attackers: AttackerInfo[], derived: DerivedViews = {}) {
+  const laneSize = { width: 120, height: 90 };
   const state = buildGameState({
     players: buildPlayers([0, 1, 2, 3, 4, 5, 6, 7]),
     objects: buildObjectMap(...objects), battlefield: objects.map(object => object.id),
-    derived: { attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)) },
+    derived: { ...derived, attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)) },
     combat: {
       attackers, blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
       pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
@@ -226,11 +228,14 @@ describe("truthful combat piles", () => {
     }));
     const { container } = overflowRow(objects, attackers);
     expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
-    const count = container.querySelector<HTMLButtonElement>("[data-pile-count-button]")!;
-    expect(count).not.toBeNull();
+    const count = screen.getByRole("button", { name: "Expand Grizzly Bears group" });
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(count.previousElementSibling).toBe(container.querySelector("[data-permanent-card]"));
+    expect(count).toHaveTextContent(/^×5$/);
 
     fireEvent.click(count);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByText("×5", { exact: true })).toBeVisible();
 
     const state = useGameStore.getState().gameState!;
     act(() => useGameStore.setState({
@@ -258,5 +263,83 @@ describe("truthful combat piles", () => {
     expect(container.querySelector("[data-group-visual]")).toBeNull();
     picker.unmount();
     expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
+  });
+});
+
+describe("folded creature row totals", () => {
+  // The +1/+1 counters keep the back row crowded with distinct groups.
+  const distinctBears = (firstId: number) => Array.from({ length: 12 }, (_, i) =>
+    bear(firstId + i, { counters: { P1P1: i + 1 }, power: 3 + i, toughness: 3 + i }));
+
+  const foldedRow = () => overflowRow([
+    ...Array.from({ length: 5 }, (_, i) => bear(i + 1)),
+    ...distinctBears(6),
+  ], []);
+
+  it("shows the total instead of the front group's own gold count", () => {
+    const { container } = foldedRow();
+    const front = container.querySelector("[data-grouped-ids='1 2 3 4 5']");
+    expect(front).toBeInTheDocument();
+    const total = front?.nextElementSibling;
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(total).toHaveAttribute("data-permanent-count");
+    expect(total).toHaveTextContent(/^×17$/);
+    expect(screen.queryByRole("button", { name: "Expand Grizzly Bears group" })).not.toBeInTheDocument();
+  });
+
+  it.each(["total", "launcher"])("shows the front group's own count in the drawer opened by the %s", (opener) => {
+    const { container } = foldedRow();
+    const trigger = container.querySelector(opener === "total" ? "[data-permanent-count]" : "[data-creature-pile-launcher]");
+    expect(trigger).toBeInTheDocument();
+    fireEvent.click(trigger!);
+    const drawer = screen.getByRole("dialog", { name: "Creatures (17)" });
+    const count = within(drawer).getByRole("button", { name: "Expand Grizzly Bears group" });
+    expect(count).toHaveTextContent("×5");
+    fireEvent.click(count);
+    expect(within(drawer).getByRole("button", { name: "Collapse Grizzly Bears group" })).toBeVisible();
+  });
+
+  it("keeps the front card's printed keywords while counting statuses across the folded row", () => {
+    const serra = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1).colored("White")
+      .params({ keywords: ["Flying", "Vigilance"], base_keywords: ["Flying", "Vigilance"] }).build();
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    const { container } = overflowRow([serra, ...distinctBears(2)], [], {
+      ...buildKeywordViews({
+        1: [
+          { keyword: "Flying", origin: { kind: "printed" } },
+          { keyword: "Vigilance", origin: { kind: "printed" } },
+        ],
+      }),
+      battlefield_statuses: { 2: [{ kind: "goaded", players: [1] }] },
+    });
+
+    expect(container.querySelector("[data-permanent-count='row-total']")).toHaveTextContent(/^×13$/);
+    expect(screen.getByRole("button", { name: "Statuses of Serra Angel: Goaded, 1 of 13" })).toHaveTextContent("Goaded ×1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Serra Angel" }));
+    const list = within(screen.getByRole("dialog", { name: "Keywords of Serra Angel" }));
+    for (const keyword of ["Flying", "Vigilance"]) {
+      const row = list.getByText(keyword, { exact: true }).closest("li");
+      expect(row).toHaveTextContent("Printed");
+      expect(row?.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", "circle");
+    }
+    expect(list.queryByText("Granted")).not.toBeInTheDocument();
+  });
+
+  it("shows plain Granted when the front pile's members have different granters", () => {
+    const front = [bear(1, { keywords: ["Flying"] }), bear(2, { keywords: ["Flying"] })];
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    const { container } = overflowRow([...front, ...distinctBears(3)], [], buildKeywordViews({
+      1: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }],
+      2: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Leap" } }],
+    }));
+
+    const total = container.querySelector("[data-permanent-count='row-total']");
+    expect(total).toHaveTextContent(/^×14$/);
+    expect(total?.previousElementSibling).toHaveAttribute("data-grouped-ids", "1 2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Grizzly Bears" }));
+    const row = within(screen.getByRole("dialog", { name: "Keywords of Grizzly Bears" })).getByRole("listitem");
+    expect(row).toHaveTextContent(/^FlyingGranted$/);
   });
 });

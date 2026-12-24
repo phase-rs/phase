@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
   "p2pHordeNoAiRun_many": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
   "p2pHordeNoAiRun_other": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
+  "p2pPlayerLeftDuringStart": "A player left while the game was starting",
   "terminalRecovery": {
     "finalViewsUnpublished": "Concede reached a Full terminal state, but the native final views could not be published.",
     "concedeUnreconciled": "Could not reconcile the Concede outcome; the seat remains fenced.",

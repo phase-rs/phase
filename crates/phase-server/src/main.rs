@@ -65,6 +65,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, TrustedGameStateEnvelope};
 use engine::types::interaction::{InteractionPreviewRequest, InteractionSubmission};
+use engine::types::js_safe_json;
 use engine::types::player::PlayerId;
 use engine::types::GameLogEntry;
 use http::{HeaderMap, HeaderValue};
@@ -21838,7 +21839,7 @@ fn session_action_error_message(error: SessionActionError) -> ServerMessage {
 fn authoritative_state_export(state: &GameState) -> ServerMessage {
     let mut snapshot = state.clone();
     snapshot.capture_rng_word_pos();
-    match serde_json::to_string(&TrustedGameStateEnvelope::capture(snapshot)) {
+    match js_safe_json::to_string(&TrustedGameStateEnvelope::capture(snapshot)) {
         Ok(state) => ServerMessage::AuthoritativeStateExport { state },
         Err(error) => ServerMessage::AuthoritativeStateExportFailed {
             message: format!("Failed to serialize authoritative game state: {error}"),
@@ -27993,6 +27994,76 @@ async fn handle_client_message(
                 .await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod authoritative_state_export_tests {
+    use super::*;
+    use engine::game::scenario::{GameScenario, P0};
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{PersistedGameState, WaitingFor};
+    use engine::types::js_safe_json::javascript_round_trip;
+    use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+    use engine::types::phase::Phase;
+
+    /// The game is paused at the CR 903.9b choice for Isamaru, whose candidate
+    /// has a reserved index above 2^53, and has a seed above 2^53.
+    #[test]
+    fn an_export_survives_javascript_and_a_server_row_stays_plain() {
+        const SEED: u64 = 0xDEAD_BEEF_CAFE_F00D;
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, SEED);
+        scenario.at_phase(Phase::PreCombatMain);
+        let isamaru = scenario
+            .add_creature(P0, "Isamaru, Hound of Konda", 2, 2)
+            .as_legendary()
+            .commander()
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Unsummon",
+                true,
+                "Return target creature to its owner's hand.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            })
+            .id();
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        let mut runner = scenario.build();
+        runner.cast(unsummon).target_object(isamaru).resolve();
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        let candidates = |state: &GameState| {
+            let pending = state.pending_replacement.as_ref();
+            pending
+                .expect("a replacement is pending")
+                .candidates
+                .clone()
+        };
+
+        let ServerMessage::AuthoritativeStateExport { state: export } =
+            authoritative_state_export(state)
+        else {
+            panic!("the state exports");
+        };
+        assert!(export.contains("$u64"));
+        let restored = serde_json::from_str::<PersistedGameState>(&javascript_round_trip(&export))
+            .expect("the export decodes")
+            .into_game_state()
+            .expect("the export restores");
+        assert_eq!(restored.rng_seed, SEED);
+        assert_eq!(candidates(&restored), candidates(state));
+
+        let row = serde_json::to_string(&PersistedGameState::capture(state.clone()))
+            .expect("the server row serializes");
+        assert!(row.contains(&SEED.to_string()));
+        assert!(!row.contains("$u64"));
     }
 }
 
@@ -56116,8 +56187,12 @@ mod issue_4548_deadlock_tests {
         assert!(!json.contains("P1 private card"));
         assert!(final_view["derived"]["unique_authorized_submitter"].is_number());
         assert_eq!(
-            final_view["derived"]["battlefield_keyword_badges"]["5"],
-            serde_json::json!(["Flying"])
+            final_view["derived"]["keyword_markers"]["5"],
+            serde_json::json!(0)
+        );
+        assert_eq!(
+            final_view["derived"]["keyword_lists"][0],
+            serde_json::json!([{ "keyword": "Flying", "origin": { "kind": "unknown" } }])
         );
         let opponent_view = recipient_terminal_final_view_json(&state, PlayerId(1)).unwrap();
         assert!(opponent_view.contains("P1 private card"));
@@ -60526,7 +60601,7 @@ mod auto_pass_refusal_wire_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","keyword":keyword},"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","cost":{"type":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)}}})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
