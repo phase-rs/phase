@@ -52,7 +52,16 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-/// Version 13 asks for a copied "as this enters, choose a color" when a token
+/// Version 13 distinguishes face-only coin flips from called wins and losses
+/// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
+/// Version 14 lets an ability that came from another card use that card's
+/// spellbook and "To solve" condition (CR 707.2a), and lets a solve ability do
+/// nothing to a permanent that left and came back (CR 400.7). Older recordings
+/// replay with the rules they were made with (see `CopiedCardData`).
+/// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+/// Version 16 asks for a copied "as this enters, choose a color" when a token
 /// copy enters with counters (Littjara Mirrorlake copying Diamond Mare; CR
 /// 614.12a + CR 707.6). Earlier versions created the token without asking, so
 /// `ReplayPlayer` rejects an older recording at the step that opens the prompt
@@ -61,7 +70,18 @@ pub const REPLAY_FORMAT_VERSION: u32 = PLACED_COPY_COLOR_FORMAT_VERSION;
 
 /// First format version in which a token copy that enters with counters asks for
 /// its copied color choice.
-pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 13;
+pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 16;
+
+/// First format version in which a returned permanent is a new object to a level ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 15;
+
+/// First format version in which a copied or granted ability brings its card's
+/// spellbook and "To solve" condition.
+pub const COPIED_CARD_DATA_FORMAT_VERSION: u32 = 14;
+
+/// First format version recorded with face-only coin-flip semantics.
+pub const FACE_ONLY_COIN_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

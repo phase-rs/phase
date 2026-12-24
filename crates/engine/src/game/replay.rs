@@ -17,9 +17,10 @@ use crate::database::{CardDatabase, ComboTable};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{ChoiceType, Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
-use crate::types::events::{EventObjectSnapshot, GameEvent};
+use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+    CardIdentityRules, CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode,
+    WaitingFor,
 };
 use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -27,8 +28,9 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION,
+    CARD_IDENTITY_FORMAT_VERSION, COMBAT_DAMAGE_WINDOW_FORMAT_VERSION,
+    COPIED_CARD_DATA_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
+    FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION,
     PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
@@ -128,6 +130,12 @@ fn reconstruct_initial_state_for_version(
         header.player_count,
         header.seed,
     );
+    if format_version < CARD_IDENTITY_FORMAT_VERSION {
+        state.card_identity_rules = CardIdentityRules::Lost;
+    }
+    if format_version < COPIED_CARD_DATA_FORMAT_VERSION {
+        state.copied_card_data = CopiedCardData::HeldByPermanent;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()
@@ -473,6 +481,11 @@ impl ReplayPlayer {
                 recorded,
             )?;
             reject_pre_placed_copy_color_recording(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_face_only_coin_recording(
+                self.log.format_version,
+                &applied.events,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -511,6 +524,11 @@ impl ReplayPlayer {
                 reject_pre_placed_copy_color_recording(
                     self.log.format_version,
                     &state,
+                    recorded.seq,
+                )?;
+                reject_pre_face_only_coin_recording(
+                    self.log.format_version,
+                    &fast_forward.events,
                     recorded.seq,
                 )?;
             }
@@ -1118,6 +1136,36 @@ fn placed_copy_color_prompt_is_open(state: &GameState) -> bool {
             })
         })
     })
+}
+
+/// CR 705.2: Earlier writers treated ordinary heads and tails as a win and a
+/// loss, potentially changing which triggers fired. Refuse at settlement,
+/// not at announcement or while Krark's Thumb is still offering coins.
+fn reject_pre_face_only_coin_recording(
+    format_version: Option<u32>,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < FACE_ONLY_COIN_FORMAT_VERSION)
+        && events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::CoinFlipped {
+                    reading: Some(CoinFlipReading::FaceOnly { .. }),
+                    ..
+                }
+            )
+        })
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {FACE_ONLY_COIN_FORMAT_VERSION}: \
+                 a face-only coin flip was treated as a win or loss"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Verify owned passes against the pre-action window. Only untyped passes
@@ -3351,6 +3399,130 @@ mod tests {
             .clone();
 
         assert_eq!(reconstructed, live);
+    }
+
+    fn stacked_face_only_coin() -> GameState {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ral = scenario.add_planeswalker_from_oracle(
+            PlayerId(0), "Ral Zarek", "Ral", 7,
+            "+1: Tap target permanent, then untap another target permanent.\n−2: Ral Zarek deals 3 damage to any target.\n−7: Flip five coins. Take an extra turn after this one for each coin that comes up heads.",
+        ).id();
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: ral,
+                ability_index: 2,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce the face-only ultimate");
+        assert_eq!(runner.state().stack.back().unwrap().source_id, ral);
+        runner.state().clone()
+    }
+
+    fn assert_coin_replay_boundary(initial: &GameState, live: &GameState, mut log: ReplayLog) {
+        let settlement_index = log.actions.last().unwrap().seq;
+        for version in [13, REPLAY_FORMAT_VERSION] {
+            log.format_version = Some(version);
+            let mut current = player_from(initial, log.clone());
+            assert_eq!(current.seek(current.len()).unwrap(), live, "{version}");
+        }
+        log.format_version = Some(12);
+        let mut old = player_from(initial, log);
+        assert!(!old.seek(settlement_index).unwrap().stack.is_empty());
+        let error = old
+            .seek(old.len())
+            .expect_err("refuse the first changed settlement");
+        assert!(
+            matches!(
+                error,
+                ReplayError::Desync { index, ref message }
+                    if index == settlement_index && message.contains("face-only coin flip")
+            ),
+            "{error:?}"
+        );
+    }
+
+    fn settled_face_only_coins(events: &[GameEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::CoinFlipped {
+                        reading: Some(CoinFlipReading::FaceOnly { .. }),
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn older_replay_refuses_ordinary_face_only_coin_settlement_but_replays_its_prefix() {
+        let initial = stacked_face_only_coin();
+        let mut live = initial.clone();
+        let mut log = ReplayLog::new(two_player_header(initial.rng_seed));
+        for expected in [0, 5] {
+            let (actor, action) = next_priority_pass(&live).unwrap();
+            let result = apply(&mut live, actor, action.clone()).expect("pass applies");
+            assert_eq!(settled_face_only_coins(&result.events), expected);
+            log.push_action(actor, action);
+        }
+        assert!(live.stack.is_empty() && matches!(live.waiting_for, WaitingFor::Priority { .. }));
+        assert_coin_replay_boundary(&initial, &live, log);
+    }
+
+    #[test]
+    fn older_replay_refuses_face_only_coin_settlement_inside_resolve_all() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut initial = stacked_face_only_coin();
+        for player in [p0, p1] {
+            initial.auto_pass.insert(
+                player,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        apply(
+            &mut initial,
+            p0,
+            GameAction::BeginResolveAll {
+                max_resolutions: 0,
+                scope: ResolveAllScope::Shared,
+            },
+        )
+        .expect("begin Resolve All consent");
+        let WaitingFor::ResolveAllConsent { epoch, .. } = initial.waiting_for else {
+            panic!("expect opponent consent before Resolve All");
+        };
+        // Construct the legacy Ready-latch path used by recorded atomic batches.
+        initial
+            .resolve_all_consent_run
+            .as_mut()
+            .unwrap()
+            .auto_pass_baseline = None;
+        initial.auto_pass.remove(&p0);
+
+        let mut live = initial.clone();
+        let mut log = ReplayLog::new(two_player_header(initial.rng_seed));
+        let grant = GameAction::RespondResolveAllConsent {
+            epoch,
+            decision: ResolveAllConsentDecision::Grant,
+        };
+        let result = apply(&mut live, p1, grant.clone()).expect("grant Resolve All consent");
+        assert_eq!(settled_face_only_coins(&result.events), 0);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        log.push_action(p1, grant);
+        let batch = resolve_all_ready_prefix(&mut live, p0).expect("Resolve All batch applies");
+        assert_eq!(settled_face_only_coins(&batch.events), 5);
+        assert!(live.stack.is_empty());
+        log.push_resolve_all_boundary(p0);
+        assert_coin_replay_boundary(&initial, &live, log);
     }
 
     #[test]

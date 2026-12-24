@@ -1533,10 +1533,9 @@ fn is_cast_payment_gated_trigger(trig: &TriggerDefinition) -> bool {
 fn strip_spell_casting_copiable_characteristics(obj: &mut GameObject) {
     obj.keywords.retain(|kw| !kw.is_spell_casting_only());
     obj.base_keywords.retain(|kw| !kw.is_spell_casting_only());
-    obj.trigger_definitions
-        .retain(|entry| !is_cast_payment_gated_trigger(entry.definition()));
-    Arc::make_mut(&mut obj.base_trigger_definitions)
-        .retain(|trig| !is_cast_payment_gated_trigger(trig));
+    // Only the token's own slots need this. A granted offspring (Zinnia, Valley's Voice) installs its
+    // paid trigger among the resolving permanent's own base slots, so a copy carries it there too.
+    obj.retain_trigger_base_definitions(|trig| !is_cast_payment_gated_trigger(trig));
 }
 
 /// CR 111.10 + CR 702.175a: When a card-related token preset exists (Offspring,
@@ -3504,7 +3503,7 @@ fn apply_token_modifications(
             // as their source.
             ContinuousModification::GrantTrigger { trigger } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.push_printed_trigger((**trigger).clone());
+                    token.push_copy_exception_trigger((**trigger).clone());
                 }
             }
             // CR 707.9a: "except it has \"<activated/static ability>\"" — the
@@ -3875,7 +3874,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }
             ContinuousModification::GrantTrigger { trigger } => {
-                token.push_printed_trigger((**trigger).clone());
+                token.push_copy_exception_trigger((**trigger).clone());
             }
             ContinuousModification::GrantAbility { definition } => {
                 Arc::make_mut(&mut token.abilities).push((**definition).clone());

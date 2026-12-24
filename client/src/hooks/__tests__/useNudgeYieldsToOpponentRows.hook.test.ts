@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResizeHandle } from "../../components/flexlayout/ResizeHandle.tsx";
 import { LoyaltyBadge } from "../../components/ui/LoyaltyBadge.tsx";
-import { useNudgeYieldsToOpponentRows, type Box } from "../useNudgeYieldsToOpponentRows.ts";
+import { useFittingRailNudge, type Box } from "../useNudgeYieldsToOpponentRows.ts";
 
 /**
  * The hook's subscriptions, on a stand-in board. happy-dom lays nothing out and
@@ -105,7 +105,7 @@ function hideHint() {
  * A loop would never return to the test, so past 50 renders it throws.
  */
 function useDrawnHint(onRender: () => void, onDrawn: (drawn: boolean) => void = () => {}) {
-  const yields = useNudgeYieldsToOpponentRows("flow", "split");
+  const yields = useNudgeYieldsToCards("flow", "split");
   onRender();
   useLayoutEffect(() => {
     if (yields) {
@@ -177,9 +177,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("useNudgeYieldsToOpponentRows subscriptions", () => {
+/** One wanted hint: whether it yields. */
+function useNudgeYieldsToCards(wanted: string | null, boardLayout: string): boolean {
+  const shown = useFittingRailNudge(wanted === null ? [] : [wanted], boardLayout);
+  return wanted !== null && shown === null;
+}
+
+describe("useNudgeYieldsToCards subscriptions", () => {
   it("yields when a band resize moves the rows under the hint, with nothing resizing", async () => {
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(false);
     // The rail's path observes the grid's size first, as the board's child; the
     // rows' path must still subscribe to the grid's style.
@@ -200,12 +206,12 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(card, { left: 100, right: 160, top: 60, bottom: 144 });
     // The row reaches into the hint's band; its card, at the left, does not.
     moveRows(210);
-    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const first = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(first.result.current).toBe(false);
     first.unmount();
     // A card under the hint does.
     rects.set(card, { left: 1400, right: 1460, top: 126, bottom: 210 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
@@ -218,12 +224,12 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(summary, { left: 100, right: 220, top: 150, bottom: 204 });
     // The row reaches into the hint's band; the summary, at the left, does not.
     moveRows(210);
-    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const first = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(first.result.current).toBe(false);
     first.unmount();
     // The summary under the hint does.
     rects.set(summary, { left: 1380, right: 1500, top: 156, bottom: 210 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
@@ -247,12 +253,12 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     };
     place(60);
     moveRows(210);
-    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const first = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(first.result.current).toBe(false);
     first.unmount();
     // The dock under the hint does.
     place(162);
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
@@ -268,18 +274,18 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     // Only the hidden seat's card is under the hint: nothing painted is.
     rects.set(card, underHint);
     rects.set(still, clear);
-    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const first = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(first.result.current).toBe(false);
     first.unmount();
     // The copy's card under the hint: that is on screen.
     rects.set(card, clear);
     rects.set(still, underHint);
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
   it("remeasures when a scroller on the rows' path scrolls", () => {
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(false);
     moveRows(210);
     act(() => {
@@ -290,7 +296,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
 
   it("stays yielded while hidden at one width and across a rail-scale change, and measures afresh when the width changes", async () => {
     moveRows(210);
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(true);
     // GamePage stops drawing the hint: the rail loses it and shrinks from the top.
     hideHint();
@@ -335,7 +341,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
 
   it("measures afresh when the viewport height alone changes (an orientation turn at one width)", async () => {
     moveRows(210);
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(true);
     hideHint();
     await flushMutations();
@@ -368,7 +374,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(creatures, { left: 0, right: 1600, top: 150, bottom: 240 });
     const card = element({ "data-permanent-card": "card-1" }, creatures);
     rects.set(card, { left: 100, right: 160, top: 150, bottom: 234 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(false);
     // A card in the hint's column, clear of it: bottom 196.
     rects.set(card, { left: 1400, right: 1460, top: 112, bottom: 196 });
@@ -393,7 +399,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(creatures, { left: 0, right: 1600, top: 100, bottom: 190 });
     const card = element({ "data-permanent-card": "card-1" }, creatures);
     rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(false);
     // An exile ghost mounts inside the card, 20 px below and right of it: no
     // element resizes or restyles, and the ghost reaches into the band.
@@ -431,7 +437,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(ghost, { left: 1420, right: 1480, top: 146, bottom: 230 });
     card.style.visibility = "hidden";
     expect(getComputedStyle(ghost).visibility).toBe("hidden");
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
     // The flight lands and the card is revealed where it was: the hint yields.
     card.style.visibility = "";
@@ -448,7 +454,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     const ghost = element({}, card);
     rects.set(ghost, { left: 1420, right: 1480, top: 120, bottom: 204 });
     ghost.style.visibility = "hidden";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
     ghost.style.visibility = "";
     await flushMutations();
@@ -466,7 +472,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(child, { left: 1400, right: 1460, top: 126, bottom: 210 });
     expect(getComputedStyle(child).visibility).toBe("hidden");
     child.style.visibility = "visible";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
     child.style.visibility = "collapse";
     await flushMutations();
@@ -492,7 +498,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     for (const box of [group, ring, card]) rects.set(box, { left: 1400, right: 1460, top: 126, bottom: 210 });
     rects.set(expand, { left: 1388, right: 1420, top: 114, bottom: 146 });
     card.style.visibility = "hidden";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
     card.style.visibility = "";
     await flushMutations();
@@ -524,7 +530,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(group, { left: 1400, right: 1472, top: 126, bottom: 210 });
     rects.set(spacer, { left: 1400, right: 1460, top: 126, bottom: 210 });
     rects.set(expand, { left: 1404, right: 1424, top: 130, bottom: 150 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
     // The top face is revealed where it was: the hint yields.
     faces[1].style.visibility = "";
@@ -571,7 +577,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     // A fully transparent background draws nothing.
     wrapper.style.backgroundColor = "rgba(0, 0, 0, 0)";
     expect(getComputedStyle(wrapper).getPropertyValue("background-color")).toBe("rgba(0, 0, 0, 0)");
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
     draw(wrapper);
     await flushMutations();
@@ -588,7 +594,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     const label = element({}, button);
     for (const box of [button, label]) rects.set(box, { left: 1400, right: 1460, top: 170, bottom: 210 });
     label.style.visibility = "hidden";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
     // A wrapper nobody presses, around only that veiled label, does not.
     const wrapper = element({ "data-board-surface": "" }, rows);
@@ -615,7 +621,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(tile, { left: 1300, right: 1420, top: 120, bottom: 190 });
     rects.set(slider, { left: 1400, right: 1436, top: 172, bottom: 208 });
     rects.set(grip, { left: 1408, right: 1428, top: 180, bottom: 200 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
@@ -645,7 +651,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
       rects.set(layer, { left: 1420, right: 1470, top: 156, bottom: 206 });
     }
     rects.set(numeral, { left: 1438, right: 1452, top: 174, bottom: 188 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
     // A glyph counts alone: an element with no children counts by its box. With
     // the badge and its layers moved clear, the glyphs' rims still yield.
@@ -672,7 +678,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(arrow, { left: 1402, right: 1458, top: 184, bottom: 214 });
     rects.set(chevrons, { left: 1402, right: 1458, top: 184, bottom: 214 });
     arrow.style.opacity = "0";
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(true);
   });
 
@@ -681,7 +687,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(creatures, { left: 0, right: 1600, top: 100, bottom: 190 });
     const card = element({ "data-permanent-card": "card-1" }, creatures);
     rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
-    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "focused"));
     expect(result.current).toBe(false);
     // The row leaves the document; a measure lets go of it.
     act(() => {
@@ -802,8 +808,34 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(renders).toBeLessThan(8);
   });
 
+  it("does not draw a hint in vain again when an animation writes a card's style just after the commit", async () => {
+    // As above, and the card's animation writes once more in a microtask, after the hook has dropped its commit's records.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    let renders = 0;
+    const place = (drawn: boolean, clearBottom = 190) => {
+      const bottom = drawn ? 205 : clearBottom;
+      rects.set(card, { left: 1400, right: 1460, top: bottom - 84, bottom });
+      // Unfixed, the writes and draws go on forever without yielding: stop writing so that the test can fail.
+      if (renders <= 50) queueMicrotask(() => card.setAttribute("style", `transform: translateY(${bottom}px)`));
+    };
+    place(true);
+    const { result } = renderHook(() => useDrawnHint(() => { renders += 1; }, place));
+    for (let turn = 0; turn < 60; turn++) await flushMutations();
+    expect(result.current).toBe(true);
+    expect(hint).toBeNull();
+    expect(renders).toBeLessThan(8);
+    // Once the board has changed the hint is tried again.
+    const settled = renders;
+    place(false, 180);
+    for (let turn = 0; turn < 5; turn++) await flushMutations();
+    expect(renders).toBeGreaterThan(settled);
+    expect(result.current).toBe(true);
+  });
+
   it("measures afresh when the board layout switches, before any observer fires", () => {
-    const { result, rerender } = renderHook(({ layout }) => useNudgeYieldsToOpponentRows("flow", layout), {
+    const { result, rerender } = renderHook(({ layout }) => useNudgeYieldsToCards("flow", layout), {
       initialProps: { layout: "focused" },
     });
     expect(result.current).toBe(false);
@@ -815,7 +847,7 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
 
   it("stops observing when the hint is no longer wanted or the page unmounts", async () => {
     const removeListener = vi.spyOn(document, "removeEventListener");
-    const { result, rerender, unmount } = renderHook(({ wanted }) => useNudgeYieldsToOpponentRows(wanted, "focused"), {
+    const { result, rerender, unmount } = renderHook(({ wanted }) => useNudgeYieldsToCards(wanted, "focused"), {
       initialProps: { wanted: "flow" as string | null },
     });
     expect([...ControlledResizeObserver.instances].some((observer) => observer.observed.has(grid))).toBe(true);
@@ -826,5 +858,223 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rerender({ wanted: "flow" });
     unmount();
     expect([...ControlledResizeObserver.instances].every((observer) => observer.observed.size === 0)).toBe(true);
+  });
+
+  it("stays over the viewer's own card when nothing is free, marked as covering, and still yields to an opponent's", () => {
+    const ownRow = element({ "data-player-cards": "" }, pane);
+    const ownCard = element({ "data-permanent-card": "own-1" }, ownRow);
+    // The own row spans the band (y 200-250) but only the card inside it counts.
+    rects.set(ownRow, { left: 1200, right: 1580, top: 100, bottom: 260 });
+    rects.set(ownCard, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    const opponentRow = element({ "data-opponent-cards": "" }, pane);
+    const opponentCard = element({ "data-permanent-card": "opp-1" }, opponentRow);
+    rects.set(opponentCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
+    // The own card leaves the band; the row's empty space still crosses it.
+    rects.set(ownCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
+    reportResize(ownRow);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
+    // An opponent card in the band still yields.
+    rects.set(opponentCard, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    reportResize(opponentRow);
+    expect(result.current).toBe(true);
+    // Both clear: the hint stays shown.
+    rects.set(opponentCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
+    reportResize(opponentRow);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
+  });
+
+  it("counts an own card's exile ghost reaching into the band as covered", () => {
+    const ownRow = element({ "data-player-cards": "" }, pane);
+    const card = element({ "data-permanent-card": "own-2" }, ownRow);
+    const ghost = element({ "data-exile-ghost": "own-9" }, card);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
+    rects.set(ghost, { left: 1420, right: 1480, top: 150, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
+    rects.set(ghost, { left: 1420, right: 1480, top: 130, bottom: 190 });
+    reportResize(ownRow);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
+  });
+
+  it("counts a card in the viewer's hand as covered, and still shows", () => {
+    const hand = element({ "data-player-hand": "" }, pane);
+    const handCard = element({ "data-hand-card": "", "data-object-id": "hand-1" }, hand);
+    rects.set(handCard, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
+    rects.set(handCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
+    reportResize(hand);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
+  });
+
+  it("counts an own lands summary button as covered, and not a layout-edit control", () => {
+    const ownRow = element({ "data-player-cards": "" }, pane);
+    const control = element({ "data-layout-control": "" }, ownRow);
+    const alignButton = element({ role: "button" }, control);
+    rects.set(alignButton, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
+    const summary = element({ role: "button" }, ownRow);
+    rects.set(summary, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    reportResize(ownRow);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
+  });
+
+  it("passes over a hint with no room, never swaps the one showing, and brings the passed one back", async () => {
+    const row = element({ "data-opponent-cards": "" }, pane);
+    const card = element({ "data-permanent-card": "opp-9" }, row);
+    rects.set(card, { left: 1400, right: 1460, top: 180, bottom: 210 });
+    // Draws one hint of `height` standing on the bare rail, whose top is 250.
+    const draw = (id: string, height: number) => {
+      hint?.remove();
+      hint = element({ "data-rail-nudge": id });
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - height, bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - height });
+    };
+    draw("flow", 60);
+    const { result, rerender } = renderHook(
+      ({ wanted }) => useFittingRailNudge(wanted, "split"),
+      { initialProps: { wanted: ["flow", "sandbox"] } },
+    );
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    expect(result.current).toBe("sandbox");
+    // Room for the earlier hint again: the one showing keeps its place.
+    rects.set(card, { left: 1400, right: 1460, top: 60, bottom: 90 });
+    reportResize(row);
+    expect(result.current).toBe("sandbox");
+    // Neither has room, then both do: the one that lost its spot waits its turn again.
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 260 });
+    reportResize(row);
+    expect(result.current).toBe(null);
+    hint?.remove();
+    hint = null;
+    rects.set(rail, { ...RAIL, top: 250 });
+    rects.set(card, { left: 1400, right: 1460, top: 60, bottom: 90 });
+    reportResize(row);
+    expect(result.current).toBe("flow");
+    draw("flow", 60);
+    await flushMutations();
+    // The player closes it: the other gets its turn.
+    rerender({ wanted: ["sandbox"] });
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    // No hint is wanted for a while: afterwards the order decides afresh.
+    document.querySelector("[data-rail-nudge]")?.remove();
+    hint = null;
+    rerender({ wanted: [] });
+    rerender({ wanted: ["flow", "sandbox"] });
+    expect(result.current).toBe("flow");
+  });
+
+  it("with no free spot, takes a hint that leaves own creatures clear over one that does not", async () => {
+    const lands = element({ "data-player-cards": "" }, pane);
+    const land = element({ "data-permanent-card": "land-1" }, lands);
+    rects.set(land, { left: 1400, right: 1460, top: 225, bottom: 250 });
+    const creatures = element({ "data-player-cards": "", "data-debug-label": "Creatures" }, pane);
+    const creature = element({ "data-permanent-card": "bear-1" }, creatures);
+    rects.set(creature, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    const draw = (id: string, height: number) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = element({ "data-rail-nudge": id });
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - height, bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - height });
+    };
+    draw("flow", 60);
+    const { result } = renderHook(() => useFittingRailNudge(["flow", "sandbox"], "split"));
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    expect(result.current).toBe("sandbox");
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
+  });
+
+  it("gives up a showing hint once a creature moves under it and another is clear of creatures", async () => {
+    const lands = element({ "data-player-cards": "" }, pane);
+    const land = element({ "data-permanent-card": "land-2" }, lands);
+    rects.set(land, { left: 1400, right: 1460, top: 225, bottom: 250 });
+    const creatures = element({ "data-player-cards": "", "data-debug-label": "Creatures" }, pane);
+    const creature = element({ "data-permanent-card": "bear-2" }, creatures);
+    rects.set(creature, { left: 1400, right: 1460, top: 60, bottom: 90 });
+    const draw = (id: string, height: number) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = element({ "data-rail-nudge": id });
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - height, bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - height });
+    };
+    draw("flow", 60);
+    const { result } = renderHook(() => useFittingRailNudge(["flow", "sandbox"], "split"));
+    // Neither is free: the other is measured, then the first keeps its place.
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    expect(result.current).toBe("flow");
+    draw("flow", 60);
+    await flushMutations();
+    rects.set(creature, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    reportResize(creatures);
+    expect(result.current).toBe("sandbox");
+  });
+
+  it.each([[189.5, 250], [189.9, 249.8]])("goes back to a hint clear on screen (card to y %s, bare rail from y %s) when the others have no room", async (edge, bare) => {
+    // An opponent's card ends just above the first hint: clear drawn, and refused
+    // as predicted once another hint stands in its place.
+    const theirs = element({ "data-opponent-cards": "" }, pane);
+    const card = element({ "data-permanent-card": "opp-edge" }, theirs);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: edge });
+    const ownRow = element({ "data-player-cards": "" }, pane);
+    const own = element({ "data-permanent-card": "own-edge" }, ownRow);
+    rects.set(own, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    // Draws the chosen hint on the bare rail, whose top is 250; the others are taller.
+    const heights: Record<string, number> = { flow: 60, sandbox: 80, report: 90 };
+    const draw = (id: string | null) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = id === null ? null : element({ "data-rail-nudge": id });
+      if (hint === null) {
+        rects.set(rail, { ...RAIL, top: bare });
+        return;
+      }
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - heights[id!], bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - heights[id!] });
+    };
+    draw("flow");
+    const { result } = renderHook(() => {
+      const shown = useFittingRailNudge(["flow", "sandbox", "report"], "split");
+      useLayoutEffect(() => {
+        if (hint?.getAttribute("data-rail-nudge") !== shown) draw(shown);
+      }, [shown]);
+      return shown;
+    });
+    await flushMutations();
+    await flushMutations();
+    expect(result.current).toBe("flow");
+    // Later measures leave it where it is.
+    const standing = hint;
+    reportResize(rail);
+    reportResize(theirs);
+    await flushMutations();
+    expect(hint).toBe(standing);
+    // A real overlap still hides it.
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 190.5 });
+    reportResize(theirs);
+    await flushMutations();
+    expect(result.current).toBe(null);
   });
 });

@@ -18,7 +18,7 @@ use crate::types::ability::{
     ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
     ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
@@ -232,6 +232,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                                 destination: Zone::Battlefield,
                                 tapped: false,
                                 selection: crate::types::ability::SpellbookSelection::Chosen,
+                                book: None,
                             },
                             Vec::new(),
                             source_id,
@@ -344,10 +345,19 @@ pub(crate) fn finalize_outside_game_card_entry(
     if let Some((object_id, name)) = entered {
         let entry_event_start = events.len();
         crate::game::layers::flush_layers(state);
-        if zones::record_and_emit_entry_from_no_zone(state, object_id, events).is_some() {
+        if let Some(record) = zones::record_and_emit_entry_from_no_zone(state, object_id, events) {
             // The LastCreated slot also names conjured cards.
             crate::game::effects::token::record_last_created_token(state, object_id);
-            events.push(GameEvent::ObjectConjured { object_id, name });
+            events.push(GameEvent::ObjectConjured {
+                object_id,
+                name,
+                // The only outside-game entrant is a card chosen from a spellbook.
+                audience: ConjuredCardAudience::for_arrival(
+                    record.arrival.owner,
+                    record.to_zone,
+                    ConjuredCardName::Secret,
+                ),
+            });
             zones::settle_battlefield_entry_observations(state, &events[entry_event_start..]);
         }
     }
@@ -12299,6 +12309,8 @@ pub(crate) fn apply_face_down_entry_profile(
         // `face_down` is true — the many turn-face-up paths leave it alone
         // rather than each having to remember to clear it.
         obj.face_down_cause = Some(profile.cause);
+        // CR 708.3: it enters face down, so nothing on it was public.
+        obj.face_down_marks_public = Some(false);
         obj.back_face = Some(original);
     }
 }

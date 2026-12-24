@@ -14,11 +14,11 @@ use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     CardPlayMode, CastCostModifier, CastingPermission, Duration, Effect, PlayFromExileProvenance,
-    TargetFilter,
+    TargetFilter, ThisWayCause,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{ExileLink, ExileLinkKind};
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::{CostModifyMode, StaticMode};
@@ -422,9 +422,8 @@ fn urianger_play_arcanum_absorbs_the_reduce_rider() {
 ///
 /// "cards exiled with <self>" reads the source's durable exile ledger
 /// (`ExiledBySource`). "cards exiled this way" names the batch the SAME
-/// resolution just produced and keeps its same-chain `ParentTarget` binding —
-/// re-pointing it at the ledger would make every such card read an unrelated
-/// lifetime exile pile.
+/// resolution just produced — re-pointing it at the ledger would make every
+/// such card read an unrelated lifetime exile pile.
 #[test]
 fn cards_exiled_anaphor_splits_source_anchored_from_this_way() {
     fn cast_from_zone_target(oracle: &str, name: &str, core_type: &str) -> TargetFilter {
@@ -476,7 +475,8 @@ fn cards_exiled_anaphor_splits_source_anchored_from_this_way() {
         ),
         TargetFilter::ExiledBySource,
     );
-    // Same-resolution batch: Dream Harvest's "cards exiled this way". Unchanged.
+    // Same-resolution batch: Dream Harvest's "cards exiled this way" binds the
+    // chain's Exiled-caused tracked set.
     assert_eq!(
         cast_from_zone_target(
             "Each opponent exiles cards from the top of their library until they have exiled \
@@ -485,7 +485,11 @@ fn cards_exiled_anaphor_splits_source_anchored_from_this_way() {
             "Dream Harvest",
             "Sorcery",
         ),
-        TargetFilter::ParentTarget,
+        TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0),
+            filter: Box::new(TargetFilter::Any),
+            caused_by: Some(ThisWayCause::Exiled),
+        },
     );
 }
 

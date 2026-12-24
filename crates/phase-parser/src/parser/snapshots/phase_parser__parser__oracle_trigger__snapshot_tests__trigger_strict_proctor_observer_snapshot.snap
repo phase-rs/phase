@@ -8,7 +8,14 @@ expression: def
     "AbilityTriggered": {
       "cause": {
         "EntersBattlefield": {
-          "core_types": []
+          "entrant_filter": {
+            "type": "Typed",
+            "type_filters": [
+              "Permanent"
+            ],
+            "controller": null,
+            "properties": []
+          }
         }
       },
       "source": "Any"

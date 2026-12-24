@@ -34,9 +34,7 @@
 //! is not inherited by a face-up merged permanent — CR 708.2a + CR 730.2e). Still
 //! deferred: CR 730.2f turn-up of a face-down merged permanent; full CR 702.140e
 //! reveal of a formerly-face-down bottom component's real abilities on a
-//! mutate-over; the split (CR 730.3) of a face-down merge survivor (the survivor's
-//! `base_*` holds the stale 2/2 face-down profile rather than the component's real
-//! card characteristics); and the extreme corner where a sticker placed on a
+//! mutate-over; and the extreme corner where a sticker placed on a
 //! face-down permanent is wiped by the Layer-1b re-seed (rules-correct per CR
 //! 708.2a — a face-down object has only its listed characteristics). Note:
 //! `apply_face_down` does not normalize `base_loyalty`/`base_defense`; that is
@@ -281,6 +279,7 @@ fn merged_copiable_values_from(
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
     let mut keywords: Vec<crate::types::keywords::Keyword> = Vec::new();
+    let mut solve_condition = None;
 
     type BaseSets = (
         Arc<Vec<crate::types::ability::AbilityDefinition>>,
@@ -302,6 +301,14 @@ fn merged_copiable_values_from(
         // face-down components entirely from the copiable-values union.
         if component_id != topmost_id && obj.face_down {
             continue;
+        }
+        // CR 702.140e: read the same face-up components as the ability sets,
+        // in top-to-bottom order.
+        if !obj.face_down && solve_condition.is_none() {
+            solve_condition = obj
+                .case_state
+                .as_ref()
+                .and_then(|case| case.solve_condition.clone());
         }
         let (abil, trig, stat, repl, kws): BaseSets = (
             obj.base_abilities.clone(),
@@ -342,6 +349,7 @@ fn merged_copiable_values_from(
     values.static_definitions = Arc::new(statics);
     values.replacement_definitions = Arc::new(replacements);
     values.keywords = keywords;
+    values.solve_condition = solve_condition;
     Some((values, display))
 }
 
@@ -1180,7 +1188,7 @@ pub(crate) fn member_departure_successor(
         .tracked_set_member_origins
         .get(&set_id)?
         .get(&member)
-        .filter(|origin| origin.departed_from == Zone::Battlefield)?;
+        .filter(|origin| origin.departed_from == Some(Zone::Battlefield))?;
     Some(departure_successor(member, origin.departure_incarnation))
 }
 

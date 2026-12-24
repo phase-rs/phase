@@ -38,8 +38,7 @@ const EMPTY_SHARDS: ManaCostShard[] = [];
 export function CostReductionOrderModal() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
-  const cancelDispatch = useGameDispatch();
+  const dispatch = useGameDispatch();
 
   const isOrdering = waitingFor?.type === "OrderCostReductions";
   const reductions = isOrdering ? waitingFor.data.reductions : EMPTY_REDUCTIONS;
@@ -75,8 +74,8 @@ export function CostReductionOrderModal() {
   }, [dispatch, order, announcement]);
 
   const handleCancel = useCallback(() => {
-    void cancelDispatch({ type: "CancelCast" });
-  }, [cancelDispatch]);
+    void dispatch({ type: "CancelCast" });
+  }, [dispatch]);
 
   if (!isOrdering || reductions.length === 0 || order.length !== reductions.length) return null;
 

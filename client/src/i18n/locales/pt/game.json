@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Análise do Motor",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Análise",
     "rulings": "Esclarecimentos",
     "rulingCount_one": "{{count}} esclarecimento",
@@ -204,6 +205,8 @@
     "showMore": "Mostrar mais {{count}}",
     "showLess": "Mostrar menos",
     "fromSource": "(de {{source}})",
+    "fromCloak": "(por ocultação)",
+    "fromDisguise": "(por disfarce)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Dano: {{amount}}",
     "activateCost": "Ativar — {{cost}}",
@@ -260,6 +263,7 @@
     "resolveAllTooltip": "Continue passando a prioridade enquanto a pilha resolve. Uma escolha obrigatória ou parada pode interrompê-la.",
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "endTurn": "Encerrar turno",
+    "passAll": "Passar tudo",
     "stopPassing": "Não passar",
     "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade que não seja de mana, você recebe a prioridade; em Menos paradas, só se puder responder. Atalho: Enter.",
     "passing": "Passando…",
@@ -364,6 +368,34 @@
       "on": "Sempre ativado",
       "off": "Sempre desativado"
     }
+  },
+  "markers": {
+    "keywords": "Palavras-chave",
+    "statuses": "Estados",
+    "keywordsOf": "{{name}}: palavras-chave",
+    "statusesOf": "{{name}}: estados",
+    "statusesWithAffected": "Estados de {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} de {{total}}",
+    "affectedMembers_many": "{{count}} de {{total}}",
+    "affectedMembers_one": "{{count}} de {{total}}",
+    "affectedMembers_other": "{{count}} de {{total}}",
+    "close": "Fechar",
+    "printed": "Impressa",
+    "granted": "Concedida",
+    "goaded": "Atiçada",
+    "goadedBy": "Atiçada por {{players}}",
+    "playerAtSeat": "{{name}} (Assento {{seat}})",
+    "suspected": "Suspeita",
+    "solved": "Caso resolvido",
+    "unsolved": "Caso não resolvido",
+    "phasedOut": "Fora de fase",
+    "ringBearer": "Portador do Anel",
+    "unblockable": "Não pode ser bloqueada",
+    "paired": "Pareada",
+    "fanMember": "{{name}} n.º {{position}}",
+    "classLevels": "Nível de classe",
+    "classLevel": "Nível de classe {{level}}"
   },
   "permanent": {
     "expandGroup": "Expandir o grupo {{name}}",
@@ -1324,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Apenas para mágicas de tipo {{spellType}} ou habilidades de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Apenas para mágicas ou habilidades de tipo {{spellType}}.",
       "onlyForActivation": "Apenas para ativar habilidades.",
+      "onlyForActivationOfTypeSources": "Apenas para ativar habilidades de fontes de tipo {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Apenas para ativar habilidades {{tag}}.",
       "onlyForXCosts": "Apenas para custos que contenham X.",
       "onlyForSpellWithKeywordKind": "Apenas para mágicas com {{keyword}}.",
@@ -1946,9 +1980,11 @@
       "titleExact_one": "Descarte uma carta",
       "titleExact_other": "Descarte {{count}} cartas",
       "titleWard": "Vigilância — Descarte uma carta",
+      "titleUnless": "A menos que — Descarte uma carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Vigilância",
+        "unless": "A menos que",
         "connive": "Conluiar",
         "additionalCost": "Custo adicional",
         "manaAbility": "Habilidade de mana"
@@ -2286,6 +2322,18 @@
       },
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
+    },
+    "casualty": {
+      "question": "Pagar baixa {{power}}?",
+      "pay": "Pagar baixa {{power}}",
+      "description": "Sacrifique uma criatura com poder igual ou superior a {{power}}",
+      "without": "Continuar sem baixa"
+    },
+    "bargain": {
+      "question": "Negociar esta mágica?",
+      "pay": "Negociar esta mágica",
+      "description": "Sacrifique um artefato, encantamento ou ficha",
+      "without": "Continuar sem negociar"
     },
     "buyback": {
       "question": "Pagar o custo de recuperar de {{cost}}?",
