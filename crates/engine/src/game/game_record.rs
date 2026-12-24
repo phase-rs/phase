@@ -143,8 +143,8 @@ fn recorded_turn(state: &GameState) -> Option<u32> {
 }
 
 /// CR 119.3 + CR 810.9a: the life total `player` plays with, read while they are in the game.
-/// `None` where an accepted loop marked it unbounded in `unbounded_resources`: the stored
-/// number is then only where the shortcut stopped.
+/// `None` where a loop marked it unbounded in `unbounded_resources`: the stored number is then
+/// only where the shortcut stopped.
 fn recorded_life(state: &GameState, player: PlayerId) -> Option<i32> {
     let has_no_life_total = state
         .players

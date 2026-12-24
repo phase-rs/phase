@@ -1889,8 +1889,19 @@ fn interactive_3p_mandatory_no_loss_draw() {
     );
     let result = recorded_result(&runner);
     assert!(result.winners.is_empty() && result.departures.is_empty());
-    assert_eq!(result.standings.len(), 3);
-    assert!(result.standings.iter().all(|standing| standing.place == 1));
+    let standings: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![P2], 1, false),
+        ]
+    );
 
     // Discriminator: under Off the same fixture never draws via that branch (it grinds to the
     // iteration/growth backstop or keeps going — not GameOver{None} by this branch).
