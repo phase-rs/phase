@@ -3901,7 +3901,19 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
-    def.constraint = lowered_trigger_constraint(modifiers, &def);
+    let selected = lowered_trigger_constraint(modifiers, &def);
+    if modifiers
+        .constraint
+        .as_ref()
+        .is_some_and(constraint_counts_per_definition)
+        && def.constraint != selected
+    {
+        // CR 603.2 + CR 603.4: the printed limit takes the slot, so keep the window
+        // as a condition on the event, not one rechecked on resolution.
+        let window = def.constraint.take().and_then(turn_window_condition);
+        attach_event_window(&mut def, window);
+    }
+    def.constraint = selected;
     if lower_first_time_own_turn(modifiers, &mut def).is_err() {
         return crate::parser::oracle_ir::history_provenance::Lowered {
             value: unknown_trigger_definition(&ir.source_text).1,
@@ -9538,41 +9550,48 @@ impl IfExtraction {
     }
 }
 
-/// CR 508.1a + CR 508.4: These conditions refer to declared attackers in the
-/// current combat, including creatures subsequently removed from combat.
-fn parse_attacked_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
+/// CR 508.1a + CR 509.1g: These conditions refer to creatures that attacked or
+/// blocked in the current combat, including creatures since removed from combat
+/// (CR 506.4). A creature that entered attacking or blocking never "attacked" or
+/// "blocked" (CR 508.4 + CR 509.4).
+fn parse_declared_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
     use super::oracle_nom::condition::parse_ge_threshold;
 
-    let source = map(
-        preceded(
-            tag("~"),
-            opt(preceded(
-                tag(" and "),
-                terminated(parse_ge_threshold, tag("other creatures")),
-            )),
-        ),
-        |count| match count {
+    let source_history = map(
+        preceded(tag("~ attacked"), opt(tag(" or blocked"))),
+        |or_blocked| match or_blocked {
             None => TriggerCondition::SourceAttackedThisCombat,
-            Some(count) => TriggerCondition::And {
+            Some(_) => TriggerCondition::Or {
                 conditions: vec![
                     TriggerCondition::SourceAttackedThisCombat,
-                    TriggerCondition::AttackersDeclaredCount {
-                        subject: AttackersDeclaredCountSubject::CurrentCombat {
-                            exclude_source: SourceExclusion::Exclude,
-                        },
-                        comparator: Comparator::GE,
-                        count,
-                    },
+                    TriggerCondition::SourceBlockedThisCombat,
                 ],
             },
         },
     );
-    preceded(
-        tag("if "),
-        terminated(
-            source,
-            pair(tag(" attacked this combat"), peek(alt((tag(","), eof)))),
+    let source_and_others = map(
+        delimited(
+            tag("~ and "),
+            parse_ge_threshold,
+            tag("other creatures attacked"),
         ),
+        |count| TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::SourceAttackedThisCombat,
+                TriggerCondition::AttackersDeclaredCount {
+                    subject: AttackersDeclaredCountSubject::CurrentCombat {
+                        exclude_source: SourceExclusion::Exclude,
+                    },
+                    comparator: Comparator::GE,
+                    count,
+                },
+            ],
+        },
+    );
+    delimited(
+        tag("if "),
+        alt((source_history, source_and_others)),
+        pair(tag(" this combat"), peek(alt((tag(","), eof)))),
     )
     .parse(input)
 }
@@ -10002,7 +10021,7 @@ fn extract_if_condition_with_card_name(
     }
 
     // CR 603.4: Only a leading if-clause gates the trigger and its resolution.
-    if let Ok((rest, condition)) = parse_attacked_this_combat_condition(&lower) {
+    if let Ok((rest, condition)) = parse_declared_this_combat_condition(&lower) {
         return IfExtraction::hoisted(
             strip_condition_clause(text, 0, lower.len() - rest.len()),
             condition,

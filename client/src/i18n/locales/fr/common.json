@@ -74,7 +74,10 @@
     "label": "Détecteur de combos (expérimental)",
     "title": "Détecter les boucles infinies : terminer automatiquement les boucles obligatoires, proposer des raccourcis pour les boucles qu'un joueur contrôle et afficher les ressources ∞ (désactivé par défaut)",
     "off": "Désactivé",
-    "interactive": "Interactif"
+    "interactive": "Interactif",
+    "tournament": "Tournoi",
+    "interactiveTitle": "Les boucles obligatoires se terminent automatiquement ; des raccourcis sont proposés pour les boucles qu'un joueur contrôle.",
+    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action de votre boucle jusqu'à la résolution de sa dernière étape ; seules les boucles que vous jouez pendant ce temps vous sont proposées. Les boucles obligatoires ne se terminent automatiquement que lorsqu'un joueur maintient la touche. Un joueur IA la maintient pendant chacun de ses propres tours."
   },
   "gameMenu": {
     "sections": {

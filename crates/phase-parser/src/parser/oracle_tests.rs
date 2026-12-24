@@ -4174,14 +4174,14 @@ fn compound_target_player_continuations_share_one_target() {
 }
 
 use crate::types::ability::{
-    AbilityCondition, AbilityDefinition, AggregateFunction, BasicLandType, Comparator,
-    ContinuousModification, ControllerRef, DamageAssignmentBasis, DelayedTriggerCondition,
-    DevotionColors, Duration, Effect, EffectScope, FilterProp, ManaProduction,
-    ManaSpendRestriction, ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
-    ParsedCondition, PlayerFilter, PlayerScope, PreventionAmount, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, ReplacementCondition, RoundingMode, SacrificeCost,
-    SacrificeRequirement, SharedQuality, SharedQualityRelation, ShieldKind, StaticCondition,
-    TapStateChange, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
+    mass_all_target_filter, AbilityCondition, AbilityDefinition, AggregateFunction, BasicLandType,
+    Comparator, ContinuousModification, ControllerRef, DamageAssignmentBasis,
+    DelayedTriggerCondition, DevotionColors, Duration, Effect, EffectScope, FilterProp,
+    ManaProduction, ManaSpendRestriction, ModalSelectionConstraint, MultiTargetSpec,
+    ObjectProperty, ObjectScope, ParsedCondition, PlayerFilter, PlayerScope, PreventionAmount,
+    PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, RoundingMode,
+    SacrificeCost, SacrificeRequirement, SharedQuality, SharedQualityRelation, ShieldKind,
+    StaticCondition, TapStateChange, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
@@ -4651,6 +4651,96 @@ fn echoing_courage_plus_variant_same_name_pump_covers_class() {
         "expected PumpAll sub_ability, got {:?}",
         sub.effect
     );
+}
+
+/// SHAPE — CR 207.2c: Radiance adds no condition to the printed instruction.
+#[test]
+fn wojek_siren_pumps_one_target_and_a_color_relative_population() {
+    let parsed = parse_oracle_text(
+        "Radiance — Target creature and each other creature that shares a color with it get +1/+1 until end of turn.",
+        "Wojek Siren",
+        &["Radiance".into()],
+        &["Instant".into()],
+        &[],
+    );
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("expected one spell, got {:?}", parsed.abilities);
+    };
+    assert_eq!(spell.kind, AbilityKind::Spell);
+    assert!(spell.condition.is_none());
+    // CR 115.1a + CR 611.2a: the one target gets the printed bonus for the stated duration.
+    assert!(matches!(
+        spell.effect.as_ref(),
+        Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            ..
+        }
+    ));
+    assert_eq!(
+        spell.effect.target_filter(),
+        Some(&TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert!(spell.multi_target.is_none());
+    assert_eq!(spell.duration, Some(Duration::UntilEndOfTurn));
+
+    // CR 608.2c + CR 115.10a: "each other" shares the predicate, not the target slot.
+    let others = spell
+        .sub_ability
+        .as_deref()
+        .expect("missing color-sharing creatures");
+    assert!(matches!(
+        others.effect.as_ref(),
+        Effect::PumpAll {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            ..
+        }
+    ));
+    assert!(others.effect.target_filter().is_none());
+    assert!(others.multi_target.is_none());
+    let Some(TargetFilter::Typed(filter)) = mass_all_target_filter(&others.effect) else {
+        panic!("expected a typed population, got {:?}", others.effect);
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+    assert_eq!(filter.controller, None);
+    assert!(filter.properties.iter().any(|prop| matches!(
+        prop,
+        FilterProp::SharesQuality {
+            quality: SharedQuality::Color,
+            relation: SharedQualityRelation::Shares,
+            reference: Some(reference),
+        } if **reference == TargetFilter::ParentTarget
+    )));
+    assert!(filter.properties.iter().any(|prop| matches!(
+        prop,
+        FilterProp::DistinctFrom { reference } if **reference == TargetFilter::ParentTarget
+    )));
+    assert!(!filter.properties.contains(&FilterProp::Another));
+    assert!(others.sub_ability.is_none());
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// SHAPE — CR 608.2c: Giant Growth gives the bonus only to its single subject.
+#[test]
+fn giant_growth_has_no_relative_population() {
+    let spell = parse_effect_chain(
+        "Target creature gets +3/+3 until end of turn.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        spell.effect.as_ref(),
+        Effect::Pump {
+            power: PtValue::Fixed(3),
+            toughness: PtValue::Fixed(3),
+            ..
+        }
+    ));
+    assert!(spell.sub_ability.is_none());
 }
 
 /// Negative (reach-guard for the paired positive above): a plain single-target

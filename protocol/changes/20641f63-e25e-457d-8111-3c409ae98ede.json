@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerCondition gains SourceBlockedThisCombat (Kjeldoran Home Guard's 'attacked or blocked this combat'), which can appear in a serialized trigger definition or stacked triggered ability"
+}
