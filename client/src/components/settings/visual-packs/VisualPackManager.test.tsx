@@ -322,6 +322,7 @@ describe("VisualPackManager initialization", () => {
     const heading = await screen.findByRole("heading", {
       name: /offline card images/i,
     });
+    await selectorReady();
     fireEvent.click(screen.getByRole("checkbox"));
     const trigger = screen.getByRole("button", { name: /remove selected/i });
     trigger.focus();
@@ -638,6 +639,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
     await screen.findByText("Catalogue visuel hors ligne");
+    await selectorReady();
 
     await pressInstall(/téléchargement de devis/i, /sélection d'installation/i);
 
@@ -2117,6 +2119,7 @@ describe("VisualPackManager offline network boundary", () => {
     render(<VisualPackManager />);
 
     expect(await screen.findByText(/Network downloads are unavailable while offline/i)).toBeInTheDocument();
+    await selectorReady();
     expect(screen.getByRole("button", { name: /check scryfall catalog/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /scan catalog and estimate/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /install selection/i })).toBeDisabled();
