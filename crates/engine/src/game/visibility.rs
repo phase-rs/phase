@@ -7786,7 +7786,6 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::events::PlayerActionKind;
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::UnlessPaymentKind;
     use crate::types::game_state::{
         ActiveLibrarySearch, AutoMayChoice, BattlefieldEntryRecord, CastPaymentMode,
         CastingVariant, CostResume, CounterAddedRecord, DamageRecord, DelayedTrigger,
@@ -10148,7 +10147,6 @@ mod tests {
                     trigger_event: None,
                     remaining: 1,
                     filter: None,
-                    kind: UnlessPaymentKind::Unless,
                 }),
             ),
             (
@@ -10162,7 +10160,6 @@ mod tests {
                     remaining: 1,
                     min_total_power: None,
                     trigger_event: None,
-                    kind: UnlessPaymentKind::Unless,
                 }),
             ),
             (

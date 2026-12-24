@@ -5793,7 +5793,12 @@ fn scan_trigger_definition(
     if let Some(c) = constraint {
         acc = acc.or(scan_trigger_constraint(c, mode));
     }
-    if let Some(UnlessPayModifier { cost, payer, .. }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(scan_ability_cost(cost, mode));
         // CR 118.12: `payer` names WHO PAYS — a player selector, not a board
         // census; nothing here counts objects. Same field class as
@@ -8315,7 +8320,12 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     // Conservative fail-closed for cost/filter payloads:
     // an `unless pay {1} for each artifact` or a divide/distribute filter can each
     // express a board-scoped read.
-    if let Some(UnlessPayModifier { cost, payer, .. }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(Axes::CONSERVATIVE
             .or(scan_ability_cost(cost, mode))
             .or(scan_target_filter(

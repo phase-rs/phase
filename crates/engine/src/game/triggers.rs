@@ -10137,7 +10137,6 @@ fn collect_pending_triggers_with_collection(
                                         obj_id,
                                         controller,
                                     );
-                                    ward_ability.description = Some("Ward".to_string());
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
                                             kind: crate::types::ability::UnlessPaymentKind::Ward,

@@ -14161,6 +14161,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             },
         )
         .unless_pay(UnlessPayModifier {
+            kind: Default::default(),
             cost,
             payer: TargetFilter::Controller,
         })

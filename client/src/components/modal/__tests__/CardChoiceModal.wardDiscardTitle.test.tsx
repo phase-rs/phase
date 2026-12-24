@@ -1,26 +1,26 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WaitingFor } from "../../../adapter/types";
+import type { PendingUnlessEffect, WaitingFor } from "../../../adapter/types";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { CardChoiceModal } from "../CardChoiceModal";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory";
+
 vi.mock("../../../hooks/useGameDispatch", () => ({ useGameDispatch: () => vi.fn() }));
 
-function setPrompt(kind?: "ward" | "unless") {
+function setPrompt(pendingEffect: PendingUnlessEffect) {
   const choices = [10, 11];
   const waitingFor: WaitingFor = {
     type: "WardDiscardChoice",
     data: {
       player: 0,
       cards: choices,
-      pending_effect: {},
+      pending_effect: pendingEffect,
       remaining: 1,
-      kind: kind ?? "ward",
     },
-  } as WaitingFor;
+  };
   const objects = choices.map((id) =>
     gameObjectFactory.withId(id).build({ name: `Hand card ${id}`, owner: 0, controller: 0, zone: "Hand" }),
   );
@@ -44,14 +44,13 @@ afterEach(() => {
 });
 
 describe("WardDiscardChoice title", () => {
-  it("shows Ward title when kind is ward", () => {
-    setPrompt("ward");
+  it.each<[string, PendingUnlessEffect, string]>([
+    ["ward payment", { payment_kind: "ward" }, "Ward — Discard a card"],
+    ["unless payment", { payment_kind: "unless" }, "Unless — Discard a card"],
+    ["payment from a server that sends no origin", {}, "Ward — Discard a card"],
+  ])("titles a %s", (_name, pendingEffect, title) => {
+    setPrompt(pendingEffect);
     render(<CardChoiceModal />);
-    expect(screen.getByText("Ward — Discard a card")).toBeTruthy();
-  });
-  it("shows Unless title when kind is unless", () => {
-    setPrompt("unless");
-    render(<CardChoiceModal />);
-    expect(screen.getByText("Unless — Discard a card")).toBeTruthy();
+    expect(screen.getByText(title)).toBeTruthy();
   });
 });

@@ -21834,7 +21834,6 @@ mod tests {
                 trigger_event: None,
                 remaining: 1,
                 filter: None,
-                kind: engine::types::game_state::UnlessPaymentKind::Ward,
             }
         });
         push("WardSacrificeChoice", &|state| {
@@ -21849,7 +21848,6 @@ mod tests {
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,
-                kind: engine::types::game_state::UnlessPaymentKind::Ward,
             }
         });
         push("UnlessBounceChoice", &|state| {
@@ -22468,7 +22466,6 @@ mod tests {
             trigger_event: None,
             remaining: 1,
             filter: None,
-            kind: UnlessPaymentKind::Ward,
         };
 
         let contract = AiDecisionContract::issue(&state, ai);

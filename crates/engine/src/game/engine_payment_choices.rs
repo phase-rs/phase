@@ -10,7 +10,7 @@ use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, GameState, ManaAbilityResume,
     MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PendingContinuation,
     PendingCostMoveResume, PendingPlayerScopeUnlessPayment, ResolutionOptionalPaymentOption,
-    UnlessBlightPlacement, UnlessPaymentKind, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
+    UnlessBlightPlacement, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
     WardSacrificePaymentResume,
 };
 use crate::types::identifiers::ObjectId;
@@ -1304,17 +1304,13 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     };
 
     let mut pending_effect = ability.clone();
-    let kind = pending_effect
-        .unless_pay
-        .as_ref()
-        .map_or(UnlessPaymentKind::Unless, |modifier| modifier.kind);
     pending_effect.player_scope = None;
     pending_effect.unless_pay = None;
     if let Effect::Token { owner, .. } = &mut pending_effect.effect {
         *owner = TargetFilter::OriginalController;
     }
-    let mut pending_effect: crate::types::game_state::PendingUnlessEffect = pending_effect.into();
-    pending_effect.kind = kind;
+    let pending_effect =
+        crate::types::game_state::PendingUnlessEffect::new(pending_effect, modifier.kind);
     state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
         pending_effect: Box::new(pending_effect),
         remaining_players: remaining_players.to_vec(),
@@ -1335,7 +1331,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
     state.set_waiting_for(WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
-        pending_effect: pending.pending_effect.clone(),
+        pending_effect: Box::new(pending.pending_effect.seat_view()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -1497,12 +1493,7 @@ fn handle_player_scope_token_unless_payment(
         .as_ref()
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
-        .clone();
-    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
-        UnlessPaymentKind::Ward
-    } else {
-        UnlessPaymentKind::Unless
-    };
+        .seat_view();
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -1511,11 +1502,10 @@ fn handle_player_scope_token_unless_payment(
     state.set_waiting_for(WaitingFor::WardSacrificeChoice {
         player,
         permanents: eligible,
-        pending_effect,
+        pending_effect: Box::new(pending_effect),
         remaining: 1,
         min_total_power: None,
         trigger_event,
-        kind,
     });
     Ok(action_result(events, state.waiting_for.clone()))
 }
@@ -4063,7 +4053,6 @@ pub(super) fn handle_ward_discard_choice(
         remaining,
         filter,
         trigger_event,
-        kind: _,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -4173,11 +4162,6 @@ fn finish_chosen_discard_payment(
                 events,
             );
         }
-        let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
-            UnlessPaymentKind::Ward
-        } else {
-            UnlessPaymentKind::Unless
-        };
         state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player: payer,
             cards,
@@ -4185,7 +4169,6 @@ fn finish_chosen_discard_payment(
             remaining: remaining - 1,
             filter,
             trigger_event,
-            kind,
         });
         return Ok(state.waiting_for.clone());
     }
@@ -4513,11 +4496,6 @@ pub(crate) fn prepare_unless_selection_payment(
                     eligible: hand_cards,
                 })
             } else {
-                let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
-                    UnlessPaymentKind::Ward
-                } else {
-                    UnlessPaymentKind::Unless
-                };
                 Ok(UnlessSelectionPrep::Prompt(Box::new(
                     WaitingFor::WardDiscardChoice {
                         player,
@@ -4526,7 +4504,6 @@ pub(crate) fn prepare_unless_selection_payment(
                         remaining: count,
                         filter: filter.clone(),
                         trigger_event: trigger_event.cloned(),
-                        kind,
                     },
                 )))
             }
@@ -4544,11 +4521,6 @@ pub(crate) fn prepare_unless_selection_payment(
                 if eligible.len() < *count as usize {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
-                    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
-                        UnlessPaymentKind::Ward
-                    } else {
-                        UnlessPaymentKind::Unless
-                    };
                     Ok(UnlessSelectionPrep::Prompt(Box::new(
                         WaitingFor::WardSacrificeChoice {
                             player,
@@ -4557,7 +4529,6 @@ pub(crate) fn prepare_unless_selection_payment(
                             remaining: *count,
                             min_total_power: None,
                             trigger_event: trigger_event.cloned(),
-                            kind,
                         },
                     )))
                 }
@@ -4582,11 +4553,6 @@ pub(crate) fn prepare_unless_selection_payment(
                 ) {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
-                    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
-                        UnlessPaymentKind::Ward
-                    } else {
-                        UnlessPaymentKind::Unless
-                    };
                     Ok(UnlessSelectionPrep::Prompt(Box::new(
                         WaitingFor::WardSacrificeChoice {
                             player,
@@ -4602,7 +4568,6 @@ pub(crate) fn prepare_unless_selection_payment(
                             )
                             .then_some(*value),
                             trigger_event: trigger_event.cloned(),
-                            kind,
                         },
                     )))
                 }
@@ -4962,7 +4927,6 @@ pub(super) fn resume_ward_sacrifice_payment(
                         events,
                     );
                 }
-                let kind = pending_effect.kind;
                 state.set_waiting_for(WaitingFor::WardSacrificeChoice {
                     player,
                     permanents: eligible,
@@ -4970,7 +4934,6 @@ pub(super) fn resume_ward_sacrifice_payment(
                     remaining: remaining - 1,
                     min_total_power: None,
                     trigger_event,
-                    kind,
                 });
                 Ok(state.waiting_for.clone())
             } else {
@@ -5285,7 +5248,6 @@ pub(super) fn handle_ward_sacrifice_choice(
         remaining,
         min_total_power,
         trigger_event,
-        kind,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -5597,7 +5559,6 @@ pub(super) fn handle_ward_sacrifice_choice(
                 remaining: remaining - 1,
                 min_total_power: None,
                 trigger_event,
-                kind,
             });
             return Ok(state.waiting_for.clone());
         }
@@ -10207,7 +10168,6 @@ mod tests {
             remaining: 2,
             min_total_power: None,
             trigger_event: None,
-            kind: UnlessPaymentKind::Ward,
         };
     }
 
@@ -10518,7 +10478,6 @@ mod tests {
             remaining: 1,
             min_total_power: None,
             trigger_event: None,
-            kind: UnlessPaymentKind::Ward,
         };
     }
 
@@ -10607,7 +10566,6 @@ mod tests {
             remaining: 0,
             min_total_power: Some(threshold),
             trigger_event: None,
-            kind: UnlessPaymentKind::Ward,
         };
     }
 

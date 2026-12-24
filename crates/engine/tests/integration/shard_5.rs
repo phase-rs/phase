@@ -485,6 +485,7 @@ mod unholy_citadel_legendary_color_banding_grant;
 mod unique_player_property_leader_condition;
 mod unless_cost_zero_is_acknowledged;
 mod unless_pay_routes_through_authority;
+mod unless_payment_kind;
 mod unlicensed_hearse_linked_exile;
 mod unmaterialized_lki_serialization;
 mod unravel_counter_mana_value;

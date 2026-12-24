@@ -316,7 +316,6 @@ impl TacticalPolicy for SacrificeValuePolicy {
 mod tests {
     use super::super::strategy_helpers::NONCREATURE_SACRIFICE_CAP;
     use super::*;
-    use engine::types::game_state::UnlessPaymentKind;
 
     /// The largest all-non-creature selection cardinality containing no owned
     /// commander at which the land guard must still order correctly under
@@ -1274,7 +1273,6 @@ mod tests {
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,
-                kind: UnlessPaymentKind::Ward,
             },
             candidates: Vec::new(),
         };

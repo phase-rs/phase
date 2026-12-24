@@ -470,9 +470,8 @@ export function CardChoiceModal() {
     }
     case "WardDiscardChoice": {
       if (!canActForWaitingState) return null;
-      // Default to Ward title for backward compatibility with older servers
-      // that don't send the `kind` field. Only show Unless title when explicitly "unless".
-      const isWard = waitingFor.data.kind !== "unless";
+      // A server that doesn't send the origin keeps the Ward title it always had.
+      const isWard = waitingFor.data.pending_effect.payment_kind !== "unless";
       return (
         <DiscardModal
           key={waitingFor.data.cards.join(",")}

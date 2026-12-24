@@ -8615,11 +8615,11 @@ pub enum SimultaneousUnlessAnswer {
 pub struct PendingUnlessEffect {
     #[serde(flatten)]
     pub ability: ResolvedAbility,
-    /// CR 702.21a + CR 118.12a: Typed origin of this payment, carried so a
-    /// prompt and its retries never re-derive it from display text. Defaults
-    /// to `Unless` for serialized data written before this field existed.
-    #[serde(default)]
-    pub kind: UnlessPaymentKind,
+    /// CR 702.21a + CR 118.12a: whether Ward or a printed "unless" cost asks for
+    /// this payment. This is the only stored copy: every prompt and paused
+    /// payment carries it here. It is always written, under a name of its own
+    /// because the flattened ability's `kind` is its `AbilityKind`.
+    pub payment_kind: UnlessPaymentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
@@ -8631,13 +8631,13 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
             #[serde(flatten)]
             ability: ResolvedAbility,
             #[serde(default)]
-            kind: UnlessPaymentKind,
+            payment_kind: Option<UnlessPaymentKind>,
             #[serde(default)]
             terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
         }
         let Wire {
             ability,
-            kind,
+            payment_kind,
             terminal_report,
         } = Wire::deserialize(deserializer)?;
         if terminal_report
@@ -8648,25 +8648,48 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
                 "unless report source differs from its instruction",
             ));
         }
+        // A save written before `payment_kind` existed omits it; the paused
+        // instruction itself still tells the two origins apart.
+        let payment_kind = payment_kind.unwrap_or_else(|| {
+            if ability.is_ward_counter() {
+                UnlessPaymentKind::Ward
+            } else {
+                UnlessPaymentKind::Unless
+            }
+        });
         Ok(Self {
             ability,
-            kind,
+            payment_kind,
             terminal_report,
         })
     }
 }
 
-impl From<ResolvedAbility> for PendingUnlessEffect {
-    fn from(ability: ResolvedAbility) -> Self {
-        let kind = ability
-            .unless_pay
-            .as_ref()
-            .map_or(UnlessPaymentKind::Unless, |modifier| modifier.kind);
+impl PendingUnlessEffect {
+    /// Pauses `ability` on a payment of origin `payment_kind`. A caller that
+    /// strips `unless_pay` reads the modifier's kind before doing so.
+    pub(crate) fn new(ability: ResolvedAbility, payment_kind: UnlessPaymentKind) -> Self {
         Self {
             ability,
-            kind,
+            payment_kind,
             terminal_report: None,
         }
+    }
+
+    /// One seat's prompt in a poll that keeps this payment: the same instruction
+    /// and origin. The poll alone owns the terminal report.
+    pub(crate) fn seat_view(&self) -> Self {
+        Self::new(self.ability.clone(), self.payment_kind)
+    }
+}
+
+impl From<ResolvedAbility> for PendingUnlessEffect {
+    fn from(ability: ResolvedAbility) -> Self {
+        let payment_kind = ability
+            .unless_pay
+            .as_ref()
+            .map_or_else(UnlessPaymentKind::default, |modifier| modifier.kind);
+        Self::new(ability, payment_kind)
     }
 }
 
@@ -29994,12 +30017,6 @@ pub enum NamedChoicePurpose {
 /// `phase_ast::types::ability::UnlessPaymentKind`.
 pub use crate::types::ability::UnlessPaymentKind;
 
-/// Wire default for a payment prompt that predates the typed `kind` field:
-/// CR 702.21a prompts default to Ward, matching the historical behavior.
-fn default_ward_payment_kind() -> UnlessPaymentKind {
-    UnlessPaymentKind::Ward
-}
-
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -32108,7 +32125,7 @@ pub enum WaitingFor {
         affected_object: Option<ObjectId>,
     },
     /// CR 702.21a + CR 118.12a: Player must choose a card to discard as ward cost
-    /// payment or unless cost payment.
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardDiscardChoice {
         player: PlayerId,
         /// Eligible cards in hand.
@@ -32126,9 +32143,6 @@ pub enum WaitingFor {
         /// EXISTS in state.objects, so a contains_key filter would be wrong).
         #[serde(default)]
         filter: Option<TargetFilter>,
-        /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
-        #[serde(default = "default_ward_payment_kind")]
-        kind: UnlessPaymentKind,
     },
     /// CR 701.68a: a player chooses the creature receiving an unless payment.
     UnlessBlightChoice {
@@ -32143,7 +32157,7 @@ pub enum WaitingFor {
         affected_object: Option<ObjectId>,
     },
     /// CR 702.21a + CR 118.12a: Player must choose a permanent to sacrifice as ward cost
-    /// payment or unless cost payment.
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardSacrificeChoice {
         player: PlayerId,
         /// Eligible permanents on the battlefield.
@@ -32165,9 +32179,6 @@ pub enum WaitingFor {
         /// once the payer elects to pay).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
-        /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
-        #[serde(default = "default_ward_payment_kind")]
-        kind: UnlessPaymentKind,
     },
     /// CR 118.12: Player must choose permanent(s) to return to hand as unless cost.
     UnlessBounceChoice {
