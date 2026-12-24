@@ -53465,6 +53465,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         });
         let mut ability = ResolvedAbility::new(
@@ -60839,6 +60840,7 @@ mod tests {
             counter_type: CounterType::Generic("study".to_string()),
             count: 2,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         }];
 
@@ -89607,6 +89609,7 @@ mod saturating_amount_tests {
             counter_type: CounterType::Generic("charge".to_string()),
             count,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         }
     }
