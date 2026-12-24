@@ -377,27 +377,89 @@ describe("focus when the screen height changes under a prompt", () => {
     expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
   });
 
+  /** A prompt whose Confirm sits in the header (`compact`) or the footer. */
+  const overlay = (compact: boolean, disabled: boolean) => compact
+    ? <ChoiceOverlay title="Choose a card" headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>
+    : <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>;
+
   it("holds focus in the dialog while Confirm is off, and gives it back", () => {
-    const overlay = (disabled: boolean) => (
-      <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}>
-        <span>cards</span>
-      </ChoiceOverlay>
-    );
-    const { rerender } = render(overlay(false));
+    const { rerender } = render(overlay(false, false));
     const confirm = screen.getByRole("button", { name: "Confirm" });
     act(() => confirm.focus());
 
-    rerender(overlay(true));
+    rerender(overlay(false, true));
     expect(screen.getByRole("dialog")).toHaveFocus();
 
-    rerender(overlay(false));
+    rerender(overlay(false, false));
     expect(confirm).toHaveFocus();
   });
 
+  it("does not jump to a Confirm switched on after a press on the prompt's text", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(overlay(false, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    fireEvent.pointerDown(screen.getByText("Choose a card"));
+    rerender(overlay(false, false));
+
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
+  it("still waits for a Confirm that moved while off and was pressed there", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(overlay(false, true));
+    rerender(overlay(true, true));
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Confirm" }));
+    rerender(overlay(true, false));
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("follows the same one of two confirms", () => {
+    const two = (compact: boolean) => compact
+      ? <ChoiceOverlay title="Choose a pile" headerActions={<><ChoiceHeaderConfirm onClick={vi.fn()} label="Pile A" /><ChoiceHeaderConfirm onClick={vi.fn()} label="Pile B" /></>}><span>cards</span></ChoiceOverlay>
+      : <ChoiceOverlay title="Choose a pile" footer={<><ConfirmButton onClick={vi.fn()} label="Pile A" /><ConfirmButton onClick={vi.fn()} label="Pile B" /></>}><span>cards</span></ChoiceOverlay>;
+    const { rerender } = render(two(false));
+    act(() => screen.getByRole("button", { name: "Pile B" }).focus());
+
+    rerender(two(true));
+
+    expect(screen.getByRole("button", { name: "Pile B" })).toHaveFocus();
+  });
+
+  it("stops waiting for Confirm once the player has moved to another control", () => {
+    const withFilter = (disabled: boolean) => (
+      <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}>
+        <input aria-label="Filter" />
+      </ChoiceOverlay>
+    );
+    const { rerender } = render(withFilter(false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(withFilter(true));
+    act(() => screen.getByRole("textbox", { name: "Filter" }).focus());
+    // Back on the dialog itself, as after a script's or a screen reader's move.
+    act(() => screen.getByRole("dialog").focus());
+
+    rerender(withFilter(false));
+
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
+  it("holds focus in the dialog when Confirm moves and is switched off at once", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+
+    rerender(overlay(true, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    rerender(overlay(true, false));
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
   it("gives focus to a Confirm that moved while it was off, once it is on again", () => {
-    const overlay = (compact: boolean, disabled: boolean) => compact
-      ? <ChoiceOverlay title="Choose a card" headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>
-      : <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>;
     const { rerender } = render(overlay(false, false));
     act(() => screen.getByRole("button", { name: "Confirm" }).focus());
 

@@ -105,7 +105,7 @@ describe("ChoiceOverlay global activation boundary", () => {
     expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
-  // The overlay never takes focus, so while it is up (or peeked aside) a key
+  // The overlay takes no focus from outside it, so while it is up (or peeked aside) a key
   // pressed with focus outside it still reaches the game's shortcuts.
   it.each(["button", "body"])("keeps Enter's auto-pass toggle for focus on the outside %s", (target) => {
     mountScry();
