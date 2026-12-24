@@ -450,6 +450,7 @@ mod twilight_prophet_upkeep_drain_1375;
 mod twinflame_paused_copy_referent;
 mod twinned_vision_cast_origin;
 mod two_headed_giant_ally_declare_attackers;
+mod two_headed_giant_ally_sickness;
 mod two_headed_giant_combined_block;
 mod two_headed_giant_teammate_priority;
 mod type_phrase_union_rows;

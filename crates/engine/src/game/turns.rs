@@ -2557,7 +2557,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 
     let active = state.active_player;
-    clear_summoning_sickness_controlled_by(state, active);
+    clear_summoning_sickness_controlled_by(state);
 
     // CR 102.1 + CR 500.1: resolve each auto-pass boundary against the turn now
     // beginning. EndOfCurrentTurn clears at every turn start (its turn has
@@ -2636,12 +2636,11 @@ fn reset_loyalty_activation_counts(state: &mut GameState) {
 /// team turn, it covers every living member of the active team.
 /// Objects the sweep does not change are not written, so they stay shared
 /// with clones of the state.
-fn clear_summoning_sickness_controlled_by(state: &mut GameState, active: PlayerId) {
-    let clear_for: Vec<PlayerId> = if super::topology::side_takes_shared_turn(state, active) {
-        super::topology::team_members(state, active)
-    } else {
-        vec![active]
-    };
+fn clear_summoning_sickness_controlled_by(state: &mut GameState) {
+    // CR 805.4 + CR 805.4a: whose turn it is comes from the single authority
+    // (`players::turn_players`) — every living member of the active team on a
+    // shared turn, only the active player otherwise.
+    let clear_for: Vec<PlayerId> = super::players::turn_players(state);
     state.objects.update_where(
         |_, obj| clear_for.contains(&obj.controller) && obj.summoning_sick,
         |_, obj| {
@@ -17107,7 +17106,7 @@ mod object_sweep_sharing_tests {
         set_sick(&mut state, &ids, false);
         set_sick(&mut state, &[ids[1], ids[3]], true);
         assert_sweep_keeps_store_shared(state, |state| {
-            clear_summoning_sickness_controlled_by(state, P0)
+            clear_summoning_sickness_controlled_by(state)
         });
     }
 
@@ -17118,7 +17117,7 @@ mod object_sweep_sharing_tests {
         set_sick(&mut state, &ids, false);
         set_sick(&mut state, &[ids[2]], true);
         let (before, after) = run_sweep_targeting(state, ids[2], |state| {
-            clear_summoning_sickness_controlled_by(state, P0)
+            clear_summoning_sickness_controlled_by(state)
         });
         assert!(before.objects[&ids[2]].summoning_sick);
         assert!(!after.objects[&ids[2]].summoning_sick);
@@ -17132,7 +17131,7 @@ mod object_sweep_sharing_tests {
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[2]],
-            |state| clear_summoning_sickness_controlled_by(state, P0),
+            |state| clear_summoning_sickness_controlled_by(state),
             |state| reference_clear_summoning_sickness(state, P0),
         );
     }
@@ -17165,7 +17164,7 @@ mod object_sweep_sharing_tests {
         );
         set_sick(&mut state, &[ally, foe], true);
 
-        clear_summoning_sickness_controlled_by(&mut state, P0);
+        clear_summoning_sickness_controlled_by(&mut state);
 
         assert!(
             !state.objects[&ally].summoning_sick,
