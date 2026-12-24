@@ -765,6 +765,11 @@ describe("VisualPackManager initialization", () => {
     return new Promise((resolve) => setTimeout(resolve, 600));
   }
 
+  // The panel's title shows while the support check is still running; the radios come after it.
+  async function selectorReady(): Promise<void> {
+    await screen.findByRole("radiogroup");
+  }
+
   function chooseCurated(): void {
     fireEvent.click(screen.getByRole("radio", { name: /one image per card/i }));
   }
@@ -848,7 +853,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.deckLibrarySelector).mockReturnValue(resolvingDeckLibrary.promise);
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.deckLibrarySelector).toHaveBeenCalledOnce());
@@ -874,7 +879,7 @@ describe("VisualPackManager initialization", () => {
     );
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -892,7 +897,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     expect(await screen.findByRole("alert")).toHaveTextContent(/Scryfall catalog or image download failed/i);
@@ -915,7 +920,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.curatedSelector).toHaveBeenCalledTimes(1));
@@ -944,7 +949,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.deckLibrarySelector).toHaveBeenCalledTimes(1));
@@ -1020,7 +1025,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1042,7 +1047,7 @@ describe("VisualPackManager initialization", () => {
     vi.mocked(fixture.value.estimateInstall).mockResolvedValue(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1081,7 +1086,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1105,7 +1110,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1132,7 +1137,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1171,7 +1176,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1203,7 +1208,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1238,7 +1243,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     const install = await screen.findByRole("button", { name: /install selection/i });
@@ -1268,7 +1273,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
 
@@ -1295,7 +1300,7 @@ describe("VisualPackManager initialization", () => {
       .mockResolvedValueOnce(deckLibraryEstimate());
     platform.load.mockResolvedValue(fixture.value);
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1326,7 +1331,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1348,7 +1353,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1372,7 +1377,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseDeckLibrary();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1446,7 +1451,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     expect(await screen.findByText(/Estimated download size/i)).toBeInTheDocument();
@@ -1471,7 +1476,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     await waitFor(() => expect(fixture.value.estimateInstall).toHaveBeenCalledTimes(1));
@@ -1497,7 +1502,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1526,7 +1531,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1545,7 +1550,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1561,7 +1566,7 @@ describe("VisualPackManager initialization", () => {
     // the user with a choice they have not made.
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1577,7 +1582,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [{ type: "newest" }], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1591,7 +1596,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1627,7 +1632,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1650,7 +1655,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1662,7 +1667,7 @@ describe("VisualPackManager initialization", () => {
       { membershipDigest: CURATED_DIGEST, installedDigest: CURATED_DIGEST, add: 0, remove: 0, refresh: 0 },
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -1990,7 +1995,7 @@ describe("VisualPackManager initialization", () => {
       ROOT_B,
     );
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
 
@@ -2065,7 +2070,7 @@ describe("VisualPackManager initialization", () => {
     platform.load.mockResolvedValue(fixture.value);
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     render(<VisualPackManager />);
-    await screen.findByText(/Offline card images/i);
+    await selectorReady();
 
     chooseCurated();
     const install = await screen.findByRole("button", { name: /install selection/i });
