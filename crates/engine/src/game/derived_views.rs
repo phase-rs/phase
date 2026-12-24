@@ -2420,7 +2420,8 @@ pub struct DerivedViews {
     pub game_record: Option<std::sync::Arc<crate::types::game_record::GameRecord>>,
 
     /// The index in `game_record.finished` of the result to show for the game on the board.
-    /// Absent during a game, and when a match forfeit or settlement decided the match.
+    /// Absent during a game, and when a match forfeit or settlement decided the match. A
+    /// settlement that agrees with a match its games already completed leaves it in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_result: Option<usize>,
 }

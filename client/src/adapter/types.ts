@@ -5197,7 +5197,8 @@ export interface DerivedViews {
   /** Absent until a player has left or a game of the match has ended. */
   game_record?: GameRecord;
   /** Index in `game_record.finished` of the result to show. Absent during a game, and when a
-   *  match forfeit or settlement decided the match. */
+   *  match forfeit or settlement decided the match. A settlement that agrees with a match its
+   *  games already completed leaves it in place. */
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it

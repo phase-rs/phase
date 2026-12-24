@@ -114,7 +114,8 @@ pub(super) fn carried_to_next_game(state: &GameState) -> DisplayOnly<Option<Arc<
 /// The index in [`GameRecord::finished`] of the result of the game on the board, once it has
 /// ended. `None` during a game, and when a match forfeit or settlement decided the match
 /// instead: the last recorded game is then an earlier one, or one whose result no longer
-/// stands.
+/// stands. A settlement that agrees with a match its games already completed changes
+/// nothing, so that game's result still shows.
 pub(super) fn result_on_board(state: &GameState) -> Option<usize> {
     let finished = &state.game_record.get().as_ref()?.finished;
     let last = finished.last()?;
@@ -142,7 +143,8 @@ fn recorded_turn(state: &GameState) -> Option<u32> {
 }
 
 /// CR 119.3 + CR 810.9a: the life total `player` plays with, read while they are in the game.
-/// A loop that made it unbounded leaves the stored number meaningless (CR 732.2a).
+/// `None` where an accepted loop marked it unbounded in `unbounded_resources`: the stored
+/// number is then only where the shortcut stopped.
 fn recorded_life(state: &GameState, player: PlayerId) -> Option<i32> {
     let has_no_life_total = state
         .players
