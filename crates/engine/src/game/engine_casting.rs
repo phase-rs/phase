@@ -680,7 +680,8 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
 
 /// CR 733.1: a library operation in the spell's own payment can't be undone by
 /// an inverse. When the answer that made it leaves a cost unpayable, reject the
-/// answer with everything it did, and reverse the cast from the prompt.
+/// answer with everything it did, and reverse the cast from the prompt with the
+/// inverse it has: the payment's own, or the whole cast's.
 #[inline(never)]
 pub(super) fn rewind_library_payment(
     state: &mut GameState,
@@ -688,13 +689,13 @@ pub(super) fn rewind_library_payment(
     action_start: usize,
     pending: Box<PendingCast>,
 ) -> Box<PendingCast> {
-    let started = before
-        .spell_cast_reversal
-        .as_ref()
-        .is_some_and(|root| root.object_id == pending.object_id && root.payment.is_some());
+    let reversible = before.spell_cast_reversal.as_ref().is_some_and(|root| {
+        root.object_id == pending.object_id
+            && (root.payment.is_some() || !root.cost_mutations || !root.library_undo_forbidden)
+    });
     let Some(prompted) = before
         .active_cast_announcement()
-        .filter(|cast| started && cast.object_id == pending.object_id)
+        .filter(|cast| reversible && cast.object_id == pending.object_id)
         .filter(|_| cast_has_library_barrier(state, action_start))
         .cloned()
     else {

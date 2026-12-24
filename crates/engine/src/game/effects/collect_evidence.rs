@@ -133,7 +133,9 @@ pub(crate) fn begin_cost_payment(
     pending_cast: PendingCast,
     source: crate::types::game_state::SpellCostSource,
 ) -> Result<WaitingFor, EngineError> {
-    if !can_collect_evidence(state, player, None, amount) {
+    // CR 118.3 + CR 702.66a: a card that already pays for delve isn't evidence.
+    let delved = pending_cast.delved_cards.clone();
+    if !can_collect_evidence_without(state, player, &delved, amount) {
         // CR 733.1: an intervening mana ability may have consumed the evidence.
         return Err(super::super::casting_costs::unpayable_cost_leg(
             player,
@@ -142,7 +144,7 @@ pub(crate) fn begin_cost_payment(
         ));
     }
 
-    Ok(waiting_state(
+    let mut waiting = waiting_state(
         state,
         player,
         amount,
@@ -150,7 +152,11 @@ pub(crate) fn begin_cost_payment(
             pending_cast: Box::new(pending_cast),
             source,
         },
-    ))
+    );
+    if let WaitingFor::CollectEvidenceChoice { cards, .. } = &mut waiting {
+        cards.retain(|id| !delved.contains(id));
+    }
+    Ok(waiting)
 }
 
 /// CR 701.59a: Collect evidence N as an effect — prompt player to exile cards.

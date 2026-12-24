@@ -8680,7 +8680,38 @@ impl SpellPaymentResources {
                 } => {
                     *totals.counters.entry(counter_type.clone()).or_default() += u64::from(*count);
                 }
-                _ => {}
+                // A dynamic amount, or a cost with no fixed total to count.
+                AbilityCost::Mana { .. }
+                | AbilityCost::ManaDynamic { .. }
+                | AbilityCost::Tap
+                | AbilityCost::Untap
+                | AbilityCost::Loyalty { .. }
+                | AbilityCost::SayPhrase { .. }
+                | AbilityCost::Sacrifice(..)
+                | AbilityCost::PayLife { .. }
+                | AbilityCost::Discard { .. }
+                | AbilityCost::Exile { .. }
+                | AbilityCost::ExileMaterials { .. }
+                | AbilityCost::ExileWithAggregate { .. }
+                | AbilityCost::TapCreatures { .. }
+                | AbilityCost::PayEnergy { .. }
+                | AbilityCost::PaySpeed { .. }
+                | AbilityCost::Unattach
+                | AbilityCost::UnattachFrom { .. }
+                | AbilityCost::Mill { .. }
+                | AbilityCost::Exert
+                | AbilityCost::Blight { .. }
+                | AbilityCost::Reveal { .. }
+                | AbilityCost::Behold { .. }
+                | AbilityCost::Composite { .. }
+                | AbilityCost::OneOf { .. }
+                | AbilityCost::Waterbend { .. }
+                | AbilityCost::NinjutsuFamily { .. }
+                | AbilityCost::EffectCost { .. }
+                | AbilityCost::PerCounter { .. }
+                | AbilityCost::KeywordCostOfCastSpell { .. }
+                | AbilityCost::GetPlayerCounters { .. }
+                | AbilityCost::Unimplemented { .. } => {}
             }
         }
         totals
@@ -8748,18 +8779,28 @@ impl SpellPaymentResources {
                 zone,
                 None,
             )
-            .len()
+            .into_iter()
+            .filter(|id| !pending.delved_cards.contains(id))
+            .count()
         };
+        // CR 118.3 + CR 702.66a: a card that pays for delve stays in the
+        // graveyard until the total cost is paid, but it can't pay twice.
+        let committed: Vec<_> = pending
+            .delved_cards
+            .iter()
+            .copied()
+            .chain([pending.object_id])
+            .collect();
         (!returns && self.hand > 0 && self.hand > available(ExileCostSourceZone::Hand))
             || self.battlefield > state.battlefield.len()
             || (!discards
                 && (self.graveyard > 0
                     && self.graveyard > available(ExileCostSourceZone::Graveyard)
                     || (self.evidence > 0
-                        && !super::effects::collect_evidence::can_collect_evidence(
+                        && !super::effects::collect_evidence::can_collect_evidence_without(
                             state,
                             player,
-                            Some(pending.object_id),
+                            &committed,
                             self.evidence,
                         ))))
     }
@@ -8768,7 +8809,38 @@ impl SpellPaymentResources {
         match cost {
             AbilityCost::PayLife { .. } => self.life_is_additive(),
             AbilityCost::PayEnergy { .. } => true,
-            _ => false,
+            AbilityCost::Mana { .. }
+            | AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(..)
+            | AbilityCost::Discard { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => false,
         }
     }
 }
@@ -8793,6 +8865,8 @@ fn continue_prepaid_spell(
     if pending.unpaid_spell_costs.is_empty() {
         return finish_prepaid_spell(state, player, pending, events);
     }
+    // CR 702.66a: from here on, `delved_cards` holds only cards that paid.
+    settle_delve_markers(state, player, &mut pending)?;
     let resources = SpellPaymentResources::for_spell(state, &pending);
     if resources.shortfall(state, player, &pending) {
         return Err(unpayable_cost_leg(
@@ -17262,7 +17336,32 @@ fn queued_spell_cost(cost: &AbilityCost) -> bool {
                     .as_ref()
                     .is_some_and(super::cost_payability::target_filter_has_x_mana_value_constraint)
         }
-        _ => false,
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(..)
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Composite { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 
@@ -17283,6 +17382,8 @@ fn retain_spell_payment_choices(
         .deferred_sacrificed_permanents
         .iter()
         .filter_map(DeferredSpellSacrifice::selected_object)
+        // CR 702.66a: chosen for delve, and exiled with the rest of the cost.
+        .chain(pending.delved_cards.iter().copied())
         .collect();
     choices.retain(|id| !reserved.contains(id));
     if pending.unpaid_spell_costs.is_empty() {

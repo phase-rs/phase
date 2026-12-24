@@ -967,14 +967,26 @@ struct FumaroleBoard {
     sources: Option<(ObjectId, ObjectId)>,
 }
 
-fn fumarole_board(life: i32, red: bool, land: bool) -> FumaroleBoard {
-    fumarole_with(life, red, land, |_| {}).0
+#[derive(Clone, Copy)]
+enum FumaroleMana {
+    Funded,
+    NeedsRedSource,
+}
+
+#[derive(Clone, Copy)]
+enum LandTarget {
+    Forest,
+    Missing,
+}
+
+fn fumarole_board(life: i32, mana: FumaroleMana, land: LandTarget) -> FumaroleBoard {
+    fumarole_with(life, mana, land, |_| {}).0
 }
 
 fn fumarole_with<T>(
     life: i32,
-    red: bool,
-    land: bool,
+    supply: FumaroleMana,
+    land: LandTarget,
     setup: impl FnOnce(&mut GameScenario) -> T,
 ) -> (FumaroleBoard, T) {
     let mut scenario = GameScenario::new();
@@ -990,19 +1002,23 @@ fn fumarole_with<T>(
     let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     // A second legal creature keeps the engine from selecting the only pair.
     scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    let forest = land.then(|| scenario.add_basic_land(P1, ManaColor::Green));
+    let forest = match land {
+        LandTarget::Forest => Some(scenario.add_basic_land(P1, ManaColor::Green)),
+        LandTarget::Missing => None,
+    };
     let mut mana = vec![ManaType::Colorless; 3];
     mana.push(ManaType::Black);
-    let sources = if red {
-        mana.push(ManaType::Red);
-        None
-    } else {
-        Some((
+    let sources = match supply {
+        FumaroleMana::Funded => {
+            mana.push(ManaType::Red);
+            None
+        }
+        FumaroleMana::NeedsRedSource => Some((
             scenario.add_basic_land(P0, ManaColor::Red),
             scenario
                 .add_land_from_oracle(P0, "Mana Confluence", MANA_CONFLUENCE)
                 .id(),
-        ))
+        )),
     };
     scenario.with_mana_pool(P0, pool(&mana));
     let extra = setup(&mut scenario);
@@ -1039,7 +1055,8 @@ fn announce_fumarole(runner: &mut GameRunner, spell: ObjectId, bears: ObjectId, 
 
 #[test]
 fn funded_fumarole_keeps_life_until_pass() {
-    let FumaroleBoard { runner, spell, .. } = fumarole_board(4, true, false);
+    let FumaroleBoard { runner, spell, .. } =
+        fumarole_board(4, FumaroleMana::Funded, LandTarget::Missing);
     assert!(!offered(&runner, spell));
     let FumaroleBoard {
         mut runner,
@@ -1047,7 +1064,7 @@ fn funded_fumarole_keeps_life_until_pass() {
         bears,
         forest,
         ..
-    } = fumarole_board(4, true, true);
+    } = fumarole_board(4, FumaroleMana::Funded, LandTarget::Forest);
     let forest = forest.unwrap();
     announce_fumarole(&mut runner, spell, bears, forest);
     assert_eq!(runner.life(P0), 4);
@@ -1077,14 +1094,15 @@ fn funded_fumarole_keeps_life_until_pass() {
 #[test]
 fn failed_spell_keeps_colossus_shuffle() {
     let db = crate::support::shared_card_db().unwrap();
-    let (board, (altar, colossus)) = fumarole_with(3, false, true, |s| {
-        s.add_real_card(P0, "Island", Zone::Library, db);
-        s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-        (
-            s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db),
-            s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db),
-        )
-    });
+    let (board, (altar, colossus)) =
+        fumarole_with(3, FumaroleMana::NeedsRedSource, LandTarget::Forest, |s| {
+            s.add_real_card(P0, "Island", Zone::Library, db);
+            s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+            (
+                s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db),
+                s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db),
+            )
+        });
     let FumaroleBoard {
         mut runner,
         spell,
@@ -1121,7 +1139,7 @@ fn failed_spell_keeps_colossus_shuffle() {
 // must reach the stack before priority.
 #[test]
 fn failed_spell_keeps_vilis_trigger() {
-    let (board, vilis) = fumarole_with(3, false, true, |s| {
+    let (board, vilis) = fumarole_with(3, FumaroleMana::NeedsRedSource, LandTarget::Forest, |s| {
         s.add_card_to_library_top(P0, "Island");
         s.add_creature_from_oracle(P0, "Vilis, Broker of Blood", 8, 8,
             "Flying\n{B}, Pay 2 life: Target creature gets -1/-1 until end of turn.\nWhenever you lose life, draw that many cards.").id()
@@ -1177,7 +1195,7 @@ fn mixed_manual_wrong_source_reverses_announcement() {
         bears,
         forest,
         sources,
-    } = fumarole_board(3, false, true);
+    } = fumarole_board(3, FumaroleMana::NeedsRedSource, LandTarget::Forest);
     let forest = forest.unwrap();
     let (mountain, confluence) = sources.unwrap();
     announce_fumarole(&mut runner, spell, bears, forest);

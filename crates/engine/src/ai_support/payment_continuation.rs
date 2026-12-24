@@ -893,10 +893,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&successor),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&successor, &root, &mut unexplored) {
             queue.push_back(WitnessNode {
                 root_index: index,
                 root_action: action.clone(),
@@ -992,10 +989,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&next_state),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&next_state, &root, &mut unexplored) {
             let child = WitnessNode {
                 root_index: node.root_index,
                 root_action: node.root_action,
@@ -1031,6 +1025,32 @@ fn witness_payment_continuations_inner(
         PaymentContinuationBatchStatus::Complete
     };
     (PaymentContinuationBatch { status, successors }, attempts)
+}
+
+/// Whether `state` is a later step of the payment of `root`.
+///
+/// CR 601.2h: once a spell's mana is spent, the prompts for its other costs
+/// belong to the same payment. They are followed only inside a search. As a
+/// decision of its own such a prompt keeps the ordinary choice policy, which
+/// judges every advertised selection instead of the bounded set searched here.
+/// For the same reason, passing through one leaves a negative claim open.
+fn still_paying(state: &GameState, root: &PaymentContinuationRoot, unexplored: &mut bool) -> bool {
+    if matches!(
+        classify_payment_continuation(state),
+        PaymentContinuationState::Affiliated(ref current_root) if current_root == root
+    ) {
+        return true;
+    }
+    let settling = state
+        .waiting_for
+        .acting_player()
+        .zip(state.waiting_for.pending_cast_ref())
+        .is_some_and(|(payer, pending)| {
+            pending.prepaid_finalization.is_some()
+                && root_from_pending_cast(pending, payer) == *root
+        });
+    *unexplored |= settling;
+    settling
 }
 
 fn indeterminate_batch(

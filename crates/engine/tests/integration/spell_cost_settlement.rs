@@ -1494,3 +1494,105 @@ fn library_shuffle_by_the_spells_own_payment_does_not_trap_the_cast() {
     assert!(r.state().objects[&tender].tapped);
     assert_eq!(r.state().players[0].mana_pool, pool);
 }
+
+// CR 118.3 + CR 702.66a: Treasure Cruise escapes with seven other cards in the
+// graveyard. A card chosen for delve can't also be exiled for escape.
+fn delved_cruise(delved: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut mana = vec![ManaType::Colorless; 7 - delved];
+    mana.push(ManaType::Blue);
+    let mut s = board(&mana);
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Treasure Cruise", Zone::Graveyard, db);
+    let fuel: Vec<_> = (0..7)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
+        .collect();
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    for &object_id in &fuel[..delved] {
+        r.act(GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+    }
+    (r, spell, fuel)
+}
+#[test]
+fn escape_offers_only_cards_not_chosen_for_delve() {
+    let (mut r, spell, fuel) = delved_cruise(4);
+    confirm(&mut r);
+    exile(&mut r, spell, fuel[4..].to_vec(), 4);
+    assert!(fuel
+        .iter()
+        .all(|id| r.state().objects[id].zone == Zone::Exile));
+}
+#[test]
+fn delve_that_starves_escape_reverses_before_the_prompt() {
+    let (mut r, spell, fuel) = delved_cruise(5);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    for id in fuel.iter().chain([&spell]) {
+        assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
+    }
+    assert_eq!(r.state().players[0].mana_pool.total(), 3);
+}
+
+// CR 702.51a + CR 733.1: the convoke tap is an earlier payment, so the whole
+// cast is reversed, Molt Tender's ability included, once the discard that would
+// shuffle Darksteel Colossus is rejected.
+#[test]
+fn library_shuffle_by_the_spells_own_payment_reverses_a_convoked_cast() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let spell = s.add_real_card(P0, "Thrill of Possibility", Zone::Graveyard, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    s.add_real_card(P0, "Caetus, Sea Tyrant of Segovia", Zone::Battlefield, db);
+    // The Mountain makes the cast payable. Molt Tender is the wrong source.
+    s.add_basic_land(P0, ManaColor::Red);
+    let memnite = s.add_real_card(P0, "Memnite", Zone::Battlefield, db);
+    let hand = [(); 2].map(|_| s.add_real_card(P0, "Darksteel Colossus", Zone::Hand, db));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    tender_mana(&mut r, tender, fuel[0], ManaType::Red);
+    r.act(GameAction::TapForConvoke {
+        object_id: memnite,
+        mana_type: ManaType::Colorless,
+    })
+    .unwrap();
+    confirm(&mut r);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost { choices, .. }
+            if hand.iter().all(|id| choices.contains(id))),
+        "{}",
+        r.waiting_for_kind()
+    );
+    let library = r.state().players[0].library.clone();
+    r.act(GameAction::SelectCards {
+        cards: vec![hand[0]],
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    for id in fuel.iter().chain([&spell]) {
+        assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
+    }
+    assert!(hand
+        .iter()
+        .all(|id| r.state().objects[id].zone == Zone::Hand));
+    assert!(!r.state().objects[&memnite].tapped && !r.state().objects[&tender].tapped);
+    assert_eq!(r.state().players[0].library, library);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
