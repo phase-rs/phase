@@ -8,7 +8,7 @@ import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { cancelPresentationTails, discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
-import { cancelDrawFlights } from "../../../animation/director.ts";
+import { cancelDrawFlights, director } from "../../../animation/director.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
 import {
   type AnimationEvent,
@@ -242,14 +242,19 @@ describe("activation copy", () => {
     ["its entry leaves the stack", () => useGameStore.setState({ gameState: withStack(false), lastCommittedSeq: 2 })],
     ["the player undoes it", () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }))],
     ["another game starts", () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }))],
-    ["the animation is skipped", () => cancelPresentationTails()],
+    ["the animation is skipped", () => director.skip("all")],
     ["the overlay goes away", () => cleanup()],
-  ])("shows the entry and lets the game pass on when %s", (_, interrupt) => {
+  ])("removes the copy, shows the entry and lets the game pass on when %s", (_, interrupt) => {
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    // The real arc, so that a copy left behind is seen.
+    classic.render = true;
+    const copy = () => document.querySelector('[data-board-card-flight="activation-copy"]');
     fly();
+    expect(copy()).not.toBeNull();
     expect(veiled()).toBe(true);
     expect(isAutomaticPassHeld()).toBe(true);
     act(interrupt);
+    expect(copy()).toBeNull();
     expect(veiled()).toBe(false);
     expect(isAutomaticPassHeld()).toBe(false);
   });

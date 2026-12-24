@@ -171,6 +171,25 @@ describe("activation copy", () => {
     expect(holdLanding?.(), "a stack that never stops").toBe(false);
   });
 
+  it("aims at the live row, not at one that is leaving and still groups its entry", () => {
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    const { aim, holdLanding } = copies[0].board;
+    const row = (left: number, attributes: Record<string, string>) => {
+      const element = document.createElement("div");
+      for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+      element.getBoundingClientRect = () => new DOMRect(left, 100, 112, 156);
+      document.body.append(element);
+      return element;
+    };
+    // The same ability twice: the older entry's row leaves while the newer copy flies.
+    row(300, { "data-stack-entry": "69", "data-grouped-ids": `69 ${ENTRY}`, "data-stack-departing": "" });
+    row(600, { "data-stack-entry": String(ENTRY) }).innerHTML = "<div data-stack-art-loading></div>";
+    expect(aim()?.x).toBe(656);
+    aim();
+    aim();
+    expect(holdLanding?.(), "the live row's picture is on the way").toBe(true);
+  });
+
   it("shows only the back of a face-down source, even to the player who may look at it", () => {
     present(activated(), state([grist("Battlefield", { face_down: true })]), state([grist("Battlefield", { face_down: true })], [entry()]));
     expect(copies[0]).toMatchObject({ face: null, board: { endFace: null } });

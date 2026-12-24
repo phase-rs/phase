@@ -126,6 +126,10 @@ it("holds an activation copy at its permanent until the entry shows, and gives u
   vi.mocked(performance.now).mockReturnValue(1_400);
   advance(1_400);
   expect(onComplete).not.toHaveBeenCalled();
+  // While it waits it is drawn where its permanent is.
+  const waiting = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  expect(waiting.style.visibility).toBe("visible");
+  expect(waiting.style.transform).toContain("translate(-5px, 238px)");
   vi.mocked(performance.now).mockReturnValue(1_600);
   advance(1_600);
   expect(onComplete).toHaveBeenCalledTimes(1);
