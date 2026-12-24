@@ -35,20 +35,22 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    give_control_recipient_slot_filter, AbilityKind, Effect, EffectKind, FilterProp,
-    ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
+    give_control_recipient_slot_filter, AbilityKind, ContinuousModification, Effect, EffectKind,
+    FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, CopyChoiceMode, GameState, PayCostKind, PersistedGameState,
-    PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
+    PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot,
+    TransientContinuousEffect, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -341,6 +343,16 @@ fn assert_jon_untouched(runner: &GameRunner, jon: ObjectId) {
     assert!(!object.tapped, "Jon is tapped");
     assert_eq!(object.controller, P0, "Jon changed controller");
     assert!(!is_goaded(runner, jon), "Jon is goaded");
+}
+
+/// The continuous effects stored with Jon as their source.
+fn stored_by_jon(runner: &GameRunner, jon: ObjectId) -> Vec<&TransientContinuousEffect> {
+    runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| effect.source_id == jon)
+        .collect()
 }
 
 /// Pass priority to `expected`'s next precombat main, declaring no attackers
@@ -781,6 +793,8 @@ fn jon_up_to_one_recipient_required_objects_optional() {
     resolve_jon_trigger(&mut runner, jon);
 
     // No handoff, and no rider: Jon and the bear are as they were.
+    let stored = stored_by_jon(&runner, jon);
+    assert!(stored.is_empty(), "nothing to act on: {stored:?}");
     assert_jon_untouched(&runner, jon);
     assert_eq!(runner.state().objects[&bear].controller, P0);
     assert_eq!(p1p1_count(&runner, bear), 0);
@@ -802,6 +816,34 @@ fn jon_up_to_one_success_hands_over_with_counters() {
     assert_eq!(runner.state().objects[&bear].controller, P2);
     assert_eq!(runner.state().objects[&bear].owner, P0);
     assert_jon_riders_on(&runner, bear);
+    let stored = stored_by_jon(&runner, jon);
+    let recipients = |is_rider: fn(&ContinuousModification) -> bool| -> Vec<&TargetFilter> {
+        stored
+            .iter()
+            .filter(|effect| effect.modifications.iter().any(is_rider))
+            .map(|effect| &effect.affected)
+            .collect()
+    };
+    let the_bear = TargetFilter::SpecificObject { id: bear };
+    assert_eq!(
+        recipients(|modification| matches!(
+            modification,
+            ContinuousModification::AddStaticMode {
+                mode: StaticMode::Goaded
+            }
+        )),
+        [&the_bear],
+        "the goad"
+    );
+    assert_eq!(
+        recipients(|modification| matches!(
+            modification,
+            ContinuousModification::GrantStaticAbility { definition }
+                if matches!(&definition.mode, StaticMode::Other(name) if name == "CantBeSacrificed")
+        )),
+        [&the_bear],
+        "the quoted ability"
+    );
     assert_jon_untouched(&runner, jon);
     assert_priority_and_empty_stack(&runner, "R10-one");
 }
@@ -965,6 +1007,8 @@ fn jon_illegal_creature_leaves_jon_untouched() {
     assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
     resolve_jon_trigger(&mut runner, jon);
 
+    let stored = stored_by_jon(&runner, jon);
+    assert!(stored.is_empty(), "nothing to act on: {stored:?}");
     assert_jon_untouched(&runner, jon);
 }
 

@@ -8668,16 +8668,8 @@ fn build_restriction_clause(
     // out as per-player TCEs.  Controller-scoped subjects ("you") already
     // produce `TargetFilter::Controller`, which the resolver routes to
     // `SpecificPlayer { id: controller }` without further intervention.
-    let all_modes_are_player_scoped = !modes.is_empty()
-        && modes.iter().all(|m| {
-            matches!(
-                m,
-                StaticMode::CantGainLife
-                    | StaticMode::CantLoseLife
-                    | StaticMode::CantLoseTheGame
-                    | StaticMode::CantWinTheGame
-            ) || matches!(m, StaticMode::Other(name) if name == "CantPlayLand")
-        });
+    let all_modes_are_player_scoped =
+        !modes.is_empty() && modes.iter().all(StaticMode::is_player_restriction);
     let affected = if all_modes_are_player_scoped {
         match &affected {
             TargetFilter::Typed(t) if t.type_filters.is_empty() && t.controller.is_none() => {
