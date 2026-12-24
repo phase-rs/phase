@@ -814,6 +814,19 @@ fn object_leg_demand_and_candidates(
                 (QuantityExpr::Fixed { value }, CardSelectionMode::Random) => {
                     ObjectLegDemand::AtRandom((*value).max(0) as usize)
                 }
+                // CR 107.3a: an unannounced X may be 0; announcement fixes the count.
+                (
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::Variable { name },
+                    },
+                    CardSelectionMode::Chosen,
+                ) if name == "X" => ObjectLegDemand::ChosenAtLeast(0),
+                (
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::Variable { name },
+                    },
+                    CardSelectionMode::Random,
+                ) if name == "X" => ObjectLegDemand::AtRandom(0),
                 _ => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
@@ -1160,6 +1173,26 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment(
     costs: &[&AbilityCost],
     announced_x: Option<u32>,
 ) -> bool {
+    spell_costs_have_disjoint_object_assignment_holding(
+        state,
+        player,
+        source,
+        costs,
+        announced_x,
+        &[],
+    )
+}
+
+/// [`spell_costs_have_disjoint_object_assignment`] with `held` objects
+/// unavailable to every leg (a selection already made for another cost).
+pub(crate) fn spell_costs_have_disjoint_object_assignment_holding(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    costs: &[&AbilityCost],
+    announced_x: Option<u32>,
+    held: &[ObjectId],
+) -> bool {
     let mut leaves = Vec::new();
     expand_spell_cost_disjunctions(costs, &mut leaves, &mut |flat| {
         // CR 107.3a + CR 601.2b: an announced X fixes the count of every leg
@@ -1201,6 +1234,11 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment(
                         !pending.holds_deferred_sacrifice(id) && !pending.holds_deferred_exile(id)
                     });
                 }
+            }
+        }
+        if !held.is_empty() {
+            for leg in &mut legs {
+                leg.candidates.retain(|id| !held.contains(id));
             }
         }
         !unmodeled_leg_competes(&legs) && object_legs_have_joint_assignment(&legs)

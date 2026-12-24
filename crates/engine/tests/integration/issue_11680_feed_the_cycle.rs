@@ -8,8 +8,8 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, Effect, EffectScope,
-    ReplacementDefinition, TapStateChange, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin, Effect,
+    EffectScope, ReplacementDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -574,6 +574,14 @@ fn feed_the_cycle_forage_modes_trigger_corpseberry_and_pay_branch_does_not() {
                 .events,
         );
         assert_cast_committed(&runner, spell);
+        // CR 608.2k: the Food is bound by the printed declaration.
+        assert_eq!(
+            runner.state().objects[&spell]
+                .cast_cost_paid_object
+                .as_ref()
+                .map(|paid| (paid.object_id, paid.cost_origin)),
+            Some((food, AdditionalCostOrigin::Printed))
+        );
         assert_eq!(forage_event_count(&events), 1);
         runner.advance_until_stack_empty();
         assert_eq!(
@@ -3221,4 +3229,450 @@ fn escape_skeletal_scrying_caps_x_at_the_cards_escape_leaves() {
             .all(|id| runner.state().objects[id].zone == Zone::Exile),
         "CR 118.3: all five distinct Swamps must be exiled"
     );
+}
+
+/// Verbatim Oracle text (Scryfall, `{X}{U}{R}` Sorcery).
+const SUMMONS_OF_SARUMAN: &str = "Amass Orcs X. Mill X cards. You may cast an instant or sorcery spell with mana value X or less from among them without paying its mana cost. (To amass Orcs X, put X +1/+1 counters on an Army you control. It's also an Orc. If you don't control an Army, create a 0/0 black Orc Army creature token first.)\nFlashback—{3}{U}{R}, Exile X cards from your graveyard.";
+
+/// Verbatim Oracle text (Scryfall, `{6}{B}{B}` 4/4 Legendary Creature — Zombie Turtle).
+const GOREX_THE_TOMBSHELL: &str = "As an additional cost to cast this spell, you may exile any number of creature cards from your graveyard. This spell costs {2} less to cast for each card exiled this way.\nDeathtouch\nWhenever Gorex attacks or dies, choose a card at random exiled with Gorex and put that card into its owner's hand.";
+
+/// Verbatim Oracle text (Scryfall, `{G}{G}` Sorcery).
+const NOSTALGIC_DREAMS: &str = "As an additional cost to cast this spell, discard X cards.\nReturn X target cards from your graveyard to your hand. Exile Nostalgic Dreams.";
+
+/// Verbatim Oracle text (Scryfall, `{R}{R}` Sorcery).
+const DEVASTATING_DREAMS: &str = "As an additional cost to cast this spell, discard X cards at random.\nEach player sacrifices X lands of their choice. Devastating Dreams deals X damage to each creature.";
+
+/// Verbatim Oracle text (Scryfall, `{3}{G}` Instant).
+const LIVING_DESTINY: &str = "As an additional cost to cast this spell, reveal a creature card from your hand.\nYou gain life equal to the revealed card's mana value.";
+
+fn start_cast(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast must start");
+}
+
+fn announced_x_max(runner: &GameRunner) -> u32 {
+    match runner.state().waiting_for {
+        WaitingFor::ChooseXValue { max, .. } => max,
+        ref other => panic!("CR 601.2b: expected the X announcement, got {other:?}"),
+    }
+}
+
+fn counterspell_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Counterspell", true, COUNTERSPELL)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .id()
+}
+
+/// Wrenn and Six's emblem, Nostalgic Dreams and `targets` lands in P0's
+/// graveyard, and a Swamp (the hand's only land, added first) beside
+/// `counterspells` Counterspells in hand, with `{G}{G}` floating.
+fn retraced_nostalgic_dreams_board(
+    targets: usize,
+    counterspells: usize,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Nostalgic Dreams", false)
+        .from_oracle_text(NOSTALGIC_DREAMS)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+        })
+        .id();
+    for i in 0..targets {
+        scenario.add_land_to_graveyard(P0, &format!("Forest {i}"));
+    }
+    let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
+    let spells = (0..counterspells)
+        .map(|_| counterspell_in_hand(&mut scenario))
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 2)]));
+    (scenario.build(), spell, swamp, spells)
+}
+
+/// Declare each target slot's first not-yet-chosen legal target.
+fn declare_distinct_targets(runner: &mut GameRunner) {
+    let mut chosen: Vec<TargetRef> = Vec::new();
+    while let WaitingFor::TargetSelection { selection, .. } = runner.state().waiting_for.clone() {
+        let target = selection
+            .current_legal_targets
+            .iter()
+            .find(|t| !chosen.contains(t))
+            .cloned();
+        chosen.extend(target.clone());
+        runner
+            .act(GameAction::ChooseTarget { target })
+            .expect("declaring a distinct legal target must be accepted");
+    }
+}
+
+/// Answer each remaining payment prompt with its first `count` offered cards.
+fn pay_remaining_cost_prompts(runner: &mut GameRunner) {
+    for _ in 0..8 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost { choices, count, .. } => GameAction::SelectCards {
+                cards: choices.into_iter().take(count).collect(),
+            },
+            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+            _ => return,
+        };
+        runner
+            .act(action)
+            .expect("paying an offered selection must be accepted");
+    }
+}
+
+/// The sorted `SelectCards` selections in `actions`.
+fn card_selections(actions: impl IntoIterator<Item = GameAction>) -> Vec<Vec<ObjectId>> {
+    actions
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::SelectCards { mut cards } => {
+                cards.sort_unstable();
+                Some(cards)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The selections the legal-action list and the AI decision contract offer.
+fn offered_card_selections(runner: &GameRunner) -> (Vec<Vec<ObjectId>>, Vec<Vec<ObjectId>>) {
+    let contract = engine::ai_support::build_decision_context(runner.state())
+        .candidates
+        .into_iter()
+        .map(|candidate| candidate.action);
+    (
+        card_selections(legal_actions(runner.state())),
+        card_selections(contract),
+    )
+}
+
+/// CR 702.34a + CR 107.3a + CR 601.2h: flashed-back Summons of Saruman owes
+/// "Exile X cards from your graveyard" once. With one Swamp in the graveyard,
+/// X=1 is announceable and exiles it.
+#[test]
+fn flashback_summons_of_saruman_counts_its_exile_once() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Summons of Saruman", false)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::X, ManaCostShard::Blue, ManaCostShard::Red],
+        })
+        .from_oracle_text_with_keywords(&["Flashback"], SUMMONS_OF_SARUMAN)
+        .id();
+    let swamp = scenario.add_land_to_graveyard(P0, "Swamp").id();
+    for i in 0..3 {
+        scenario.add_card_to_library_top(P0, &format!("Library Card {i}"));
+    }
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            (ManaType::Blue, 1),
+            (ManaType::Red, 1),
+            (ManaType::Colorless, 3),
+        ]),
+    );
+    let mut runner = scenario.build();
+    start_cast(&mut runner, spell);
+    assert_eq!(announced_x_max(&runner), 1, "one Swamp pays X=1");
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announcing X=1 must be accepted");
+    assert_eq!(pay_graveyard_exile_prompts(&mut runner), vec![vec![swamp]]);
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Exile);
+}
+
+/// CR 702.81a + CR 107.3a + CR 601.2h: retraced Nostalgic Dreams announces X
+/// before its targets, and retrace's land discard needs the hand's only land,
+/// so X is capped at the two other cards.
+#[test]
+fn retraced_nostalgic_dreams_caps_x_at_the_cards_retrace_leaves() {
+    let (mut runner, spell, _, _) = retraced_nostalgic_dreams_board(3, 2);
+    assert!(offers_cast(&runner, spell), "X=2 or less is payable");
+    start_cast(&mut runner, spell);
+    assert_eq!(announced_x_max(&runner), 2, "retrace keeps the Swamp");
+}
+
+/// CR 601.2h + CR 702.81a: at X=2, discarding the Swamp for X would leave
+/// retrace's land discard unpayable, so that selection is refused and is not
+/// offered; the two Counterspells are, and retrace then discards the Swamp.
+#[test]
+fn retraced_nostalgic_dreams_refuses_discarding_the_land_retrace_needs() {
+    let (mut runner, spell, swamp, spells) = retraced_nostalgic_dreams_board(3, 2);
+    start_cast(&mut runner, spell);
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("announcing X=2 must be accepted");
+    declare_distinct_targets(&mut runner);
+    let prompt = runner.state().waiting_for.clone();
+    assert!(
+        matches!(
+            prompt,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                count: 2,
+                ..
+            }
+        ),
+        "expected the discard-X prompt, got {prompt:?}"
+    );
+    let mut counterspells = spells.clone();
+    counterspells.sort_unstable();
+    assert_eq!(
+        offered_card_selections(&runner),
+        (vec![counterspells.clone()], vec![counterspells])
+    );
+    assert!(matches!(
+        runner.act(GameAction::SelectCards {
+            cards: vec![swamp, spells[0]],
+        }),
+        Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+    ));
+    assert_eq!(runner.state().waiting_for, prompt);
+    runner
+        .act(GameAction::SelectCards {
+            cards: spells.clone(),
+        })
+        .expect("discarding the two Counterspells must be accepted");
+    pay_remaining_cost_prompts(&mut runner);
+    assert_cast_committed(&runner, spell);
+    for card in spells.iter().chain([&swamp]) {
+        assert_eq!(runner.state().objects[card].zone, Zone::Graveyard);
+    }
+}
+
+/// CR 601.2h + CR 702.81a: with the Swamp first among ten hand cards at X=4,
+/// every capped selection the enumeration would build first contains it; the
+/// offered selections are still non-empty, all spare the Swamp, and the AI's
+/// first one commits the cast.
+#[test]
+fn retraced_nostalgic_dreams_offers_ai_discards_that_spare_the_land() {
+    let (mut runner, spell, swamp, _) = retraced_nostalgic_dreams_board(4, 9);
+    start_cast(&mut runner, spell);
+    runner
+        .act(GameAction::ChooseX { value: 4 })
+        .expect("announcing X=4 must be accepted");
+    declare_distinct_targets(&mut runner);
+    let (legal, contract) = offered_card_selections(&runner);
+    assert!(!legal.is_empty() && !contract.is_empty());
+    assert!(
+        legal.iter().chain(&contract).all(|s| !s.contains(&swamp)),
+        "no offered selection may discard the Swamp retrace needs"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: contract[0].clone(),
+        })
+        .expect("the AI's offered selection must be accepted");
+    pay_remaining_cost_prompts(&mut runner);
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+}
+
+/// CR 702.81a + CR 601.2h: retraced Devastating Dreams announces X up to the
+/// two non-land cards; at X=1 retrace's chosen land discard is paid before the
+/// random discard, which takes one of the two Counterspells.
+#[test]
+fn retraced_devastating_dreams_discards_x_at_random_beside_retrace() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Devastating Dreams", false)
+        .from_oracle_text(DEVASTATING_DREAMS)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+        })
+        .id();
+    let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
+    let spells = [
+        counterspell_in_hand(&mut scenario),
+        counterspell_in_hand(&mut scenario),
+    ];
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Red, 2)]));
+    let mut runner = scenario.build();
+    assert!(offers_cast(&runner, spell), "X=0 to 2 is payable");
+    start_cast(&mut runner, spell);
+    assert_eq!(announced_x_max(&runner), 2, "retrace keeps the Swamp");
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announcing X=1 must be accepted");
+    pay_remaining_cost_prompts(&mut runner);
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+    let discarded = spells
+        .iter()
+        .filter(|id| runner.state().objects[id].zone == Zone::Graveyard)
+        .count();
+    assert_eq!(discarded, 1, "X=1 discards one Counterspell at random");
+}
+
+/// Underworld Breach, Gorex and a Diregraf Ghoul beside `swamps` Swamps in
+/// P0's graveyard, with `{6}{B}{B}` floating.
+fn escaped_gorex_board(swamps: usize) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let gorex = scenario
+        .add_creature_to_graveyard(P0, "Gorex, the Tombshell", 4, 4)
+        .from_oracle_text_with_keywords(&["Deathtouch"], GOREX_THE_TOMBSHELL)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 6,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+        })
+        .id();
+    let ghoul = scenario
+        .add_creature_to_graveyard(P0, "Diregraf Ghoul", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Black],
+        })
+        .id();
+    let swamps = (0..swamps)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2), (ManaType::Colorless, 6)]));
+    (scenario.build(), gorex, ghoul, swamps)
+}
+
+/// Start escaping Gorex and pay its optional exile, returning that prompt's
+/// choices and count.
+fn gorex_exile_prompt(runner: &mut GameRunner, gorex: ObjectId) -> (Vec<ObjectId>, usize) {
+    start_cast(runner, gorex);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("paying Gorex's optional exile must be accepted");
+    match runner.state().waiting_for.clone() {
+        WaitingFor::PayCost {
+            kind: PayCostKind::ExileFromZone { .. },
+            choices,
+            count,
+            ..
+        } => (choices, count),
+        other => panic!("expected Gorex's exile prompt, got {other:?}"),
+    }
+}
+
+/// CR 702.138a + CR 601.2h: escaping Gorex with the Ghoul and two Swamps, escape
+/// needs all three cards, so Gorex's "exile any number" offers none of them.
+#[test]
+fn escaped_gorex_offers_no_creature_card_escape_needs() {
+    let (mut runner, gorex, ghoul, swamps) = escaped_gorex_board(2);
+    assert_eq!(gorex_exile_prompt(&mut runner, gorex), (vec![], 0));
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("exiling no card for Gorex must be accepted");
+    let selections = pay_graveyard_exile_prompts(&mut runner);
+    assert_eq!(selections.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+    assert_cast_committed(&runner, gorex);
+    for card in swamps.iter().chain([&ghoul]) {
+        assert_eq!(runner.state().objects[card].zone, Zone::Exile);
+    }
+}
+
+/// CR 702.138a + CR 601.2h: with a third Swamp the Ghoul is spare: Gorex exiles
+/// it for {2} off, escape exiles the three Swamps, and two mana is left.
+#[test]
+fn escaped_gorex_exiles_a_spare_creature_card_for_its_discount() {
+    let (mut runner, gorex, ghoul, mut swamps) = escaped_gorex_board(3);
+    assert_eq!(gorex_exile_prompt(&mut runner, gorex), (vec![ghoul], 1));
+    runner
+        .act(GameAction::SelectCards { cards: vec![ghoul] })
+        .expect("exiling the Ghoul for Gorex must be accepted");
+    let WaitingFor::PayCost {
+        mut choices, count, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected escape's exile prompt");
+    };
+    choices.sort_unstable();
+    swamps.sort_unstable();
+    assert_eq!((choices, count), (swamps.clone(), 3));
+    runner
+        .act(GameAction::SelectCards {
+            cards: swamps.clone(),
+        })
+        .expect("exiling the three Swamps for escape must be accepted");
+    assert_cast_committed(&runner, gorex);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+    for card in swamps.iter().chain([&ghoul]) {
+        assert_eq!(runner.state().objects[card].zone, Zone::Exile);
+    }
+}
+
+/// CR 701.20b + CR 702.81a: revealing a card leaves it in hand, so retraced
+/// Living Destiny may reveal Dryad Arbor, which retrace then discards.
+#[test]
+fn retraced_living_destiny_reveals_the_land_retrace_then_discards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Living Destiny", true)
+        .from_oracle_text(LIVING_DESTINY)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let arbor = scenario
+        .add_land_to_hand(P0, "Dryad Arbor")
+        .as_creature()
+        .id();
+    let bears = scenario
+        .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 1), (ManaType::Colorless, 3)]));
+    let mut runner = scenario.build();
+    start_cast(&mut runner, spell);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Reveal { .. },
+                ..
+            }
+        ),
+        "expected the reveal prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![arbor] })
+        .expect("revealing Dryad Arbor must be accepted");
+    pay_remaining_cost_prompts(&mut runner);
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&arbor].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
 }

@@ -17129,6 +17129,13 @@ fn apply_non_priority_pass_action(
                     }
                     _ => None,
                 };
+                casting_costs::spell_selection_keeps_companions_payable(
+                    state,
+                    *player,
+                    kind,
+                    pending_cast,
+                    &chosen,
+                )?;
                 match kind {
                     PayCostKind::Discard => engine_casting::handle_discard_for_cost(
                         state,

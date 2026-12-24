@@ -1043,16 +1043,8 @@ fn declaration_offerable_reserving(
         scratch
     });
     let state = reserved_root_state.as_ref().unwrap_or(state);
-    let mut companions: Vec<&AbilityCost> = Vec::new();
-    if let Some(c) = companion {
-        companions.push(c);
-    }
-    if let Some(c) = pending.deferred_required_additional_cost.as_ref() {
-        companions.push(c);
-    }
-    if let Some(AdditionalCost::Required(c)) = pending.additional_cost_flow.as_ref() {
-        companions.push(c);
-    }
+    let owned_companions = unpaid_companion_costs(state, player, pending, companion)?;
+    let companions: Vec<&AbilityCost> = owned_companions.iter().map(|c| c.as_ref()).collect();
     let reserved_life = extra_reserved_life
         + companions
             .iter()
@@ -1066,6 +1058,63 @@ fn declaration_offerable_reserving(
         &companions,
         reserved_life,
     )
+}
+
+/// CR 118.3 + CR 118.9d + CR 601.2h: the cast's required costs still owed
+/// beside the one being declared or paid, each listed once. The cast variant's
+/// residual rides the pending once the declaration tail stashes it; before that
+/// it is `declared_residual`, or, for a cast still deferring its targets (the
+/// tail runs after them), recomputed from the variant.
+fn unpaid_companion_costs<'a>(
+    state: &GameState,
+    player: PlayerId,
+    pending: &'a PendingCast,
+    declared_residual: Option<&'a AbilityCost>,
+) -> Result<Vec<std::borrow::Cow<'a, AbilityCost>>, EngineError> {
+    use std::borrow::Cow;
+    let mut companions = Vec::new();
+    match declared_residual {
+        Some(residual) => companions.push(Cow::Borrowed(residual)),
+        None if pending.deferred_target_selection => companions.extend(
+            cast_variant_cost_residual(
+                state,
+                player,
+                pending.object_id,
+                pending.casting_variant,
+                pending.alternative_cost_keyword.as_ref(),
+            )?
+            .map(Cow::Owned),
+        ),
+        None => {}
+    }
+    companions.extend(
+        pending
+            .deferred_required_additional_cost
+            .as_ref()
+            .map(Cow::Borrowed),
+    );
+    if let Some(AdditionalCost::Required(c)) = pending.additional_cost_flow.as_ref() {
+        companions.push(Cow::Borrowed(c));
+    }
+    Ok(companions)
+}
+
+/// The largest `n` in `min..=max` with `payable(n)`, for a predicate that only
+/// falls as `n` grows; `None` when `payable(min)` fails.
+fn largest_payable_count(min: u32, max: u32, payable: impl Fn(u32) -> bool) -> Option<u32> {
+    if !payable(min) {
+        return None;
+    }
+    let (mut low, mut high) = (min, max);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if payable(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Some(low)
 }
 
 /// CR 107.3a: whether the cast announces an X in its printed cost, its current
@@ -14096,6 +14145,19 @@ pub(super) fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> Abi
                 value: chosen_x as i32,
             },
         },
+        AbilityCost::Discard {
+            count,
+            filter,
+            selection,
+            self_scope,
+        } if is_bare_x_count(count) => AbilityCost::Discard {
+            count: QuantityExpr::Fixed {
+                value: chosen_x as i32,
+            },
+            filter: filter.clone(),
+            selection: *selection,
+            self_scope: *self_scope,
+        },
         AbilityCost::Composite { costs } => AbilityCost::Composite {
             costs: costs
                 .iter()
@@ -17920,11 +17982,25 @@ fn pay_additional_cost_with_source(
                     filter.as_ref(),
                 )
             });
-            let (min_count, maximum) = exile_from_zone_cost_bounds(count, eligible.len());
+            let (min_count, mut maximum) = exile_from_zone_cost_bounds(count, eligible.len());
             if eligible.len() < min_count {
                 return Err(EngineError::ActionNotAllowed(format!(
                     "Not enough eligible cards in {zone:?} to exile"
                 )));
+            }
+            let mut eligible = eligible;
+            if count == EXILE_COST_ANY_NUMBER {
+                maximum = any_number_exile_bound(
+                    state,
+                    player,
+                    &pending,
+                    zone,
+                    filter.as_ref(),
+                    maximum,
+                )?;
+                if maximum == 0 {
+                    eligible.clear();
+                }
             }
             return Ok(WaitingFor::PayCost {
                 player,
@@ -18517,9 +18593,9 @@ pub(super) struct TapCountEligibility<'a> {
 
 /// CR 107.3a + CR 118.3 + CR 118.9d + CR 601.2h: the largest X in `min..=max`
 /// for which `cost`, with that X announced, still has a disjoint object
-/// assignment beside the cast's other unpaid required costs: its cast variant's
-/// residual (Escape's exile) and the required additional costs declared after
-/// it. Skeletal Scrying's "exile X cards from your graveyard" escaped with four
+/// assignment beside the cast's other unpaid costs (`unpaid_companion_costs`):
+/// the variant residual and required additional costs the pending carries.
+/// Skeletal Scrying's "exile X cards from your graveyard" escaped with four
 /// graveyard cards caps X at 1, leaving three for Escape. `None` when no X in
 /// the range does; `max` when the cast has no such companion cost.
 ///
@@ -18534,24 +18610,13 @@ fn largest_x_payable_beside_companions(
     min: u32,
     max: u32,
 ) -> Result<Option<u32>, EngineError> {
-    let residual = cast_variant_cost_residual(
-        state,
-        player,
-        pending.object_id,
-        pending.casting_variant,
-        pending.alternative_cost_keyword.as_ref(),
-    )?;
-    let later_required = match pending.additional_cost_flow.as_ref() {
-        Some(AdditionalCost::Required(next)) => Some(next),
-        _ => None,
-    };
-    let mut costs = vec![cost];
-    costs.extend(residual.as_ref());
-    costs.extend(later_required);
-    if costs.len() == 1 {
+    let companions = unpaid_companion_costs(state, player, pending, None)?;
+    if companions.is_empty() {
         return Ok(Some(max));
     }
-    let payable = |x: u32| {
+    let mut costs = vec![cost];
+    costs.extend(companions.iter().map(|c| c.as_ref()));
+    Ok(largest_payable_count(min, max, |x| {
         super::cost_payability::spell_costs_have_disjoint_object_assignment(
             state,
             player,
@@ -18559,21 +18624,136 @@ fn largest_x_payable_beside_companions(
             &costs,
             Some(x),
         )
-    };
-    if !payable(min) {
-        return Ok(None);
-    }
-    // Invariant: `payable(low)`.
-    let (mut low, mut high) = (min, max);
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if payable(mid) {
-            low = mid;
-        } else {
-            high = mid - 1;
+    }))
+}
+
+/// CR 601.2h: refuses a spell-cost selection after which the cast's other
+/// unpaid costs lose the disjoint payment they had before it.
+pub(crate) fn spell_selection_keeps_companions_payable(
+    state: &GameState,
+    player: PlayerId,
+    kind: &PayCostKind,
+    pending: &PendingCast,
+    chosen: &[ObjectId],
+) -> Result<(), EngineError> {
+    match SpellSelectionCheck::new(state, player, kind, pending)? {
+        Some(check) if !check.keeps_companions_payable(chosen) => {
+            Err(EngineError::ActionNotAllowed(
+                "That selection leaves the spell's other costs unpayable".into(),
+            ))
         }
+        _ => Ok(()),
     }
-    Ok(Some(low))
+}
+
+/// CR 601.2h: the cast's other unpaid costs, prepared once per spell-cost
+/// selection prompt so each candidate selection costs one matching.
+pub(crate) struct SpellSelectionCheck<'a> {
+    state: std::borrow::Cow<'a, GameState>,
+    player: PlayerId,
+    pending: &'a PendingCast,
+    companions: Vec<std::borrow::Cow<'a, AbilityCost>>,
+}
+
+impl<'a> SpellSelectionCheck<'a> {
+    /// `None` when no selection can be refused: an activation, a kind that
+    /// leaves the chosen objects in place, or companions already unpayable.
+    pub(crate) fn new(
+        state: &'a GameState,
+        player: PlayerId,
+        kind: &PayCostKind,
+        pending: &'a PendingCast,
+    ) -> Result<Option<Self>, EngineError> {
+        if pending.activation_ability_index.is_some() || !pay_cost_kind_moves_chosen(kind) {
+            return Ok(None);
+        }
+        let companions = unpaid_companion_costs(state, player, pending, None)?;
+        if companions.is_empty() {
+            return Ok(None);
+        }
+        let state = if pending.holds_payment_reservations() {
+            let mut scratch = state.clone();
+            scratch.pending_cast = Some(Box::new(pending.clone()));
+            std::borrow::Cow::Owned(scratch)
+        } else {
+            std::borrow::Cow::Borrowed(state)
+        };
+        let check = Self {
+            state,
+            player,
+            pending,
+            companions,
+        };
+        Ok(check.keeps_companions_payable(&[]).then_some(check))
+    }
+
+    pub(crate) fn keeps_companions_payable(&self, chosen: &[ObjectId]) -> bool {
+        let costs: Vec<&AbilityCost> = self.companions.iter().map(|c| c.as_ref()).collect();
+        super::cost_payability::spell_costs_have_disjoint_object_assignment_holding(
+            &self.state,
+            self.player,
+            self.pending.object_id,
+            &costs,
+            self.pending.ability.chosen_x,
+            chosen,
+        )
+    }
+}
+
+/// CR 701.20b: whether paying `kind` moves the chosen objects; a reveal, tap,
+/// counter removal or unattach leaves them where they are.
+fn pay_cost_kind_moves_chosen(kind: &PayCostKind) -> bool {
+    match kind {
+        PayCostKind::Discard
+        | PayCostKind::Sacrifice
+        | PayCostKind::ReturnToHand
+        | PayCostKind::ExileFromZone { .. }
+        | PayCostKind::ExileMaterials { .. }
+        | PayCostKind::ExilePermanent { .. }
+        | PayCostKind::ExileFromManaZone { .. }
+        | PayCostKind::ExileAggregate { .. } => true,
+        PayCostKind::Behold { action } => *action == BeholdCostAction::ExileChosen,
+        PayCostKind::Reveal { .. }
+        | PayCostKind::TapCreatures { .. }
+        | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::UnattachFrom { .. } => false,
+    }
+}
+
+/// CR 118.3 + CR 601.2h: the most cards an "exile any number" cost (Gorex) may
+/// take while the cast's other unpaid costs keep a disjoint payment.
+fn any_number_exile_bound(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    zone: Zone,
+    filter: Option<&TargetFilter>,
+    eligible: usize,
+) -> Result<usize, EngineError> {
+    let companions = unpaid_companion_costs(&*state, player, pending, None)?;
+    let max = u32::try_from(eligible).unwrap_or(u32::MAX);
+    if companions.is_empty() {
+        return Ok(eligible);
+    }
+    let bound = with_payment_root(state, pending.payment_reservation_root(), |state| {
+        largest_payable_count(0, max, |count| {
+            let leg = AbilityCost::Exile {
+                count,
+                zone: Some(zone),
+                filter: filter.cloned(),
+            };
+            let mut costs = vec![&leg];
+            costs.extend(companions.iter().map(|c| c.as_ref()));
+            super::cost_payability::spell_costs_have_disjoint_object_assignment(
+                state,
+                player,
+                pending.object_id,
+                &costs,
+                pending.ability.chosen_x,
+            )
+        })
+    });
+    Ok(bound.unwrap_or(0) as usize)
 }
 
 fn additional_cost_x_max(
