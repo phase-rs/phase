@@ -195,6 +195,7 @@
     "debugId": "ID : {{id}}",
     "engineParse": "Analyse du moteur",
     "altKey": "Alt",
+    "pageKeys": "Page ↑ / Page ↓",
     "parse": "Analyse",
     "rulings": "Décisions",
     "rulingCount_one": "{{count}} décision",
@@ -204,6 +205,8 @@
     "showMore": "Afficher {{count}} de plus",
     "showLess": "Afficher moins",
     "fromSource": "(depuis {{source}})",
+    "fromCloak": "(par voilement)",
+    "fromDisguise": "(par déguisement)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Blessures : {{amount}}",
     "activateCost": "Activer — {{cost}}",
@@ -260,6 +263,7 @@
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "endTurn": "Finir le tour",
+    "passAll": "Tout passer",
     "stopPassing": "Ne plus passer",
     "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
     "passing": "Passage…",
@@ -364,6 +368,34 @@
       "on": "Toujours activé",
       "off": "Toujours désactivé"
     }
+  },
+  "markers": {
+    "keywords": "Mots-clés",
+    "statuses": "États",
+    "keywordsOf": "{{name}} : mots-clés",
+    "statusesOf": "{{name}} : états",
+    "statusesWithAffected": "États de {{name}} : {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} sur {{total}}",
+    "affectedMembers_many": "{{count}} sur {{total}}",
+    "affectedMembers_one": "{{count}} sur {{total}}",
+    "affectedMembers_other": "{{count}} sur {{total}}",
+    "close": "Fermer",
+    "printed": "Imprimé",
+    "granted": "Accordé",
+    "goaded": "Incité",
+    "goadedBy": "Incité par {{players}}",
+    "playerAtSeat": "{{name}} (Siège {{seat}})",
+    "suspected": "Suspecté",
+    "solved": "Affaire résolue",
+    "unsolved": "Affaire non résolue",
+    "phasedOut": "Hors phase",
+    "ringBearer": "Porteur de l'Anneau",
+    "unblockable": "Ne peut pas être bloqué",
+    "paired": "Associé",
+    "fanMember": "{{name}} n° {{position}}",
+    "classLevels": "Niveau de classe",
+    "classLevel": "Niveau de classe {{level}}"
   },
   "permanent": {
     "expandGroup": "Développer le groupe {{name}}",
@@ -1298,6 +1330,8 @@
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
       "rematch": "Revanche",
+      "saveLog": "Enregistrer le journal",
+      "saveReplay": "Enregistrer le replay",
       "viewBoard": "Voir le plateau",
       "showResults": "Voir les résultats",
       "reviewBanner": "Partie terminée : consultation du plateau",
@@ -1944,9 +1978,11 @@
       "titleExact_one": "Défaussez-vous d'une carte",
       "titleExact_other": "Défaussez-vous de {{count}} cartes",
       "titleWard": "Garde — Défaussez-vous d'une carte",
+      "titleUnless": "À moins que — Défaussez-vous d'une carte",
       "instructionWithReason": "{{reason}} : {{instruction}}",
       "reason": {
         "ward": "Garde",
+        "unless": "À moins que",
         "connive": "Combine",
         "additionalCost": "Coût supplémentaire",
         "manaAbility": "Capacité de mana"
@@ -2268,6 +2304,34 @@
       "question": "Payer le coût de progéniture de {{cost}} ?",
       "pay": "Payer la progéniture",
       "without": "Continuer sans progéniture"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Payer escouade {{cost}} ?",
+        "again": "Payer à nouveau escouade {{cost}} ?",
+        "once": "Payer escouade une fois",
+        "without": "Continuer sans escouade"
+      },
+      "replicate": {
+        "question": "Payer duplication {{cost}} ?",
+        "again": "Payer à nouveau duplication {{cost}} ?",
+        "once": "Payer duplication une fois",
+        "without": "Continuer sans duplication"
+      },
+      "more": "Payer encore une fois ({{total}} au total)",
+      "stop": "Arrêter à {{declared}}"
+    },
+    "casualty": {
+      "question": "Payer victime {{power}} ?",
+      "pay": "Payer victime {{power}}",
+      "description": "Sacrifiez une créature de force supérieure ou égale à {{power}}",
+      "without": "Continuer sans victime"
+    },
+    "bargain": {
+      "question": "Négocier ce sort ?",
+      "pay": "Négocier ce sort",
+      "description": "Sacrifiez un artefact, un enchantement ou un jeton",
+      "without": "Continuer sans négocier"
     },
     "buyback": {
       "question": "Payer le coût de rappel de {{cost}} ?",

@@ -78,6 +78,7 @@ const frozenFloors = {
   MIN_LOBBY_PROTOCOL_FOR_ARCHENEMY_COMMANDER: 18,
   MIN_LOBBY_PROTOCOL_FOR_PLANECHASE_COMMANDER: 19,
   MIN_LOBBY_PROTOCOL_FOR_COMMANDER_CONFIG_RULES: 23,
+  MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION: 30,
 };
 for (const [name, expected] of Object.entries(frozenFloors)) {
   const actual = extractVersion(clientSource, new RegExp(`export\\s+const\\s+${name}\\s*=\\s*(\\d+)\\s*;`), name);

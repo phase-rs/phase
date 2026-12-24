@@ -1026,7 +1026,14 @@ fn panharmonicon_still_doubles_after_dedup() {
         obj.static_definitions.push(
             crate::types::ability::StaticDefinition::new(StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::new(
+                            crate::types::ability::TypeFilter::AnyOf(vec![
+                                crate::types::ability::TypeFilter::Artifact,
+                                crate::types::ability::TypeFilter::Creature,
+                            ]),
+                        ),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
             })
@@ -1390,7 +1397,14 @@ fn panharmonicon_does_not_double_attack_triggers() {
     let _panh = install_doubler(
         &mut state,
         TriggerCause::EntersBattlefield {
-            core_types: vec![CoreType::Artifact, CoreType::Creature],
+            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                crate::types::ability::TypedFilter::new(crate::types::ability::TypeFilter::AnyOf(
+                    vec![
+                        crate::types::ability::TypeFilter::Artifact,
+                        crate::types::ability::TypeFilter::Creature,
+                    ],
+                )),
+            ),
             entrant: crate::types::statics::CausingObject::Any,
         },
     );
@@ -1934,7 +1948,14 @@ fn isshin_and_panharmonicon_only_isshin_matches_attack_event() {
     let _panh = install_doubler(
         &mut state,
         TriggerCause::EntersBattlefield {
-            core_types: vec![CoreType::Artifact, CoreType::Creature],
+            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                crate::types::ability::TypedFilter::new(crate::types::ability::TypeFilter::AnyOf(
+                    vec![
+                        crate::types::ability::TypeFilter::Artifact,
+                        crate::types::ability::TypeFilter::Creature,
+                    ],
+                )),
+            ),
             entrant: crate::types::statics::CausingObject::Any,
         },
     );

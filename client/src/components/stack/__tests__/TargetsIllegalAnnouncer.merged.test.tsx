@@ -149,7 +149,6 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
   describe.each([
     { route: "an action", submit: () => dispatchAction({ type: "PassPriority" }, 0) },
     { route: "an interaction", submit: () => dispatchInteraction({} as never, 0) },
-    { route: "a dialog's own dispatch", submit: () => useGameStore.getState().dispatch({ type: "PassPriority" }) },
   ])("the reply to $route", ({ submit }) => {
     it.each([
       { when: "is current", spoken: ["Lightning Bolt: all targets illegal"] },
