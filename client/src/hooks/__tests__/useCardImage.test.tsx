@@ -505,6 +505,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result, rerender } = renderHook(
       ({ name }) => useCardImage(name),
       { initialProps: { name: "First Card" } },
