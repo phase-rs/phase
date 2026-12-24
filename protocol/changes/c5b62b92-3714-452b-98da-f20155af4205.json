@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "QuantityRef gains CrewHistoryCount (crew-ledger count); an older peer cannot read the new variant"
+  "reason": "QuantityRef gains CrewHistoryCount (crew-ledger count), and GameObject and trigger-source saddled_by store each saddler's incarnation (CR 702.171c + CR 400.7); an older peer cannot read either"
 }

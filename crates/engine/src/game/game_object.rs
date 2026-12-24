@@ -1922,11 +1922,15 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_saddled: bool,
 
-    /// CR 702.171c: The creatures that saddled this permanent (tapped to pay the
-    /// saddle cost). Cleared in lockstep with `is_saddled` at end of turn or when
-    /// the permanent leaves the battlefield.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    /// CR 702.171c + CR 400.7: Each creature that saddled this permanent, at its
+    /// incarnation when tapped to pay the saddle cost. Cleared in lockstep with
+    /// `is_saddled` at end of turn or when the permanent leaves the battlefield.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
 
     /// CR 510.1a + CR 101.1 + CR 613.11: Which characteristic this creature
     /// uses to assign combat damage in place of its power. `Some`
@@ -5520,6 +5524,19 @@ fn is_initial_trigger_base_set_instance(value: &TriggerBaseSetInstanceRef) -> bo
 
 fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
+}
+
+/// CR 400.7: a pre-incarnation save stored bare payer ids, which cannot name the payer's
+/// incarnation, so they load as no payers.
+pub(crate) fn deserialize_saddle_riders<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ObjectIncarnationRef>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut riders = Vec::<ObjectIncarnationRef>::deserialize(deserializer)?;
+    riders.retain(|rider| rider.incarnation != crate::types::identifiers::LEGACY_INCARNATION);
+    Ok(riders)
 }
 
 fn is_false(value: &bool) -> bool {

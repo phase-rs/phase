@@ -1449,8 +1449,12 @@ pub struct TriggerSourceContext {
     pub echo_due: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harnessed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::game::game_object::deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2186,7 +2190,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn saddled_by(self) -> Vec<ObjectId> {
+    pub fn saddled_by(self) -> Vec<ObjectIncarnationRef> {
         match self {
             Self::ExactLive(object) => object.saddled_by.clone(),
             Self::Latched(context) => context.saddled_by.clone(),
@@ -49267,13 +49271,7 @@ impl GameState {
                     object.entered_battlefield_turn == Some(self.turn_number),
                 ),
                 relations: EventObjectRelationSnapshot {
-                    saddled_sources: object
-                        .saddled_by
-                        .iter()
-                        .filter_map(|id| {
-                            self.objects.get(id).map(ObjectIncarnationRef::from_object)
-                        })
-                        .collect(),
+                    saddled_sources: object.saddled_by.clone(),
                     convoked_sources: object
                         .convoked_creatures
                         .iter()
@@ -54714,7 +54712,8 @@ impl GameState {
     /// The same rule covers the bounded per-turn ledgers that pin a participant
     /// by exact incarnation — combat membership and pinned destinations
     /// (CR 400.7 + CR 506.4c), crew activation/resolution/crewed-by history
-    /// (CR 702.122a-c), weaponized attack declarations (CR 508.1a), modal
+    /// (CR 702.122a-c), saddle riders (CR 702.171c), weaponized attack declarations
+    /// (CR 508.1a), modal
     /// no-repeat history (CR 700.2), reveal leases (CR 701.20a), the per-definition
     /// trigger limits (CR 603.2/603.2h/603.4), instruction-result records
     /// (CR 608.2c), and the combat status an LKI record captured (CR 506.3).
@@ -55064,8 +55063,8 @@ impl GameState {
         /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, every mana-spent source snapshot, the cast's paid object and the
-        /// granting object.
+        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
+        /// object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -55090,7 +55089,7 @@ impl GameState {
                 is_saddled: _,
                 echo_due: _,
                 harnessed: _,
-                saddled_by: _,
+                saddled_by,
                 convoked_creatures: _,
                 case_state: _,
                 class_level: _,
@@ -55143,6 +55142,9 @@ impl GameState {
             }
             if let Some(identity) = combat_status.attack_target_identity.as_mut() {
                 incarnations(identity.object_id, &mut identity.incarnation);
+            }
+            for reference in saddled_by.iter_mut() {
+                incarnations(reference.object_id, &mut reference.incarnation);
             }
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
@@ -55934,6 +55936,14 @@ impl GameState {
                 .or_default()
                 .push(reference.incarnation);
         }
+        for (_, object) in self.objects.iter() {
+            for reference in &object.saddled_by {
+                present
+                    .entry(reference.object_id)
+                    .or_default()
+                    .push(reference.incarnation);
+            }
+        }
         for mut pair in self.crew_history_this_turn.iter().copied() {
             crew_pair_incarnations(
                 std::slice::from_mut(&mut pair),
@@ -56338,6 +56348,14 @@ impl GameState {
                         *incarnation = canonical(object_id, *incarnation);
                     },
                 );
+            },
+        );
+        self.objects.update_where(
+            |_, object| !object.saddled_by.is_empty(),
+            |_, object| {
+                for reference in object.saddled_by.iter_mut() {
+                    rank_incarnation(reference);
+                }
             },
         );
         self.modal_modes_chosen_this_turn = rank_hash_set(
@@ -74153,6 +74171,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ExploitedRecord,
         /// CR 714.2b: the source context a `SagaChapterAbilityResolved` event carries.
         SagaContext,
+        /// CR 702.171c + CR 400.7: a Mount's saddle riders.
+        SaddledBy,
+        /// CR 702.171c + CR 400.7: the riders a latched trigger-source context carries.
+        TriggerSourceSaddledBy,
         /// CR 400.7 + CR 603.7c + CR 601.2c: a pin a `ResolvedAbility` captured, on one of
         /// the ability carriers `normalize_for_loop` erases source provenance on.
         AbilityPin(AbilityPinSlot, AbilityCarrier),
@@ -74613,6 +74635,27 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     }),
                 );
             }
+            CarrierKind::SaddledBy => {
+                let mount = second_object(&mut state);
+                state.objects.get_mut(&mount).unwrap().saddled_by = vec![reference];
+            }
+            CarrierKind::TriggerSourceSaddledBy => {
+                let mut context = zone_change_record_naming(&state, x, live)
+                    .trigger_source_context
+                    .expect("a zone-change snapshot carries the trigger context");
+                context.saddled_by = vec![reference];
+                push_trigger(
+                    &mut state,
+                    x,
+                    draw_one(x),
+                    Some(GameEvent::SagaChapterAbilityResolved {
+                        saga: Box::new(context),
+                        controller: PlayerId(0),
+                        chapter: 1,
+                        final_chapter: 3,
+                    }),
+                );
+            }
             CarrierKind::AbilityPin(slot, carrier) => {
                 let ability = ability_pinning(&state, slot, x, named);
                 carry_ability(&mut state, carrier, x, ability);
@@ -74822,6 +74865,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             split: |incarnation| carrier_naming(CarrierKind::SagaContext, incarnation, incarnation),
             merge: |carrier, live| carrier_naming(CarrierKind::SagaContext, live, carrier),
         },
+        CarrierCase {
+            name: "saddled_by",
+            split: |incarnation| carrier_naming(CarrierKind::SaddledBy, incarnation, incarnation),
+            merge: |carrier, live| carrier_naming(CarrierKind::SaddledBy, live, carrier),
+        },
+        CarrierCase {
+            name: "TriggerSourceContext.saddled_by",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::TriggerSourceSaddledBy,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::TriggerSourceSaddledBy, live, carrier)
+            },
+        },
         // CR 400.7 + CR 603.7c + CR 601.2c: the pins an ability captured, on every ability
         // carrier loop equality compares. Loop normalization used to erase the target pins,
         // so a pin naming the live object compared equal to one left behind at a superseded
@@ -74976,6 +75037,58 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ),
     ];
 
+    /// Rewrites every `saddled_by` list in a serialized value to the pre-incarnation
+    /// bare-id form.
+    fn to_bare_saddle_ids(value: &mut serde_json::Value) -> usize {
+        let mut rewritten = 0;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map.iter_mut() {
+                    if key == "saddled_by" {
+                        for rider in inner.as_array_mut().expect("saddled_by is a list") {
+                            *rider = rider["object_id"].clone();
+                            rewritten += 1;
+                        }
+                    } else {
+                        rewritten += to_bare_saddle_ids(inner);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for inner in items {
+                    rewritten += to_bare_saddle_ids(inner);
+                }
+            }
+            _ => {}
+        }
+        rewritten
+    }
+
+    /// CR 702.171c + CR 400.7: a save written before saddle riders carried an
+    /// incarnation loads with no riders, and loop normalization runs on it.
+    #[test]
+    fn a_pre_incarnation_saddle_record_loads_empty() {
+        let state = carrier_naming(CarrierKind::SaddledBy, 5, 5);
+        let mut json = serde_json::to_value(&state).expect("state serializes");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        let loaded: GameState = serde_json::from_value(json).expect("old save loads");
+        let _ = loaded.normalize_for_loop();
+        assert!(loaded
+            .objects
+            .values()
+            .all(|object| object.saddled_by.is_empty()));
+
+        let (state, x) = records_naming(5, &[]);
+        let mut context = zone_change_record_naming(&state, x, 5)
+            .trigger_source_context
+            .expect("a zone-change snapshot carries the trigger context");
+        context.saddled_by = vec![ObjectIncarnationRef::of(x, 5)];
+        let mut json = serde_json::to_value(&context).expect("context serializes");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        let loaded: TriggerSourceContext = serde_json::from_value(json).expect("old context loads");
+        assert!(loaded.saddled_by.is_empty());
+    }
+
     /// Row 14 — a sampled frame may be normalized again by a compare, so normalization must
     /// be a fixed point on its own output for EVERY ranked carrier, not just the
     /// block-history and record pins the older row covers.
@@ -75062,6 +75175,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // in the comparand the loop comparators add for them.
             assert!(
                 early != late
+                    || !objects_content_eq(&early.objects, &late.objects)
                     || early.loop_paid_record_incarnations()
                         != late.loop_paid_record_incarnations(),
                 "{}: reach guard",

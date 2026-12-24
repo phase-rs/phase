@@ -47,6 +47,7 @@ const LEISURE_BICYCLE: &str = "Whenever Leisure Bicycle attacks, target creature
 const LUXURIOUS_LOCOMOTIVE: &str = "Whenever this Vehicle attacks, create a Treasure token for each creature that crewed it this turn.\nCrew 1. Activate only once each turn.";
 const SMOGBELCHER_CHARIOT: &str = "Menace, deathtouch, lifelink\nWhenever Smogbelcher Chariot attacks, target creature that crewed it this turn perpetually gains your choice of menace, deathtouch, or lifelink.\nCrew 3";
 const PLAIN_VEHICLE: &str = "Crew 1";
+const SKY_SKIFF: &str = "Flying\nCrew 1";
 const FERVOR: &str = "Creatures you control have haste.";
 const STIFLE: &str = "Counter target activated or triggered ability.";
 
@@ -884,7 +885,7 @@ fn turtle_van_counters_a_turtle_crewer_and_doubles_them() {
 fn leisure_bicycle_crewer_explores() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    let bicycle = add_vehicle(&mut s, P0, "Leisure Bicycle", LEISURE_BICYCLE, 3, 1);
+    let bicycle = add_vehicle(&mut s, P0, "Leisure Bicycle", LEISURE_BICYCLE, 2, 1);
     let crewer = s.add_creature(P0, "Crewer", 1, 1).id();
     let second_crewer = s.add_creature(P0, "Second Crewer", 1, 1).id();
     let non_crewer = s.add_creature(P0, "Non-crewer", 1, 1).id();
@@ -974,7 +975,7 @@ fn luxurious_locomotive_ignores_another_vehicles_crewers() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let loco = add_locomotive(&mut s);
-    let other = add_vehicle(&mut s, P0, "Test Vehicle", PLAIN_VEHICLE, 3, 3);
+    let other = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
     let crewer_a = s.add_creature(P0, "Crewer A", 1, 1).id();
     let crewer_b = s.add_creature(P0, "Crewer B", 1, 1).id();
     let crewer_c = s.add_creature(P0, "Crewer C", 1, 1).id();
@@ -998,8 +999,8 @@ fn luxurious_locomotive_ignores_another_vehicles_crewers() {
 fn crew_history_count_reads_its_side_of_the_ledger() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    let v1 = add_vehicle(&mut s, P0, "Vehicle One", PLAIN_VEHICLE, 3, 3);
-    let v2 = add_vehicle(&mut s, P0, "Vehicle Two", PLAIN_VEHICLE, 3, 3);
+    let v1 = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
+    let v2 = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
     let x = s.add_creature(P0, "X", 1, 1).id();
     let y = s.add_creature(P0, "Y", 1, 1).id();
     let mut r = s.build();
