@@ -1,8 +1,9 @@
-//! Runtime witnesses for the `confirmed-misparses.toml` rows released in batch 4: the per-opponent
-//! target-slot class, "for each opponent, <verb> up to one target <object> that player controls".
+//! Runtime witnesses for the `confirmed-misparses.toml` rows released in batch 4, and for The
+//! Theorist, Jace Beleren, released later in the same class: the per-opponent target-slot class,
+//! "for each opponent, <verb> up to one target <object> that player controls".
 //! Every released card is the printed card (printed cost, type line, P/T and verbatim Oracle text,
 //! loaded from the card database through `add_real_card`) and is driven through the public
-//! cast / pass-priority / choose-target actions of `GameRunner` on a three-player table, so that the
+//! cast / activate / pass-priority / choose-target actions of `GameRunner` on a three-player table, so that the
 //! "for each opponent" fan-out has two opponents to serve and a caster whose own permanents must
 //! never be offered. Only textless fillers (vanilla creatures, one with a Knight subtype, textless
 //! artifacts and enchantments) and plain lands are synthetic; the support cards that carry an
@@ -15,7 +16,7 @@
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -867,4 +868,171 @@ fn hideous_taskmaster_cast_trigger_steals_and_empowers_one_creature_per_opponent
         assert!(!has(&r, stolen, &Keyword::Haste));
         assert!(!has(&r, stolen, &annihilator));
     }
+}
+
+// ---- Shape 7: a loyalty ability over a union of types, "[-2]: For each opponent, return up to one
+// target artifact or creature that player controls to its owner's hand." (The Theorist, Jace
+// Beleren). Its targets are announced as the ability is activated (CR 602.2b + CR 601.2c). ----
+const THEORIST: &str = "The Theorist, Jace Beleren";
+
+/// Activate the loyalty ability of `planeswalker` whose printed cost is `amount` and announce its
+/// targets from `picks`. Returns the first target prompt's slot structure.
+fn activate_loyalty(
+    r: &mut GameRunner,
+    planeswalker: ObjectId,
+    amount: i32,
+    picks: &[ObjectId],
+) -> Option<Vec<Slot>> {
+    let ability_index = r.state().objects[&planeswalker]
+        .abilities
+        .iter()
+        .position(
+            |a| matches!(a.cost, Some(AbilityCost::Loyalty { amount: cost }) if cost == amount),
+        )
+        .unwrap_or_else(|| panic!("no loyalty ability costing {amount:+}"));
+    r.act(GameAction::ActivateAbility {
+        source_id: planeswalker,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("activate");
+    announce(r, picks)
+}
+
+/// CR 306.5c: a planeswalker's loyalty on the battlefield is its number of loyalty counters.
+fn loyalty(r: &GameRunner, id: ObjectId) -> Option<u32> {
+    r.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Loyalty)
+        .copied()
+}
+
+/// Both halves of "artifact or creature" are offered, each only from the opponent it belongs to,
+/// and "that player controls" is read apart from "its owner's hand": the creature P1 controls but
+/// P2 owns is offered in P1's slot and goes to P2's hand (CR 108.3, CR 108.4).
+#[test]
+fn theorist_returns_one_artifact_or_creature_of_each_opponent_to_its_owners_hand() {
+    let (mut r, (theorist, seat, p1_trinket, borrowed, p2_trinket, untouched)) = table(|s| {
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            seats(s),
+            s.add_artifact_from_oracle(P1, "P1 Trinket", "").id(),
+            s.add_creature(P2, "Borrowed Bear", 2, 2)
+                .controlled_by(P1)
+                .id(),
+            s.add_artifact_from_oracle(P2, "P2 Trinket", "").id(),
+            [
+                s.add_artifact_from_oracle(P0, "My Trinket", "").id(),
+                s.add_enchantment_from_oracle(P1, "P1 Charm", "").id(),
+                s.add_basic_land(P2, ManaColor::Red),
+            ],
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    assert_eq!(loyalty(&r, theorist), Some(3), "printed loyalty");
+
+    let offered = activate_loyalty(&mut r, theorist, -2, &[borrowed, p2_trinket]).expect("targets");
+    assert_offers(
+        THEORIST,
+        &offered,
+        &[
+            (P1, vec![seat.p1_a, seat.p1_b, p1_trinket, borrowed]),
+            (P2, vec![seat.p2_a, seat.p2_b, p2_trinket]),
+        ],
+    );
+    assert_eq!(loyalty(&r, theorist), Some(1), "the cost is two loyalty");
+    settle(&mut r, &[]);
+
+    for returned in [borrowed, p2_trinket] {
+        assert_eq!(zone_of(&r, returned), Zone::Hand);
+        assert!(
+            r.state().players[2].hand.contains(&returned),
+            "both returned cards are P2's, whoever controlled them"
+        );
+    }
+    for kept in [
+        seat.mine, seat.p1_a, seat.p1_b, seat.p2_a, seat.p2_b, p1_trinket,
+    ]
+    .into_iter()
+    .chain(untouched)
+    {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
+}
+
+/// "Up to one": P1's slot is left empty and only P2's creature goes back.
+#[test]
+fn theorist_may_skip_an_opponent() {
+    let (mut r, (theorist, seat)) =
+        table(|s| (s.add_real_card(P0, THEORIST, Zone::Hand, db()), seats(s)));
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, -2, &[seat.p2_b]);
+    settle(&mut r, &[]);
+    assert_eq!(zone_of(&r, seat.p2_b), Zone::Hand);
+    for kept in [seat.mine, seat.p1_a, seat.p1_b, seat.p2_a] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
+}
+
+/// "[+1]: Create a 1/1 blue Illusion creature token."
+#[test]
+fn theorist_plus_one_creates_a_blue_illusion() {
+    let (mut r, theorist) = table(|s| s.add_real_card(P0, THEORIST, Zone::Hand, db()));
+    cast_and_resolve(&mut r, theorist, &[]);
+    activate_loyalty(&mut r, theorist, 1, &[]);
+    settle(&mut r, &[]);
+    assert_eq!(loyalty(&r, theorist), Some(4));
+    let illusions = on_battlefield(&r, "Illusion");
+    assert_eq!(illusions.len(), 1, "one token");
+    let token = &r.state().objects[&illusions[0]];
+    assert!(token.is_token);
+    assert_eq!(token.controller, P0);
+    assert_eq!(token.color, vec![ManaColor::Blue]);
+    assert_eq!(token.card_types.subtypes, vec!["Illusion".to_string()]);
+    assert!(is_a_creature(&r, illusions[0]));
+    assert_eq!(power_toughness(&r, illusions[0]), (1, 1));
+}
+
+/// "[-6]: Draw three cards. Then put X +1/+1 counters on each creature you control, where X is the
+/// number of cards in your hand." The loyalty is earned by three [+1] activations, one per turn, so
+/// the hand is also the record of "At the beginning of each opponent's draw step, you draw a card":
+/// each round P0 draws once for P1, once for P2 and once in its own draw step. X is read after the
+/// ability's own draw (CR 608.2c), and the ability resolves although paying for it put The Theorist
+/// into the graveyard (CR 704.5i, CR 113.7a).
+#[test]
+fn theorist_minus_six_counts_the_hand_after_drawing() {
+    let (mut r, (theorist, seat)) = table(|s| {
+        // Three rounds of three draws and the ability's three outrun the shared library.
+        s.with_library_top(P0, &["More 1", "More 2", "More 3", "More 4", "More 5"]);
+        (s.add_real_card(P0, THEORIST, Zone::Hand, db()), seats(s))
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    for round in 1..=3 {
+        activate_loyalty(&mut r, theorist, 1, &[]);
+        settle(&mut r, &[]);
+        to_next_main_of(&mut r, P0);
+        assert_eq!(
+            r.state().players[0].hand.len(),
+            3 * round,
+            "round {round}: one card per opponent's draw step and one in P0's own"
+        );
+    }
+    assert_eq!(loyalty(&r, theorist), Some(6));
+
+    activate_loyalty(&mut r, theorist, -6, &[]);
+    assert_eq!(zone_of(&r, theorist), Zone::Graveyard);
+    settle(&mut r, &[]);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        12,
+        "nine held, three drawn"
+    );
+    assert_eq!(power_toughness(&r, seat.mine), (14, 14));
+    let illusions = on_battlefield(&r, "Illusion");
+    assert_eq!(illusions.len(), 3, "one per [+1]");
+    for illusion in illusions {
+        assert_eq!(power_toughness(&r, illusion), (13, 13));
+    }
+    assert_eq!(power_toughness(&r, seat.p1_a), (2, 2));
+    assert_eq!(power_toughness(&r, seat.p2_a), (4, 4));
 }
