@@ -1,0 +1,195 @@
+import { cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { SPECTATOR_PLAYER_ID } from "../../constants/game";
+import { gameStateFactory } from "../../test/factories/gameStateFactory";
+
+/**
+ * Watching a game from the lobby: the route's `code` has to reach the server in
+ * `SpectatorJoin`, and the server's answer has to become the first board. The
+ * adapter is the real one; only the socket is a stand-in.
+ */
+const { boards, multiplayerState, saveWsSession, clearWsSession, useGameStore } = vi.hoisted(() => {
+  const boards: unknown[] = [];
+  const gameStoreState = {
+    adapter: null as unknown,
+    gameId: null as string | null,
+    gameState: null,
+    // What the store does with a fresh adapter, up to its first board.
+    initGame: vi.fn(async (_gameId: string, adapter: {
+      initialize(): Promise<void>;
+      initializeGame(): Promise<unknown>;
+      getState(): Promise<unknown>;
+    }) => {
+      await adapter.initialize();
+      await adapter.initializeGame();
+      boards.push(await adapter.getState());
+    }),
+    reset: vi.fn(),
+    setEngineMode: vi.fn(),
+    setGameMode: vi.fn(),
+  };
+  const useGameStore = Object.assign(
+    vi.fn((selector: (state: typeof gameStoreState) => unknown) => selector(gameStoreState)),
+    {
+      getState: () => gameStoreState,
+      setState: (partial: Record<string, unknown>) => Object.assign(gameStoreState, partial),
+      subscribe: vi.fn(() => () => {}),
+    },
+  );
+  const multiplayerState = {
+    displayName: "Watcher",
+    setActionPending: vi.fn(),
+    setActivePlayerId: vi.fn(),
+    setConnectionStatus: vi.fn(),
+    setIsSpectator: vi.fn(),
+    setLatency: vi.fn(),
+    setOpponentDisplayName: vi.fn(),
+    setSpectators: vi.fn(),
+    setStateWithheld: vi.fn(),
+    showToast: vi.fn(),
+  };
+  return {
+    boards,
+    multiplayerState,
+    saveWsSession: vi.fn(),
+    clearWsSession: vi.fn(),
+    useGameStore,
+  };
+});
+
+vi.mock("../../stores/gameStore", () => ({
+  clearActiveGame: vi.fn(),
+  clearGame: vi.fn(),
+  clearP2PHostSession: vi.fn(),
+  loadActiveGame: vi.fn(() => null),
+  loadGame: vi.fn(async () => null),
+  loadP2PHostSession: vi.fn(),
+  seatSource: () => "seat-zero",
+  nextGameSessionGeneration: vi.fn(() => 1),
+  saveActiveGame: vi.fn(),
+  useGameStore,
+}));
+
+vi.mock("../../stores/multiplayerStore", () => ({
+  useMultiplayerStore: Object.assign(vi.fn(), { getState: () => multiplayerState, setState: vi.fn() }),
+}));
+
+vi.mock("../../stores/multiplayerDraftStore", () => ({
+  useMultiplayerDraftStore: { getState: () => ({ matchPairing: null }) },
+}));
+
+vi.mock("../../services/multiplayerSession", () => ({
+  clearWsSession,
+  loadWsSession: () => null,
+  saveWsSession,
+}));
+
+vi.mock("../../services/nativeEngine", () => ({
+  canAttemptNativeEngine: () => false,
+  ensureNativeEngine: vi.fn(),
+  nativeEngineKeyForCurrentOrigin: () => null,
+}));
+
+
+vi.mock("../../stores/preferencesStore", () => ({
+  AI_DECK_RANDOM: "Random",
+  usePreferencesStore: Object.assign(vi.fn(), {
+    subscribe: vi.fn(() => () => {}),
+    getState: () => ({
+      aiSeats: [], cedhMode: false, nativeEngineEnabled: false, artChain: [], artOverrides: {},
+      priorityPassingMode: "Standard",
+    }),
+  }),
+}));
+
+vi.mock("../../hooks/useGameplayPreferencesSync", () => ({ useGameplayPreferencesSync: vi.fn() }));
+vi.mock("../../game/dispatch", () => ({ dispatchAction: vi.fn(), processRemoteUpdate: vi.fn(async () => {}) }));
+vi.mock("../../game/sessionCleanup", () => ({ clearPromptOverlayState: vi.fn() }));
+vi.mock("../../audio/AudioManager", () => ({ audioManager: { setContext: vi.fn() } }));
+vi.mock("../../pwa/updateMarker", () => ({ consumeRecentAutoUpdateMarker: vi.fn() }));
+vi.mock("../../services/playerAvatars", () => ({
+  assignRandomAvatars: vi.fn(() => []),
+  avatarCardNameForName: vi.fn(),
+  fetchAvatarArtUrl: vi.fn(async () => null),
+}));
+
+import { GameProvider } from "../GameProvider";
+
+class FakeSocket extends EventTarget {
+  static OPEN = 1;
+  static CLOSED = 3;
+  static last: FakeSocket | null = null;
+  readyState = FakeSocket.OPEN;
+  binaryType: BinaryType = "blob";
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  send = vi.fn<(frame: string) => void>();
+  close = vi.fn();
+  constructor(public url: string) {
+    super();
+    FakeSocket.last = this;
+  }
+  receive(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+  sent(): { type: string; data?: Record<string, unknown> }[] {
+    return this.send.mock.calls.map(([frame]) => JSON.parse(frame));
+  }
+}
+
+describe("GameProvider watching a game", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    boards.splice(0);
+    FakeSocket.last = null;
+    vi.stubGlobal("WebSocket", FakeSocket);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("names the game in SpectatorJoin and shows its board", async () => {
+    render(
+      <GameProvider gameId="g1" mode="spectate" joinCode="GAME01" serverUrl="ws://origin.example/ws">
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(FakeSocket.last?.onmessage).toBeTruthy());
+    const socket = FakeSocket.last!;
+    socket.receive({
+      type: "ServerHello",
+      data: { server_version: "0.0.0-test", build_commit: "testhash", protocol_version: PROTOCOL_VERSION, mode: "Full" },
+    });
+    await waitFor(() => expect(socket.sent().map((frame) => frame.type)).toContain("SpectatorJoin"));
+    expect(socket.sent().find((frame) => frame.type === "SpectatorJoin")?.data).toEqual({ game_code: "GAME01" });
+
+    // The server's answer to a watcher: no seat, no token, the game's own key.
+    socket.receive({
+      type: "GameStarted",
+      data: {
+        state_revision: 4,
+        state: gameStateFactory.build({ turn_number: 3 }),
+        your_player: SPECTATOR_PLAYER_ID,
+        player_names: ["Ada", "Grace"],
+        legal_actions: [],
+        full_key: { game_code: "GAME01", generation: 1 },
+      },
+    });
+
+    await waitFor(() => expect(boards).toHaveLength(1));
+    expect(boards[0]).toMatchObject({ turn_number: 3 });
+    await waitFor(() => expect(multiplayerState.setConnectionStatus).toHaveBeenCalledWith("connected"));
+    expect(multiplayerState.setActivePlayerId).toHaveBeenCalledWith(SPECTATOR_PLAYER_ID);
+    expect(multiplayerState.setIsSpectator).toHaveBeenCalledWith(true);
+    expect(multiplayerState.showToast).not.toHaveBeenCalled();
+    // A watcher holds no seat, so there is no session to resume or to forget.
+    expect(saveWsSession).not.toHaveBeenCalled();
+    expect(clearWsSession).not.toHaveBeenCalled();
+  });
+});

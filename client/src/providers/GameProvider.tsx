@@ -1743,7 +1743,8 @@ export function GameProvider({
           serverUrl,
           wsMode,
           deck,
-          wsMode === "join" ? joinCode : undefined,
+          // A watcher names the game too: the adapter sends it in `SpectatorJoin`.
+          wsMode === "host" ? undefined : joinCode,
           wsMode === "join" ? password : undefined,
           undefined,
           useMultiplayerStore.getState().displayName || "Player",
