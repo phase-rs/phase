@@ -23450,6 +23450,26 @@ pub struct UnlessPayModifier {
     /// Who must pay — resolved via TargetFilter at trigger resolution time.
     /// Typically TargetFilter::TriggeringPlayer for "that player".
     pub payer: TargetFilter,
+    /// CR 702.21a + CR 118.12a: Typed origin of this payment. Written only for
+    /// Ward, so a printed "unless" cost keeps its serialized card-data shape.
+    #[serde(default, skip_serializing_if = "UnlessPaymentKind::is_unless")]
+    pub kind: UnlessPaymentKind,
+}
+
+/// CR 702.21a + CR 118.12a: Whether an unless payment originates from the Ward
+/// keyword or from a printed "unless" cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlessPaymentKind {
+    Ward,
+    #[default]
+    Unless,
+}
+
+impl UnlessPaymentKind {
+    fn is_unless(&self) -> bool {
+        matches!(self, Self::Unless)
+    }
 }
 
 /// Forward-compatible deserializer for `UnlessPayModifier::cost` and
@@ -44798,6 +44818,12 @@ pub enum TriggerCondition {
     /// CR 400.7 + CR 508.1 + CR 603.4: True only when this exact source
     /// incarnation attacked during the current combat.
     SourceAttackedThisCombat,
+    /// CR 400.7 + CR 509.1g + CR 603.4: True only when this combat's block
+    /// history holds this exact source incarnation as a blocker. Only declared
+    /// blocks are recorded today; an effect can also make a creature on the
+    /// battlefield block (CR 509.3a). A creature put onto the battlefield
+    /// blocking never "blocked" (CR 509.4).
+    SourceBlockedThisCombat,
     /// CR 701.54a/d + CR 603.4: "if you chose a creature other than ~ as your
     /// Ring-bearer" (Aragorn, Company Leader). True when the triggering
     /// `GameEvent::RingTemptsYou` event's immutable `chosen_bearer` snapshot
@@ -45465,6 +45491,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::ChoseOtherRingBearer
             | TriggerCondition::ChoseRingBearer
             | TriggerCondition::EchoDue
@@ -45607,6 +45634,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::EchoDue
             | TriggerCondition::MinCoAttackers {
                 scope: CoAttackerScope::Any,

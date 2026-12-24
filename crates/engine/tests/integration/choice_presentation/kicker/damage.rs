@@ -692,6 +692,7 @@ fn damage_pending_tree() {
                     9 => node.repeat_for = Some(QuantityExpr::Fixed { value: 2 }),
                     10 => {
                         node.unless_pay = Some(UnlessPayModifier {
+                            kind: Default::default(),
                             payer: TargetFilter::Controller,
                             cost: mana_one(),
                         })
@@ -1116,14 +1117,10 @@ fn damage_paid_objects() {
     let mut paid = start(s, id);
     queued(&paid, id, Origin::Casualty, 0);
     answer(&mut paid, 0);
-    payment(&mut paid, &[bears]);
-    typed(&paid, id, "{4}", single());
+    pay_cards(&mut paid, &[bears]);
+    let route = burst_kicker_offer(&mut paid, id);
     answer(&mut paid, 1);
-    payment(&mut paid, &[bears]);
-    if matches!(paid.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-        select(&mut paid, vec![TargetRef::Player(P1)]);
-    }
-    let a = finished(&paid, id, &[], 1).unwrap();
+    let a = finished_burst(&paid, id, 1, route);
     let snapshot = a.cost_paid_object.clone().unwrap();
     assert!(!a.cost_paid_objects.is_empty());
     let stamp = paid.state().objects[&id]
@@ -1163,36 +1160,8 @@ fn damage_paid_objects() {
             },
         );
     }
-    // Diagnostic only. No assertion depends on losing the original target.
-    for _ in 0..3 {
-        if paid.state().stack.is_empty()
-            || !matches!(paid.state().waiting_for, WaitingFor::Priority { .. })
-        {
-            break;
-        }
-        paid.resolve_top();
-        keep_targets(&mut paid);
-        eprintln!(
-            "Casualty trace: {} entries, {}, life {:?}, targets {:?}",
-            paid.state().stack.len(),
-            paid.waiting_for_kind(),
-            paid.state()
-                .players
-                .iter()
-                .map(|p| p.life)
-                .collect::<Vec<_>>(),
-            paid.state()
-                .stack
-                .iter()
-                .filter_map(|e| match &e.kind {
-                    StackEntryKind::Spell {
-                        ability: Some(a), ..
-                    } => Some(&a.targets),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        );
-    }
+    assert_eq!(zone(&paid, bears), Zone::Graveyard);
+    assert_eq!(a.context.additional_cost_payments[0].objects_paid, 1);
 }
 
 #[test]
