@@ -453,6 +453,71 @@ fn a_decided_match_shows_the_losers_last_hand() {
     );
 }
 
+/// Flame Rift: "Flame Rift deals 4 damage to each player." Both lose, so the game is a draw, and
+/// both last hands are shown.
+#[test]
+fn a_drawn_match_shows_both_last_hands() {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_life(P0, 4)
+        .with_life(P1, 4);
+    let rift = scenario.add_real_card(P0, "Flame Rift", Zone::Hand, db());
+    add_cards(&mut scenario, P0, "Mountain", Zone::Battlefield, 2);
+    let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Hand, db());
+    let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    runner.cast(rift).commit();
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: None },
+        "reach: the game is a draw"
+    );
+    assert_eq!(state.match_phase, MatchPhase::Completed);
+    for (card, name) in [(giant, "Hill Giant"), (dragon, "Shivan Dragon")] {
+        assert_eq!(state.objects[&card].zone, Zone::Hand);
+        for viewer in [P0, P1, WATCHER] {
+            assert_eq!(
+                viewed_name(state, viewer, card),
+                name,
+                "{viewer:?} reads it"
+            );
+        }
+    }
+}
+
+/// CR 800.4a: in a game that began with three players, everybody who loses leaves it, the last
+/// one too. Their hands went with them, so the end of the game shows neither.
+#[test]
+fn the_end_of_a_three_player_game_shows_no_leavers_hand() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, db());
+    let angel = scenario.add_real_card(P2, "Serra Angel", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    concede(&mut runner, P1);
+    let last = concede(&mut runner, P2);
+
+    assert_eq!(
+        last.state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) },
+        "reach: P0 won the game"
+    );
+    assert_eq!(last.state.match_phase, MatchPhase::Completed);
+    assert_eq!(viewed_name(&last.state, P1, dragon), "Shivan Dragon");
+    assert_eq!(viewed_name(&last.state, P2, angel), "Serra Angel");
+    assert_no_leaks(vec![
+        last.leaks(dragon, &[P0, P2, WATCHER]),
+        last.leaks(angel, &[P0, P1, WATCHER]),
+    ]);
+}
+
 // ---------------------------------------------------------------------------
 // Watching a one-against-many game
 // ---------------------------------------------------------------------------

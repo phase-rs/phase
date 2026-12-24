@@ -818,7 +818,9 @@ fn hide_hands_of(
 }
 
 /// Product policy, not a rule: once the match is over for good, the hand an eliminated player
-/// still holds stays open to everyone. Between the games of a match it is not over.
+/// still holds stays open to everyone. Between the games of a match it is not over. In a game
+/// that began with three or more players the losers have left with their cards (CR 800.4a), so
+/// they hold none, and [`hide_departed_cards`] decides.
 fn final_hand_stays_open(state: &GameState, player: &Player) -> bool {
     state.match_phase == MatchPhase::Completed && player.is_eliminated
 }
@@ -929,7 +931,7 @@ fn viewer_copy_projection(
 /// collection this projection redacts, keyed by `ObjectId`.
 ///
 /// Loop-shortcut detection reads it as is, through [`proposer_hidden_view`], which applies the
-/// two leaves that HIDE to build a detection-drive clone. A copy sent to a viewer starts from it
+/// leaves that HIDE to build a detection-drive clone. A copy sent to a viewer starts from it
 /// and hides more ([`viewer_copy_projection`]): the hands of every seat outside the viewer's
 /// side, alive or not (except the last hand of a finished match, `final_hand_stays_open`), and
 /// cards that left the game from a hidden zone. [`filter_state_for_viewer`] applies every leaf
@@ -937,7 +939,7 @@ fn viewer_copy_projection(
 ///
 /// Behaviour-preserving as a hoist because the collections are DISJOINT — a battlefield
 /// or stack object is in no hand, library, supplementary deck or exile list — and all
-/// three leaves mutate only `state.objects[id]`, so no collection's predicate can read a
+/// leaves mutate only `state.objects[id]`, so no collection's predicate can read a
 /// field another collection's leaf wrote. Every membership computation below reads the
 /// unredacted `state`, which is what the shipped loops read too.
 pub(crate) fn identity_projection_for_viewer(
