@@ -7219,6 +7219,31 @@ pub(super) fn handle_resolution_choice(
                     "Vote candidate {candidate_index} can no longer be voted for"
                 )));
             }
+            // CR 801.5a (C17): the voter half of an object-pool ballot. The
+            // shared pool carries the controller half (P2 filter core); the
+            // ballot must additionally name an object in the acting voter's
+            // own range. Refusal-side by structural necessity: exact per-voter
+            // subset OFFERS are infeasible without a `WaitingFor::VoteChoice`
+            // shape change (ballot indices address the one shared
+            // `candidate_objects` vector across every re-mint, and ballots
+            // already cast for objects outside a later subset would be
+            // unrepresentable) — the choice-side analog of P3a2's 801.6
+            // refusal. `None` snapshot ⇒ no check (unlimited parity); Named
+            // votes and `ControllerLabels` votes never reach a gated check
+            // (empty pool / delegated actor).
+            if matches!(round.actor, crate::types::game_state::VoteActor::SubjectActs)
+                && !round.candidate_objects.is_empty()
+            {
+                if let Some(snapshot) = state.range_snapshot.as_ref() {
+                    let voted = round.candidate_objects[candidate_index as usize];
+                    if !crate::game::range::object_in_range(state, snapshot, round.player, voted) {
+                        return Err(EngineError::InvalidAction(format!(
+                            "Vote candidate {} is outside voter {}'s range of influence",
+                            voted.0, round.player.0
+                        )));
+                    }
+                }
+            }
             append_vote_ballot_and_advance(state, events, candidate_index, round)
         }
         // CR 608.2d + CR 700.3: Controller chose which opponent performs the
@@ -14184,7 +14209,11 @@ pub(crate) fn withdraw_resolution_cast_delayed_triggers(
 /// entering permanent's "As ~ enters, choose a player" answered
 /// mid-resolution is that object's linked choice and must not shift the
 /// holder's `ChosenPlayer` index or join its records.
-fn record_own_player_choice(
+///
+/// CR 801.5c (C14): `pub(crate)` so the guesser-designation fallback in
+/// `choose::resolve` records through this same write fn — no second write
+/// path exists by construction.
+pub(crate) fn record_own_player_choice(
     state: &mut GameState,
     source: Option<&crate::types::game_state::NamedChoiceSource>,
     pid: crate::types::player::PlayerId,

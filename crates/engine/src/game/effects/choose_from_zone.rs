@@ -272,8 +272,6 @@ pub fn resolve(
         return resolve_empty_reciprocal_producer(state, reciprocal_role);
     }
 
-    let clamped_count = count.min(cards.len());
-
     // CR 608.2d: Determine who makes the choice. For `Chooser::Opponent` in a
     // multiplayer game with two or more live opponents (and no pre-targeted
     // opponent), the CONTROLLER first decides which opponent will make the
@@ -322,6 +320,20 @@ pub fn resolve(
     let Some(choosing_player) = seat_living_chooser(state, ability, choosing_player) else {
         return Ok(());
     };
+    // CR 801.5a (C3): the chooser half over the controller-gated pool — then
+    // the same empty/clamp discipline as above (a pool the chooser half
+    // empties is an impossible choice, CR 609.3, not an empty prompt).
+    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
+    if cards.is_empty() {
+        state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::ChooseFromZone);
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::ChooseFromZone,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return resolve_empty_reciprocal_producer(state, reciprocal_role);
+    }
+    let clamped_count = count.min(cards.len());
     present_zone_choice(
         state,
         ability,
@@ -625,6 +637,9 @@ pub(crate) fn resolve_with_choosing_player(
     ) {
         return present_bound_reciprocal_consumer(state, ability, cards, choosing_player, events);
     }
+    // CR 801.5a (C3): the chooser half — the empty/clamp checks below then run
+    // over the dual-gated pool.
+    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
     // CR 608.2d: The pool can only have shrunk to empty if state changed while
     // paused (it cannot — see above), but fail closed identically to `resolve`.
     if cards.is_empty() || count == 0 {
@@ -691,6 +706,9 @@ pub(crate) fn present_bound_reciprocal_consumer(
         }
     };
     super::validate_bound_reciprocal_consumer(state, ability, choosing_player)?;
+    // CR 801.5a (C3): the chooser half — the empty check below then runs over
+    // the dual-gated pool.
+    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
     if cards.is_empty() || count == 0 {
         let ticket = super::reciprocal_no_candidate_ticket(state, choosing_player)?;
         return super::complete_reciprocal_consume_no_candidates(state, ticket, events);
@@ -713,6 +731,26 @@ pub(crate) fn present_bound_reciprocal_consumer(
 /// `choosing_player`, preserving the resolving trigger context for the parked
 /// continuation (shared tail of `resolve` and `resolve_with_choosing_player`).
 #[allow(clippy::too_many_arguments)]
+/// CR 801.5a (C3): the chooser half of the dual-range zone-choice offer.
+/// Every candidate pool in this file already carries the controller half
+/// (CR 801.4/801.10) via the P2 filter core; the choosing player must also
+/// choose within THEIR range. Applied at each prompt choke and at answer
+/// validation, over the already-controller-gated pool. `None` snapshot ⟺
+/// unlimited (transparent inside the helper).
+fn filter_candidates_to_chooser_range(
+    state: &GameState,
+    choosing_player: PlayerId,
+    cards: Vec<ObjectId>,
+) -> Vec<ObjectId> {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return cards;
+    };
+    cards
+        .into_iter()
+        .filter(|id| crate::game::range::object_in_range(state, snapshot, choosing_player, *id))
+        .collect()
+}
+
 fn present_zone_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -845,9 +883,16 @@ fn prompt_next_category_member(
         }
     };
 
+    // Hoisted: `ForEachCategory` choosers (`Controller`/`Opponent`/
+    // `OwningPlayer`) resolve infallibly, so binding the chooser once up front
+    // cannot fail a walk the per-member resolution would have completed.
+    let choosing_player = resolve_chooser(state, ability, chooser.into())?;
     while !remaining_member_filters.is_empty() {
         let member_filter = remaining_member_filters.remove(0);
         let cards = filter_category_pool(state, ability, pool, zone, &member_filter);
+        // CR 801.5a (C3): the chooser half — the empty skip and the singleton
+        // fast path below then run over the dual-gated pool.
+        let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
         if cards.is_empty() {
             continue;
         }
@@ -873,7 +918,6 @@ fn prompt_next_category_member(
 
         // CR 608.2d: "you may exile" → 0..=1 of that member; `up_to` is true.
         let count = 1usize;
-        let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
         state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             prior_choices: Default::default(),
@@ -1880,6 +1924,21 @@ fn advance_per_player_iteration(
     match maker {
         Some(maker) => {
             let cards = spec.reduced_pool(state, ability, owner, cursor.iteration());
+            // CR 801.5a (C3): the chooser half over this seat's pool. A pool
+            // the chooser half empties skips the seat exactly like an empty
+            // pool (CR 101.3 — nothing to do), via the same re-advance.
+            let cards = filter_candidates_to_chooser_range(state, maker, cards);
+            if cards.is_empty() {
+                return advance_per_player_iteration(
+                    state,
+                    ability,
+                    PerPlayerCursor {
+                        current: None,
+                        ..cursor
+                    },
+                    events,
+                );
+            }
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
@@ -2072,9 +2131,32 @@ fn per_player_substitute_election(
     } else {
         players::SubstituteChooserPreference::Unrestricted
     };
-    Ok(players::substitute_chooser_election_with_preference(
-        state, object, preference,
-    ))
+    let election = players::substitute_chooser_election_with_preference(state, object, preference);
+    // CR 801.5a + CR 801.10 (C3): the substitute is chosen BY the elector FOR
+    // the resolving object's effect — candidates lie in the elector's range
+    // (the elector's 801.5a half) AND the controller's range (801.10). The
+    // 800.4g election shape itself is unchanged (P2 option-b: call-site
+    // filtering, no signature change).
+    let controller = crate::game::stack::resolving_object_controller(state, object);
+    let candidates = election
+        .candidates
+        .into_iter()
+        .filter(|&candidate| {
+            crate::game::range::player_in_range_opt(
+                state.range_snapshot.as_ref(),
+                election.elector,
+                candidate,
+            ) && crate::game::range::player_in_range_opt(
+                state.range_snapshot.as_ref(),
+                controller,
+                candidate,
+            )
+        })
+        .collect();
+    Ok(players::SubstituteChooserElection {
+        elector: election.elector,
+        candidates,
+    })
 }
 
 /// CR 800.4g: The election's answer — the player elected to make the pending
@@ -2140,7 +2222,10 @@ pub(crate) fn validate_public_answer(
     let owner = frame
         .current
         .expect("a public choice binds its original chooser");
+    // CR 801.5a (C3): validate against the same dual-gated pool the offer
+    // presented — the chooser half applies at answer time too.
     let pool = spec.reduced_pool(state, &frame.ability, owner, frame.into());
+    let pool = filter_candidates_to_chooser_range(state, player, pool);
     let valid = match chosen {
         [] => spec.up_to && !pool.is_empty(),
         [id] => pool.contains(id),
@@ -3036,6 +3121,16 @@ fn per_player_iteration_population(
     topology::apnap_order_admitting(state, start_seat.unwrap_or(state.active_player), admission)
         .into_iter()
         .filter(|&player| player_in_iteration_scope(state, ability, scope, player))
+        // CR 801.10 + CR 801.5c (C3): a distributed ("each") iteration skips
+        // seats outside the controller's range with NO substitution — each
+        // seat's choice admits only itself as appropriate.
+        .filter(|&player| {
+            crate::game::range::player_in_range_opt(
+                state.range_snapshot.as_ref(),
+                ability.controller,
+                player,
+            )
+        })
         .collect()
 }
 
@@ -3186,7 +3281,22 @@ fn resolve_chooser(
                 TargetRef::Player(id) if *id != ability.controller => Some(*id),
                 _ => None,
             }) {
-                return Ok(targeted_opponent);
+                // CR 801.5c (C3): a targeted chooser in the controller's range
+                // is asked directly; one outside it cannot make the choice, so
+                // the closest opponent left of the controller makes it instead.
+                if crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    ability.controller,
+                    targeted_opponent,
+                ) {
+                    return Ok(targeted_opponent);
+                }
+                return Ok(players::closest_chooser_left(
+                    state,
+                    ability.controller,
+                    crate::types::ability::PlayerRelation::Opponent,
+                )
+                .unwrap_or(ability.controller));
             }
             // Fallback: first opponent in APNAP order (CR-correct for 2-player).
             //
@@ -3201,11 +3311,24 @@ fn resolve_chooser(
             //
             // Empty (every opponent phased out or gone) still degrades to the
             // controller, which is the fail-closed direction and what CR 608.2d asks
-            // for — an impossible choice is not offered.
-            Ok(players::choosable_opponents(state, ability.controller)
+            // for — an impossible choice is not offered. Under an active range
+            // snapshot, though, empty means no IN-RANGE opponent exists while
+            // living opponents may remain out of range — CR 801.5c then binds
+            // the closest opponent left (no prompt); only with no living
+            // opponent at all does the controller degrade survive.
+            match players::choosable_opponents(state, ability.controller)
                 .into_iter()
                 .next()
-                .unwrap_or(ability.controller))
+            {
+                Some(first) => Ok(first),
+                None if state.range_snapshot.is_some() => Ok(players::closest_chooser_left(
+                    state,
+                    ability.controller,
+                    crate::types::ability::PlayerRelation::Opponent,
+                )
+                .unwrap_or(ability.controller)),
+                None => Ok(ability.controller),
+            }
         }
         // CR 608.2c: the resolved zone owner makes the choice. Under an
         // `Each*` zone owner the per-iteration loop passes the iterated owner

@@ -26405,17 +26405,6 @@ fn continue_with_prepared(
             .map(|a| a.target_constraints.clone())
             .unwrap_or_default()
     };
-    let flags = route.keyword_declaration_flags();
-    let target_slots = match route {
-        CastTargetRoute::AnnounceX => {
-            let mut pending = pending_cast_from_prepared(&prepared, resolved);
-            pending.target_constraints = target_constraints();
-            (
-                pending.deferred_target_selection,
-                pending.keyword_queue_before_targets,
-            ) = flags;
-            state.pending_cast = Some(Box::new(pending));
-            return casting_costs::enter_payment_step(state, player, None, events);
         }
         CastTargetRoute::Kicker | CastTargetRoute::TargetDependent => {
             return casting_costs::begin_target_dependent_additional_cost_declaration(

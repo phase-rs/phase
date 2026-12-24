@@ -103,18 +103,22 @@ fn brute_feasible(search: &RetargetSearch<'_>, prefix: &[RetargetPick]) -> bool 
 /// Walk every prefix the production prompt offers, rebuilding the prompt and
 /// a fresh search at each, and compare its answers with the brute force.
 /// Returns the number of prefixes checked.
-fn assert_walk_matches_brute_force(state: &GameState) -> usize {
+fn assert_walk_matches_brute_force(state: &mut GameState) -> usize {
     let (walk, _) = walk_of(&state.waiting_for).expect("a normalized copy walk");
-    fn explore(state: &GameState, walk: &CopyWalk, prefix: Vec<RetargetPick>) -> usize {
-        let search = search_of(state, walk);
-        if prefix.len() == search.len() {
+    fn explore(state: &mut GameState, walk: &CopyWalk, prefix: Vec<RetargetPick>) -> usize {
+        // Borrow-only adaptation for `walk_step(&mut)`: the length guard reads
+        // through a temporary (its borrow ends at once), the prompt builds
+        // under `&mut`, and the search below reborrows immutably afterwards.
+        // No assertion changed.
+        if prefix.len() == search_of(state, walk).len() {
             return 0;
         }
         let Some(CopyWalkStep::Prompt(prompt)) =
-            walk_step(state, walk, prefix.clone()).expect("the walk steps")
+            walk_step(&mut *state, walk, prefix.clone()).expect("the walk steps")
         else {
             panic!("an undecided prefix prompts");
         };
+        let search = search_of(state, walk);
         let WaitingFor::CopyRetarget {
             target_slots,
             current_slot,
@@ -175,7 +179,7 @@ fn assert_walk_matches_brute_force(state: &GameState) -> usize {
             )
             .collect();
         for pick in picks {
-            checked += explore(state, walk, with(pick));
+            checked += explore(&mut *state, walk, with(pick));
         }
         checked
     }
@@ -203,7 +207,7 @@ fn tap_two_board() -> (GameRunner, [ObjectId; 4]) {
 /// after choosing G at position 0, G is not offered at position 1.
 #[test]
 fn uniform_run_walk_matches_the_validator_at_every_prefix() {
-    let (r, [x1, _x2, g, _h]) = tap_two_board();
+    let (mut r, [x1, _x2, g, _h]) = tap_two_board();
     let state = r.state();
     let (walk, _) = walk_of(&state.waiting_for).unwrap();
     let search = search_of(state, &walk);
@@ -213,14 +217,19 @@ fn uniform_run_walk_matches_the_validator_at_every_prefix() {
         (1, 1),
         "one run component, solved by matching"
     );
-    let checked = assert_walk_matches_brute_force(state);
+    // Borrow-only adaptation for `walk_step(&mut)`: end the search borrow,
+    // run the `&mut` walks, then reborrow for the remaining assertions. No
+    // assertion changed.
+    drop(search);
+    let checked = assert_walk_matches_brute_force(r.state_mut());
     assert!(checked > 4, "reach: the walk explored {checked} prefixes");
 
     let Some(CopyWalkStep::Prompt(prompt)) =
-        walk_step(state, &walk, vec![Some(TargetRef::Object(g))]).unwrap()
+        walk_step(r.state_mut(), &walk, vec![Some(TargetRef::Object(g))]).unwrap()
     else {
         panic!("position 1 prompts");
     };
+    let search = search_of(r.state(), &walk);
     let WaitingFor::CopyRetarget { target_slots, .. } = *prompt else {
         panic!("a copy walk prompt");
     };
@@ -264,7 +273,7 @@ fn post_blink_split_walk_matches_the_validator_at_every_prefix() {
     );
     let (walk, _) = walk_of(&r.state().waiting_for).unwrap();
     // The prompt was built before the blink; rebuild it on the current board.
-    let Some(CopyWalkStep::Prompt(prompt)) = walk_step(r.state(), &walk, Vec::new()).unwrap()
+    let Some(CopyWalkStep::Prompt(prompt)) = walk_step(r.state_mut(), &walk, Vec::new()).unwrap()
     else {
         panic!("the walk prompts");
     };
@@ -275,7 +284,8 @@ fn post_blink_split_walk_matches_the_validator_at_every_prefix() {
         search.admits(&[None], &Some(TargetRef::Object(x1))),
         "keep the departed X1, elect the returned X1 at position 1"
     );
-    assert_walk_matches_brute_force(state);
+    drop(search);
+    assert_walk_matches_brute_force(r.state_mut());
 }
 
 /// Fiery Annihilation on creature A and the Equipment attached to it, Twincast:
@@ -436,7 +446,8 @@ fn counters_on_chain_root_falls_back_to_the_combined_search() {
             search.slot_pools()[1].contains(&TargetRef::Object(mv2)),
             "nonzero read: the MV-2 artifact is legal with {counters} counters"
         );
-        assert_walk_matches_brute_force(state);
+        drop(search);
+        assert_walk_matches_brute_force(r.state_mut());
     }
 }
 
@@ -606,7 +617,7 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
             .unwrap()
             .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
-        let r = copy_walk_board(r, spell, &[a, mv0], twincast);
+        let mut r = copy_walk_board(r, spell, &[a, mv0], twincast);
         let state = r.state();
         let (walk, _) = walk_of(&state.waiting_for).unwrap();
         let search = search_of(state, &walk);
@@ -636,7 +647,8 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
             counters >= 3,
             "{counters} counters: the MV-3 threshold"
         );
-        assert_walk_matches_brute_force(state);
+        drop(search);
+        assert_walk_matches_brute_force(r.state_mut());
     }
 }
 

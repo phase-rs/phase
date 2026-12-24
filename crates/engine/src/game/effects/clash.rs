@@ -35,11 +35,20 @@ pub(crate) fn resolve(
     // a target (CR 115.10a), so the seat is judged by `player_exists_for_choice` and NOT
     // by the targeting-only exclusions. `p.id != controller` stays: that is opponent
     // SCOPE, not legality.
+    // CR 801.5a (C10): the clashing player (the chooser == controller, single
+    // range) chooses an opponent within their range. 801.5c is N/A — the
+    // fallback substitutes choosers, not options, and the chooser is available.
     let candidates: Vec<PlayerId> = state
         .players
         .iter()
         .filter(|p| {
-            p.id != controller && crate::game::players::player_exists_for_choice(state, p.id)
+            p.id != controller
+                && crate::game::players::player_exists_for_choice(state, p.id)
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    p.id,
+                )
         })
         .map(|p| p.id)
         .collect();

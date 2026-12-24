@@ -4730,6 +4730,7 @@ fn finish_mana_ability_cost_payment(
             state,
             &ChoiceType::player(),
             pending.player,
+            pending.player,
             pending.source_id,
             None,
             pending.announced_source_incarnation,

@@ -200,6 +200,10 @@ mod range_tests;
 #[cfg(test)]
 #[path = "range_gates_tests.rs"]
 mod range_gates_tests;
+// P3a1 choice-offer dual-range + 801.5c fallback tests (same sibling-file split).
+#[cfg(test)]
+#[path = "range_choice_tests.rs"]
+mod range_choice_tests;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;

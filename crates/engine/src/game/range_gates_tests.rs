@@ -1577,6 +1577,9 @@ fn flame_rift_damages_only_in_range_players() {
 /// outside the CHOOSER's range is excluded. This test MUST NOT assert
 /// offer outcomes — P3a adds the controller half at offer seams and
 /// SUPERSEDES this pin (V-D1).
+/// SUPERSEDED by V-P3a-17 (P3a1): the controller half now asserts at the
+/// offer (`choose::resolve`); this matcher pin is kept green as the P2-half
+/// guard (comment-only annotation — no assertion changed).
 #[test]
 fn choice_restriction_matcher_excludes_out_of_chooser_range() {
     use crate::game::effects::matches_player_scope;

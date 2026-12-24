@@ -30,10 +30,10 @@ use crate::types::ability::{
     DamageKindFilter, DamageOccurrence, DamageOperation, DamagePauseObservers, DamagePortionGate,
     DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind,
     EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity, NamedDamageSource, ParkedDamageBatch,
-    PendingDamageRiderChoice, PendingDamageRiderChoices, PlayerFilter, PostReplacementContinuation,
-    QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
-    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
-    TargetFilter, TargetRef,
+    PendingDamageRiderChoice, PendingDamageRiderChoices, PlayerFilter, PlayerRelation,
+    PostReplacementContinuation, QuantityExpr, RawDamagePortion, ReplacedDamagePortion,
+    ResolvedAbility, SplitDamagePortion, SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming,
+    TargetDamageSourceBinding, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -7541,6 +7541,65 @@ fn resolution_division_candidates(state: &GameState, ability: &ResolvedAbility) 
         .collect()
 }
 
+/// CR 801.5c (C16): the divider designation re-read through the resolver's
+/// arm dispatch WITHOUT the final CR 801.10 range filter — the same-file
+/// replay that tells a range-caused `None` (living seat, out of range ⇒ the
+/// 801.5c fallback divides) from a departed/absent seat (⇒ the controller,
+/// unlimited parity). Covers the Step-0-enumerated divider shapes
+/// (`Opponent`, `ScopedPlayer`, `ParentTargetController`); any other
+/// `target_chooser` reads `None` (no produced divider carries one — the
+/// replay-mirror census is closed, so T-W4's clause is satisfied without a
+/// trip).
+///
+/// Each arm mirrors `targeting::resolve_effect_player_ref` read-for-read with
+/// NO additional existence/phasing conjuncts; the living-vs-departed
+/// classification is the single trailing `is_alive` discriminator (a departed
+/// seat never survives the P2 filter, so it is the correct one).
+fn unfiltered_divider_seat(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    chooser: &TargetFilter,
+) -> Option<PlayerId> {
+    let seat = match chooser {
+        TargetFilter::Opponent => ability
+            .context
+            .announcing_opponent
+            .filter(|&chosen| crate::game::players::is_opponent(state, ability.controller, chosen))
+            .or_else(|| {
+                ability.targets.iter().find_map(|target| match target {
+                    TargetRef::Player(player) => {
+                        crate::game::players::is_opponent(state, ability.controller, *player)
+                            .then_some(*player)
+                    }
+                    _ => None,
+                })
+            })
+            .or_else(|| {
+                crate::game::players::opponents_unlimited(state, ability.controller)
+                    .first()
+                    .copied()
+            }),
+        TargetFilter::ScopedPlayer => ability.scoped_player,
+        TargetFilter::ParentTargetController => {
+            crate::game::ability_utils::parent_target_controller(ability, state).or_else(|| {
+                crate::game::targeting::resolve_event_context_target(
+                    state,
+                    chooser,
+                    ability.source_id,
+                )
+                .and_then(|target| match target {
+                    TargetRef::Player(player) => Some(player),
+                    TargetRef::Object(id) => {
+                        crate::game::ability_utils::last_known_permanent_controller(state, id)
+                    }
+                })
+            })
+        }
+        _ => None,
+    };
+    seat.filter(|&seat| crate::game::players::is_alive(state, seat))
+}
+
 /// CR 608.2d + CR 608.2h + CR 115.10a: an untargeted division is chosen while the
 /// effect is applied. `total` was determined once, before the choice (CR 608.2h).
 /// With nothing to divide or nobody to divide it among, the effect does as much
@@ -7556,7 +7615,51 @@ fn pause_for_resolution_division(
     total: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 801.5c (C16): seat the divider first — the candidate post-filter
+    // below needs the divider as its observer.
+    // None-source handling: a resolved seat is kept; `target_chooser: None`
+    // is the documented controller default; an unlimited snapshot keeps the
+    // departed/absent controller parity. Otherwise (a chooser, no resolved
+    // seat, active snapshot) the unfiltered replay discriminates: a living
+    // but out-of-range seat ⇒ the 801.5c fallback divides (no prompt for the
+    // seating; `None` ⇒ the sole-living controller); a departed/absent seat
+    // ⇒ the controller (departure never seats the fallback).
+    let player = match ability.target_chooser.as_ref() {
+        None => ability.controller,
+        Some(chooser) => {
+            match crate::game::targeting::resolve_effect_player_ref(state, ability, chooser) {
+                Some(seat) => seat,
+                None if state.range_snapshot.is_none() => ability.controller,
+                None => match unfiltered_divider_seat(state, ability, chooser) {
+                    Some(_) => {
+                        let relation = if matches!(chooser, TargetFilter::Opponent) {
+                            PlayerRelation::Opponent
+                        } else {
+                            PlayerRelation::All
+                        };
+                        crate::game::players::closest_chooser_left(
+                            state,
+                            ability.controller,
+                            relation,
+                        )
+                        .unwrap_or(ability.controller)
+                    }
+                    None => ability.controller,
+                },
+            }
+        }
+    };
     let candidates = resolution_division_candidates(state, ability);
+    // CR 801.5a (C16): divisions choose OBJECTS (damage recipients), so the
+    // divider half narrows the controller-gated pool to the divider's range.
+    // 801.5b exempts option content, never chooser seating or recipient choice.
+    let candidates: Vec<ObjectId> = match state.range_snapshot.as_ref() {
+        None => candidates,
+        Some(snapshot) => candidates
+            .into_iter()
+            .filter(|id| crate::game::range::object_in_range(state, snapshot, player, *id))
+            .collect(),
+    };
     if total == 0 || candidates.is_empty() {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),

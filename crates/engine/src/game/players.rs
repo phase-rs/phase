@@ -283,6 +283,40 @@ pub fn nearest_opponent(
     None
 }
 
+/// CR 801.5c: the closest appropriate player to `controller`'s left — the
+/// deterministic fallback chooser when no in-range player can make a singular
+/// choice ("an opponent", a targeted chooser, an announcer, a 700.2e modal, a
+/// separator, a guesser designation, a resolution divider).
+///
+/// "Left" is the fixed physical-seating walk ([`neighbor`] with
+/// [`SeatDirection::Left`]), over the LIVING ring regardless of range: the
+/// closest seat, not the closest in-range seat. "Appropriate" is the
+/// `relation`: [`PlayerRelation::Opponent`] walks past living teammates via
+/// [`nearest_opponent`]; [`PlayerRelation::All`] takes the first living seat
+/// left of the controller (which is never the controller themself);
+/// [`PlayerRelation::Controller`] is the controller when alive (no call site
+/// needs it; the arm keeps the match total). `None` when no appropriate seat
+/// exists (no living opponent / the controller is the sole living player /
+/// the controller has left).
+///
+/// The fallback never prompts: callers bind the returned seat directly. Pair
+/// with the offer-side dual-range gates (CR 801.5a + CR 801.4/801.10), which
+/// live at each choice seam — this helper answers only WHO chooses.
+pub fn closest_chooser_left(
+    state: &GameState,
+    controller: PlayerId,
+    relation: PlayerRelation,
+) -> Option<PlayerId> {
+    match relation {
+        PlayerRelation::Opponent => nearest_opponent(state, controller, SeatDirection::Left),
+        PlayerRelation::All => {
+            let candidate = neighbor(state, controller, SeatDirection::Left);
+            (candidate != controller).then_some(candidate)
+        }
+        PlayerRelation::Controller => is_alive(state, controller).then_some(controller),
+    }
+}
+
 /// CR 102.2 / CR 102.3: Opponents in two-player and multiplayer games.
 ///
 /// Returns all living players not on the given player's team, in seat order.
@@ -3179,5 +3213,78 @@ mod tests {
                 "CR 400.7: the card exiled again is a new object, not the member"
             );
         }
+    }
+
+    // --- CR 801.5c fallback chooser (C13) ---
+
+    #[test]
+    fn closest_chooser_left_walks_ffa_left() {
+        let state = make_state(6, FormatConfig::free_for_all());
+        // Left is forward in seat order; FFA has no teammates to skip.
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(5), PlayerRelation::Opponent),
+            Some(PlayerId(0)),
+            "the walk wraps around the seat ring"
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_skips_teammates_for_opponent() {
+        // 2HG seats {0,1} vs {2,3}: P1 is P0's teammate, P2 the nearest
+        // opponent left.
+        let state = make_state(4, FormatConfig::two_headed_giant());
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(2))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(1)),
+            "the All walk takes the first living seat left, teammate or not"
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_skips_departed_seats() {
+        let mut state = make_state(4, FormatConfig::free_for_all());
+        eliminate(&mut state, PlayerId(1));
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(2))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(2))
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_returns_none_when_nobody_is_appropriate() {
+        // Sole living player: the Opponent walk finds no opponent and the All
+        // walk returns to the controller.
+        let mut state = make_state(3, FormatConfig::free_for_all());
+        eliminate(&mut state, PlayerId(1));
+        eliminate(&mut state, PlayerId(2));
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            None
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            None
+        );
+        // The Controller arm names the controller themself while alive.
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Controller),
+            Some(PlayerId(0))
+        );
     }
 }

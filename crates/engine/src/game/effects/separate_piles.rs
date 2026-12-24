@@ -224,6 +224,30 @@ fn resolve_battlefield(
     Ok(())
 }
 
+/// CR 801.5a (C8): the separator/partitioner candidates for the two "an
+/// opponent separates/partitions" mints below (RevealedFromLibraryTop +
+/// ExiledThisWay — the comment on the second demands identical narrowing).
+/// The pre-existing enumeration (living non-controller seats) plus the
+/// controller-range half; scope untouched (range narrows candidacy, never
+/// re-scopes it). `None` snapshot ⟺ unlimited (transparent inside the
+/// helper).
+fn separator_candidates_in_range(state: &GameState, controller: PlayerId) -> Vec<PlayerId> {
+    state
+        .players
+        .iter()
+        .filter(|p| {
+            p.id != controller
+                && crate::game::players::player_exists_for_choice(state, p.id)
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    p.id,
+                )
+        })
+        .map(|p| p.id)
+        .collect()
+}
+
 /// CR 700.3 + CR 608.2d: RevealedFromLibraryTop pile source — the Fact or Fiction
 /// path. Reveal top N cards, an opponent separates them into two piles, controller
 /// chooses one pile.
@@ -283,14 +307,7 @@ fn resolve_revealed_from_library_top(
     // performs the partition. With a single opponent the choice is trivial. A CHOICE,
     // not a target (CR 115.10a): existence authority only, no targeting exclusions.
     // `p.id != controller` stays — opponent SCOPE, not legality.
-    let candidates: Vec<PlayerId> = state
-        .players
-        .iter()
-        .filter(|p| {
-            p.id != controller && crate::game::players::player_exists_for_choice(state, p.id)
-        })
-        .map(|p| p.id)
-        .collect();
+    let candidates = separator_candidates_in_range(state, controller);
 
     let eligible: crate::im::Vector<ObjectId> = revealed_ids.into_iter().collect();
 
@@ -298,34 +315,46 @@ fn resolve_revealed_from_library_top(
         count,
         disclosure: Default::default(),
     };
-    if candidates.len() >= 2 {
-        // Multiplayer: surface a choice prompt for the controller.
-        state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
-            purpose: None,
-            player: controller,
-            candidates,
-            eligible,
-            chooser: chooser_id,
-            chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
-            unchosen_pile_effect: unchosen_pile_effect.clone(),
-            source_id: ability.source_id,
-            pile_source: ps,
-        });
-    } else {
-        // Two-player game: single opponent, no decision needed.
-        let partitioner = candidates.into_iter().next().unwrap_or(controller);
-        state.set_waiting_for(WaitingFor::SeparatePilesPartition {
-            player: partitioner,
-            eligible,
-            remaining_subjects: crate::im::Vector::new(),
-            completed: crate::im::Vector::new(),
-            chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
-            chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
-            unchosen_pile_effect: unchosen_pile_effect.clone(),
-            source_id: ability.source_id,
-            pile_source: ps,
-        });
-    }
+    // CR 801.5c (C8): no in-range separator under an active snapshot — the
+    // fallback separates with no election prompt. `None` (no living opponent
+    // at all) keeps today's controller-partitions shape (the engine never
+    // strands revealed cards); unlimited boards keep the existing arms exactly.
+    let partitioner = match candidates.as_slice() {
+        [] if state.range_snapshot.is_some() => crate::game::players::closest_chooser_left(
+            state,
+            controller,
+            crate::types::ability::PlayerRelation::Opponent,
+        )
+        .unwrap_or(controller),
+        [] => controller,
+        [player] => *player,
+        _ => {
+            // Multiplayer: surface a choice prompt for the controller.
+            state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
+                purpose: None,
+                player: controller,
+                candidates,
+                eligible,
+                chooser: chooser_id,
+                chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
+                unchosen_pile_effect: unchosen_pile_effect.clone(),
+                source_id: ability.source_id,
+                pile_source: ps,
+            });
+            return Ok(());
+        }
+    };
+    state.set_waiting_for(WaitingFor::SeparatePilesPartition {
+        player: partitioner,
+        eligible,
+        remaining_subjects: crate::im::Vector::new(),
+        completed: crate::im::Vector::new(),
+        chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
+        chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
+        unchosen_pile_effect: unchosen_pile_effect.clone(),
+        source_id: ability.source_id,
+        pile_source: ps,
+    });
 
     Ok(())
 }
@@ -366,41 +395,47 @@ fn resolve_exiled_this_way(
     // opponent performs the partition (trivial in two-player). A CHOICE, not a target
     // (CR 115.10a): existence authority only. The SECOND pile-source mint of this
     // variant; it must narrow identically to the `RevealedFromLibraryTop` mint above.
-    let candidates: Vec<PlayerId> = state
-        .players
-        .iter()
-        .filter(|p| {
-            p.id != controller && crate::game::players::player_exists_for_choice(state, p.id)
-        })
-        .map(|p| p.id)
-        .collect();
+    let candidates = separator_candidates_in_range(state, controller);
 
-    if candidates.len() >= 2 {
-        state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
-            purpose: None,
-            player: controller,
-            candidates,
-            eligible,
-            chooser: chooser_id,
-            chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
-            unchosen_pile_effect: unchosen_pile_effect.clone(),
-            source_id: ability.source_id,
-            pile_source: PileSource::ExiledThisWay,
-        });
-    } else {
-        let partitioner = candidates.into_iter().next().unwrap_or(controller);
-        state.set_waiting_for(WaitingFor::SeparatePilesPartition {
-            player: partitioner,
-            eligible,
-            remaining_subjects: crate::im::Vector::new(),
-            completed: crate::im::Vector::new(),
-            chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
-            chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
-            unchosen_pile_effect: unchosen_pile_effect.clone(),
-            source_id: ability.source_id,
-            pile_source: PileSource::ExiledThisWay,
-        });
-    }
+    // CR 801.5c (C8): same fallback as the Revealed mint — no in-range
+    // separator under an active snapshot ⇒ the fallback partitions with no
+    // election prompt; no living opponent at all ⇒ today's
+    // controller-partitions shape.
+    let partitioner = match candidates.as_slice() {
+        [] if state.range_snapshot.is_some() => crate::game::players::closest_chooser_left(
+            state,
+            controller,
+            crate::types::ability::PlayerRelation::Opponent,
+        )
+        .unwrap_or(controller),
+        [] => controller,
+        [player] => *player,
+        _ => {
+            state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
+                purpose: None,
+                player: controller,
+                candidates,
+                eligible,
+                chooser: chooser_id,
+                chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
+                unchosen_pile_effect: unchosen_pile_effect.clone(),
+                source_id: ability.source_id,
+                pile_source: PileSource::ExiledThisWay,
+            });
+            return Ok(());
+        }
+    };
+    state.set_waiting_for(WaitingFor::SeparatePilesPartition {
+        player: partitioner,
+        eligible,
+        remaining_subjects: crate::im::Vector::new(),
+        completed: crate::im::Vector::new(),
+        chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
+        chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
+        unchosen_pile_effect: unchosen_pile_effect.clone(),
+        source_id: ability.source_id,
+        pile_source: PileSource::ExiledThisWay,
+    });
 
     Ok(())
 }

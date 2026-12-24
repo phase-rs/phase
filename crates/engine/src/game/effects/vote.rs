@@ -140,6 +140,24 @@ pub fn resolve(
 
     let starting_player = resolve_starting_voter(state, controller, starting_with.clone());
 
+    // CR 801.5a + CR 801.5c (C17): object-pool votes (`VoteSubject::Objects` —
+    // Council's Judgment, Prime Minister's Cabinet Room) under an active range
+    // snapshot seat only voters in the controller's range (the Each-iteration
+    // rule: each seat's ballot admits only itself as appropriate, so an
+    // out-of-range seat is never prompted, with no substitution — the
+    // V-P3a-07 sibling) whose own ballot intersection is non-empty (a voter
+    // with zero legal ballots is never prompted either, since ballots cannot
+    // be declined). Named votes stay fully ungated (CR 801.5b + the 5c
+    // vacuity: option-picks never engage the fallback), as do
+    // `ControllerLabels` votes (controller-made option picks per subject) and
+    // unlimited boards (`None` snapshot ⇒ today's behavior exactly).
+    let range_gated = matches!(subject, VoteSubject::Objects { .. })
+        && matches!(
+            scope,
+            VoterScope::AllPlayers | VoterScope::EachOpponent | VoterScope::AnOpponent
+        )
+        && state.range_snapshot.is_some();
+
     // CR 101.4 + CR 701.38a: Build APNAP voter order from the starting player.
     // CR 800.4g: For `EachOpponent`, the controller is excluded from the
     // voter queue. If every opponent has left the game, the queue is empty
@@ -149,6 +167,22 @@ pub fn resolve(
         .into_iter()
         .map(|voter| (voter, votes_due(state, scope, controller, voter)))
         .filter(|(_, votes)| *votes > 0)
+        .filter(|(pid, _)| {
+            if !range_gated {
+                return true;
+            }
+            // The shared pool above already carries the controller half (CR
+            // 801.4/801.10, P2 filter core); each seated voter must additionally
+            // be in the controller's range and share at least one candidate
+            // with the pool. Mint-time filtering suffices: the snapshot is
+            // turn-fixed and the battlefield is static mid-vote (ballots only
+            // record), so no advance-time skip is needed.
+            let snapshot = state.range_snapshot.as_ref();
+            crate::game::range::player_in_range_opt(snapshot, controller, *pid)
+                && candidate_objects
+                    .iter()
+                    .any(|id| crate::game::range::object_in_range_opt(state, snapshot, *pid, *id))
+        })
         .collect();
     if voter_queue.is_empty() {
         // No eligible voters (e.g., everyone eliminated, or `EachOpponent`

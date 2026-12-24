@@ -11,6 +11,15 @@
 //! before any seat scan whenever no limited range is configured (all of
 //! today's games), and every ingress still refuses a limited-range config.
 //! First consumers: the central reach gates.
+//!
+//! CR 801.5a–c (choice offers): a chosen object or player must lie in the
+//! CHOOSER's range (801.5a) AND the CONTROLLER's range (801.4/801.10) — the
+//! dual-range rule. Every choice-seam gate reads this module twice, once per
+//! observer, with the `None`-transparent `*_opt` forms below. When no
+//! in-range player can make a singular choice, CR 801.5c substitutes the
+//! closest appropriate player to the controller's left
+//! ([`crate::game::players::closest_chooser_left`]); options that merely
+//! mention out-of-range players stay choosable (801.5b, never gated).
 
 use std::collections::{BTreeMap, BTreeSet};
 

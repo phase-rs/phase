@@ -5588,6 +5588,7 @@ mod tests {
                 &state,
                 &crate::types::ability::ChoiceType::creature_type(),
                 PlayerId(0),
+                PlayerId(0),
                 crate::types::identifiers::ObjectId(0),
                 None,
                 None,
