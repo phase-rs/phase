@@ -553,6 +553,62 @@ fn another_players_concession_does_not_unpay_a_three_leg_draw_cost() {
     );
 }
 
+/// CR 608.2c: replaying a paused staged payment continues the resolution in flight, so the ability
+/// counts one resolution however many recorded answers the payment replays.
+#[test]
+fn a_replayed_staged_payment_counts_one_resolution() {
+    let (mut runner, source) = concession_board();
+    let mut root = ResolvedAbility::new(pay_cost(draw_legs(2)), vec![], source, P0);
+    root.ability_index = Some(0);
+    root.sub_ability = Some(Box::new(ResolvedAbility::new(
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 3 },
+            player: TargetFilter::Controller,
+        },
+        vec![],
+        source,
+        P0,
+    )));
+    let tally = |state: &GameState| {
+        state
+            .ability_resolutions_this_turn
+            .get(&(source, 0))
+            .copied()
+    };
+    let life_before = runner.life(P0);
+    let (hand_before, _) = hand_and_library(&runner, P0);
+    let state = runner.state_mut();
+    resolve_ability_chain(state, &root, &mut Vec::new(), 0).expect("the staged payment resolves");
+
+    // Reach guard: the payment paused, so the answers below settle it through the replay path.
+    assert!(state.payment_transaction.is_some(), "the payment is staged");
+    assert!(
+        is_dredge_prompt_for_p0(state),
+        "leg 1 raised its Dredge prompt"
+    );
+    assert_eq!(tally(state), Some(1), "the root counted its resolution");
+
+    for leg in 1..=2 {
+        assert!(
+            is_dredge_prompt_for_p0(state),
+            "leg {leg} raised its Dredge prompt"
+        );
+        apply(state, P0, GameAction::ChooseReplacement { index: 1 })
+            .unwrap_or_else(|error| panic!("declining Dredge on leg {leg}: {error:?}"));
+    }
+
+    assert!(state.payment_transaction.is_none(), "the payment committed");
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_eq!(
+        tally(state),
+        Some(1),
+        "the replay continues the resolution instead of counting a second one"
+    );
+    let (hand_after, _) = hand_and_library(&runner, P0);
+    assert_eq!(hand_after - hand_before, 2, "both draw legs were paid");
+    assert_eq!(runner.life(P0) - life_before, 3, "the rider ran once");
+}
+
 /// CR 104.3a + CR 800.4a + CR 614.17a + CR 614.17c + CR 118.12: P0 already answered leg 1's Dredge
 /// prompt (declined it, so the first draw happened and leg 2 opened) when P2 concedes. Humility leaves
 /// with P2, so Maralen's can't-draw applies again for the outstanding leg. The accepted prefix must

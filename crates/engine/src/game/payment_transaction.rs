@@ -65,12 +65,11 @@ fn payment_only_root(ability: &ResolvedAbility) -> ResolvedAbility {
     // CR 608.2c + CR 118.12: the chain walker evaluated this instruction's
     // condition, in its own resolution context, before `pay::resolve` opened the
     // transaction; that evaluation is the fresh one. The shadow re-materializes
-    // only the payment and must not ask again: at `begin` its depth-0 entry has
-    // reset the resolution-local state the condition may read, and on `replay`
-    // canonical state may have changed through an outside-transaction action
-    // such as another player's concession (CR 104.3a + CR 800.4a). A false
-    // verdict there would skip the payment and settle the choice as paid, or
-    // strand the recorded answers.
+    // only the payment and must not ask again: on `replay` canonical state may
+    // have changed through an outside-transaction action such as another
+    // player's concession (CR 104.3a + CR 800.4a). A false verdict there would
+    // skip the payment and settle the choice as paid, or strand the recorded
+    // answers.
     payment.condition = None;
     payment
 }
@@ -126,7 +125,9 @@ pub(crate) fn begin(
     shadow.payment_transaction_just_handled = false;
     let mut buffered_events = Vec::new();
     let payment_root = payment_only_root(ability);
-    effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered_events, 0)?;
+    // CR 608.2c: the payment is an instruction of the resolution in flight, so the
+    // shadow continues it (depth 1) instead of starting a new one.
+    effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered_events, 1)?;
     restore_trigger_context(&mut shadow, resolving_trigger_context.as_ref());
     shadow.payment_transaction_replay = false;
 
@@ -423,8 +424,10 @@ fn replay_resolution_payment(
             // already made, so the root pays through the latched entry. Each event
             // is still clamped as it happens.
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::LatchedSuffix;
+            // CR 608.2c: the replayed payment continues the resolution in flight
+            // (depth 1), as `begin`'s does.
             let root_outcome =
-                effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered, 0);
+                effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered, 1);
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::FreshChoice;
             root_outcome.map_err(replay_error)?;
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
@@ -3641,11 +3644,8 @@ mod tests {
             (hand_delta, runner.life(P0) - life_before, transaction_left)
         }
 
-        /// CR 608.2c + CR 118.12: `begin`'s shadow resolves the payment at depth 0, where the resolution-local
-        /// state its condition reads has been reset. The walker's admission stands, so both legs are paid.
-        ///
-        /// Revert probe: keeping `condition` in `payment_only_root` makes the shadow skip the payment and
-        /// `begin` commit it as a synchronous success with nothing drawn (hand +0).
+        /// CR 608.2c + CR 118.12: a staged payment the walker admitted on the previous instruction's
+        /// amount pays both legs, then its rider runs.
         #[test]
         fn a_staged_payment_honours_a_condition_read_from_the_previous_instruction() {
             assert_eq!(
