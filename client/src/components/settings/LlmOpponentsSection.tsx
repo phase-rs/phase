@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { isMissingApiKey, isProfileUsable, useLlmStore } from "../../stores/llmStore";
+import {
+  isMissingApiKey,
+  isProfileUsable,
+  MAX_OUTPUT_TOKENS,
+  normalizeMaxOutputTokens,
+  useLlmStore,
+} from "../../stores/llmStore";
 import { useLlmProviderCatalog } from "../../hooks/useLlmProviderCatalog";
 import {
   useLlmConnectionTest,
@@ -177,6 +183,13 @@ function profileLabel(profile: LlmProfile, fallback: string): string {
   return profile.name.trim() || profile.model.trim() || fallback;
 }
 
+/** Keep an invalid edit distinct from clearing the field to use the default. */
+function parseOutputLimit(raw: string): number | null | undefined {
+  if (raw === "") return null;
+  if (/\D/.test(raw)) return undefined;
+  return normalizeMaxOutputTokens(Number(raw)) ?? undefined;
+}
+
 function ProfileCard({
   profile,
   catalog,
@@ -212,7 +225,24 @@ function ProfileCard({
   // list it — including every model for a provider with no suggestions.
   const isCustomModel =
     !profile.model || !suggestedModels.some((model) => model.id === profile.model);
-  const runTest = useLlmConnectionTest(profile, setTest);
+  const limitHintId = useId();
+  const [limitDraft, setLimitDraft] = useState(String(profile.maxOutputTokens ?? ""));
+  useEffect(() => {
+    setLimitDraft(String(profile.maxOutputTokens ?? ""));
+  }, [profile.maxOutputTokens, profile.provider]);
+  const maxOutputTokens = entry?.defaultMaxOutputTokens == null
+    ? profile.maxOutputTokens
+    : parseOutputLimit(limitDraft);
+  const commitLimit = () => {
+    if (maxOutputTokens === undefined) return;
+    setLimitDraft(String(maxOutputTokens ?? ""));
+    if (maxOutputTokens !== profile.maxOutputTokens) onChange({ maxOutputTokens });
+  };
+  // A click can start the probe before blur commits the field to the store.
+  const runTest = useLlmConnectionTest(
+    maxOutputTokens === undefined ? null : { ...profile, maxOutputTokens },
+    setTest,
+  );
   const threadSwitchId = useId();
   const usesMessageThreads = profile.decisionContext === "messageThread";
 
@@ -317,6 +347,34 @@ function ProfileCard({
           />
         )}
       </Field>
+
+      {entry?.defaultMaxOutputTokens != null && (
+        <Field label={t("llm.maxOutputTokens.label")}>
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label={t("llm.maxOutputTokens.label")}
+            aria-describedby={limitHintId}
+            aria-invalid={maxOutputTokens === undefined}
+            value={limitDraft}
+            onChange={(e) => setLimitDraft(e.target.value)}
+            onBlur={commitLimit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitLimit();
+            }}
+            className={FIELD_CLASS}
+          />
+          <div id={limitHintId} className="mt-1 space-y-1 text-xs leading-relaxed text-slate-400">
+            {maxOutputTokens === undefined && (
+              <p role="alert" className="text-amber-300">
+                {t("llm.maxOutputTokens.invalid", { max: MAX_OUTPUT_TOKENS })}
+              </p>
+            )}
+            <p>{t("llm.maxOutputTokens.defaultHint", { limit: entry.defaultMaxOutputTokens })}</p>
+            <p>{t("llm.maxOutputTokens.hint")}</p>
+          </div>
+        </Field>
+      )}
 
       <Field label={t("llm.endpoint")}>
         <input
@@ -428,8 +486,11 @@ function ProfileCard({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          onClick={runTest}
-          disabled={test.status === "running" || !profile.model.trim()}
+          onClick={() => {
+            commitLimit();
+            runTest();
+          }}
+          disabled={test.status === "running" || !profile.model.trim() || maxOutputTokens === undefined}
           className={`${TOUCH_TARGET} rounded-lg border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 disabled:opacity-40`}
         >
           {test.status === "running" ? t("llm.testing") : t("llm.test")}

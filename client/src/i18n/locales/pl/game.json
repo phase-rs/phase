@@ -1356,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Tylko na czary {{spellType}} lub zdolności {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Tylko na czary lub zdolności {{spellType}}.",
       "onlyForActivation": "Tylko do aktywowania zdolności.",
+      "onlyForActivationOfTypeSources": "Tylko do aktywowania zdolności źródeł typu {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Tylko do aktywowania zdolności {{tag}}.",
       "onlyForXCosts": "Tylko na koszty zawierające X.",
       "onlyForSpellWithKeywordKind": "Tylko na czary z {{keyword}}.",
@@ -2321,6 +2323,18 @@
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
     },
+    "teamwork": {
+      "question": "Użyć teamwork {{power}}?",
+      "pay": "Użyj teamwork {{power}}",
+      "description": "Przekręć dowolną liczbę stworów pod twoją kontrolą o łącznej sile co najmniej {{power}}",
+      "without": "Kontynuuj bez teamwork"
+    },
+    "conspire": {
+      "question": "Użyć conspire?",
+      "pay": "Użyj conspire",
+      "description": "Przekręć dwa odkręcone stwory pod twoją kontrolą, z których każdy ma wspólny kolor z tym czarem",
+      "without": "Kontynuuj bez conspire"
+    },
     "casualty": {
       "question": "Zapłacić za casualty {{power}}?",
       "pay": "Zapłać za casualty {{power}}",
@@ -3061,7 +3075,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Zachowaj jedną z monet i zignoruj pozostałe.",
+      "subtitle_few": "Wszystkie {{count}} rzuty leżą na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_many": "Wszystkie {{count}} rzutów leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_other": "Wszystkie {{count}} rzutu leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "flipLabel": "Rzut {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
