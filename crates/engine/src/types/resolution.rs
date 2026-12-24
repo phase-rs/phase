@@ -14249,7 +14249,7 @@ mod tests {
                     AbilityKind::Spell,
                     Effect::NoOp,
                 )),
-                current_voter: None,
+                current_voter: Some(PlayerId(0)),
                 remaining_voters: Vec::new(),
                 source_id: ObjectId(132),
                 controller: PlayerId(0),

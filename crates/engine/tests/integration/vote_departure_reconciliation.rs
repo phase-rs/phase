@@ -27,7 +27,10 @@ use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{WaitingFor, ZoneOpponentChooserPurpose};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    ZoneOpponentChooserPurpose,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -1079,6 +1082,45 @@ fn only_an_actual_vote_triggers_finish_voting() {
     );
 }
 
+/// The only permanent anyone could vote for leaves before the first ballot.
+/// Nobody voted, so nothing reports a vote and Grudge Keeper doesn't trigger
+/// (CR 701.38a), and Council's Judgment still finishes, once. After one ballot
+/// the same departure ends an actual vote, which triggers it once.
+#[test]
+fn a_vote_in_which_nobody_voted_does_not_trigger_finish_voting() {
+    for cast_first in [false, true] {
+        let (mut scenario, spell) = scenario(3, "Council's Judgment", COUNCILS_JUDGMENT);
+        let keeper = scenario
+            .add_creature_from_oracle(P0, "Grudge Keeper", 2, 1, GRUDGE_KEEPER)
+            .id();
+        let birds = scenario.add_creature(P1, "Birds of Paradise", 0, 1).id();
+        let mut runner = scenario.build();
+        let mut log = Vec::new();
+        log.extend(runner.cast(spell).resolve().events().iter().cloned());
+        assert_eq!(vote_candidates(&runner), (vec![birds], vec![]));
+        if cast_first {
+            vote_for(&mut runner, P0, birds, &mut log);
+        }
+
+        concede(&mut runner, P1, &mut log);
+        assert_eq!(
+            vote_resolutions(&log).len(),
+            usize::from(cast_first),
+            "a ballot was cast: {cast_first}"
+        );
+        assert_eq!(reports_voting(&log), cast_first);
+        assert_eq!(
+            grudge_keeper_triggers(&runner, keeper),
+            usize::from(cast_first)
+        );
+        assert_eq!(stack_resolved_count(&log, spell), 1);
+        assert!(!matches!(
+            runner.state().waiting_for,
+            WaitingFor::VoteChoice { .. }
+        ));
+    }
+}
+
 /// CR 701.38c + CR 701.38d: "While voting, you may vote an additional time"
 /// gives a second vote in a vote, and no second pick in another choice.
 #[test]
@@ -1168,4 +1210,170 @@ fn a_cast_ballot_of_a_voter_who_left_still_counts_and_asks_nobody() {
     assert_eq!(stack_resolved_count(&log, spell), 1);
     assert_vote_finished(&runner);
     assert_eq!(runner.state().extra_turns.len(), 1, "one time vote");
+}
+
+/// Every form a game is saved or sent in.
+fn saves(runner: &GameRunner) -> [serde_json::Value; 3] {
+    let state = runner.state();
+    [
+        serde_json::to_value(PersistedGameState::capture(state.clone())),
+        serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone()))),
+        serde_json::to_value(state),
+    ]
+    .map(|save| save.expect("the game serializes"))
+}
+
+/// Read `save` back both as a saved game and, when it isn't a trusted envelope,
+/// as a bare state.
+fn restore(save: &serde_json::Value) -> Result<GameState, String> {
+    let restored = serde_json::from_value::<PersistedGameState>(save.clone())
+        .map_err(|error| error.to_string())
+        .and_then(|persisted| {
+            persisted
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .map_err(|error| error.to_string())?
+                .finalize_after_rehydration(|_| Ok(()))
+                .map_err(|error| error.to_string())
+        });
+    if save.get("state").is_none() && save.get("resolution_state_version").is_none() {
+        let bare = serde_json::from_value::<GameState>(save.clone());
+        assert_eq!(bare.is_ok(), restored.is_ok(), "both readers agree");
+    }
+    restored
+}
+
+/// Remove `fields` from every value tagged `tag`, as a build without them wrote
+/// it. Returns how many values lost one.
+fn strip(value: &mut serde_json::Value, tag: &str, fields: &[&str]) -> usize {
+    let tagged = value["type"] == tag;
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut stripped = 0;
+            if let Some(data) = object
+                .get_mut("data")
+                .and_then(serde_json::Value::as_object_mut)
+                .filter(|_| tagged)
+            {
+                let before = data.len();
+                data.retain(|key, _| !fields.contains(&key.as_str()));
+                stripped += usize::from(data.len() < before);
+            }
+            stripped
+                + object
+                    .values_mut()
+                    .map(|child| strip(child, tag, fields))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().map(|item| strip(item, tag, fields)).sum()
+        }
+        _ => 0,
+    }
+}
+
+const VOTE_FIELDS: &[&str] = &["voter_scope", "candidate_filter", "withdrawn_candidates"];
+const OPEN_VOTE_REFUSAL: &str = "legacy open vote snapshot";
+
+/// A save an older build took during a vote doesn't record what a departure needs:
+/// what may be voted for (CR 608.2d), whether it is a vote at all (CR 701.38c), or
+/// whose ballot is being carried out (CR 800.4g). Every such save is refused, and
+/// the same position saved by this build restores.
+#[test]
+fn a_save_an_older_build_took_during_a_vote_is_refused() {
+    let (mut object_vote, spell, _, elves) = councils_judgment_board();
+    object_vote.cast(spell).resolve();
+    vote_for(&mut object_vote, P0, elves, &mut Vec::new());
+
+    let (mut named_vote, spell) = board(3, "Expropriate", EXPROPRIATE);
+    named_vote.cast(spell).resolve();
+
+    let (mut labels, spell, _) = regnas_sanction_board();
+    labels.cast(spell).resolve();
+
+    let (mut scenario, spell) = scenario(3, "Expropriate", EXPROPRIATE);
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let mut ballot = scenario.build();
+    ballot.cast(spell).resolve();
+    for (voter, choice) in [(P0, "time"), (P1, "money"), (P2, "time")] {
+        vote(&mut ballot, voter, choice, &mut Vec::new());
+    }
+    permanent_choice(&ballot);
+
+    for (name, runner, tag, fields) in [
+        ("object vote", &object_vote, "VoteChoice", VOTE_FIELDS),
+        (
+            "object vote without its filter",
+            &object_vote,
+            "VoteChoice",
+            &["candidate_filter"],
+        ),
+        ("named vote", &named_vote, "VoteChoice", VOTE_FIELDS),
+        ("friend or foe", &labels, "VoteChoice", VOTE_FIELDS),
+        ("open ballot", &ballot, "VoteBallot", &["current_voter"]),
+    ] {
+        for mut save in saves(runner) {
+            restore(&save).unwrap_or_else(|error| panic!("{name}: a current save: {error}"));
+            assert!(strip(&mut save, tag, fields) > 0, "{name}");
+            let error = restore(&save).expect_err(name);
+            assert!(error.contains(OPEN_VOTE_REFUSAL), "{name}: {error}");
+        }
+    }
+}
+
+/// An object vote saved by this build and restored withdraws what leaves with a
+/// departed player, exactly like one that was never saved.
+#[test]
+fn a_restored_object_vote_withdraws_what_a_departed_player_owned() {
+    let (mut runner, spell, birds, elves) = councils_judgment_board();
+    runner.cast(spell).resolve();
+    vote_for(&mut runner, P0, elves, &mut Vec::new());
+    for save in saves(&runner) {
+        let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
+        let mut log = Vec::new();
+        concede(&mut restored, P1, &mut log);
+        assert_eq!(vote_candidates(&restored), (vec![elves], vec![birds]));
+        assert!(submit_candidate(&mut restored, birds, &mut log).is_err());
+        vote_for(&mut restored, P2, elves, &mut log);
+        vote_for(&mut restored, P3, elves, &mut log);
+        assert_eq!(restored.state().objects[&elves].zone, Zone::Exile);
+        assert_vote_finished(&restored);
+    }
+}
+
+/// The election of a substitute labeler holds the open round. Saved and restored,
+/// it still hands the remaining labels to the player elected.
+#[test]
+fn a_restored_labeler_election_still_holds_the_round() {
+    let (mut runner, spell, _) = regnas_sanction_board();
+    runner.cast(spell).resolve();
+    vote(&mut runner, P0, "friend", &mut Vec::new());
+    concede(&mut runner, P0, &mut Vec::new());
+    assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    for save in saves(&runner) {
+        let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
+        assert_eq!(restored.state().waiting_for, runner.state().waiting_for);
+        elect(&mut restored, P3, &mut Vec::new());
+        let (subject, labeler, queue, tallies, _) = vote_prompt(&restored);
+        assert_eq!((subject, labeler, queue), (P1, P3, vec![P2, P3]));
+        assert_eq!(tallies, vec![1, 0], "the label already made is kept");
+    }
+}
+
+/// The journal keeps the prompts of a vote that is over. They ask nobody
+/// anything, so a save an older build took after the vote still restores.
+#[test]
+fn a_save_an_older_build_took_after_a_vote_restores() {
+    let (mut runner, spell, _, elves) = councils_judgment_board();
+    runner.cast(spell).resolve();
+    for voter in [P0, P1, P2, P3] {
+        vote_for(&mut runner, voter, elves, &mut Vec::new());
+    }
+    assert_vote_finished(&runner);
+    for mut save in saves(&runner) {
+        assert!(
+            strip(&mut save, "VoteChoice", VOTE_FIELDS) > 0,
+            "reach guard: the journal still holds the vote's prompts"
+        );
+        restore(&save).expect("nothing is left to vote on");
+    }
 }

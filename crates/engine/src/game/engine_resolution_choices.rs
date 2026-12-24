@@ -17,8 +17,8 @@ use crate::types::game_state::{
     ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
     ContinuationXAnnouncement, CopyChosenSelection, CostResume, GameState,
     LibraryPlacementContinuation, ManaAmountComposition, OutsideGameChoiceSource, PayCostKind,
-    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion, WaitingFor,
-    ZoneOpponentChooserPurpose,
+    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion, VoteRoundState,
+    WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -3443,49 +3443,14 @@ fn apply_search_partition(
     )
 }
 
-/// CR 701.38: The mutable round state of a `WaitingFor::VoteChoice`. Bundles
-/// every field so the single ballot-tally authority
-/// ([`append_vote_ballot_and_advance`]) can be shared by both the named
-/// (`ChooseOption`) and object (`SubmitVoteCandidate`) submission arms without
-/// duplicating the advance/resolve logic across them.
-#[derive(Clone)]
-struct VoteRoundState {
-    player: crate::types::player::PlayerId,
-    remaining_votes: u32,
-    options: Vec<String>,
-    option_labels: Vec<String>,
-    remaining_voters: Vec<(crate::types::player::PlayerId, u32)>,
-    tallies: Vec<u32>,
-    ballots: crate::im::Vector<(crate::types::player::PlayerId, u32)>,
-    // Mirrors `WaitingFor::VoteChoice.per_choice_effect`'s boxed shape so this
-    // round-state can be moved into it directly without re-boxing.
-    #[allow(clippy::vec_box)]
-    per_choice_effect: Vec<Box<crate::types::ability::AbilityDefinition>>,
-    controller: crate::types::player::PlayerId,
-    source_id: ObjectId,
-    actor: crate::types::game_state::VoteActor,
-    tally_mode: crate::types::ability::VoteTally,
-    candidate_objects: crate::im::Vector<ObjectId>,
-    outcome_template: Option<Box<crate::types::ability::AbilityDefinition>>,
-    visibility: crate::types::ability::VoteVisibility,
-    chain_root_targets: Vec<crate::types::ability::TargetRef>,
-    voter_scope: crate::types::ability::VoterScope,
-    candidate_filter: Option<Box<crate::types::ability::TargetFilter>>,
-    withdrawn_candidates: Vec<u32>,
-}
-
 impl VoteRoundState {
     /// The round an open vote carries: on its `WaitingFor::VoteChoice` prompt, or
     /// held by the election of a substitute for its departed labeling controller.
     /// `None` for any other wait.
     fn from_waiting_for(waiting_for: WaitingFor) -> Option<Self> {
-        let waiting_for = match waiting_for {
-            WaitingFor::ChooseFromZoneOpponentChooser {
-                suspended_vote: Some(vote),
-                ..
-            } => *vote,
-            other => other,
-        };
+        if let WaitingFor::ChooseFromZoneOpponentChooser { suspended_vote, .. } = waiting_for {
+            return suspended_vote.map(|round| *round);
+        }
         let WaitingFor::VoteChoice {
             player,
             remaining_votes,
@@ -3656,7 +3621,7 @@ impl VoteRoundState {
             candidates: election.candidates,
             ability: Box::new(ability.clone()),
             purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
-            suspended_vote: Some(Box::new(self.clone().into_waiting_for())),
+            suspended_vote: Some(Box::new(self.clone())),
         })
     }
 }
@@ -3749,10 +3714,10 @@ fn advance_vote_round(
     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
 }
 
-/// CR 701.38: All votes are cast — emit the final tally (the reveal step for
-/// secret ballots) and fan out per-choice sub-effects from the ballots in the
-/// ledger. The post-Vote continuation drains here only when no outcome parked a
-/// choice; otherwise it drains when that choice is answered.
+/// CR 701.38: The voting is over — emit the final tally (the reveal step for
+/// secret ballots) if anyone voted, and fan out per-choice sub-effects from the
+/// ballots in the ledger. The post-Vote continuation drains here only when no
+/// outcome parked a choice; otherwise it drains when that choice is answered.
 fn finalize_vote(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -3773,8 +3738,10 @@ fn finalize_vote(
         ..
     } = round;
     let tally_events_start = events.len();
-    // CR 701.38c: "whenever players finish voting" refers only to an actual vote.
-    if voter_scope.is_vote() {
+    // CR 701.38a + CR 701.38c: "whenever players finish voting" refers only to an
+    // actual vote, and nobody voted if a departure left nothing to vote for before
+    // the first ballot. The spell goes on either way.
+    if voter_scope.is_vote() && !ballots.is_empty() {
         events.push(GameEvent::VoteResolved {
             source_id,
             tallies: options
@@ -6069,13 +6036,7 @@ pub(super) fn handle_resolution_choice(
                 }
                 // CR 800.4g: the elected player makes the labels still to be made.
                 ZoneOpponentChooserPurpose::SubstituteChooser if suspended_vote.is_some() => {
-                    let mut round = suspended_vote
-                        .and_then(|vote| VoteRoundState::from_waiting_for(*vote))
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction(
-                                "the substitute election holds no vote".to_string(),
-                            )
-                        })?;
+                    let mut round = *suspended_vote.expect("the guard saw a suspended vote");
                     round.actor = crate::types::game_state::VoteActor::Delegated(opponent);
                     advance_vote_round(state, events, round)
                 }

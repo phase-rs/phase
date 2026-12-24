@@ -10011,7 +10011,9 @@ pub struct PendingVoteBallotIteration {
     pub ability_template: Box<AbilityDefinition>,
     /// CR 701.38d: the voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
-    /// for this voter. `None` only in frames saved before this was recorded.
+    /// for this voter. `None` only in a journaled frame written before this was
+    /// recorded: a save that still has such a ballot open is refused
+    /// ([`reject_legacy_open_vote`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_voter: Option<PlayerId>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
@@ -29348,6 +29350,48 @@ impl Serialize for PersistedGameState {
     }
 }
 
+/// Refuses a save that an older build took during a vote.
+///
+/// A departure re-reads the vote's candidates (CR 608.2d), and only an actual vote
+/// reports voting (CR 701.38c). A prompt without `voter_scope`, or an object vote
+/// without `candidate_filter`, doesn't record that, and neither can be told from
+/// the rest of the prompt: "each player votes" and "each opponent chooses" look
+/// the same. A ballot being carried out without `current_voter` can't be reseated
+/// (CR 800.4g). Only the live prompt and frames are read. The journal's record of
+/// a finished vote in the old shape asks nobody anything, so it still restores.
+fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
+    let missing = |value: &serde_json::Value, field: &str| value[field].is_null();
+    let waiting_for = &state["waiting_for"];
+    let vote = &waiting_for["data"];
+    let object_vote = vote["candidate_objects"]
+        .as_array()
+        .is_some_and(|candidates| !candidates.is_empty());
+    let prompt_is_legacy = waiting_for["type"] == "VoteChoice"
+        && (missing(vote, "voter_scope") || (object_vote && missing(vote, "candidate_filter")));
+
+    let resolution = state
+        .get("resolution_frames")
+        .unwrap_or(&state["resolution_stack"]);
+    let ballot_is_legacy = resolution["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|frame| frame["type"] == "VoteBallot")
+        .map(|frame| &frame["data"])
+        // The resolution wire's first version kept the ballot in its own field.
+        .chain(
+            state
+                .get("pending_vote_ballot_iteration")
+                .filter(|ballot| !ballot.is_null()),
+        )
+        .any(|ballot| missing(ballot, "current_voter"));
+
+    if prompt_is_legacy || ballot_is_legacy {
+        return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
+    }
+    Ok(())
+}
+
 /// Rejects the old prompt shape before deserializing a persisted game.
 ///
 /// A bare source ID cannot prove the source incarnation, its observed zone, or
@@ -29357,6 +29401,7 @@ impl Serialize for PersistedGameState {
 /// source-less resolution-only mode and deserializes as `source: None`.
 fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), String> {
     let state = value.get("state").unwrap_or(value);
+    reject_legacy_open_vote(state)?;
     let Some(waiting_for) = state.get("waiting_for") else {
         return Ok(());
     };
@@ -29715,9 +29760,41 @@ pub struct ResolutionOptionalPaymentOption {
     pub cost: AbilityCost,
 }
 
-/// Prompts saved before `WaitingFor::VoteChoice.voter_scope` existed.
+/// The scope read for a `WaitingFor::VoteChoice` written before `voter_scope`
+/// existed. Only the journal's record of a finished prompt can still lack it: a
+/// save whose vote is open is refused ([`reject_legacy_open_vote`]).
 fn default_vote_choice_scope() -> super::ability::VoterScope {
     super::ability::VoterScope::AllPlayers
+}
+
+/// CR 701.38: The round an open vote carries, as one value: every field of
+/// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
+/// this value, and the election of a substitute for a departed friend-or-foe
+/// labeler holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteRoundState {
+    pub player: PlayerId,
+    pub remaining_votes: u32,
+    pub options: Vec<String>,
+    pub option_labels: Vec<String>,
+    pub remaining_voters: Vec<(PlayerId, u32)>,
+    pub tallies: Vec<u32>,
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    // Mirrors `WaitingFor::VoteChoice.per_choice_effect`'s boxed shape so this
+    // round-state can be moved into it directly without re-boxing.
+    #[allow(clippy::vec_box)]
+    pub per_choice_effect: Vec<Box<super::ability::AbilityDefinition>>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
+    pub actor: VoteActor,
+    pub tally_mode: super::ability::VoteTally,
+    pub candidate_objects: im::Vector<ObjectId>,
+    pub outcome_template: Option<Box<super::ability::AbilityDefinition>>,
+    pub visibility: super::ability::VoteVisibility,
+    pub chain_root_targets: Vec<super::ability::TargetRef>,
+    pub voter_scope: super::ability::VoterScope,
+    pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
+    pub withdrawn_candidates: Vec<u32>,
 }
 
 /// Why a controller is selecting a player for a zone choice.
@@ -32465,11 +32542,11 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
-        /// CR 800.4g + CR 800.4h: the open `VoteChoice` whose labeling
+        /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
         /// controller left the game, held while a `SubstituteChooser` election
         /// picks who makes the remaining labels. `None` for every other choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        suspended_vote: Option<Box<WaitingFor>>,
+        suspended_vote: Option<Box<VoteRoundState>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -41692,6 +41769,9 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
+
+const LEGACY_OPEN_VOTE_ERROR: &str =
+    "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
     "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";

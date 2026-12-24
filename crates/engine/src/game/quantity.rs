@@ -31635,7 +31635,7 @@ mod tests {
 
         state.push_vote_ballot(crate::types::game_state::PendingVoteBallotIteration {
             ability_template: Box::new(ballot_template),
-            current_voter: None,
+            current_voter: Some(root.controller),
             remaining_voters: vec![root.controller],
             source_id: spell,
             controller: root.controller,
