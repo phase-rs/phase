@@ -28,8 +28,9 @@ const engine = () => getSharedAdapter();
 export function getAmountAssignmentControls(
   rows: [max: number, amount: number][],
   maxTotal?: number,
+  minTotal?: number,
 ) {
-  return engine().query("amountAssignmentControls", rows, maxTotal);
+  return engine().query("amountAssignmentControls", rows, maxTotal, minTotal);
 }
 
 export async function getCardFaceData(cardName: string) {

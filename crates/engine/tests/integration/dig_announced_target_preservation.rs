@@ -1,5 +1,6 @@
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -809,15 +810,21 @@ fn peer_preserves_object_and_independent_splice_targets_and_rechecks_departed_ob
         }
         // CR 608.2b: an illegal pump target is unaffected; its legal sibling guards reach.
         assert_eq!(
-            runner.state().objects[&target].power,
+            runner.state().objects[&target].power(Reader::Outside),
             Some(if remove_target { 2 } else { 4 })
         );
         assert_eq!(
-            runner.state().objects[&target].toughness,
+            runner.state().objects[&target].toughness(Reader::Outside),
             Some(if remove_target { 2 } else { 4 })
         );
-        assert_eq!(runner.state().objects[&sibling].power, Some(2));
-        assert_eq!(runner.state().objects[&sibling].toughness, Some(2));
+        assert_eq!(
+            runner.state().objects[&sibling].power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            runner.state().objects[&sibling].toughness(Reader::Outside),
+            Some(2)
+        );
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
@@ -912,6 +919,7 @@ fn direct_dig_action_preserves_own_target_and_binds_current_conditional_result()
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             };
             let pending = runner.state().active_ability_continuation().unwrap();
             assert_eq!(pending.chain.targets, expected_targets);
@@ -1032,6 +1040,7 @@ fn paused_dig_action_preserves_own_target_and_binds_settled_result() {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             };
             let mut events = runner
                 .act(GameAction::SelectCards {

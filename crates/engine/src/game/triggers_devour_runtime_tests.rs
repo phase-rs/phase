@@ -14,6 +14,7 @@
 //! `stack.rs:575` makes during normal spell resolution.
 
 use crate::database::synthesis::synthesize_all;
+use crate::game::object_reads::Reader;
 use crate::game::printed_cards::apply_card_face_to_object;
 use crate::game::zones::{create_object, move_to_zone};
 use crate::types::ability::{
@@ -89,10 +90,10 @@ fn battlefield_creature(state: &mut GameState, controller: PlayerId, name: &str)
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 
@@ -212,7 +213,7 @@ fn p1p1(state: &GameState, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

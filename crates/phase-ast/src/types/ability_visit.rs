@@ -595,7 +595,7 @@ where
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -797,10 +797,8 @@ where
         // objects the resolver finds by printed identity — they need no registry
         // seeding, and neither field is a nested ability/effect carrier.
         Effect::Meld { .. } => {}
-        // A spellbook draft conjures the chosen card, but the list lives on the
-        // card face (`metadata.spellbook`), not in the effect — the registry
-        // seed collects it directly from the face (see
-        // `collect_conjure_names_from_face`), so nothing to gather here.
+        // A spellbook draft conjures the chosen card; its list holds card names,
+        // not a nested ability or effect.
         Effect::DraftFromSpellbook { .. } => {}
         Effect::TurnFaceUp { .. } => {}
         Effect::TurnFaceDown { .. } => {}
@@ -1616,6 +1614,7 @@ pub(crate) fn static_condition(condition: &$($mut_)? StaticCondition, v: &mut im
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::DuringOpponentsTurn
         | StaticCondition::SharesColorWithMostCommonColorAmongPermanents

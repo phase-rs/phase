@@ -371,7 +371,7 @@ export const separatePilesPartitionWaitingForFactory =
       eligible: [],
       remaining_subjects: [],
       completed: [],
-      chooser: 0,
+      chooser: { kind: "Seat", player: 0 },
       source_id: 1,
     },
   }));
@@ -1288,6 +1288,10 @@ export class GameStateFactory extends Factory<GameState> {
         ? Math.max(...objects.map((o) => o.id)) + 1
         : 1,
     });
+  }
+
+  withActivationPreviewText(text: NonNullable<DerivedViews["activation_preview_text"]>) {
+    return this.params({ derived: { activation_preview_text: text } });
   }
 
   withStack(...entries: StackEntry[]) {

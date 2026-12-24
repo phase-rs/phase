@@ -15,9 +15,10 @@ use engine::analysis::decision_template::{
 use engine::analysis::loop_check::{LoopCertificate, ShortcutProposal, ShortcutResponse, WinKind};
 use engine::analysis::resource::{
     loop_detect_cost, loop_states_equal_modulo_resources, reset_loop_detect_cost, BoardDelta,
-    ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis,
+    ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
 };
@@ -832,7 +833,7 @@ fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_tally_limit(
         "the payment lands the tally exactly on its stored limit"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "Harnessed Lightning deals the amount paid"
     );
@@ -1009,7 +1010,7 @@ fn check_predecessor_energy_save(mut predecessor: serde_json::Value, ogre: Objec
         u32::MAX
     );
     assert_eq!(
-        restored.state().objects[&ogre].damage_marked,
+        restored.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "the restored prompt continues to Harnessed Lightning's damage"
     );
@@ -1527,9 +1528,11 @@ fn shortcut_accept_validation_does_not_take_the_shortcut() {
             actions.as_slice(),
             [GameAction::RespondToShortcut {
                 response: ShortcutResponse::Accept
+            }, GameAction::RespondToShortcut {
+                response: ShortcutResponse::Shorten { at_iteration: 0 }
             }, issued] if *issued == shorten
         ),
-        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shorten, got \
+        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shortens, got \
          {actions:?}"
     );
     assert_eq!(
@@ -2108,6 +2111,7 @@ fn loop_shortcut_acting_player_reads_proposer() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     let wf_a = WaitingFor::LoopShortcut {
         proposer: P1,
@@ -2499,6 +2503,7 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -2880,16 +2885,18 @@ const WITHERBLOOM_AFFINITY_ORACLE: &str =
 /// 1/1 Saproling creatures + Sprout Swarm ({1}{G}, Buyback {3}, Convoke) in P0's hand.
 /// Returns `(runner, sprout_id, fodder_ids)`. `Interactive` loop-detection ON.
 pub(crate) fn sprout_swarm_scenario(n_fodder: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    sprout_swarm_scenario_with_drain(n_fodder, None)
+    sprout_swarm_scenario_with_drain(n_fodder, None, |_| {})
 }
 
 /// As [`sprout_swarm_scenario`], but optionally adds a big "Test Drain Engine" permanent whose
 /// `drain_oracle` (a `"Whenever you cast a spell, ..."` trigger) fires on EACH recast and drains
 /// a resource axis in the LIVE recast body — the N4/N5/N6 no-offer negative controls. The engine
 /// is a 9/9 so a self-damage drain does not kill it within the 2-iteration detection drive.
+/// `extra` adds further permanents before the board is built.
 fn sprout_swarm_scenario_with_drain(
     n_fodder: usize,
     drain_oracle: Option<&str>,
+    extra: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2903,6 +2910,7 @@ fn sprout_swarm_scenario_with_drain(
     if let Some(oracle) = drain_oracle {
         scenario.add_creature_from_oracle(P0, "Test Drain Engine", 9, 9, oracle);
     }
+    extra(&mut scenario);
     let mut fodder = Vec::new();
     for _ in 0..n_fodder {
         fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
@@ -3021,6 +3029,108 @@ fn object_growth_51st_sprout_swarm_covers_and_offers() {
         ),
         "the traced cast is P0's, of the recastable Sprout Swarm"
     );
+}
+
+/// Casts Sprout Swarm with buyback and convoke on [`sprout_swarm_scenario`]'s board plus `extra`,
+/// then takes the offered loop twelve times both ways. Returns the offer, the taken board and the
+/// take records.
+fn sprout_swarm_take_of_twelve(
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameState, GameState, Vec<TakeCostRecord>) {
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, extra);
+    runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit()
+        .resolve();
+    let offer = runner.state().clone();
+    assert!(
+        matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the loop is offered, got {:?}",
+        offer.waiting_for
+    );
+    let (taken, (), records) =
+        taken_both_ways(&offer, |state| r6a_declare_and_accept_all(state, P0, 12));
+    assert_eq!(saproling_count(&taken), saproling_count(&offer) + 12);
+    (offer, taken, records)
+}
+
+/// The (count, delivered, performed, applied) of each take record.
+fn take_shape(records: &[TakeCostRecord]) -> Vec<(u32, u32, usize, u32)> {
+    records
+        .iter()
+        .map(|take| (take.count, take.delivered, take.cycles.len(), take.applied))
+        .collect()
+}
+
+/// One take of twelve that performs at most three repetitions and applies the rest.
+fn assert_twelve_applied_in_closed_form(records: &[TakeCostRecord]) {
+    let shape = take_shape(records);
+    let [(12, 12, performed, applied)] = shape.as_slice() else {
+        panic!("{shape:?}");
+    };
+    assert!(*performed <= 3 && *applied >= 9, "{shape:?}");
+}
+
+/// Meren of Clan Nel Toth's verbatim Oracle text.
+const MEREN_OF_CLAN_NEL_TOTH_ORACLE: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
+
+/// CR 603.4 + CR 608.2c + CR 732.1b: an opponent's Meren of Clan Nel Toth, whose end-step trigger
+/// the Sprout Swarm loop never fires, does not force every repetition of a take to be performed:
+/// its effect conditional is read only as that trigger resolves.
+#[test]
+fn a_take_beside_an_unfired_trigger_with_an_effect_conditional_applies_in_closed_form() {
+    let mut meren = None;
+    let (offer, _, records) = sprout_swarm_take_of_twelve(|scenario| {
+        meren = Some(
+            scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Meren of Clan Nel Toth",
+                    3,
+                    4,
+                    MEREN_OF_CLAN_NEL_TOTH_ORACLE,
+                )
+                .id(),
+        );
+    });
+    let meren = meren.expect("Meren is added");
+    assert!(
+        engine::analysis::resource::functioning_comparator_seats_for_tests(&offer)
+            .iter()
+            .any(|(source, _)| *source == meren),
+        "reach: Meren's effect conditional is a functioning read of the whole board"
+    );
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// The Meren row's board without Meren of Clan Nel Toth takes the same closed form.
+#[test]
+fn a_sprout_swarm_take_of_twelve_applies_in_closed_form() {
+    let (_, _, records) = sprout_swarm_take_of_twelve(|_| {});
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// CR 608.2c: Prismari Pianist ("Whenever you cast an instant or sorcery spell, create a 1/1 blue
+/// and red Elemental creature token. If that spell's mana value is 5 or greater, create three of
+/// those tokens instead.") fires on every recast, so its effect conditional stays watched through
+/// its pushed entry and every repetition of the take is still performed.
+#[test]
+fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() {
+    const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+    let elementals = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].name == "Elemental")
+            .count()
+    };
+    let (offer, taken, records) = sprout_swarm_take_of_twelve(|scenario| {
+        scenario.add_creature_from_oracle(P0, "Prismari Pianist", 2, 1, PIANIST);
+    });
+    assert_eq!(elementals(&taken), elementals(&offer) + 12);
+    assert_eq!(take_shape(&records), vec![(12, 12, 12, 0)]);
 }
 
 /// **CR 708.2a + CR 732.2a: a face-down permanent moves neither the offer verdict nor either
@@ -4239,6 +4349,7 @@ fn loop_shortcut_schema_redacts_hidden_targets_for_non_controller() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
         proposer: P0,
@@ -4757,9 +4868,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     let total = enum_variants(&enum_src, "WaitingFor").len();
     // 151: + `LibraryTopArrangement`, which carries no `DecisionTemplate`.
     // 152: + `ChooseDrawStepOrder`, which carries no `DecisionTemplate`.
+    // 153: + `EntryBlockingAttackerChoice { player, object_id, valid_attackers }`, which
+    // carries no `DecisionTemplate` (zero matches in its body).
     assert_eq!(
-        total, 152,
-        "`WaitingFor` has 152 variants at this tip, read off the `syn` parse. This number is \
+        total, 153,
+        "`WaitingFor` has 153 variants at this tip, read off the `syn` parse. This number is \
          pinned so a variant REMOVED is as visible as one added; if you added a variant and it \
          carries no `DecisionTemplate`, update this number. A wildly different count means the \
          reader lost its anchor, and every assertion below would then be measuring an empty enum"
@@ -5505,11 +5618,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
 /// flag and in its match config.
 #[test]
 fn a_legacy_on_save_loads_as_interactive() {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    let mut envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = &mut envelope["gameState"];
     state["loop_detection"] = serde_json::json!({ "type": "On" });
     state["match_config"]["loop_detection"] = serde_json::json!({ "type": "On" });
@@ -5527,12 +5636,7 @@ fn a_legacy_on_save_loads_as_interactive() {
 
 /// The migrated dellian dump's `gameState`, as a raw `serde_json::Value`.
 fn dellian_game_state_value() -> serde_json::Value {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    envelope["gameState"].clone()
+    engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()
 }
 
 /// R0c — the migrated fixture decodes through BOTH decoders, and an un-migrated one
@@ -9135,6 +9239,67 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
         "unprovable offer exposes no shortcut declaration to AI; got {unproven_candidates:?}"
     );
 
+    // CR 732.2a: an unprovable offer whose signature no producer bounded the count with is still
+    // unprovable; one a producer bounded is not.
+    let signed_reads = |scope: SignatureScope| {
+        let mut signed = runner.state().clone();
+        if let WaitingFor::LoopShortcut {
+            schema,
+            certificate,
+            period,
+            ..
+        } = &mut signed.waiting_for
+        {
+            schema.headroom =
+                engine::analysis::decision_template::RepresentableHeadroom::Unmeasured;
+            certificate.per_cycle = Some(PeriodSignature {
+                period: PeriodicDelta {
+                    delta: engine::analysis::resource::ResourceVector {
+                        life: std::collections::BTreeMap::from([(P1, -1)]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                scope,
+            });
+            certificate.win_kind_at = None;
+            *period = engine::game::period_confirm::ConfirmedPeriod::default();
+        }
+        let mut restored = signed.clone();
+        engine::types::game_state::normalize_restored_loop_shortcut_offer(&mut restored);
+        let declares = engine::ai_support::legal_actions(&signed)
+            .iter()
+            .any(|a| matches!(a, GameAction::DeclareShortcut { .. }));
+        engine::game::interaction::bind_interaction_authority(
+            &mut signed,
+            engine::types::interaction::InteractionSessionId("signed".into()),
+        )
+        .expect("binds authority");
+        let filtered = engine::game::visibility::filter_state_for_viewer(&signed, P0);
+        let view = engine::game::interaction::derive_viewer_interaction(&signed, &filtered, P0);
+        let publishes = view.opportunities.iter().any(|o| {
+            matches!(
+                &o.response,
+                engine::types::interaction::InteractionOpportunityResponse::Schema {
+                    spec: engine::types::interaction::InteractionResponseSpec::Shortcut { .. },
+                    ..
+                }
+            )
+        });
+        let survives = matches!(restored.waiting_for, WaitingFor::LoopShortcut { .. });
+        (publishes, declares, survives)
+    };
+    assert_eq!(
+        signed_reads(SignatureScope::Unbounded),
+        (false, false, false),
+        "an unbounded signature proves no count: (interaction, AI, restore)"
+    );
+    assert_eq!(
+        signed_reads(SignatureScope::EveryRepetition),
+        (true, true, true),
+        "a bounding signature proves the count: (interaction, AI, restore)"
+    );
+
     // Declaring against an unprovable offer returns to priority without opening a response window
     let p0_life = unproven_state.players[P0.0 as usize].life;
     for count in [3, 2, 1] {
@@ -9906,7 +10071,10 @@ fn restored_proposal(
         win_kind: certificate.win_kind,
         win_kind_at: None,
         template: None,
-        per_cycle: Some(PeriodSignature::EveryRepetition(per_cycle)),
+        per_cycle: Some(PeriodSignature {
+            period: per_cycle,
+            scope: SignatureScope::EveryRepetition,
+        }),
         shortened_by: None,
         published_declaration: None,
         leading_aims: Vec::new(),
@@ -10980,6 +11148,13 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         pc.delta.life.remove(&P1);
         pc
     };
+    // The statement describes no repetition, so the twin holds repetition 1 and only the
+    // departure comparison decides it.
+    let restored = |pc: PeriodicDelta| ShortcutProposal {
+        period: serde_json::from_value(serde_json::json!({ "items": [], "stated_until": 1 }))
+            .expect("a period stated until repetition 1"),
+        ..restored_proposal(&certificate, proposer, 1, blind(pc))
+    };
 
     // ⓐ TWO seats one repetition from their threshold; only one of them is in the signature.
     let mut both = state.clone();
@@ -10995,11 +11170,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         "REACH-GUARD: both seats are ALIVE going in, so the refusal below is about a departure \
          that really happens rather than one that could not"
     );
-    accept_restored_proposal(
-        &mut both,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published.clone())),
-    );
+    accept_restored_proposal(&mut both, proposer, restored(published.clone()));
     assert_eq!(
         seat_lives(&both),
         before,
@@ -11023,11 +11194,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     for (seat, life) in [(P1, 36), (P2, 1)] {
         one.players.iter_mut().find(|p| p.id == seat).unwrap().life = life;
     }
-    accept_restored_proposal(
-        &mut one,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published)),
-    );
+    accept_restored_proposal(&mut one, proposer, restored(published));
     assert_eq!(
         eliminated_seats(&one),
         vec![P2],
@@ -12955,9 +13122,8 @@ fn waiting_kind(waiting: &WaitingFor) -> String {
 }
 
 fn drive_cost_leg(mode: LoopDetectionMode, beats: usize) -> CostLeg {
-    let mut state = restore_dump(&gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    )));
+    let scenario = engine::types::game_state::dellian_loop_test_scenario();
+    let mut state = restore_dump(&scenario.to_string());
     state.loop_detection = mode;
     let pin = engine_live_opponents(&state, P0).first().copied();
 
@@ -13413,7 +13579,7 @@ fn self_damage_recast_offers(
     take_first: bool,
 ) -> Vec<Option<(bool, u32)>> {
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     runner.state_mut().loop_detection = mode;
     runner
         .cast(sprout)
@@ -13512,6 +13678,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut taker, sprout, fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     taker
         .cast(sprout)
@@ -13550,6 +13717,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     measured
         .cast(measured_sprout)
@@ -13589,8 +13757,8 @@ fn object_growth_self_damage_recast_is_counted() {
             .find(|id| capture.start.objects[id].name == "Test Drain Engine")
             .expect("reach: the engine is on the battlefield");
         assert_eq!(
-            capture.end.objects[&drain_engine].damage_marked,
-            capture.start.objects[&drain_engine].damage_marked + 1,
+            capture.end.objects[&drain_engine].damage_marked(Reader::Outside),
+            capture.start.objects[&drain_engine].damage_marked(Reader::Outside) + 1,
             "reach: the engine marks its own damage each repetition"
         );
         let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
@@ -13634,7 +13802,7 @@ fn object_growth_self_damage_recast_is_counted() {
 fn the_self_damage_recast_confirms_batch() {
     use engine::game::perf_counters::period_batch_counters;
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     let before = period_batch_counters();
     runner
         .cast(sprout)
@@ -13675,7 +13843,7 @@ fn the_self_damage_recast_confirms_batch() {
 /// A bought-back Sprout Swarm, cast with buyback and convoked by `fodder[0]`, with loop detection
 /// off. Returns `(runner, sprout, fodder)`.
 fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None);
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, |_| {});
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
     let committed = runner
         .cast(sprout)
@@ -14578,9 +14746,9 @@ fn bare_p2_refused_at_7(
         let _every = engine::game::period_batch::PerformEveryRepetition::enter();
         with_entries(|| submit_shorten(&mut every, 7))
     };
-    assert_eq!(entries, 49);
+    assert_eq!(entries, 98);
     let (refused, entries) = with_entries(|| submit_shorten(state, 7));
-    assert_eq!(entries, 14);
+    assert_eq!(entries, 28);
     assert_eq!(refused, performed);
     refused
 }
@@ -15124,4 +15292,60 @@ fn a_seat_that_may_not_answer_performs_nothing() {
     assert_eq!(cost, 0);
     let (_, cost) = with_entries(|| apply(state, P2, shorten_at(1)));
     assert!(cost > 0, "reach: P2's own Shorten performs the take");
+}
+
+/// CR 732.2a: a signature no producer bounded the count with predicts no crossing, so a
+/// declaration aiming every repetition at the seat its period drains conforms; the same period
+/// bounding the count departs that seat first.
+#[test]
+fn an_unbounded_signature_predicts_no_crossing_for_an_aim() {
+    use engine::analysis::decision_template::{
+        aims_survive_the_crossings, AimContext, AimViolation, ChoicePoint, DecisionGroupKey,
+        DecisionKind, DecisionSlot, DecisionTemplate, PinnedDecision, ReplayMode, TargetPin,
+    };
+    use engine::types::game_state::YieldTarget;
+    let state = GameState::new_two_player(7);
+    let source = YieldTarget::ThisObject {
+        source_id: ObjectId(10),
+        incarnation: None,
+        trigger_description: None,
+    };
+    let template = DecisionTemplate {
+        owner: P0,
+        decisions: vec![PinnedDecision::Targets {
+            slot: DecisionSlot::first(source.clone(), ChoicePoint::AnnouncedTarget),
+            targets: vec![TargetPin::Player(P1)],
+        }],
+        replay: ReplayMode::Static,
+        key: DecisionGroupKey::from_sources(&[source], DecisionKind::LoopChoice),
+    };
+    let aims = |scope| {
+        let signature = PeriodSignature {
+            period: PeriodicDelta {
+                delta: engine::analysis::resource::ResourceVector {
+                    life: std::collections::BTreeMap::from([(P1, -1)]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            scope,
+        };
+        aims_survive_the_crossings(
+            &[],
+            &template,
+            30,
+            AimContext {
+                proposer: P0,
+                per_cycle: Some(&signature),
+                published: None,
+            },
+            &state,
+        )
+    };
+    assert_eq!(aims(SignatureScope::Unbounded), Ok(()));
+    let bounded = aims(SignatureScope::EveryRepetition);
+    assert!(
+        matches!(bounded, Err(AimViolation::AimsAtDepartedSeat { .. })),
+        "{bounded:?}"
+    );
 }

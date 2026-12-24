@@ -1,6 +1,7 @@
 //! CR 603.2c, 614.6, 701.17a: a combat damage substitute mills physical cards;
 //! every qualifying card move triggers each printed observer once.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
 use engine::game::combat::AttackTarget;
@@ -233,7 +234,11 @@ impl Trace {
         for token in zombies {
             assert!(created.contains(&token.id));
             assert_eq!(
-                (token.controller, token.power, token.toughness),
+                (
+                    token.controller,
+                    token.power(Reader::Outside),
+                    token.toughness(Reader::Outside)
+                ),
                 (P0, Some(2), Some(2))
             );
             assert_eq!(token.card_types.core_types.as_slice(), [CoreType::Creature]);
@@ -559,7 +564,7 @@ fn szadek_mill_reaches_two_independent_printed_watchers() {
     assert!(r.state().resolution_stack.is_empty());
     assert_eq!(
         r.state().objects[&szadek]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -571,7 +576,7 @@ fn szadek_mill_reaches_two_independent_printed_watchers() {
     trace.assert_zombies(&r, source, 2);
     assert_eq!(
         r.state().objects[&watcher]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -673,7 +678,7 @@ fn early_mill_waits_for_later_defenders_replacement_choice() {
     trace.assert_zombies(&r, source, 1);
     assert_eq!((r.life(P1), r.life(p2)), (20, 20));
     assert!(!r.state().objects[&szadek]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }
 
@@ -953,7 +958,7 @@ fn earlier_mill_reaches_an_observer_whose_departure_is_claimed() {
     assert_eq!(r.state().objects[&glowing].zone, Zone::Library);
     assert_eq!(
         r.state().objects[&ozolith]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

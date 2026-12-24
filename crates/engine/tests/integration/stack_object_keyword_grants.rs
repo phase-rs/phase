@@ -51,18 +51,35 @@
 //!   resolution — the destination rebound displaces. This is what makes the Exile assertion a
 //!   real end-to-end discriminator rather than a restatement of the keyword assertion.
 
-use engine::ai_support::legal_actions_for_viewer;
+use engine::ai_support::{legal_actions, legal_actions_for_viewer, AiDecisionContract};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::filter_state_for_viewer;
 use engine::game::functioning_abilities::active_static_definitions;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::keywords::stack_has_split_second;
-use engine::game::scenario::{GameScenario, Outcome, P0, P1};
-use engine::types::ability::{ContinuousModification, DelayedTriggerCondition, TargetRef};
-use engine::types::actions::GameAction;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{
+    ContinuousModification, DelayedTriggerCondition, KeywordAction, TargetRef,
+};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    AlternativeCastKeyword, CastPaymentMode, GameState, PayCostKind, PersistedGameState,
+    StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionActionCode, InteractionAvailability, InteractionChoice, InteractionOpportunity,
+    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionReasonCode,
+    InteractionResponse, InteractionResponseSpec, InteractionSessionId, InteractionSubmission,
+};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -417,7 +434,7 @@ fn ogre_battledriver_still_grants_haste_on_the_battlefield() {
          battlefield permanent is still Zone::Battlefield."
     );
     assert_eq!(
-        runner.state().objects[&entering].power,
+        runner.state().objects[&entering].power(Reader::Outside),
         Some(4),
         "REGRESSION: the +2/+0 rides on the SAME TCE as the haste grant — if the zone-domain \
          change had disturbed the battlefield population, the pump would vanish with it"
@@ -528,6 +545,15 @@ fn samut_responses(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId
     (shock, pyromancer, mountain)
 }
 
+fn stack_ids(state: &GameState) -> Vec<ObjectId> {
+    state.stack.iter().map(|entry| entry.id).collect()
+}
+
+fn is_split_second_refusal(err: &EngineError) -> bool {
+    matches!(err, EngineError::ActionNotAllowed(message)
+        if message == "Split second prevents activating a non-mana ability")
+}
+
 fn shock_offer(actions: &[GameAction], shock: ObjectId) -> bool {
     actions.iter().any(
         |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == shock),
@@ -579,8 +605,7 @@ fn samut_grants_split_second_to_both_spell_types_and_limits_priority_responses()
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect_err("ordinary nonmana activation is prohibited");
-        assert!(matches!(err, EngineError::ActionNotAllowed(message)
-            if message == "Split second prevents activating a non-mana ability"));
+        assert!(is_split_second_refusal(&err), "{err:?}");
         assert!(!cast.state().objects[&pyromancer].tapped);
         assert_eq!(cast.state().stack.len(), 1);
         let mana = actions_by_object
@@ -592,9 +617,20 @@ fn samut_grants_split_second_to_both_spell_types_and_limits_priority_responses()
             })
             .cloned()
             .expect("Mountain can still make mana");
-        let before = cast.state().players[1].mana_pool.total();
+        let before = cast.state().players[1].mana_pool.clone();
         cast.act(mana).unwrap();
-        assert_eq!(cast.state().players[1].mana_pool.total(), before + 1);
+        let after = &cast.state().players[1].mana_pool;
+        assert_eq!(after.total(), before.total() + 1);
+        assert_eq!(
+            after.count_color(ManaType::Red),
+            before.count_color(ManaType::Red) + 1
+        );
+        assert!(cast.state().objects[&mountain].tapped);
+        assert_eq!(stack_ids(cast.state()), [burn]);
+        assert!(matches!(
+            cast.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
 
         let outcome = cast.resolve();
         outcome.assert_life_delta(P1, -3);
@@ -674,6 +710,674 @@ fn samut_limits_the_grant_by_spell_controller_and_type() {
     let outcome = cast.resolve();
     outcome.assert_life_delta(P0, -1);
     assert_resolved(&outcome, bears, Zone::Battlefield);
+}
+
+/// Builds the scenario and hands P1 the turn: P1 is active with priority in an
+/// empty main phase.
+fn build_on_p1_turn(scenario: GameScenario) -> GameRunner {
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner
+}
+
+fn assert_p1_priority(state: &GameState) {
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P1 }),
+        "expected P1's priority, got {:?}",
+        state.waiting_for
+    );
+}
+
+/// From P1's priority: P1 passes, P0 casts Bolt at P1 with Samut's split second,
+/// and P0 passes priority back to P1.
+fn p0_answers_with_split_second_bolt(runner: &mut GameRunner, bolt: ObjectId) {
+    assert_p1_priority(runner.state());
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(bolt).target_player(P1).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_live_spell(runner.state(), bolt, P0, CoreType::Instant);
+    assert!(has_kw(runner.state(), bolt, &Keyword::SplitSecond));
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.id),
+        Some(bolt)
+    );
+    assert_p1_priority(runner.state());
+}
+
+/// The parts of the state an activation's prompt, payment or stack entry would
+/// change: the pending decision, the stack, tapped permanents and P1's mana.
+fn activation_footprint(
+    state: &GameState,
+) -> (WaitingFor, Vec<ObjectId>, Vec<(ObjectId, bool)>, usize) {
+    (
+        state.waiting_for.clone(),
+        stack_ids(state),
+        state
+            .battlefield
+            .iter()
+            .map(|id| (*id, state.objects[id].tapped))
+            .collect(),
+        state.players[1].mana_pool.total(),
+    )
+}
+
+/// CR 702.61a: crew is an activated ability that isn't a mana ability, so it
+/// can't be activated while any spell on the stack has split second, even with a
+/// triggered ability above that spell. CR 702.61b: turning a creature face up is
+/// a special action and its trigger still goes on the stack. The restriction
+/// ends with the split-second spell, while an ordinary spell is still pending.
+#[test]
+fn samut_split_second_stops_crew_until_the_spell_leaves_the_stack() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let copter = scenario.add_real_card(P1, "Smuggler's Copter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let seer = scenario.add_real_card(P1, "Fathom Seer", Zone::Hand, db);
+    let shock = red_spell(&mut scenario, P1, SHOCK, CoreType::Instant, &[]);
+    let islands = [
+        scenario.add_basic_land(P1, ManaColor::Blue),
+        scenario.add_basic_land(P1, ManaColor::Blue),
+    ];
+    scenario.add_basic_land(P1, ManaColor::Red);
+    // {3} for the face-down Seer; the Mountain pays for Shock.
+    seed_mana(&mut scenario, P1, &[ManaType::Colorless; 3]);
+    // Fathom Seer draws two cards.
+    scenario.with_library_top(P1, &["Opt", "Ponder", "Preordain"]);
+    let mut runner = build_on_p1_turn(scenario);
+
+    // Setup: Fathom Seer resolves face down.
+    let card_id = runner.state().objects[&seer].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: seer,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AlternativeCastChoice {
+                keyword: AlternativeCastKeyword::FaceDown,
+                ..
+            }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .unwrap();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&seer].zone, Zone::Battlefield);
+    assert!(runner.state().objects[&seer].face_down);
+
+    // P1's ordinary Shock, then P0's split-second Bolt above it.
+    assert_p1_priority(runner.state());
+    runner.cast(shock).target_player(P0).commit();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    assert_eq!(stack_ids(runner.state()), [shock, bolt]);
+    assert!(!has_kw(runner.state(), shock, &Keyword::SplitSecond));
+
+    let crew = GameAction::CrewVehicle {
+        vehicle_id: copter,
+        creature_ids: vec![],
+    };
+    let assert_crew_refused = |runner: &mut GameRunner| {
+        let before = activation_footprint(runner.state());
+        let err = runner
+            .act(crew.clone())
+            .expect_err("crew can't be activated under split second");
+        assert!(is_split_second_refusal(&err), "{err:?}");
+        assert_eq!(activation_footprint(runner.state()), before);
+        assert!(!runner.state().objects[&bears].tapped);
+    };
+    assert_crew_refused(&mut runner);
+    let (viewer_actions, _, _) = legal_actions_for_viewer(runner.state(), P1);
+    assert!(!viewer_actions.contains(&crew));
+    assert!(!legal_actions(runner.state()).contains(&crew));
+
+    // Turning Fathom Seer face up is still offered, and its trigger goes above Bolt.
+    let turn_up = GameAction::TurnFaceUp {
+        object_id: seer,
+        x: Some(0),
+    };
+    assert!(viewer_actions.contains(&turn_up), "{viewer_actions:?}");
+    runner.act(turn_up).unwrap();
+    let WaitingFor::PayCost {
+        player: P1,
+        kind: PayCostKind::ReturnToHand,
+        count: 2,
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the return-two-Islands payment, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(islands.iter().all(|island| choices.contains(island)));
+    runner
+        .act(GameAction::SelectCards {
+            cards: islands.to_vec(),
+        })
+        .unwrap();
+    assert!(!runner.state().objects[&seer].face_down);
+    for island in islands {
+        assert_eq!(runner.state().objects[&island].zone, Zone::Hand);
+    }
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(stack_ids(runner.state())[..2], [shock, bolt]);
+    let trigger = runner.state().stack.last().unwrap();
+    assert_eq!(trigger.controller, P1);
+    assert!(
+        matches!(&trigger.kind, StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == seer),
+        "{:?}",
+        trigger.kind
+    );
+    assert_p1_priority(runner.state());
+    assert_crew_refused(&mut runner);
+
+    // The trigger resolves, then Bolt; Shock is still pending.
+    runner.resolve_top();
+    assert_eq!(stack_ids(runner.state()), [shock, bolt]);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(stack_ids(runner.state()), [shock]);
+    assert!(!stack_has_split_second(runner.state()));
+    assert_p1_priority(runner.state());
+
+    // The same crew activation is now offered, accepted and resolves.
+    let (viewer_actions, _, _) = legal_actions_for_viewer(runner.state(), P1);
+    assert!(viewer_actions.contains(&crew), "{viewer_actions:?}");
+    assert!(legal_actions(runner.state()).contains(&crew));
+    runner.act(crew).unwrap();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::CrewVehicle { player: P1, vehicle_id, eligible_creatures, .. }
+            if *vehicle_id == copter && eligible_creatures.contains(&bears)),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![bears],
+        })
+        .unwrap();
+    assert!(runner.state().objects[&bears].tapped);
+    assert!(matches!(
+        runner.state().stack.last().map(|entry| &entry.kind),
+        Some(StackEntryKind::KeywordAction {
+            action: KeywordAction::Crew { .. }
+        })
+    ));
+    runner.resolve_top();
+    let types = &runner.state().objects[&copter].card_types.core_types;
+    assert!(types.contains(&CoreType::Artifact) && types.contains(&CoreType::Creature));
+    assert_eq!(stack_ids(runner.state()), [shock]);
+    assert_p1_priority(runner.state());
+}
+
+/// CR 702.61a: equip, station and saddle are activated abilities that aren't
+/// mana abilities, so split second refuses each of them. They are also
+/// sorcery-speed (CR 702.6a, CR 702.184a, CR 702.171a), so the reason given is
+/// what shows the split-second check was reached. The control submits the same
+/// action in the empty main phase the Bolt was cast into.
+#[test]
+fn samut_split_second_refuses_equip_station_and_saddle() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let bonesplitter = scenario.add_real_card(P1, "Bonesplitter", Zone::Battlefield, db);
+    let seedship = scenario.add_real_card(P1, "Sledge-Class Seedship", Zone::Battlefield, db);
+    let possum = scenario.add_real_card(P1, "Rambling Possum", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    // An untapped mana source, so a mana payment would show in the footprint.
+    scenario.add_basic_land(P1, ManaColor::Green);
+    let mut runner = build_on_p1_turn(scenario);
+    let main_phase = runner.state().clone();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    let under_bolt = runner.state().clone();
+    assert_eq!(stack_ids(&under_bolt), [bolt]);
+
+    let equip = GameAction::Equip {
+        equipment_id: bonesplitter,
+        target_id: bears,
+    };
+    let station = |creature_id| GameAction::ActivateStation {
+        spacecraft_id: seedship,
+        creature_id,
+    };
+    let saddle = |creature_ids| GameAction::SaddleMount {
+        mount_id: possum,
+        creature_ids,
+    };
+    // (card, activation from priority, prompt it opens, answer to that prompt)
+    let rows = [
+        ("Bonesplitter", equip.clone(), "EquipTarget", equip),
+        (
+            "Sledge-Class Seedship",
+            station(None),
+            "StationTarget",
+            station(Some(bears)),
+        ),
+        (
+            "Rambling Possum",
+            saddle(vec![]),
+            "SaddleMount",
+            saddle(vec![bears]),
+        ),
+    ];
+
+    let mut other_reasons = Vec::new();
+    for (card, activate, prompt, answer) in rows {
+        let mut refused = GameRunner::from_state(under_bolt.clone());
+        let err = refused
+            .act(activate.clone())
+            .expect_err("a nonmana activation is refused under split second");
+        if !is_split_second_refusal(&err) {
+            other_reasons.push((card, err.to_string()));
+        }
+        assert_eq!(
+            activation_footprint(refused.state()),
+            activation_footprint(&under_bolt),
+            "{card}"
+        );
+
+        let mut control = GameRunner::from_state(main_phase.clone());
+        control.act(activate).unwrap();
+        assert_eq!(control.waiting_for_kind(), prompt, "{card}");
+        control.act(answer).unwrap();
+        assert_eq!(control.state().stack.len(), 1, "{card}");
+        control.resolve_top();
+        let state = control.state();
+        assert!(state.stack.is_empty(), "{card}");
+        assert_p1_priority(state);
+        match card {
+            "Bonesplitter" => assert!(state.objects[&bears].attachments.contains(&bonesplitter)),
+            "Sledge-Class Seedship" => {
+                assert!(state.objects[&bears].tapped);
+                assert_eq!(
+                    state.objects[&seedship]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Generic("charge".to_string())),
+                    Some(&2)
+                );
+            }
+            _ => {
+                assert!(state.objects[&bears].tapped);
+                assert!(state.objects[&possum].is_saddled);
+                assert_eq!(state.objects[&possum].saddled_by, [bears]);
+            }
+        }
+    }
+    assert!(
+        other_reasons.is_empty(),
+        "refused for a reason other than split second: {other_reasons:?}"
+    );
+}
+
+/// CR 702.61a + CR 602.2b: older versions could open an activation's creature
+/// prompt under split second, and a save keeps it. The restored prompt offers
+/// no answer, refuses a submitted one before anything is paid, and can be
+/// canceled. The control restores the same prompt without the Bolt.
+#[test]
+fn samut_split_second_leaves_only_cancel_on_a_saved_activation_prompt() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let copter = scenario.add_real_card(P1, "Smuggler's Copter", Zone::Battlefield, db);
+    let bonesplitter = scenario.add_real_card(P1, "Bonesplitter", Zone::Battlefield, db);
+    let seedship = scenario.add_real_card(P1, "Sledge-Class Seedship", Zone::Battlefield, db);
+    let possum = scenario.add_real_card(P1, "Rambling Possum", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = build_on_p1_turn(scenario);
+    let main_phase = runner.state().clone();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    let under_bolt = runner.state().clone();
+
+    let crew = |creature_ids| GameAction::CrewVehicle {
+        vehicle_id: copter,
+        creature_ids,
+    };
+    let saddle = |creature_ids| GameAction::SaddleMount {
+        mount_id: possum,
+        creature_ids,
+    };
+    let station = |creature_id| GameAction::ActivateStation {
+        spacecraft_id: seedship,
+        creature_id,
+    };
+    let equip = GameAction::Equip {
+        equipment_id: bonesplitter,
+        target_id: bears,
+    };
+    let restore = |board: &GameState, prompt: &WaitingFor| {
+        let mut saved = serde_json::to_value(board).expect("save the game");
+        saved["waiting_for"] = serde_json::to_value(prompt).expect("save the prompt");
+        serde_json::from_value::<PersistedGameState>(saved)
+            .expect("decode the save")
+            .into_game_state()
+            .expect("restore the save")
+    };
+    let issued = |state: &GameState| -> Vec<GameAction> {
+        AiDecisionContract::issue(state, P1)
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    };
+    // Creatures the prompt itself lists, which is what a player's client shows.
+    let listed = |state: &GameState| match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            eligible_creatures, ..
+        }
+        | WaitingFor::SaddleMount {
+            eligible_creatures, ..
+        }
+        | WaitingFor::StationTarget {
+            eligible_creatures, ..
+        } => eligible_creatures.clone(),
+        WaitingFor::EquipTarget { valid_targets, .. } => valid_targets.clone(),
+        other => panic!("expected an activation prompt, got {other:?}"),
+    };
+    // Crew and saddle also list what each creature contributes.
+    let contributed = |waiting_for: &WaitingFor| match waiting_for {
+        WaitingFor::CrewVehicle { contributions, .. }
+        | WaitingFor::SaddleMount { contributions, .. } => Some(contributions.len()),
+        _ => None,
+    };
+
+    let mut still_offered = Vec::new();
+    for (prompt_kind, activate, answer) in [
+        ("CrewVehicle", crew(vec![]), crew(vec![bears])),
+        ("SaddleMount", saddle(vec![]), saddle(vec![bears])),
+        ("StationTarget", station(None), station(Some(bears))),
+        ("EquipTarget", equip.clone(), equip),
+    ] {
+        let mut opener = GameRunner::from_state(main_phase.clone());
+        opener.act(activate).unwrap();
+        assert_eq!(opener.waiting_for_kind(), prompt_kind);
+        let prompt = opener.state().waiting_for.clone();
+        assert_ne!(contributed(&prompt), Some(0), "{prompt_kind}");
+
+        let mut control = GameRunner::from_state(restore(&main_phase, &prompt));
+        assert_eq!(control.state().waiting_for, prompt);
+        assert!(issued(control.state()).contains(&answer), "{prompt_kind}");
+        control.act(answer.clone()).unwrap();
+        assert_eq!(control.state().stack.len(), 1, "{prompt_kind}");
+
+        let mut legacy = GameRunner::from_state(restore(&under_bolt, &prompt));
+        assert_eq!(legacy.waiting_for_kind(), prompt_kind);
+        assert!(stack_has_split_second(legacy.state()));
+        let offers = issued(legacy.state());
+        let creatures = listed(legacy.state());
+        assert_eq!(
+            contributed(&legacy.state().waiting_for),
+            contributed(&prompt).map(|_| 0),
+            "{prompt_kind}"
+        );
+        let (viewer_actions, _, _) = legal_actions_for_viewer(legacy.state(), P1);
+        assert!(viewer_actions.contains(&GameAction::CancelCast));
+        assert!(!viewer_actions.contains(&answer), "{prompt_kind}");
+        if offers != [GameAction::CancelCast] || !creatures.is_empty() {
+            still_offered.push((prompt_kind, offers, creatures));
+        }
+
+        let before = activation_footprint(legacy.state());
+        let err = legacy
+            .act(answer)
+            .expect_err("the saved activation can't be completed under split second");
+        assert!(is_split_second_refusal(&err), "{prompt_kind}: {err:?}");
+        assert_eq!(activation_footprint(legacy.state()), before);
+        legacy.act(GameAction::CancelCast).unwrap();
+        assert_p1_priority(legacy.state());
+        assert_eq!(stack_ids(legacy.state()), [bolt], "{prompt_kind}");
+        assert!(!legacy.state().objects[&bears].tapped);
+    }
+    assert!(
+        still_offered.is_empty(),
+        "answers offered under split second: {still_offered:?}"
+    );
+}
+
+/// How a client answers a restored activation prompt when it only uses the
+/// interaction opportunities the engine publishes.
+fn typed_opportunity(state: &GameState) -> (InteractionOpportunity, InteractionAvailability) {
+    let view = derive_viewer_interaction(state, &filter_state_for_viewer(state, P1), P1);
+    assert!(view.can_submit);
+    assert_eq!(view.opportunities.len(), 1, "{:?}", view.opportunities);
+    let opportunity = view.opportunities.into_iter().next().unwrap();
+    (opportunity, view.availability)
+}
+
+/// Saves `board` at `prompt`, loads it, and opens an interaction session.
+fn reload_at_prompt(board: &GameState, prompt: &WaitingFor) -> GameState {
+    let mut at_prompt = board.clone();
+    at_prompt.waiting_for = prompt.clone();
+    let saved = serde_json::to_string(&PersistedGameState::capture(at_prompt)).expect("save");
+    let mut restored = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("decode the save")
+        .into_game_state()
+        .expect("restore the save");
+    bind_interaction_authority(
+        &mut restored,
+        InteractionSessionId("restored-activation-prompt".into()),
+    )
+    .expect("bind the restored game");
+    restored
+}
+
+/// CR 702.61a + CR 602.2b: `activate` opens `prompt_kind` for P1's `source`.
+/// Saved there and loaded, the prompt still publishes and accepts its creatures:
+/// crew and saddle tap any number of them (CR 702.122a, CR 702.171a), so both can
+/// pay even though either is enough; station taps one (CR 702.184a); equip taps
+/// none.
+/// With a split-second spell on the stack it publishes cancel and nothing else,
+/// and that choice returns priority with nothing paid.
+fn check_restored_prompt_on_typed_surface(
+    source: &str,
+    prompt_kind: &str,
+    activate: impl Fn(ObjectId, ObjectId) -> GameAction,
+) {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let source = scenario.add_real_card(P1, source, Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    // Equip opens a prompt only when there is more than one creature to choose.
+    let seer = scenario.add_real_card(P1, "Fathom Seer", Zone::Battlefield, db);
+    let mut runner = build_on_p1_turn(scenario);
+    let main_phase = runner.state().clone();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    let under_bolt = runner.state().clone();
+
+    let mut opener = GameRunner::from_state(main_phase.clone());
+    opener.act(activate(source, bears)).unwrap();
+    assert_eq!(opener.waiting_for_kind(), prompt_kind);
+    let prompt = opener.state().waiting_for.clone();
+
+    // Legal: the creatures are published and accepted.
+    let mut legal = reload_at_prompt(&main_phase, &prompt);
+    assert_eq!(legal.waiting_for, prompt);
+    let (opportunity, _) = typed_opportunity(&legal);
+    let choice_for = |choices: &[InteractionChoice], creature: ObjectId| {
+        choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(surface, InteractionPresentationSurface::Object { reference, .. }
+                        if *reference == creature.0.to_string())
+                })
+            })
+            .unwrap_or_else(|| panic!("{prompt_kind}: {creature:?} is not in {choices:?}"))
+            .id
+            .clone()
+    };
+    let (response, tapped) = match (prompt_kind, &opportunity.response) {
+        (
+            "CrewVehicle" | "SaddleMount",
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select { .. },
+                candidates,
+            },
+        ) => (
+            InteractionResponse::Select {
+                choice_ids: vec![choice_for(candidates, bears), choice_for(candidates, seer)],
+            },
+            vec![bears, seer],
+        ),
+        (
+            "StationTarget",
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select { .. },
+                candidates,
+            },
+        ) => (
+            InteractionResponse::Select {
+                choice_ids: vec![choice_for(candidates, bears)],
+            },
+            vec![bears],
+        ),
+        ("EquipTarget", InteractionOpportunityResponse::ExactChoices { choices }) => (
+            InteractionResponse::Choose {
+                choice_id: choice_for(choices, bears),
+            },
+            vec![],
+        ),
+        (_, other) => panic!("{prompt_kind}: unexpected response {other:?}"),
+    };
+    submit_interaction(
+        &mut legal,
+        P1,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id,
+            response,
+        },
+    )
+    .expect("a legal restored prompt accepts its creatures");
+    assert_eq!(legal.stack.len(), 1);
+    assert!(matches!(
+        legal.stack.last().unwrap().kind,
+        StackEntryKind::KeywordAction { .. }
+    ));
+    for creature in [bears, seer] {
+        assert_eq!(
+            legal.objects[&creature].tapped,
+            tapped.contains(&creature),
+            "{prompt_kind}: {creature:?}"
+        );
+    }
+    assert_p1_priority(&legal);
+
+    // Under split second: only cancel is published.
+    let mut blocked = reload_at_prompt(&under_bolt, &prompt);
+    assert!(stack_has_split_second(&blocked));
+    assert_eq!(
+        GameRunner::from_state(blocked.clone()).waiting_for_kind(),
+        prompt_kind
+    );
+    let (opportunity, availability) = typed_opportunity(&blocked);
+    assert_eq!(
+        availability,
+        InteractionAvailability::EscapeOnly {
+            reason: InteractionReasonCode::CancelOnly
+        },
+        "{prompt_kind}: the restored prompt must publish a way out: {:?}",
+        opportunity.response
+    );
+    let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+        panic!("{prompt_kind}: {:?}", opportunity.response);
+    };
+    let [cancel] = choices.as_slice() else {
+        panic!("{prompt_kind}: expected only cancel, got {choices:?}");
+    };
+    assert!(cancel.surfaces.iter().any(|surface| matches!(
+        surface,
+        InteractionPresentationSurface::Action {
+            code: InteractionActionCode::CancelCast,
+            ..
+        }
+    )));
+
+    let applied = submit_interaction(
+        &mut blocked,
+        P1,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id,
+            response: InteractionResponse::Choose {
+                choice_id: cancel.id.clone(),
+            },
+        },
+    )
+    .expect("the published cancel is accepted");
+    assert_eq!(applied.action, GameAction::CancelCast);
+    // P1's priority, the stack, tapped permanents and mana are as before the prompt.
+    assert_p1_priority(&blocked);
+    assert_eq!(
+        activation_footprint(&blocked),
+        activation_footprint(&under_bolt),
+        "{prompt_kind}"
+    );
+    assert_eq!(stack_ids(&blocked), [bolt]);
+    assert!(stack_has_split_second(&blocked));
+    assert!(!blocked.objects[&bears].tapped);
+}
+
+#[test]
+fn split_second_crew_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface("Smuggler's Copter", "CrewVehicle", |vehicle_id, _| {
+        GameAction::CrewVehicle {
+            vehicle_id,
+            creature_ids: vec![],
+        }
+    });
+}
+
+#[test]
+fn split_second_saddle_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface("Rambling Possum", "SaddleMount", |mount_id, _| {
+        GameAction::SaddleMount {
+            mount_id,
+            creature_ids: vec![],
+        }
+    });
+}
+
+#[test]
+fn split_second_station_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface(
+        "Sledge-Class Seedship",
+        "StationTarget",
+        |spacecraft_id, _| GameAction::ActivateStation {
+            spacecraft_id,
+            creature_id: None,
+        },
+    );
+}
+
+#[test]
+fn split_second_equip_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface(
+        "Bonesplitter",
+        "EquipTarget",
+        |equipment_id, target_id| GameAction::Equip {
+            equipment_id,
+            target_id,
+        },
+    );
 }
 
 fn add_firesong(scenario: &mut GameScenario) -> ObjectId {
@@ -806,7 +1510,10 @@ fn a_green_fight_spell_gets_no_firesong_lifelink_and_fighters_deal_the_damage() 
         let outcome = cast.resolve();
         outcome.assert_zone(&[bears], Zone::Graveyard);
         outcome.assert_zone(&[dreadmaw], Zone::Battlefield);
-        assert_eq!(outcome.state().objects[&dreadmaw].damage_marked, 2);
+        assert_eq!(
+            outcome.state().objects[&dreadmaw].damage_marked(Reader::Outside),
+            2
+        );
         assert!(outcome.events().iter().any(|event| matches!(event,
             GameEvent::DamageDealt { source_id, target: TargetRef::Object(target), amount: 2, .. }
                 if *source_id == bears && *target == dreadmaw)));

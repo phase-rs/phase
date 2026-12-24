@@ -15,6 +15,7 @@
 //! applied to that total (CR 810.9), which stops at the same `i32` limit.
 //! Energy and player counters keep refusing a total past `u32::MAX`.
 
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -64,8 +65,8 @@ fn serra_ascendant_after_a_pass(
     let object = &state.objects[&ascendant];
     (
         (
-            object.power,
-            object.toughness,
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside),
             object.has_keyword(&Keyword::Flying),
         ),
         [team_life_total(state, P0), team_life_total(state, P1)],
@@ -220,11 +221,17 @@ fn elenda_uses_the_horde_survivors_dealt_total_for_her_first_threshold() {
     scenario.with_mana_pool(P1, mana_pool(ManaType::Green, 1));
     let mut runner = scenario.build();
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&elenda].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&elenda].power(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().starting_life_total(P1), 70);
     let outcome = runner.cast(elves).resolve();
     assert_eq!(life_changes(outcome.events()), [(P1, 1, Some(71))]);
-    assert_eq!(runner.state().objects[&elenda].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&elenda].power(Reader::Outside),
+        Some(5)
+    );
     assert!(runner.state().objects[&elenda]
         .keywords
         .contains(&Keyword::Menace));
@@ -264,13 +271,13 @@ fn angel_shared_readback_uses_the_actors_replaced_gain_not_the_nominal_target() 
         assert_eq!(runner.state().players[1].life_gained_this_turn, 0);
         assert_eq!(
             runner.state().objects[&ours]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1)
         );
         assert_eq!(
             runner.state().objects[&theirs]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             None
         );
@@ -328,11 +335,11 @@ fn ouroboroid_at_the_power_cap_resolves_dazzling_reflection_at_the_life_cap() {
             .objects
             .get_mut(&ouroboroid)
             .expect("Ouroboroid is on the battlefield")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
         engine::game::layers::evaluate_layers(runner.state_mut());
         assert_eq!(
-            runner.state().objects[&ouroboroid].power,
+            runner.state().objects[&ouroboroid].power(Reader::Outside),
             Some(power),
             "reach guard: Ouroboroid's power with {counters} counters"
         );
@@ -576,7 +583,7 @@ fn life_gain_triggers_fire_for_a_player_at_the_cap() {
         );
         assert_eq!(
             runner.state().objects[&pridemate]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1301,7 +1308,7 @@ fn a_two_headed_giant_team_caps_as_one_total_when_a_member_gains() {
         );
         let plus_one = |id: ObjectId| {
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -1362,11 +1369,11 @@ fn a_doubled_gain_past_i32_max_settles_in_full_and_that_much_reads_the_clamp() {
         .objects
         .get_mut(&ouroboroid)
         .expect("Ouroboroid is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, u32::MAX);
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&ouroboroid].power,
+        runner.state().objects[&ouroboroid].power(Reader::Outside),
         Some(i32::MAX),
         "reach guard: Ouroboroid's power reads the cap"
     );
@@ -1475,11 +1482,11 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
         .objects
         .get_mut(&ouroboroid)
         .expect("Ouroboroid is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, u32::MAX);
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&ouroboroid].power,
+        runner.state().objects[&ouroboroid].power(Reader::Outside),
         Some(i32::MAX),
         "reach guard: Ouroboroid's power reads the cap"
     );

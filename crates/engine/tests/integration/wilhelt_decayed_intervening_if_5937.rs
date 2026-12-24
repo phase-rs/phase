@@ -41,6 +41,7 @@
 //! fire-true/resolve-false split here, unlike the live Sharp-Eyed Rookie gate
 //! in l02_bb4_intervening_if.rs.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
@@ -245,7 +246,13 @@ fn wilhelt_nondecayed_death_creates_one_token() {
     let tokens = zombie_tokens_on_battlefield(&runner);
     assert_eq!(tokens.len(), 1, "exactly one Zombie token minted");
     let token = &runner.state().objects[&tokens[0]];
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert!(
         engine::game::keywords::has_keyword(token, &Keyword::Decayed),
         "minted token has decayed"

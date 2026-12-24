@@ -42,6 +42,7 @@
 //!     destroy/LKI snapshot. The creature survives (tapped, per CR 701.19b)
 //!     and its controller must still amass Goblins equal to its LIVE power.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -155,11 +156,13 @@ fn azog_destroys_opponent_creature_opponent_amasses_and_azogs_controller_does_no
         "the amassed Army must also be a Goblin"
     );
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(3),
         "X must bind to the destroyed creature's power (3), read via LKI"
     );
-    assert_eq!(army.power, Some(3));
+    assert_eq!(army.power(Reader::Outside), Some(3));
     assert!(
         find_army(&runner, P0).is_none(),
         "Azog's controller (P0) must NOT amass — the destroyed creature's controller was P1"
@@ -213,11 +216,13 @@ fn azog_destroys_own_creature_same_controller_amasses_and_draws() {
         find_army(&runner, P0).expect("P0 should have amassed an Army from its own creature");
     assert!(army.card_types.subtypes.iter().any(|s| s == "Goblin"));
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2),
         "X must bind to the destroyed creature's power (2), read via LKI"
     );
-    assert_eq!(army.power, Some(2));
+    assert_eq!(army.power(Reader::Outside), Some(2));
 
     // P0 controlled the destroyed creature, so P0 draws a card.
     assert_eq!(
@@ -336,11 +341,13 @@ fn azog_targets_indestructible_creature_amass_reads_live_power_not_zero() {
          even though the creature was not destroyed",
     );
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(4),
         "X must bind to the indestructible creature's LIVE power (4), not 0"
     );
-    assert_eq!(army.power, Some(4));
+    assert_eq!(army.power(Reader::Outside), Some(4));
     assert!(
         find_army(&runner, P0).is_none(),
         "Azog's controller (P0) must NOT amass — the targeted creature's controller was P1"
@@ -413,11 +420,13 @@ fn azog_targets_regenerating_creature_amass_reads_live_power_not_zero() {
          even though the creature regenerated instead of dying",
     );
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(5),
         "X must bind to the regenerated creature's LIVE power (5), not 0"
     );
-    assert_eq!(army.power, Some(5));
+    assert_eq!(army.power(Reader::Outside), Some(5));
     assert!(
         find_army(&runner, P0).is_none(),
         "Azog's controller (P0) must NOT amass — the targeted creature's controller was P1"

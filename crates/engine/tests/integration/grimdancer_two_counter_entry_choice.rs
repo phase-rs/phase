@@ -9,6 +9,7 @@
 //! ONE generic counter literally named "your choice of two different" and no
 //! choice is ever offered — the `ChooseOneOfBranch` assertion fails first.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -26,7 +27,11 @@ fn counter_count(runner: &GameRunner, object: ObjectId, kind: KeywordKind) -> u3
         .state()
         .objects
         .get(&object)
-        .and_then(|card| card.counters.get(&CounterType::Keyword(kind)).copied())
+        .and_then(|card| {
+            card.counters(Reader::Outside)
+                .get(&CounterType::Keyword(kind))
+                .copied()
+        })
         .unwrap_or(0)
 }
 

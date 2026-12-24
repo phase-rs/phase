@@ -14,6 +14,11 @@ describe("BracketEstimateChip", () => {
     const { container } = render(<BracketEstimateChip tier={null} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("exposes the estimated bracket as its accessible label", () => {
+    render(<BracketEstimateChip tier="cedh" />);
+    expect(screen.getByLabelText("Estimated bracket: B5 Unlimited")).toHaveTextContent("Estimated: B5");
+  });
 });
 
 describe("ManualBracketChip", () => {
@@ -25,6 +30,6 @@ describe("ManualBracketChip", () => {
 
   it("exposes the declared bracket as its accessible label", () => {
     render(<ManualBracketChip bracket={5} />);
-    expect(screen.getByLabelText("Declared bracket: B5 cEDH")).toHaveTextContent("B5");
+    expect(screen.getByLabelText("Declared bracket: B5 Unlimited")).toHaveTextContent("B5");
   });
 });

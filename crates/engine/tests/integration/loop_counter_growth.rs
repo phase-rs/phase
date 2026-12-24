@@ -10,6 +10,7 @@
 //! Animate Dead beside Black Market, which gains a charge counter at each Dragon death.
 
 use engine::game::derived_views::{CounterRowView, DisplayMagnitude, ObjectCounterDisplay};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
@@ -18,6 +19,10 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionPresentationSurface, InteractionShortcutObjectChangeKind,
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
+};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -30,7 +35,10 @@ fn charge_of(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Generic("charge".to_string())))
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Generic("charge".to_string()))
+        })
         .copied()
         .unwrap_or(0)
 }
@@ -136,6 +144,44 @@ fn an_out_only_charge_growth_loop_is_offered_not_marked() {
     assert!(!events
         .iter()
         .any(|e| matches!(e, GameEvent::GameOver { .. })));
+    // CR 122.1: P1's Black Market outlasts each repetition and gains one charge counter in it,
+    // while the Dragon and Animate Dead each come back a new object (CR 400.7).
+    let period = crate::loop_period_remade_token_source::p0_period(runner.state())
+        .expect("the offer states its period");
+    assert_eq!(
+        period.entries,
+        Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Counters,
+            player: None,
+            amount: 1,
+        }])
+    );
+    assert_eq!(
+        crate::loop_period_remade_token_source::names(&period.sources),
+        ["Worldgorger Dragon", "Animate Dead", "Black Market"]
+    );
+    let [changed] = &period.changes[..] else {
+        panic!("one change: {period:?}")
+    };
+    assert_eq!(
+        changed.change,
+        InteractionShortcutObjectChangeKind::Counters {
+            counter_type: "charge".to_string(),
+            amount: 1,
+        }
+    );
+    assert!(
+        matches!(
+            &changed.object,
+            InteractionPresentationSurface::Object {
+                reference,
+                name: Some(name),
+                controller: Some(1),
+                ..
+            } if *reference == rider.0.to_string() && name == "Black Market"
+        ),
+        "{changed:?}"
+    );
 
     runner
         .act(GameAction::DeclareShortcut {
@@ -199,7 +245,7 @@ fn plus1_of(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0)
 }
@@ -474,7 +520,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
         .objects
         .get_mut(&rider)
         .expect("the rider is still on the battlefield after the take")
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Plus1Plus1);
 
     // (RG-1) The bearer carries zero, or this is the nonzero sibling under another label.
@@ -589,11 +635,11 @@ fn two_seats_collapse_the_shared_pair_and_keep_the_distinct_one() {
     // "dedupe" that dropped rows and re-invented one from thin air cannot pass, and a collapse
     // that kept the wrong one of the two pairs cannot pass either.
     let charge = CounterType::Generic("charge".to_string());
-    let bearer_counters = &mut state
+    let bearer_counters = state
         .objects
         .get_mut(&bearer)
         .expect("the bearer is on the board")
-        .counters;
+        .counters_mut(Reader::Outside);
     bearer_counters.insert(CounterType::Plus1Plus1, 3);
     bearer_counters.insert(charge.clone(), 7);
 
@@ -743,10 +789,12 @@ fn unbounded_counter_row_dies_with_its_bearer_but_the_store_does_not() {
 
     // (4) THE POLARITY GUARD.
     assert!(
-        runner.state().objects[&rider].counters.is_empty(),
+        runner.state().objects[&rider]
+            .counters(Reader::Outside)
+            .is_empty(),
         "(4) `move_to_zone` — the single authority — is what cleared the counters; the \
          projection merely declined to invent rows. Got {:?}",
-        runner.state().objects[&rider].counters
+        runner.state().objects[&rider].counters(Reader::Outside)
     );
 }
 

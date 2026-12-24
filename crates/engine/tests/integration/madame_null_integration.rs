@@ -85,16 +85,17 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             object_id: entering,
             name: String::new(),
             core_types: Vec::new(),
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
@@ -116,6 +117,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
+            pile_hand_controller: None,
             co_departed: Vec::new(),
             co_entered: Vec::new(),
             instruction_lead: None,
@@ -146,8 +148,8 @@ fn pay_life_equal_to_source_power_deducts_correct_life() {
     {
         let obj = state.objects.get_mut(&entering).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
     }
     set_etb_event(&mut state, entering);
 
@@ -184,7 +186,7 @@ fn insufficient_life_sets_cost_failed_flag() {
     {
         let obj = state.objects.get_mut(&entering).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(11);
+        obj.set_power(Some(11));
     }
     set_etb_event(&mut state, entering);
 
@@ -223,10 +225,10 @@ fn lki_fallback_resolves_source_power_after_zone_change() {
         LKISnapshot {
             name: "Bounced Bear".to_string(),
             token_image_ref: None,
-            power: Some(4),
-            toughness: Some(4),
-            base_power: Some(4),
-            base_toughness: Some(4),
+            power: (Some(4)).into(),
+            toughness: (Some(4)).into(),
+            base_power: (Some(4)).into(),
+            base_toughness: (Some(4)).into(),
             mana_value: 2,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -236,7 +238,7 @@ fn lki_fallback_resolves_source_power_after_zone_change() {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

@@ -1695,11 +1695,13 @@ pub fn validate_recorded_answers(
     per_cycle: Option<&crate::analysis::resource::PeriodSignature>,
     state: &GameState,
 ) -> Result<(), PinValidation> {
+    use crate::analysis::resource::SignatureScope;
     let charged = match per_cycle {
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) => {
-            periodic.victim_slot.as_slice()
-        }
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) | None => &[],
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => signature.period.victim_slot.as_slice(),
+            SignatureScope::OneRepetition | SignatureScope::Unbounded => &[],
+        },
+        None => &[],
     };
     for pin in &template.decisions {
         let slot = pin.slot();
@@ -1816,12 +1818,17 @@ pub fn aims_survive_the_crossings(
     // No certified period, so no crossing to outlive. The same posture
     // `game::engine::ConsumptionDerivation::Unsigned` takes at the drive, stated at its own arm
     // rather than folded into the absence below.
+    use crate::analysis::resource::SignatureScope;
     let per_cycle = match aim.per_cycle {
         None => return Ok(()),
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(per_cycle)) => per_cycle,
-        // CR 732.2a: a counted take's replay refuses an aim at a departed seat, whole, so no
-        // crossing is predicted here.
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) => return Ok(()),
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => &signature.period,
+            // CR 732.2a: a counted take's replay refuses an aim at a departed seat, whole, so no
+            // crossing is predicted here.
+            SignatureScope::OneRepetition => return Ok(()),
+            // CR 732.2a: no producer bounded the count, so no crossing is predicted.
+            SignatureScope::Unbounded => return Ok(()),
+        },
     };
     // The reduction consumed no living seat, so it measured no threshold and no aim can outlive
     // one. The two absences answer alike; they are kept apart because their grounds differ.

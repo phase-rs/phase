@@ -14,16 +14,19 @@ use super::animation::{
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
-use super::{resolve_it_pronoun, ParseContext};
+use super::{
+    positive_parent_quality, rebind_object_scope_amount, resolve_it_pronoun, ParseContext,
+    SourceRefRebind,
+};
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::DeclaredSlotRegistry;
+use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, Duration,
-    EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, StaticCondition,
-    StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
+    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
+    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
+    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -41,7 +44,7 @@ use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_event_context_ref, parse_object_exclusion_list,
-    parse_supertype_word, ObjectExclusion,
+    parse_supertype_word, parse_type_filter_word, ObjectExclusion,
 };
 use super::super::oracle_quantity;
 use super::super::oracle_static::{
@@ -53,9 +56,9 @@ use super::super::oracle_static::{
     parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
 };
 use super::super::oracle_target::{
-    bare_pronoun_names_ability_source, parse_block_filter_phrase, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
+    bare_pronoun_names_ability_source, exclude_parent_target_from_others,
+    parse_block_filter_phrase, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
 };
 use super::super::oracle_util::{
     merge_or_filters, parse_number, TextPair, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
@@ -358,11 +361,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         ));
     }
 
-    // CR 611.2 + CR 201.2a: "target <T> and all other <T>s with the same name as
-    // that <T> get -N/-M" (Bile Blight, Echoing Decay/Courage). Must run before
-    // the generic continuous clause, which resolves only the first conjunct and
-    // drops the same-name mass debuff (issue #4727).
-    if let Some(clause) = try_parse_target_and_same_name_pump_clause(text, ctx) {
+    // CR 608.2c: keep both subjects of a shared P/T change before the generic
+    // continuous clause takes only the first conjunct (issue #4727).
+    if let Some(clause) = try_parse_target_and_relative_pump_clause(text, ctx) {
         return Some(clause);
     }
 
@@ -2148,18 +2149,11 @@ pub(super) fn try_parse_source_and_target_phase_out(
     Some(clause)
 }
 
-/// CR 611.2 + CR 201.2a + CR 115.1: "target &lt;T&gt; and all other &lt;T&gt;s with the same
-/// name as that &lt;T&gt; get -N/-M [until end of turn]" (Bile Blight, Echoing Decay,
-/// Echoing Courage's +2/+2). A compound subject sharing one pump predicate: the
-/// announced creature is a single `Pump` and the same-name others are a mass
-/// `PumpAll`. CR 611.2a — each object receives the continuous P/T change exactly
-/// once, so the `PumpAll` must EXCLUDE the announced target (which the primary
-/// `Pump` already covers); the `Not{ParentTarget}` conjunct is concretized
-/// against the inherited target at resolution (`pump::resolve_all`), mirroring
-/// Maelstrom Pulse's `Destroy`+`DestroyAll`. Runs before the generic continuous
-/// clause, which resolves only the first conjunct and silently drops the mass
-/// debuff (issue #4727).
-fn try_parse_target_and_same_name_pump_clause(
+/// CR 115.1a + CR 115.10a + CR 608.2c: only the first conjunct declares a
+/// target. Apply the same P/T change to the other creatures sharing its name
+/// (Bile Blight, Echoing Decay, Echoing Courage) or a color (Wojek Siren).
+/// The mass filter must exclude the creature already covered by `Pump`.
+fn try_parse_target_and_relative_pump_clause(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<ClauseAst> {
@@ -2182,7 +2176,7 @@ fn try_parse_target_and_same_name_pump_clause(
     let (power, toughness, duration) =
         super::lower::parse_pump_clause_with_context(predicate, ctx)?;
 
-    // The subject must be a two-part conjunction "&lt;target&gt; and &lt;same-name mass&gt;".
+    // Split the announced target from the population described relative to it.
     let subject_lower = subject.to_lowercase();
     let subject_pair = TextPair::new(subject, &subject_lower);
     let (primary_tp, secondary_tp) = subject_pair.split_around(" and ")?;
@@ -2194,33 +2188,71 @@ fn try_parse_target_and_same_name_pump_clause(
         ctx,
         AnaphorConsumer::AffectedObject,
     )?;
-    primary.target.as_ref()?;
+    let target = primary.target.as_ref()?;
 
-    // Secondary conjunct must be the same-name mass ("all other creatures with
-    // the same name as that creature") — a class filter, not a target slot. The
-    // `SameNameAsParentTarget` gate is the load-bearing discriminator: a plain
-    // "target creature and each creature you control get +1/+1" secondary lacks
-    // it and returns `None`, leaving the generic path untouched.
-    let (secondary_filter, rest) = parse_target_with_ctx(
-        secondary_tp.original.trim(),
-        &mut ctx.clone_player_antecedents(),
-    );
-    if !rest.trim().is_empty() || !filter_carries_same_name_as_parent_target(&secondary_filter) {
+    // CR 608.2c: "it" names the first conjunct only within this descriptor.
+    let (mut secondary_filter, rest, syntax) = ctx
+        .clone_player_antecedents()
+        .with_object_pronoun_ref(TargetFilter::ParentTarget, |ctx| {
+            parse_target_with_syntax(secondary_tp.original.trim(), ctx)
+        });
+    if !rest.trim().is_empty() {
         return None;
     }
 
-    // Primary: single-target Pump on the announced creature.
-    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
-
-    // Mass: PumpAll over the same-name others, EXCLUDING the announced target.
-    let mass_target = TargetFilter::And {
-        filters: vec![
-            secondary_filter,
-            TargetFilter::Not {
-                filter: Box::new(TargetFilter::ParentTarget),
-            },
-        ],
+    let mass_target = if filter_carries_same_name_as_parent_target(&secondary_filter) {
+        // CR 201.2a + CR 608.2c: keep the same-name predicate and exclude the target.
+        TargetFilter::And {
+            filters: vec![
+                secondary_filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::ParentTarget),
+                },
+            ],
+        }
+    } else {
+        // CR 115.1a + CR 115.10a: one required creature target, followed by
+        // "each other creature", never another declared target.
+        parse_declared_target_prefix
+            .parse(primary_tp.lower.trim())
+            .ok()?;
+        let TargetFilter::Typed(head) = target else {
+            return None;
+        };
+        if primary.is_optional
+            || primary.inherits_parent
+            || primary.multi_target.is_some()
+            || !head.type_filters.contains(&TypeFilter::Creature)
+            || syntax != TargetSyntax::Descriptor
+        {
+            return None;
+        }
+        let (_, TypeFilter::Creature) = preceded(tag("each other "), parse_type_filter_word)
+            .parse(secondary_tp.lower.trim())
+            .ok()?
+        else {
+            return None;
+        };
+        let TargetFilter::Typed(typed) = &secondary_filter else {
+            return None;
+        };
+        // CR 109.2 + CR 608.2c: use the population's own creature constraints;
+        // both "other" and the positive color comparison refer to the target.
+        if !typed.type_filters.contains(&TypeFilter::Creature)
+            || !typed.properties.contains(&FilterProp::Another)
+            || !typed
+                .properties
+                .iter()
+                .filter_map(positive_parent_quality)
+                .any(|quality| quality == &SharedQuality::Color)
+        {
+            return None;
+        }
+        exclude_parent_target_from_others(&mut secondary_filter);
+        secondary_filter
     };
+
+    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
     let mass_clause = ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
@@ -3812,6 +3844,23 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
+        // CR 115.1 (#8057/F2, mirroring the #8581 multi-arm guard below):
+        // "target player/opponent other than ..." (Crown of Doom: "Target
+        // player other than this artifact's owner") cannot be expressed — no
+        // player-scoped counterpart to `FilterProp::Another` exists — so fail
+        // closed (return None) instead of reporting a bare player filter as
+        // fully supported. The possessive "'s controller/owner" suffix above
+        // is the only supported trailing shape in this arm; it is checked
+        // first and unchanged. Lowercase tag mirrors #8581 (Oracle prints
+        // "other than" lowercase); object filters are untouched (pre-existing,
+        // out of scope).
+        if super::target_filter_can_target_player(&filter)
+            && (multispace0, tag::<_, _, OracleError<'_>>("other than "))
+                .parse(rest)
+                .is_ok()
+        {
+            return None;
+        }
         return subject_filter_application(filter, true);
     }
     if tag::<_, _, OracleError<'_>>("up to ")
@@ -4837,6 +4886,9 @@ fn parse_subject_application_for(
             // keeps the created-object stamp.
             && !ctx.token_created_in_chain
         {
+            if ctx.seeded_outcome_target {
+                ctx.bound_outcome_target = true;
+            }
             return Some(SubjectApplication {
                 affected: TargetFilter::ParentTarget,
                 target: None,
@@ -8712,7 +8764,7 @@ fn build_defender_attack_continuous_compound(
     application: &SubjectApplication,
     predicate_text: &str,
 ) -> Option<Vec<StaticDefinition>> {
-    // CR 702.3b + CR 510.1c + CR 611.2c: A resolved ability can grant one
+    // CR 702.3b + CR 510.1a + CR 101.1 + CR 611.2c: A resolved ability can grant one
     // targeted creature multiple continuous pieces at once: characteristics
     // (haste), a defender attack rule exception, and toughness-based damage
     // assignment. Split only the grammar that contains the defender exception so
@@ -9877,18 +9929,40 @@ pub(super) fn try_parse_each_source_deals_damage(
     // Delegate the predicate to the shared damage parser so the amount and the
     // recipient anaphora (`ParentTarget`, `TriggeringSource`, `Any`) resolve
     // identically to the `DealDamage` the misparse produced — no re-implementation.
-    let (mut amount, target, damage_source) =
-        match super::lower::try_parse_damage(&predicate_lower, predicate, ctx)? {
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source,
-                ..
-            } => (amount, target, damage_source),
-            _ => return None,
-        };
-    // The source set comes from the filter, never a `Target` damage source.
-    if damage_source.is_some() {
+    let previous_binding = ctx.damage_recipient_binding;
+    ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
+    let parsed_damage = super::lower::try_parse_damage(&predicate_lower, predicate, ctx);
+    ctx.damage_recipient_binding = previous_binding;
+    let (mut amount, target, damage_source) = match parsed_damage? {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => (amount, target, damage_source),
+        _ => return None,
+    };
+    // CR 120.1 + CR 120.3: "itself" under a group subject names each source
+    // ("each creature deals damage to itself equal to its power" — Solar Blaze,
+    // Wave of Reckoning, The Akroan War chapter III). The shared damage parser
+    // only sees the predicate, so it lowers "itself" to the subject-bound
+    // `ParentTarget` + `DamageSource::Target` shape and reads "its power" off
+    // that target. Under an "each" subject there is no declared target: each
+    // matching object is the source of its own damage AND its recipient, and
+    // "its" is that same object, so the amount is rebound to `BatchSource`.
+    let is_self_recipient = pairwise_filters.is_none() && has_itself_recipient(&predicate_lower);
+    if is_self_recipient {
+        if target != TargetFilter::ParentTarget || damage_source != Some(DamageSource::Target) {
+            return None;
+        }
+        rebind_object_scope_amount(
+            &mut amount,
+            ObjectScope::Target,
+            ObjectScope::BatchSource,
+            SourceRefRebind::AllObjectRefs,
+        );
+    } else if damage_source.is_some() {
+        // The source set comes from the filter, never a `Target` damage source.
         return None;
     }
     // CR 120.1 + CR 608.2: a per-source amount ("deals damage equal to its
@@ -9903,7 +9977,9 @@ pub(super) fn try_parse_each_source_deals_damage(
     // pronoun) stays on the prior `None` path — fail-closed unchanged.
     if crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::Anaphoric) {
         super::rebind_anaphoric_object_scope(&mut amount, ObjectScope::BatchSource);
-    } else if !matches!(amount, QuantityExpr::Fixed { .. }) {
+    } else if !matches!(amount, QuantityExpr::Fixed { .. })
+        && !crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::BatchSource)
+    {
         return None;
     }
 
@@ -9911,6 +9987,8 @@ pub(super) fn try_parse_each_source_deals_damage(
     // recipient is the shared announced/context target produced above.
     let recipient = if let Some(source_filters) = pairwise_filters {
         EachDamageRecipient::OtherBatchSource { source_filters }
+    } else if is_self_recipient {
+        EachDamageRecipient::Itself
     } else if recipient_phrase.is_some_and(is_its_controller_recipient) {
         EachDamageRecipient::EachController
     } else {
@@ -9982,6 +10060,23 @@ fn is_its_controller_recipient(recipient_phrase: &str) -> bool {
     all_consuming(tag::<_, _, OracleError<'_>>("its controller"))
         .parse(recipient_phrase)
         .is_ok()
+}
+
+/// CR 120.3: the recipient of a damage predicate is "itself", in both fixed
+/// damage ("deals 2 damage to itself") and characteristic damage ("deals damage
+/// to itself equal to its power"). Pattern 2: the recipient word must be
+/// followed by end of text, a period, or the " equal to" amount tail, so
+/// "itself and each other creature" never matches.
+fn has_itself_recipient(predicate_lower: &str) -> bool {
+    let Some(recipient_phrase) = damage_recipient_phrase(predicate_lower) else {
+        return false;
+    };
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("itself"),
+        opt(preceded(tag(" equal to "), rest)),
+    ))
+    .parse(recipient_phrase)
+    .is_ok()
 }
 
 /// CR 120.3: exact pairwise recipient phrase used after a two-object anaphoric
@@ -11707,8 +11802,10 @@ mod tests {
     // recipient shape, fed the full clause text via `parse_effect`.
     #[test]
     fn each_source_deals_damage_parent_target_recipient() {
-        // Missy branch[0] / Case of the Gateway Express: "that <recipient>" bound to
-        // a parent target → Shared(ParentTarget).
+        // Missy branch[0]: in a standalone clause with no chain registry, "that
+        // <recipient>" falls back to the parent target → Shared(ParentTarget).
+        // A full card whose earlier clause declares a matching slot binds that
+        // slot instead (e.g. Case of the Gateway Express's chosen creature).
         let effect = super::super::parse_effect(
             "each artifact creature you control deals 1 damage to that opponent",
         );
@@ -11811,6 +11908,26 @@ mod tests {
             "deals damage equal to its toughness to the other player"
         ));
         assert!(try_parse_each_source_deals_damage(text, &mut ParseContext::default()).is_none());
+    }
+
+    /// CR 120.3: `has_itself_recipient` accepts "itself" only as the whole recipient
+    /// phrase, optionally followed by the " equal to …" amount tail. The positive
+    /// control is the printed predicate of Solar Blaze, Wave of Reckoning and The
+    /// Akroan War III ("deals damage to itself equal to its power."); those three are
+    /// the only printings of the group self-damage shape. The compound recipient
+    /// below is synthetic (nearest printing: Solar Blaze) and pins the Pattern 2 end
+    /// anchor: dropping `all_consuming` would let "itself and …" lower to a
+    /// per-source self hit. "its controller" is Rakdos Charm's printed recipient and
+    /// pins the sibling recipient grammar.
+    #[test]
+    fn has_itself_recipient_requires_the_whole_recipient_phrase() {
+        assert!(has_itself_recipient(
+            "deals damage to itself equal to its power."
+        ));
+        assert!(!has_itself_recipient(
+            "deals 1 damage to itself and each other creature."
+        ));
+        assert!(!has_itself_recipient("deals 1 damage to its controller."));
     }
 
     #[test]
@@ -12157,12 +12274,14 @@ mod tests {
         );
     }
 
-    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause. The source
-    // filter carries the Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with
-    // controller You, the own-power amount is Ref(Power{BatchSource}), and the
-    // "that creature" recipient (the Werewolf that transformed and caused the
-    // trigger) resolves to TriggeringSource. Distinct source-filter shape from
-    // Bartz's "other Bird" and the composed-amount tests.
+    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause parsed as a
+    // standalone fragment (empty chain registry). The source filter carries the
+    // Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with controller You,
+    // the own-power amount is Ref(Power{BatchSource}), and without an earlier
+    // declared slot the "that creature" recipient falls back to TriggeringSource.
+    // On the full card, "Choose target creature you don't control" declares slot
+    // 0, which the each-source recipient binds instead. Distinct source-filter
+    // shape from Bartz's "other Bird" and the composed-amount tests.
     #[test]
     fn moonlight_hunt_union_subtype_own_power_is_each_source_deals_damage() {
         let effect = super::super::parse_effect(
@@ -12204,7 +12323,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::TriggeringSource),
-            "Moonlight Hunt 'that creature' recipient is TriggeringSource"
+            "standalone Moonlight Hunt fragment falls back to TriggeringSource"
         );
     }
 

@@ -195,3 +195,88 @@ for (const { device, use } of LAYOUTS) {
     });
   });
 }
+
+/** Whether two rendered boxes share any area. */
+function overlaps(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/**
+ * The native host's controls clear the desktop Deck builder's footer: neither
+ * the footer (deck status, readiness and Submit) nor Submit shares any area
+ * with the host panel, and Submit's own center reaches Submit. The panel is
+ * the strip in the page's flow, the only host panel mounted.
+ */
+async function expectFooterClear(page: Page): Promise<void> {
+  const panel = page.locator("[data-native-host-controls]");
+  await expect(panel).toHaveCount(1);
+  const submit = button(page, "Submit Deck");
+  // The desktop Deck rail's footer: its curve, deck status, readiness and Submit.
+  const footer = page.locator("[data-builder-deck-footer]");
+  await expect(footer).toBeVisible();
+  await submit.scrollIntoViewIfNeeded();
+  await expect(submit).toBeInViewport();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox).not.toBeNull();
+  for (const target of [footer, submit]) {
+    const box = await target.boundingBox();
+    expect(box).not.toBeNull();
+    expect(overlaps(panelBox!, box!), "the host controls overlap the Deck footer").toBe(false);
+  }
+  expect(await submit.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  }), "Submit's center reaches Submit").toBe(true);
+  await expect(panel).toHaveAttribute("data-native-host-controls", "inline");
+}
+
+// Merge review F1: on desktop a native host's controls sit in the strip the
+// deck build and the round-complete screen reserve above the Deck builder,
+// collapsed or open, and never over its footer or Submit.
+test.describe("a native host's controls on a desktop Deck builder", () => {
+  test.use({ viewport: { width: 1280, height: 720 } });
+
+  test("clear the deck build's footer and Submit, collapsed and open", async ({ page }) => {
+    await openHostSeat(
+      page,
+      view({ status: "Deckbuilding", pool, deck_submission_open: true, current_pack_number: 3, pick_number: 14 }),
+      readings({ filled_seats: [], start: "PastLobby" }, { replace_seats: [1] }),
+    );
+    const disclosure = button(page, "Host Controls");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expectFooterClear(page);
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect(button(page, "Replace Alice with Bot")).toBeVisible();
+    await expectFooterClear(page);
+  });
+
+  test("clear the between-rounds editor's footer and Submit", async ({ page }) => {
+    await openHostSeat(
+      page,
+      view({
+        status: "RoundComplete", current_round: 1, next_pairing_round: 2, pool, deck_submission_open: true,
+        pairings: [{
+          round: 1, table: 1, seat_a: 0, name_a: "Host", seat_b: 1, name_b: "Alice",
+          match_id: "m1", status: "Complete", winner_seat: 0, score_a: 1, score_b: 0,
+        }],
+      }),
+      readings({ filled_seats: [], start: "PastLobby" }, {
+        replace_seats: [1],
+        override_matches: ["m1"],
+        override_results: [{ match_id: "m1", winner_seats: [0, 1, null] }],
+        advance_round: 2,
+      }),
+    );
+    await expect(page.getByRole("heading", { name: "Round Complete" })).toBeVisible();
+    await button(page, "Edit Deck").click();
+    // Every offer is open between rounds: Advance, the result choices and Replace.
+    for (const name of ["Start Next Round", "Draw", "Replace Alice with Bot"]) {
+      await expect(button(page, name)).toBeVisible();
+    }
+    await expectFooterClear(page);
+  });
+});

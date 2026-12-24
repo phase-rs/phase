@@ -451,7 +451,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -474,7 +474,7 @@ describe("AttackTargetPicker", () => {
         ...state,
         derived: {
           life_magnitude: { 1: "Unbounded" },
-          unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }),
+          unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }),
         },
       },
     });
@@ -496,7 +496,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Player-2": 3 } }) },
       },
     });
     renderPicker();
@@ -522,7 +522,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 0 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 0, "Player-2": 0 } }) },
       },
     });
     renderPicker();
@@ -534,6 +534,27 @@ describe("AttackTargetPicker", () => {
     expect(attackTotals().getByText("1 attacker · 1 damage")).toBeInTheDocument();
     expect(attackTotals().getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
     expect(screen.queryAllByText(/→/)).toHaveLength(0);
+  });
+
+  it("uses the engine life-loss projection for each assigned target", () => {
+    const preview = {
+      damage: 3,
+      life_loss_by_target: { "Player-1": 0, "Player-2": 3 },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...makeState(),
+        derived: { unblocked_attack_previews: previewsFor(preview) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 3/ }));
+
+    expect(attackTotals().getByText("Opp 2 (Player — 20 life)")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 3 (Player — 20 → 17)")).toBeInTheDocument();
   });
 
   it("totals planeswalker targets without a life projection", () => {
@@ -549,7 +570,7 @@ describe("AttackTargetPicker", () => {
       gameState: {
         ...state,
         objects: { ...state.objects, 201: planeswalker },
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Planeswalker-201": 0 } }) },
       },
     });
     render(
@@ -579,7 +600,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -834,7 +855,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();
@@ -868,7 +889,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();

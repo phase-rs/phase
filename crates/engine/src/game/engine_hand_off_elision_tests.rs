@@ -158,7 +158,7 @@ fn lethally_damaged() -> (GameRunner, ObjectId) {
         .objects
         .get_mut(&mate)
         .expect("Pridemate is on the battlefield")
-        .damage_marked = 2;
+        .set_damage_marked(2);
     (runner, mate)
 }
 

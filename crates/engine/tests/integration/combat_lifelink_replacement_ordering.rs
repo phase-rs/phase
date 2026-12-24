@@ -25,6 +25,7 @@
 
 use super::rules::{AttackTarget, GameRunner, GameScenario, Phase, WaitingFor, Zone, P0, P1};
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerLifetime, Effect,
@@ -863,7 +864,7 @@ fn delayed_life_gain_trigger_joins_the_first_combat_ordering_transaction() {
             .objects
             .get(&delayed_receipt)
             .expect("delayed receipt source remains on the battlefield")
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -876,7 +877,7 @@ fn delayed_life_gain_trigger_joins_the_first_combat_ordering_transaction() {
             .objects
             .get(&pridemate)
             .expect("Pridemate remains on the battlefield")
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -952,7 +953,7 @@ fn resumed_lifelink_gain_triggers_single_pridemate_once() {
             .objects
             .get(&pridemate)
             .expect("Pridemate remains on the battlefield")
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1870,7 +1871,7 @@ fn single_observer_gain_receipt_fires_once_without_a_pause() {
         .values()
         .filter(|obj| obj.name == "Ajani's Pridemate")
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

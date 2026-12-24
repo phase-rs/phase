@@ -26,6 +26,7 @@
 //! beginning of combat, the draw is answered through `DecideOptionalEffect`, spells go through
 //! the cast pipeline, and combat is entered by passing priority.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::game::combat::{
@@ -273,7 +274,7 @@ fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn peace_counters(runner: &GameRunner, peace: ObjectId) -> u32 {
     runner.state().objects[&peace]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("peace".to_string()))
         .copied()
         .unwrap_or(0)

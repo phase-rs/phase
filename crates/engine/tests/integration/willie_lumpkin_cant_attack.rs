@@ -177,10 +177,10 @@ fn make_creature(state: &mut GameState, controller: PlayerId, name: &str) -> Obj
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 

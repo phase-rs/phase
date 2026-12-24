@@ -601,7 +601,11 @@ fn pending_source_override_damage_is_not_dropped() {
         .and_then(|entry| entry.ability())
         .expect("Soul's Fire carries its resolved instructions");
     assert!(super::sources::resolved_reaches(
-        &state, P0, P1, pending, None
+        &mut super::CombatDamageForecast::new(&state),
+        P0,
+        P1,
+        pending,
+        None
     ));
     let admitted = admitted_actions(&state);
     assert!(find_lethal_line(&state, P0, &admitted, &production_admission).is_some());

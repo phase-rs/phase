@@ -22,6 +22,7 @@
 
 use engine::game::combat::{AttackTarget, DamageAssignment, DamageTarget};
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
@@ -312,7 +313,10 @@ fn myr_blocks_deathtouch_trampler(dart: bool) -> (GameRunner, ObjectId, i32) {
         assert!(outcome.state().stack.is_empty());
         // CR 702.12b: lethal damage does not destroy an indestructible creature.
         assert_eq!(outcome.zone_of(myr), Zone::Battlefield);
-        assert_eq!(outcome.state().objects[&myr].damage_marked, 1);
+        assert_eq!(
+            outcome.state().objects[&myr].damage_marked(Reader::Outside),
+            1
+        );
     }
 
     let p1_life = runner.life(P1);

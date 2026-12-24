@@ -24,6 +24,7 @@
 //! target are BOTH on the battlefield; the grant must land on the target
 //! (positive reach-guard) and NOT on Arbalest (negative).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -116,7 +117,7 @@ fn arbalest_mode_two_grants_trample_haste_to_target_not_source() {
     // Positive reach-guard: the mode's first instruction resolved (CR 122.1).
     assert_eq!(
         runner.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),

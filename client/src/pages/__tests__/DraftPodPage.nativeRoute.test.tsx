@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { clear as idbClear, createStore } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -21,6 +21,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
 
+// The draft engine's workspace policy and analysis, as contract-faithful
+// fakes: the native adapter prepares the policy before it attaches.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../adapter/server-draft-adapter")>();
   class RecordedServerDraftAdapter extends actual.ServerDraftAdapter {
@@ -87,8 +93,9 @@ import type { PairingView } from "../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { ServerDraftAdapter, type ServerDraftAdapterEvent } from "../../adapter/server-draft-adapter";
-import type { ObjectAction } from "../../adapter/types";
+import type { CardType, Keyword, ObjectAction } from "../../adapter/types";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import {
   getDraftStore,
   inspectActiveNativeDraft,
@@ -110,7 +117,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildGameObject } from "../../test/factories/gameObjectFactory";
+import { buildGameObject, gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildGameState, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { DraftLandingPage } from "../DraftLandingPage";
 import { DraftPodPage } from "../DraftPodPage";
@@ -184,8 +191,8 @@ const MOUNT_ACTIONS = ["SetPhaseStops", "SetPhaseStops", "SetPriorityPassingMode
 /**
  * Answers each of the `MOUNT_ACTIONS` the game page sent on `ws`, after the
  * `before` game actions written for earlier games, under the match's full
- * key; then plays a priority pass through the game store, waits for it to be
- * written on `ws`, and answers it.
+ * key; then sends a standing command through the dispatch queue, waits for
+ * it to be written on `ws`, and answers it.
  */
 async function playAnAction(
   ws: MockWebSocket,
@@ -198,15 +205,16 @@ async function playAnAction(
     answer();
   }
   expect(gameActionTypes(ws).slice(before)).toEqual(MOUNT_ACTIONS);
-  let passing: Promise<unknown> = Promise.resolve();
+  let sending: Promise<unknown> = Promise.resolve();
   act(() => {
-    passing = useGameStore.getState().dispatch({ type: "PassPriority" });
+    sending = dispatchAction({ type: "CancelAutoPass" });
   });
-  await waitFor(() => expect(gameActionTypes(ws).slice(before)).toEqual([...MOUNT_ACTIONS, "PassPriority"]));
+  await waitFor(() => expect(gameActionTypes(ws).slice(before)).toEqual([...MOUNT_ACTIONS, "CancelAutoPass"]));
   answer();
   await act(async () => {
-    await passing;
+    await sending;
   });
+  await waitFor(() => expect(isDispatchIdle()).toBe(true));
 }
 
 function receive(ws: MockWebSocket, type: string, data: unknown): void {
@@ -1009,6 +1017,9 @@ describe("a between-rounds deck edit", () => {
     push(ws, roundComplete());
     await renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Edit Deck" }));
+    // Pool-first: the drafted card starts in the Pool; the deck holds it once moved.
+    act(() => store().setWorkspacePlacement(ALPHA.instance_id, { zone: "deck", row: 0, column: 0, order: 0 }));
+    expect(store().workspaceState?.placements[ALPHA.instance_id]?.zone).toBe("deck");
     fireEvent.click(await screen.findByRole("button", { name: "Submit Deck" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm Submission" }));
   }
@@ -1295,6 +1306,36 @@ describe("a native match that ends by its terminal", () => {
     await waitFor(() => expect(pathname).toBe("/draft-pod"));
     expect(store().transport).toBe("native");
     expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("opens a board delivered in the old terminal format with Serra Angel's keyword origins unknown", async () => {
+    const { ws } = await hostPlaying();
+    const entry = readFileSync(resolve(repoRoot(), "crates/engine/tests/fixtures/integration_cards/s.jsonl"), "utf8")
+      .split("\n").find((line) => line.startsWith('{"key":"serra angel",'));
+    if (!entry) throw new Error("Serra Angel is missing from the integration card fixture");
+    const { card } = JSON.parse(entry) as { card: { name: string; card_type: CardType; keywords: Keyword[] } };
+    const serra = gameObjectFactory.creature(4, 4).onBattlefield().ownedBy(1).named(card.name)
+      .withCost(["White", "White"], 3).colored("White")
+      .params({ card_types: card.card_type, keywords: card.keywords, base_keywords: card.keywords }).build();
+    const finalView = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(serra).gameOver(1).build(),
+      derived: { battlefield_keyword_badges: { [serra.id]: card.keywords } },
+    };
+    const opened = MockWebSocket.opened.length;
+
+    receive(ws, "TerminalResult", { delivery: terminalDelivery(1, "Match conceded", { finalView }) });
+    const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
+    receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "View Board" }));
+    const trigger = await screen.findByRole("button", { name: "Keywords of Serra Angel" });
+    expect(within(trigger).getByRole("img", { name: "Flying" }).firstElementChild)
+      .toHaveAttribute("data-marker-shape", "diamond");
+    expect(within(trigger).getByRole("img", { name: "Vigilance" }).firstElementChild)
+      .toHaveAttribute("data-marker-shape", "diamond");
+    fireEvent.click(trigger);
+    const rows = within(screen.getByRole("dialog", { name: "Keywords of Serra Angel" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["FlyingUnknown", "VigilanceUnknown"]);
   });
 
   it("a game ended by play is shown once and acknowledged", async () => {

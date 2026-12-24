@@ -22,6 +22,7 @@
 //! (the redirected creature would have zero counters) and passes with the
 //! pipeline tail.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, FilterProp, ReplacementDefinition,
@@ -125,7 +126,9 @@ fn destroy_redirected_to_battlefield_applies_enters_with_counters_delivery_tail(
     // delivery the additional-counter static never fires for the redirected
     // entry (counter count would be 0); the pipeline tail applies it.
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "a destruction redirected to the battlefield must receive the CR 614.1c \
          enters-with-additional-counter via the full delivery tail"

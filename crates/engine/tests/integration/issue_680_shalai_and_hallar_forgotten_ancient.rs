@@ -5,6 +5,7 @@
 //! counter on itself; Shalai and Hallar's CounterAdded trigger must deal that
 //! much damage to a target opponent (CR 122.1 + CR 603.2).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::Effect;
 use engine::types::counter::CounterType;
@@ -27,7 +28,7 @@ fn p1p1(state: &engine::types::game_state::GameState, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

@@ -9,6 +9,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -131,7 +132,10 @@ fn transformed_saga_back_face_entry_receives_lore_counter() {
         "transformed back face must be a Saga"
     );
     assert_eq!(
-        saga.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        saga.counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         1,
         "CR 714.3a: Saga entering the battlefield must receive a lore counter"
     );
@@ -165,7 +169,10 @@ fn sheoldred_activate_returns_true_scriptures_with_lore_counter() {
     assert!(saga.transformed);
     assert_eq!(saga.name, "The True Scriptures");
     assert_eq!(
-        saga.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        saga.counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         1,
         "Sheoldred transform must seed the Saga lore counter on The True Scriptures"
     );

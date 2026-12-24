@@ -1,6 +1,7 @@
 //! Regression for issue #4564: Captain America, Team Leader — ETB trigger must
 //! grant keywords and put +1/+1 counters on both the entering Hero and ~.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::Effect;
@@ -21,7 +22,7 @@ fn p1p1_count(
         .objects
         .get(&id)
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

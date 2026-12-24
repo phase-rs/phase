@@ -9,6 +9,7 @@
 //! object quantities retain their entry-time context.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::EffectKind;
@@ -92,7 +93,7 @@ fn assert_entry_complete(state: &GameState, expected: u32) {
     // CR 614.12: the counters belong to the entering creature.
     assert_eq!(
         entrant
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -407,16 +408,16 @@ fn assert_loyalty(state: &GameState, walker: ObjectId, expected: u32) {
     // contribute to the same loyalty value, not creature +1/+1 counters.
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied()
             .unwrap_or(0),
         expected
     );
-    assert_eq!(object.loyalty, Some(expected));
+    assert_eq!(object.loyalty(Reader::Outside), Some(expected));
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1096,7 +1097,12 @@ fn brewing_rider_follows_the_spell_after_aethersnatch() {
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(entered.controller, P1);
     // CR 614.12: Brewing modifies the identified entrant, not just P0's permanents.
-    assert_eq!(entered.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert_eq!(
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
     assert!(runner.state().pending_damage_replacements[0].is_consumed);
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
@@ -1264,7 +1270,9 @@ fn runadi_rider_does_not_follow_a_remanded_recast(restore_after_remand: bool) {
     assert_eq!(entered.controller, P0);
     // CR 400.7 + CR 614.12: only the recast's own rider modifies its entry.
     assert_eq!(
-        entered.counters.get(&CounterType::Plus1Plus1),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&2),
         "the stale first-cast rider must not add another two counters"
     );
@@ -1429,7 +1437,12 @@ fn departed_runadi_cast_trigger_installs_no_rider_or_installation_event() {
         .expect("resolve the recast Dreadmaw");
     let entered = &runner.state().objects[&dreadmaw];
     assert_eq!(entered.zone, Zone::Battlefield);
-    assert_eq!(entered.counters.get(&CounterType::Plus1Plus1), Some(&2));
+    assert_eq!(
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
     assert!(runner.state().pending_damage_replacements[0].is_consumed);
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
@@ -1556,7 +1569,7 @@ fn tenacious_pup_boon_follows_a_stolen_spell_and_is_used_only_once() {
     assert_eq!(entered.controller, P1);
     for counter in &granted_counters {
         assert_eq!(
-            entered.counters.get(counter),
+            entered.counters(Reader::Outside).get(counter),
             Some(&1),
             "missing {counter:?}"
         );
@@ -1577,7 +1590,11 @@ fn tenacious_pup_boon_follows_a_stolen_spell_and_is_used_only_once() {
     assert_eq!(later.controller, P0);
     for counter in &granted_counters {
         assert_eq!(
-            later.counters.get(counter).copied().unwrap_or(0),
+            later
+                .counters(Reader::Outside)
+                .get(counter)
+                .copied()
+                .unwrap_or(0),
             0,
             "the consumed boon must not grant another {counter:?}"
         );
@@ -1655,7 +1672,8 @@ fn brewing_ingredient_growth_before_trigger_resolution_is_counted() {
     runner.resolve_top();
     assert_eq!(runner.state().stack.len(), 2);
     assert_eq!(
-        runner.state().objects[&brewing].counters[&CounterType::Generic("ingredient".into())],
+        runner.state().objects[&brewing].counters(Reader::Outside)
+            [&CounterType::Generic("ingredient".into())],
         4
     );
     // CR 611.2d + CR 608.2h: X uses information at trigger resolution.
@@ -1677,7 +1695,8 @@ fn brewing_ingredient_growth_after_trigger_resolution_is_not_counted() {
     runner.resolve_top();
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(
-        runner.state().objects[&brewing].counters[&CounterType::Generic("ingredient".into())],
+        runner.state().objects[&brewing].counters(Reader::Outside)
+            [&CounterType::Generic("ingredient".into())],
         4
     );
     // CR 611.2d: the installed effect retains the already determined X.

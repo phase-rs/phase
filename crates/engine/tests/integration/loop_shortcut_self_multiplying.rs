@@ -12,8 +12,11 @@ use engine::analysis::repetition_delta::{
     certified_leaf_for_tests, insert_tally_for_tests, layout_for_tests, predicted_run_for_tests,
     repetition_state_diff, GrowthLeaf, InsertTally, ObjectLaw, Placement,
 };
-use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
+use engine::analysis::resource::{
+    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+};
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
     take_cost_snapshot, take_repetition_captures, RepetitionCapture, TakeCostRecord,
@@ -28,10 +31,15 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::interaction::{
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
+};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::loop_period_remade_token_source::{repetitions, take_recorded};
+use crate::loop_period_remade_token_source::{
+    names, p0_period, p0_shortcut, repetitions, take_recorded,
+};
 use crate::loop_period_trigger_driven_offer::recorded_declaration;
 use crate::support::shared_card_db;
 
@@ -263,6 +271,58 @@ fn offered_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
     }
 }
 
+/// The standing offer's per-repetition signature.
+fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for)
+    };
+    certificate.per_cycle.as_ref()
+}
+
+/// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it
+/// publishes no signature and no preview.
+fn assert_multiplying_states_nothing(state: &GameState) {
+    assert_eq!(offered_signature(state), None);
+    assert!(p0_shortcut(state).1.is_empty());
+}
+
+/// CR 111.1 + CR 732.2a: one Insect token a repetition, every repetition.
+fn assert_one_token_every_repetition(state: &GameState) {
+    let signature = offered_signature(state).expect("the unbounded road publishes its signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert_eq!(
+        signature.period.delta.tokens_created,
+        std::collections::BTreeMap::from([(P0, 1)])
+    );
+    assert!(signature.period.growth.is_zero(), "{signature:?}");
+}
+
+/// CR 400.2 + CR 732.2a: the offer states the cards whose abilities make up one repetition, in
+/// order, but not Azorius Chancery, whose return leaves it in its owner's hand, a hidden zone; and
+/// `entries` as one repetition's net change.
+fn assert_period_states(
+    state: &GameState,
+    sources: &[&str],
+    entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+) {
+    let chancery = (state.objects.values())
+        .find(|object| object.name == "Azorius Chancery")
+        .expect("Azorius Chancery");
+    assert_eq!(chancery.zone, Zone::Hand, "reach");
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for)
+    };
+    assert!(
+        !certificate.period_objects.sources.contains(&chancery.id),
+        "{:?}",
+        certificate.period_objects
+    );
+    let period = p0_period(state).expect("the offer states its period");
+    assert_eq!(names(&period.sources), sources);
+    assert!(period.changes.is_empty(), "{period:?}");
+    assert_eq!(period.entries, entries);
+}
+
 /// Every refusal the confirmer gives the spans the trace names at `state`.
 fn refusals(state: &GameState) -> Vec<OfferRefusal> {
     confirm_for_tests(state)
@@ -317,6 +377,9 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_multiplying_states_nothing(g.state());
+    let copied = [SCUTE, "Retreat to Coralhelm", "Budoka Gardener", SCUTE];
+    assert_period_states(g.state(), &copied, None);
 
     // CR 603.3b: with five Forests, lands are six only while Chancery is on the battlefield, so
     // the recorded order decides whether the Scute triggers copy.
@@ -328,10 +391,22 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         refusals(scute_first.state())
     );
     assert_eq!(named(scute_first.state(), SCUTE), 2);
+    assert_multiplying_states_nothing(scute_first.state());
+    assert_period_states(scute_first.state(), &copied, None);
+    let one_insect = || {
+        Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Tokens,
+            player: None,
+            amount: 1,
+        }])
+    };
+    let made = [SCUTE, "Retreat to Coralhelm", "Budoka Gardener"];
 
     let mut chancery_first = board(1, 5, &[], LoopDetectionMode::Interactive);
     assert_eq!(chancery_first.repetition(Order::Printed), Stop::Offer);
     assert_eq!(named(chancery_first.state(), SCUTE), 1);
+    assert_one_token_every_repetition(chancery_first.state());
+    assert_period_states(chancery_first.state(), &made, one_insect());
 
     let mut g4 = board(1, 4, &[], LoopDetectionMode::Interactive);
     assert_eq!(g4.repetition(Order::Printed), Stop::Offer);
@@ -340,6 +415,8 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g4.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_one_token_every_repetition(g4.state());
+    assert_period_states(g4.state(), &made, one_insect());
 }
 
 /// T1 + O3: the take of three performs every repetition through the fallback replay; each
@@ -427,6 +504,32 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     assert_eq!(
         (named(board.state(), SCUTE), board.state().players[0].life),
         (2, 19)
+    );
+    // CR 732.2a: the statement's net change is the first repetition, whose objects it names: the
+    // two Scutes each make a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}.
+    // No multiple of it is a count's consequence, so no published count states a magnitude.
+    assert_eq!(
+        offered_signature(board.state()).map(|signature| signature.scope),
+        Some(SignatureScope::OneRepetition)
+    );
+    let (_, preview, _) = p0_shortcut(board.state());
+    assert!(!preview.is_empty(), "reach");
+    assert!(
+        preview.iter().all(|element| element.entries.is_empty()),
+        "{preview:?}"
+    );
+    let entry = |family, player, amount| InteractionShortcutPreviewEntry {
+        family,
+        player,
+        amount,
+    };
+    assert_eq!(
+        p0_period(board.state()).and_then(|period| period.entries),
+        Some(vec![
+            entry(InteractionShortcutPreviewFamily::Mana, None, 2),
+            entry(InteractionShortcutPreviewFamily::Life, Some(0), -2),
+            entry(InteractionShortcutPreviewFamily::Tokens, None, 2),
+        ])
     );
     let (n, taken, _) = taken_at_the_offered_count(&board);
     assert_eq!(n, 3);
@@ -1287,7 +1390,7 @@ fn a_doubling_take_beside_a_counting_static_reaches_the_performed_state() {
         let powers: Vec<_> = (state.battlefield.iter())
             .filter_map(|id| state.objects.get(id))
             .filter(|object| object.name == ADELINE)
-            .map(|object| object.power)
+            .map(|object| object.power(Reader::Outside))
             .collect();
         assert_eq!(powers, vec![Some(creatures)], "{reached}");
     }
@@ -1465,4 +1568,90 @@ fn a_performed_doubling_take_drains_its_last_run() {
         (512, 2 * (2usize.pow(8) - 1), (8, 8, 8, 0))
     );
     assert_eq!(created, vec![2, 256]);
+}
+
+/// CR 732.2a + CR 401.2: board G beside Carnival of Souls ("Whenever a creature enters, you lose 1
+/// life and add {B}.") and Liliana the Repentant ("Whenever another creature or planeswalker you
+/// control enters, mill two cards."), P1's Syr Konrad, the Grim ("Whenever another creature dies,
+/// or a creature card is put into a graveyard from anywhere other than the battlefield, ...,
+/// Syr Konrad deals 1 damage to each opponent.") opposite, P0 at 100 over 80 Swamps. The counted
+/// offer states its first repetition and charges the hidden cards milled: repetition k makes 2^k
+/// Scutes, Carnival takes 2^k and Liliana mills 2^(k+1), so a take of 4 leaves P0 at 69 with 32
+/// Scutes. Six Grizzly Bears four cards down mill in repetition 2, whose charge grows with the
+/// mill, and Konrad's 6 is delivered within it: P0 63.
+#[test]
+fn a_counted_take_whose_charge_grows_with_its_mill_delivers_the_hidden_damage() {
+    let db = shared_card_db().expect("the integration card database");
+    for (bears, life) in [(0, 69), (6, 63)] {
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            SCUTE,
+            "Retreat to Coralhelm",
+            "Carnival of Souls",
+            "Liliana the Repentant",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
+        for _ in 0..6 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
+        scenario.add_real_card(P1, "Syr Konrad, the Grim", Zone::Battlefield, db);
+        for _ in 0..80 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        let placed: Vec<ObjectId> = (0..bears)
+            .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db))
+            .collect();
+        for _ in 0..10 {
+            scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+        }
+        scenario.with_life(P0, 100);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let mut board = Board {
+            runner,
+            gardener,
+            chancery,
+        };
+        assert_eq!(board.repetition(Order::Printed), Stop::Offer, "{bears}");
+        let library = &mut board.runner.state_mut().players[0].library;
+        for (depth, id) in placed.iter().enumerate() {
+            let at = library.index_of(id).expect("in the library");
+            library.remove(at);
+            library.insert(4 + depth, *id);
+        }
+        let signature = offered_signature(board.state()).expect("the offer's period");
+        assert_eq!(
+            (
+                offered_count(board.state()),
+                signature.scope,
+                signature.period.delta.life.clone(),
+                signature.period.hidden_charge,
+                named(board.state(), SCUTE),
+            ),
+            (
+                Some(IterationCount::Fixed(4)),
+                SignatureScope::OneRepetition,
+                std::collections::BTreeMap::from([(P0, -6)]),
+                4,
+                2,
+            ),
+            "{bears}"
+        );
+        reset_take_cost();
+        let mut taken = board.state().clone();
+        take_recorded(&mut taken, 4);
+        assert_eq!(
+            (
+                take_cost_records().last().map(|record| record.delivered),
+                taken.players[0].life,
+                named(&taken, SCUTE),
+            ),
+            (Some(4), life, 32),
+            "{bears}"
+        );
+    }
 }

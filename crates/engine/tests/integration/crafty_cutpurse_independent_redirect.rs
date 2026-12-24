@@ -17,6 +17,7 @@
 //! Every card is built from its verbatim Oracle text (MTGJSON) and driven
 //! through real cast / `PassPriority` actions to an empty stack with priority.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -711,9 +712,9 @@ fn departed_redirect_leaves_the_created_token_referent_empty() {
         );
         assert_eq!(obj.controller, P1);
         assert!(
-            obj.counters.is_empty(),
+            obj.counters(Reader::Outside).is_empty(),
             "no counter lands on an earlier batch's Soldier: {:?}",
-            obj.counters
+            obj.counters(Reader::Outside)
         );
     }
     assert!(b.runner.state().last_created_token_ids.is_empty());

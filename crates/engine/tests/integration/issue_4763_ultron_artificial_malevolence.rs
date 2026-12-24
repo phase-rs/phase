@@ -18,6 +18,7 @@
 //!    type/P-T override bind to the just-created copy, never to the nontoken
 //!    artifact that triggered the ability.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
@@ -88,7 +89,10 @@ fn ultron_copy_of_an_artifact_creature_keeps_its_printed_power_toughness() {
         "the token copies the artifact"
     );
     assert_eq!(
-        (token_obj.power, token_obj.toughness),
+        (
+            token_obj.power(Reader::Outside),
+            token_obj.toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "CR 707.2: a copy that is already a creature keeps its copied P/T; the \
          2/2 Robot Villain override is gated on the token NOT being a creature"
@@ -106,7 +110,13 @@ fn ultron_copy_of_an_artifact_creature_keeps_its_printed_power_toughness() {
     // CR 111.1: the original nontoken artifact is untouched — the anaphor is
     // "the token", not the triggering permanent.
     let original = runner.state().objects.get(&golem).unwrap();
-    assert_eq!((original.power, original.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            original.power(Reader::Outside),
+            original.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert!(!original.is_token);
 }
 
@@ -144,7 +154,13 @@ fn ultron_copy_of_a_noncreature_artifact_becomes_a_two_two_robot_villain() {
         "CR 205.1b: the token becomes a creature IN ADDITION to its other types, got {:?}",
         token_obj.card_types.core_types
     );
-    assert_eq!((token_obj.power, token_obj.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token_obj.power(Reader::Outside),
+            token_obj.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     for subtype in ["Robot", "Villain"] {
         assert!(
             token_obj.card_types.subtypes.iter().any(|s| s == subtype),
@@ -161,5 +177,11 @@ fn ultron_copy_of_a_noncreature_artifact_becomes_a_two_two_robot_villain() {
         "the triggering nontoken artifact must NOT become a creature, got {:?}",
         original.card_types.core_types
     );
-    assert_eq!((original.power, original.toughness), (None, None));
+    assert_eq!(
+        (
+            original.power(Reader::Outside),
+            original.toughness(Reader::Outside)
+        ),
+        (None, None)
+    );
 }

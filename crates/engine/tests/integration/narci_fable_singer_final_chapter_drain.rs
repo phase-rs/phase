@@ -13,6 +13,7 @@
 //! permanent that no longer exists. A test that only checked the AST would pass
 //! while X resolved to 0.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -37,7 +38,11 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -506,7 +511,7 @@ fn narci_returned_by_the_final_chapter_observes_its_completion() {
     let completed = r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
     assert_eq!(
         r.state().objects[&narci]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

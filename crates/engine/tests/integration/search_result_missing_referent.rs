@@ -1,4 +1,5 @@
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::game::zones::create_object;
@@ -180,7 +181,12 @@ fn hellkite_delivers_the_land_controllers_find_once_and_shuffles_after_delivery(
             // CR 110.2a: The player instructed to put the land onto the battlefield controls it.
             assert_eq!(card.controller, P2);
             assert_eq!(
-                (card.tapped, card.counters.get(&CounterType::Stun).copied()),
+                (
+                    card.tapped,
+                    card.counters(Reader::Outside)
+                        .get(&CounterType::Stun)
+                        .copied()
+                ),
                 (true, Some(1)),
                 "tapped entry and exactly one stun counter",
             );
@@ -1481,7 +1487,12 @@ fn named_card_empty_search_leaves_each_object_where_its_own_instruction_put_it()
     for victim in &victims {
         let creature = &runner.state().objects[victim];
         assert_eq!(creature.zone, Zone::Battlefield);
-        assert_eq!(creature.counters.get(&CounterType::Plus1Plus1), Some(&1));
+        assert_eq!(
+            creature
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&1)
+        );
         assert!(moves(&events, *victim).is_empty());
     }
 

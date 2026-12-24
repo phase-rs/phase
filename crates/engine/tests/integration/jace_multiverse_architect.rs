@@ -29,6 +29,7 @@
 
 use engine::game::combat::{declare_attackers, AttackTarget};
 use engine::game::effects::add_restriction;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::game::turns::execute_cleanup;
@@ -198,9 +199,10 @@ fn add_battle(
     obj.card_types.core_types = vec![CoreType::Battle];
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.defense = Some(5);
+    obj.set_defense(Some(5));
     obj.base_defense = Some(5);
-    obj.counters.insert(CounterType::Defense, 5);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 5);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
     id
@@ -216,8 +218,8 @@ fn add_bear(state: &mut GameState, controller: PlayerId, name: &str) -> ObjectId
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     obj.summoning_sick = false;
     id
 }
@@ -559,8 +561,8 @@ fn jace_ban_covers_stolen_late_and_animated_attackers() {
         let obj = runner.state_mut().objects.get_mut(&stolen).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
         obj.controller = P1;
     }
@@ -586,8 +588,8 @@ fn jace_ban_covers_stolen_late_and_animated_attackers() {
         let obj = runner.state_mut().objects.get_mut(&late).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
     }
     assert!(
@@ -614,8 +616,8 @@ fn jace_ban_covers_stolen_late_and_animated_attackers() {
         obj.base_card_types = obj.card_types.clone();
         // Animation outcome: now a creature (power/toughness set, ready).
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.summoning_sick = false;
     }
     assert!(
@@ -1111,8 +1113,8 @@ fn jace_unbound_scoped_player_falls_back_to_controller() {
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
     }
     let jace = add_planeswalker(&mut state, P0, "Jace", "Jace");

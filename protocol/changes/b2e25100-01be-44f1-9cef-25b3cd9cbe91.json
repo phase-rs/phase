@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Effect::RevealHand gains an optional choice_count, the printed per-each count of its post-reveal card choice (Last Rites: 'choose a nonland card from it for each card discarded this way'), in serialized ability definitions inside GameState. Omitted when absent; an older peer would silently drop it and offer a one-card choice instead of one per card discarded. Full-game and P2P move in lockstep; no lobby carrier names it."
+}

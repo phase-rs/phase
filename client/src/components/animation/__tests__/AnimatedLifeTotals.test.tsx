@@ -52,6 +52,8 @@ function playSteps(steps: AnimationStep[]) {
       if (event.type !== "DamageDealt") continue;
       const card = document.createElement("div");
       card.dataset.objectId = String(event.data.source_id);
+      card.dataset.permanentCard = card.dataset.objectId;
+      Object.defineProperty(card, "offsetWidth", { value: 63 });
       card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
       document.body.append(card);
       sourceCards.push(card);

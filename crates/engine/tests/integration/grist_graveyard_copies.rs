@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -51,8 +52,10 @@ fn build_with_transformed_grist(
         .expect("stage Grist on its planeswalker face");
     let grist = runner.state_mut().objects.get_mut(&source).unwrap();
     assert_eq!(grist.name, GRIST_BACK);
-    grist.counters.insert(CounterType::Loyalty, loyalty);
-    grist.loyalty = Some(loyalty);
+    grist
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
+    grist.set_loyalty(Some(loyalty));
     runner
 }
 
@@ -127,7 +130,13 @@ fn assert_named_copies<'a>(runner: &'a GameRunner, names: &[&str]) -> Vec<&'a Ga
 fn assert_token_copies<'a>(runner: &'a GameRunner, names: &[&str]) -> Vec<&'a GameObject> {
     let tokens = assert_named_copies(runner, names);
     for token in &tokens {
-        assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(token.card_types.subtypes, ["Insect"]);
     }
     tokens
@@ -169,7 +178,10 @@ fn assert_grist_donor_copies(runner: &GameRunner, events: &[GameEvent]) {
         assert_eq!(copy.controller, P0);
         assert!(copy.is_token);
         assert_eq!(copy.card_types.subtypes, ["Insect"]);
-        assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
     }
 }
 
@@ -414,7 +426,7 @@ fn copies_the_grist_that_died_paying_loyalty_with_its_front_face_up() {
     let grist_token = tokens[0];
     assert_eq!(grist_token.card_types.core_types, [CoreType::Creature]);
     assert!(!grist_token.transformed);
-    assert_eq!(grist_token.loyalty, None);
+    assert_eq!(grist_token.loyalty(Reader::Outside), None);
     assert_eq!(
         grist_token
             .back_face
@@ -451,7 +463,7 @@ fn copies_the_hunger_tide_as_a_planeswalker() {
     assert_eq!(token.card_types.core_types, [CoreType::Planeswalker]);
     assert_eq!(token.card_types.supertypes, [Supertype::Legendary]);
     assert_eq!(token.card_types.subtypes, ["Grist"]);
-    assert_eq!(token.loyalty, Some(3));
+    assert_eq!(token.loyalty(Reader::Outside), Some(3));
     assert!(!matches_target_filter(
         runner.state(),
         token.id,
@@ -476,7 +488,10 @@ fn empty_graveyard_does_not_substitute_the_source() {
 
         let expected: &[_] = if with_donor { &[HORNET_NEST] } else { &[] };
         assert_token_copies(&runner, expected);
-        assert_eq!(runner.state().objects[&source].loyalty, Some(1));
+        assert_eq!(
+            runner.state().objects[&source].loyalty(Reader::Outside),
+            Some(1)
+        );
     }
 }
 

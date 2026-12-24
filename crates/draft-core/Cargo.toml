@@ -13,8 +13,10 @@ thiserror = "2"
 
 serde_json = "1"
 
+[dev-dependencies]
+# Tests read real card records through the engine's one integration-fixture reader.
+engine = { path = "../engine", package = "phase-engine", features = ["test-support"] }
+
 [[bin]]
 name = "draft-pool-gen"
 path = "src/bin/draft_pool_gen.rs"
-
-[dev-dependencies]

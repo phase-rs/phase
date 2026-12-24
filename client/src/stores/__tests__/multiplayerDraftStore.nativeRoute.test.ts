@@ -18,6 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
 
+// The draft engine's workspace policy and analysis, as contract-faithful
+// fakes: the native adapter prepares the policy before it attaches.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../adapter/server-draft-adapter")>();
   class RecordedServerDraftAdapter extends actual.ServerDraftAdapter {
@@ -91,6 +97,10 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId, SeatPublicView } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
+import {
+  createDefaultDraftWorkspacePreferences,
+  setArrivingCardBoardPreferences,
+} from "../../components/draft/workspace/workspacePreferences";
 import type { NativeDraftReadings, ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { nextSnapshotSeq } from "../../adapter/types";
 import type { GameState, PriorityPassingMode } from "../../adapter/types";
@@ -405,6 +415,14 @@ async function resumeReattaches(view: DraftPlayerView, readings?: NativeDraftRea
 
 beforeEach(async () => {
   localStorage.clear();
+  // These rows place arrivals by mana value; fresh profiles group the Pool by
+  // color, so pin the Pool geometry the page would publish. Module state, so
+  // reset it for every row.
+  setArrivingCardBoardPreferences({
+    ...createDefaultDraftWorkspacePreferences().sideboard,
+    sort: "cmc",
+    order: "none",
+  });
   await idbClear(getDraftStore());
   recorded.adapters.length = 0;
   autosave.calls.length = 0;
@@ -483,7 +501,8 @@ describe("native FIFO selections by prompt", () => {
     applied(ws, fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("a")] }), prompt(3));
     await expect(picking).resolves.toEqual({ status: "acknowledged" });
     expect(store().view).toBe(nativeAdapter().currentDraftView);
-    expect(store().workspaceState?.placements.a?.zone).toBe("deck");
+    // Pool-first: a drafted card lands in the Pool.
+    expect(store().workspaceState?.placements.a?.zone).toBe("sideboard");
   });
 
   it("refuses an auto-pick and a view with no prompt before anything is sent", async () => {
@@ -652,6 +671,9 @@ describe("native deck submission", () => {
     const ws = await createdSeat(signal);
     push(ws, legacyView({ status: "Deckbuilding", pool: [card("spell", 2, "Spell")], deck_submission_open: true }));
     expect(store().phase).toBe("deckbuilding");
+    // Pool-first: the drafted card starts in the Pool; the deck holds it once moved.
+    store().setWorkspacePlacement("spell", { zone: "deck", row: 0, column: 0, order: 0 });
+    expect(store().workspaceState?.placements.spell?.zone).toBe("deck");
     return ws;
   }
 

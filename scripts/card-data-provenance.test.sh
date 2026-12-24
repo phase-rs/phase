@@ -11,6 +11,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORACLE_GEN_BIN="${ORACLE_GEN_BIN:-$ROOT_DIR/target/tool/oracle-gen}"
 COVERAGE_REPORT_BIN="${COVERAGE_REPORT_BIN:-$ROOT_DIR/target/tool/coverage-report}"
 FIXTURE="$ROOT_DIR/data/mtgjson/test_fixture.json"
+# shellcheck source=scripts/lib/sha256.sh
+source "$ROOT_DIR/scripts/lib/sha256.sh"
 
 if [[ ! -x "$ORACLE_GEN_BIN" || ! -x "$COVERAGE_REPORT_BIN" ]]; then
   echo "Build oracle-gen and coverage-report before running this test." >&2
@@ -27,7 +29,7 @@ cp "$FIXTURE" "$tmpdir/default/data/mtgjson/AtomicCards.json"
 jq '.data["Lightning Bolt"][0].manaCost = "{1}{R}"' "$FIXTURE" >"$tmpdir/corpus-b.json"
 
 sha256() {
-  shasum -a 256 "$1" | awk '{print $1}'
+  "${SHA256_CMD[@]}" "$1" | awk '{print $1}'
 }
 
 hash_a="$(sha256 "$tmpdir/default/data/mtgjson/AtomicCards.json")"
@@ -273,7 +275,7 @@ print(f"staged {len(fixture)} fixture rows", file=sys.stderr)
 EOF
 fixture_snapshot() {
   (cd "$tmpdir/mini" && find crates/engine/tests/fixtures/integration_cards \
-    -type f -exec shasum -a 256 {} + | sort) >"$1"
+    -type f -exec "${SHA256_CMD[@]}" {} + | sort) >"$1"
 }
 fixture_snapshot "$tmpdir/mini-fixture.sha"
 fixture_unchanged() {

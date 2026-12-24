@@ -162574,9 +162574,19 @@ colors = ["Green"]
 keywords = []
 
 [[token.source_card_refs]]
+card_name = "Druid's Call"
+scryfall_oracle_id = "e71f4fe8-2ecd-450b-8c41-5e38d749f59d"
+scryfall_id = "d9e74d56-a285-42d0-9c56-b136ad28a3bb"
+
+[[token.source_card_refs]]
 card_name = "Chatter of the Squirrel"
 scryfall_oracle_id = "b0aaa4b1-5188-43a6-997d-7a9b2ad452bc"
 scryfall_id = "a320d7e7-aa1e-4c00-9b45-525352393e00"
+
+[[token.source_card_refs]]
+card_name = "Squirrel Nest"
+scryfall_oracle_id = "2d584333-b25e-4291-a2c9-80c6d9f8732a"
+scryfall_id = "2199881a-e3b2-4a98-8ef0-749d9ce8204e"
 
 [[token.source_card_refs]]
 card_name = "Squirrel Wrangler"
@@ -164653,7 +164663,10 @@ preset_id = "b053b0fa-87ef-5444-9e60-0946d493e14b"
 id = "b066a5d2-2a53-50c3-a39b-c83109c4dd23"
 category = "Creature"
 fidelity = "Full"
-source_card_names = ["Iron Man, Tony Stark"]
+source_card_names = [
+    "Iron Man, Tony Stark",
+    "Virtual Assistant",
+]
 set_code = "MSC"
 set_name = "Marvel Super Heroes Commander"
 collector_number = "32"
@@ -164676,6 +164689,11 @@ subtypes = [
 supertypes = []
 colors = []
 keywords = ["Flying"]
+
+[[token.source_card_refs]]
+card_name = "Virtual Assistant"
+scryfall_oracle_id = "69db9cb8-9152-4d1b-9ac9-16aac42c0908"
+scryfall_id = "89d43d64-eb3b-4152-90f7-2fca851499c6"
 
 [[token.source_card_refs]]
 card_name = "Iron Man, Tony Stark"

@@ -14,11 +14,13 @@
 //! life loss, sacrifice) disqualifies a source from UI-level undo.
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{cost_has_component, ManaSpendRestriction};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TargetFilter, TriggerDefinition, TriggerDefinitionRef, TypedFilter,
+    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
+    TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -553,7 +555,7 @@ pub(crate) fn untap_would_repeat_mana(
         || source.controller != player
         || source.tapped
         || source
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Stun)
             .is_some_and(|stun| *stun > 0)
     {
@@ -631,6 +633,20 @@ pub(crate) fn mana_source_selections(
     player: PlayerId,
     purpose: ManaActivationPurpose,
 ) -> Vec<ManaSourceSelection> {
+    mana_source_selections_where(state, player, purpose, |_| true)
+}
+
+/// [`mana_source_selections`] over only the permanents `admits` accepts, for a
+/// caller that can rule a permanent out without enumerating its mana options.
+/// Every row names its own source and rows of different sources never merge, so
+/// the result is the full enumeration's rows for the admitted permanents, in
+/// the same order.
+pub(crate) fn mana_source_selections_where(
+    state: &GameState,
+    player: PlayerId,
+    purpose: ManaActivationPurpose,
+    admits: impl Fn(&crate::game::game_object::GameObject) -> bool,
+) -> Vec<ManaSourceSelection> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let mut selections = Vec::new();
@@ -639,7 +655,7 @@ pub(crate) fn mana_source_selections(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.controller != player {
+        if object.controller != player || !admits(object) {
             continue;
         }
 
@@ -1133,10 +1149,12 @@ fn sizing_resolutions(
         .filter_map(|id| state.objects.get(id))
         .map(|obj| {
             let mut bound = resolved.clone();
-            bound.set_cost_paid_object_recursive(CostPaidObjectSnapshot::capture(
-                obj,
-                obj.snapshot_for_mana_spent(),
-            ));
+            // CR 608.2h + CR 106.7: cost-paid candidates (including an untap
+            // cost's selected land) carry the produceable mana types the
+            // activation will snapshot, so planning and manual activation read
+            // the same CR 106.7 option set.
+            let lki = snapshot_with_produceable_mana_types(state, obj);
+            bound.set_cost_paid_object_recursive(CostPaidObjectSnapshot::capture(obj, lki));
             bound
         })
         .collect()
@@ -1891,7 +1909,16 @@ pub(crate) fn player_mana_ability_reach(state: &GameState, player: PlayerId) -> 
         let other_objects = if cost_consumes_other_object(&ability.cost) {
             OtherObjectUse::Consumes
         } else if cost_has_component(&ability.cost, |c| {
-            matches!(c, AbilityCost::TapCreatures { .. })
+            // CR 701.26b: only a Tap-direction set cost consumes a tapped
+            // resource for holding objects; an Untap cost untaps tapped
+            // permanents instead.
+            matches!(
+                c,
+                AbilityCost::TapCreatures {
+                    direction: TapStateChange::Tap,
+                    ..
+                }
+            )
         }) {
             OtherObjectUse::Taps
         } else {
@@ -2830,7 +2857,7 @@ pub(crate) fn auto_tap_mana_options_gated(
 /// Counts multi-mana producers (Sol Ring, Ravnica bounce lands, `{T}: Add {C}
 /// for each ~`) at their full output instead of a flat one-mana-per-producer
 /// (`effect_payment_mana_capacity` and `phase-llm`'s board renderer read this
-/// bound; `max_x_value` now uses `x_ceiling_mana_capacity`). Netting the
+/// bound; `max_x_value` now uses `x_ceiling_mana_abilities`). Netting the
 /// activation cost keeps cost-bearing sources (filter lands' `{1}, {T}: Add two
 /// mana`) from overstating net available mana.
 pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: PlayerId) -> u32 {
@@ -2917,7 +2944,7 @@ fn land_tap_aura_bonus(
 ///
 /// Colour-dependent sources (Nyx Lotus) are covered because
 /// [`CapacityUse::Castability`] does not exclude them; they are sized at their
-/// best colour, unlike [`x_ceiling_mana_capacity`]. Mana-multiplying
+/// best colour, unlike [`x_ceiling_mana_abilities`]. Mana-multiplying
 /// replacement effects are NOT included, same as the previous X-based bound.
 /// This is the floor of `casting::effect_payment_ceiling` (which raises it with
 /// the simulated production) and the input that sizes its probe.
@@ -3005,16 +3032,18 @@ pub(crate) enum CapacityUse {
     XCeiling,
 }
 
-/// CR 107.3 + CR 601.2f: One permanent's mana capacity toward the largest {X}
-/// the controller can announce (see [`CapacityUse::XCeiling`]).
-pub(crate) fn x_ceiling_mana_capacity(
+/// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
+/// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]): each
+/// mana ability they can activate now, by index, with the mana it nets. The X estimate
+/// counts one activation per source, so it uses one of these, never their sum.
+pub(crate) fn x_ceiling_mana_abilities(
     state: &GameState,
     object_id: ObjectId,
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
-) -> u32 {
-    mana_capacity(
+) -> Vec<(usize, u32)> {
+    mana_ability_capacities(
         state,
         object_id,
         controller,
@@ -3081,11 +3110,41 @@ fn mana_capacity(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
+    mana_ability_capacities(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        capacity_use,
+        casting_spell,
+    )
+    .into_iter()
+    .map(|(_, mana)| mana)
+    .max()
+    .unwrap_or(0)
+}
+
+/// The mana abilities of one source that can be activated now and pay for this, by index,
+/// each with the mana it is good for under `capacity_use`.
+fn mana_ability_capacities(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    capacity_use: CapacityUse,
+    casting_spell: Option<ObjectId>,
+) -> Vec<(usize, u32)> {
     let Some(obj) = state.objects.get(&object_id) else {
-        return 0;
+        return Vec::new();
     };
-    if obj.zone != Zone::Battlefield || obj.controller != controller {
-        return 0;
+    // CR 605.3a: only the {X} ceiling sizes a card in hand (Simian Spirit Guide).
+    let sized_zone = match obj.zone {
+        Zone::Battlefield => true,
+        Zone::Hand => capacity_use == CapacityUse::XCeiling,
+        _ => false,
+    };
+    if !sized_zone || obj.controller_or_owner() != controller {
+        return Vec::new();
     }
 
     obj.abilities
@@ -3102,7 +3161,7 @@ fn mana_capacity(
                     payment_context,
                 )
         })
-        .filter_map(|(_, ability)| {
+        .filter_map(|(idx, ability)| {
             let net = usable_mana_ability_net(
                 state,
                 object_id,
@@ -3111,16 +3170,16 @@ fn mana_capacity(
                 capacity_use,
                 casting_spell,
             )?;
-            Some(if capacity_use == CapacityUse::ReservedOffer {
+            let mana = if capacity_use == CapacityUse::ReservedOffer {
                 net.saturating_mul(repeatable_consuming_activations(
                     state, object_id, controller, ability,
                 ))
             } else {
                 net
-            })
+            };
+            Some((idx, mana))
         })
-        .max()
-        .unwrap_or(0)
+        .collect()
 }
 
 /// CR 601.2g + CR 605.3a: how many times a repeatable consuming mana ability
@@ -8537,7 +8596,7 @@ mod tests {
 #[cfg(test)]
 mod paid_object_label_tests {
     use super::*;
-    use crate::game::scenario::{GameRunner, GameScenario, P0};
+    use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::ChosenAttribute;
     use crate::types::mana::ManaCost;
@@ -8700,5 +8759,117 @@ mod paid_object_label_tests {
         let labels = labels("Food Chain", &["Grizzly Bears"]);
         assert_eq!(labels.len(), 5, "{labels:?}");
         assert!(labels.iter().all(|label| label.len() == 3), "{labels:?}");
+    }
+
+    const BENTHIC_ORACLE: &str =
+        "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+    const SPRINGLEAF_DRUM_ORACLE: &str =
+        "{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    fn benthic_board(opponent_tapped: bool) -> (GameRunner, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let benthic = scenario
+            .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+            .id();
+        let opp_land = scenario.add_basic_land(P1, ManaColor::Green);
+        let mut runner = scenario.build();
+        if opponent_tapped {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&opp_land)
+                .unwrap()
+                .tapped = true;
+        }
+        (runner, benthic)
+    }
+
+    /// CR 701.26b: an untap-direction TapCreatures mana cost does not consume a
+    /// tapped resource for holding; a Tap-direction cost (Springleaf Drum)
+    /// still reports `OtherObjectUse::Taps`.
+    #[test]
+    fn player_mana_ability_reach_ignores_untap_direction() {
+        let (runner, _benthic) = benthic_board(true);
+        let reach = player_mana_ability_reach(runner.state(), P0);
+        assert_eq!(
+            reach.other_objects,
+            OtherObjectUse::None,
+            "Benthic's Untap cost is not tap-resource consumption"
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_artifact_from_oracle(P0, "Springleaf Drum", SPRINGLEAF_DRUM_ORACLE);
+        let runner = scenario.build();
+        let reach = player_mana_ability_reach(runner.state(), P0);
+        assert_eq!(
+            reach.other_objects,
+            OtherObjectUse::Taps,
+            "paired positive: Springleaf Drum's Tap-direction cost taps another object"
+        );
+    }
+
+    /// CR 608.2h + CR 106.7: `sizing_resolutions` captures produceable mana
+    /// types for untap-cost candidates, so capacity and gross-mana planning see
+    /// Benthic's one mana only when an eligible opponent tapped land exists.
+    #[test]
+    fn sizing_resolutions_capture_produceable_types_for_untap_candidates() {
+        let (runner, benthic) = benthic_board(true);
+        let ability = runner.state().objects[&benthic].abilities[0].clone();
+        let resolutions = sizing_resolutions(runner.state(), &ability, benthic, P0);
+        assert_eq!(resolutions.len(), 1);
+        let snapshot = resolutions[0]
+            .cost_paid_object
+            .as_ref()
+            .expect("untap candidate binds a cost-paid snapshot");
+        assert_eq!(
+            snapshot.lki.produceable_mana_types,
+            vec![ManaType::Green],
+            "CR 106.7: sizing snapshot carries the selected land's types"
+        );
+        assert_eq!(
+            largest_sizing_resolution(runner.state(), &ability, benthic, P0)
+                .map(|(_, gross)| gross),
+            Some(1)
+        );
+        assert_eq!(feasible_mana_capacity(runner.state(), benthic, P0, None), 1);
+
+        let (runner, benthic) = benthic_board(false);
+        let ability = runner.state().objects[&benthic].abilities[0].clone();
+        assert!(
+            sizing_resolutions(runner.state(), &ability, benthic, P0).is_empty(),
+            "no eligible opponent tapped land => no bound candidate resolution"
+        );
+        assert!(largest_sizing_resolution(runner.state(), &ability, benthic, P0).is_none());
+        assert_eq!(feasible_mana_capacity(runner.state(), benthic, P0, None), 0);
+    }
+
+    /// CR 106.7 + CR 106.5 + CR 608.2k: `could_produce` discovers Benthic's
+    /// could-produce union through the shared cost-candidate authority, and
+    /// capacity/cover estimators credit one green mana only with an eligible
+    /// opponent tapped land.
+    #[test]
+    fn untap_referent_could_produce_and_capacity() {
+        let (runner, benthic) = benthic_board(true);
+        let state = runner.state();
+        assert_eq!(
+            crate::game::could_produce::could_produce(state, benthic),
+            vec![ManaType::Green]
+        );
+        assert_eq!(feasible_mana_capacity(state, benthic, P0, None), 1);
+        assert_eq!(
+            can_cover_shards_with_activatable_mana(state, P0, None, None, &[ManaCostShard::Green]),
+            (true, 1)
+        );
+
+        let (runner, benthic) = benthic_board(false);
+        let state = runner.state();
+        assert!(crate::game::could_produce::could_produce(state, benthic).is_empty());
+        assert_eq!(feasible_mana_capacity(state, benthic, P0, None), 0);
+        assert_eq!(
+            can_cover_shards_with_activatable_mana(state, P0, None, None, &[ManaCostShard::Green]),
+            (false, 0)
+        );
     }
 }

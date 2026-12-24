@@ -10,6 +10,7 @@
 //! failing to reach that point (a stuck prompt) would satisfy the negative
 //! assertions vacuously.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -100,7 +101,7 @@ fn scry_against_empty_library_still_fires_whenever_you_scry() {
     assert_spell_resolved(&runner);
     assert_eq!(
         *runner.state().objects[&elves]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0),
         1,
@@ -154,7 +155,7 @@ fn surveil_against_empty_library_still_fires_whenever_you_surveil() {
     assert_spell_resolved(&runner);
     assert_eq!(
         *runner.state().objects[&spybug]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0),
         1,
@@ -193,7 +194,7 @@ fn scry_x_graveyard_count_of_zero_is_not_an_instructed_scry() {
     );
     assert_eq!(
         *runner.state().objects[&elves]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0),
         0
@@ -266,7 +267,7 @@ fn surveil_x_graveyard_count_of_zero_is_not_an_instructed_surveil() {
     );
     assert_eq!(
         *runner.state().objects[&spybug]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0),
         0
@@ -370,7 +371,7 @@ fn two_scry_plus_one_replacements_on_empty_library_via_replacement_choice() {
     );
     assert_eq!(
         *runner.state().objects[&elves]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0),
         1

@@ -21,6 +21,7 @@ import {
   OWN_PRIORITY_PAUSE_MS,
   PRIORITY_PAUSE_MS,
   autoPassKind,
+  decisionFor,
   priorityPauseThreshold,
   priorityWaitSeat,
   publishedPriorityActors,
@@ -80,6 +81,13 @@ describe("stateDisplay", () => {
     );
     expect(Object.keys(DECISION_BY_VARIANT).sort())
       .toEqual(rustEnumVariants(source, "WaitingFor").sort());
+  });
+
+  it("classifies the entry-blocking attacker choice as a target pick", () => {
+    expect(decisionFor({
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    })).toBe("targets");
   });
 
   it("derives the actor for every documented exception", () => {

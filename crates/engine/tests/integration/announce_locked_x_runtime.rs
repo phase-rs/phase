@@ -24,6 +24,7 @@
 //! which looks exactly like a fabrication. Every card below is synthesized from its
 //! VERBATIM Oracle text (pool export) via the `*_from_oracle` builders.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::identifiers::ObjectId;
@@ -56,7 +57,7 @@ fn damage_on(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .map_or(0, |o| o.damage_marked)
+        .map_or(0, |o| o.damage_marked(Reader::Outside))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -291,7 +292,11 @@ fn endurance_bobblehead_locks_the_bobblehead_count_at_activation() {
     // 3 friendly creatures exist, so all 3 are pumpable.
     let powers_before: Vec<i32> = friends
         .iter()
-        .map(|id| runner.state().objects[id].power.unwrap_or(0))
+        .map(|id| {
+            runner.state().objects[id]
+                .power(Reader::Outside)
+                .unwrap_or(0)
+        })
         .collect();
     assert_eq!(
         powers_before,
@@ -307,7 +312,11 @@ fn endurance_bobblehead_locks_the_bobblehead_count_at_activation() {
 
     let powers_after: Vec<i32> = friends
         .iter()
-        .map(|id| runner.state().objects[id].power.unwrap_or(0))
+        .map(|id| {
+            runner.state().objects[id]
+                .power(Reader::Outside)
+                .unwrap_or(0)
+        })
         .collect();
     assert_eq!(
         powers_after,
@@ -543,10 +552,11 @@ fn lukka_minus_four_locks_the_greatest_power_at_loyalty_activation() {
         let obj = state.objects.get_mut(&lukka).expect("lukka");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = Some(7);
-        obj.counters.insert(CounterType::Loyalty, 7);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(Some(7));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 7);
     }
 
     // SCOPE OF THIS WITNESS — stated plainly. `AbilityActivation` has no `commit()`

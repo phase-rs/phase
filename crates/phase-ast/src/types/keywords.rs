@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::ability::ControllerRef;
 use super::ability::{
     AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, CostObjectCount,
-    CostReduction, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+    CostReduction, FilterProp, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
 };
 use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
@@ -78,7 +78,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -94,6 +95,7 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
             tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
@@ -225,6 +227,20 @@ mod replicate_codec_tests {
     }
 
     #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
+    }
+
+    #[test]
     fn generic_tap_payment_gains_a_display_descriptor_on_round_trip() {
         let legacy = json!({
             "type": "TapCreatures",
@@ -241,10 +257,9 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_owner_scoped_and_numeric_blight_decodable() {
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
         // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
-        // X was announced or chosen at resolution, so a standalone cost refuses
-        // it. Its owning ability decodes it (see LEGACY_TAP_COUNT_X_2026Q4).
+        // X was announced or chosen at resolution, so the cost refuses it.
         let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,
@@ -1299,6 +1314,39 @@ pub enum BloodthirstValue {
     X,
 }
 
+/// CR 702.62a: The N of "Suspend N—[cost]", the number of time counters the card
+/// is exiled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum SuspendCount {
+    /// "Suspend 4—{U}". `Fixed(0)` is the count of a card that gains suspend with no
+    /// N or cost (Jhoira of the Ghitu) and of a bare MTGJSON keyword name: no card
+    /// prints it, and it gives no special action.
+    Fixed(u32),
+    /// CR 107.3d: "Suspend X—{X}{3}{R}". The player taking the special action chooses
+    /// X immediately before paying the cost. `min` is the lowest X the card lets
+    /// them choose ("X can't be 0.").
+    X { min: u32 },
+}
+
+impl SuspendCount {
+    /// CR 702.62a: the time counters the hand special action puts on the card, or
+    /// `None` when there is no such action to take.
+    pub fn time_counters(self) -> Option<QuantityExpr> {
+        match self {
+            Self::Fixed(0) => None,
+            Self::Fixed(count) => Some(QuantityExpr::Fixed {
+                value: i32::try_from(count).unwrap_or(i32::MAX),
+            }),
+            Self::X { .. } => Some(QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }),
+        }
+    }
+}
+
 /// CR 702.168d + CR 118.7a: A disguise cost can be fixed or carry its own
 /// dynamic generic reduction (Fugitive Codebreaker). The untagged mana form
 /// preserves the existing card-data representation.
@@ -1614,7 +1662,7 @@ pub enum Keyword {
     /// CR 702.62a: Suspend N—{cost} — exile from hand with N time counters,
     /// remove one each upkeep, cast without paying when last removed.
     Suspend {
-        count: u32,
+        count: SuspendCount,
         cost: ManaCost,
     },
     Totem,
@@ -1724,8 +1772,11 @@ pub enum Keyword {
     /// per-instance additional costs during casting. Fully wired.
     Squad(ManaCost),
 
-    /// CR 702.29: Typecycling — "{subtype}cycling {cost}": discard this card and pay {cost}
-    /// to search your library for a card with the specified subtype.
+    /// CR 702.29e: Typecycling — "[Type]cycling [cost]": "[Cost], Discard this card:
+    /// Search your library for a [type] card, reveal it, and put it into your hand.
+    /// Then shuffle your library." `subtype` holds the [type]: usually one subtype
+    /// ("Plains"), or a title-cased combination of card types and/or a supertype
+    /// ("Basic Land", "Artifact Land").
     Typecycling {
         cost: ManaCost,
         subtype: String,
@@ -3823,7 +3874,7 @@ impl FromStr for Keyword {
             "splitsecond" => Ok(Keyword::SplitSecond),
             "storm" => Ok(Keyword::Storm),
             "suspend" => Ok(Keyword::Suspend {
-                count: 0,
+                count: SuspendCount::Fixed(0),
                 cost: ManaCost::default(),
             }),
             "gift" => Ok(Keyword::Gift(GiftKind::Card)),
@@ -4228,6 +4279,15 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
             serde_json::from_value(v.clone()).map_err(|e| format!("Bloodthirst: {e}"))
         }
     }
+    // Card data and saves written before `SuspendCount` hold a bare number.
+    fn suspend_count(v: &serde_json::Value) -> Result<SuspendCount, String> {
+        match v.as_u64() {
+            Some(count) => u32::try_from(count)
+                .map(SuspendCount::Fixed)
+                .map_err(|_| "Suspend: count exceeds u32".to_string()),
+            None => serde_json::from_value(v.clone()).map_err(|e| format!("Suspend count: {e}")),
+        }
+    }
 
     match variant {
         "Flying" => Ok(Keyword::Flying),
@@ -4310,14 +4370,10 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
         "Storm" => Ok(Keyword::Storm),
         "Suspend" => {
             let object = data.as_object().ok_or("Suspend: expected object")?;
-            let count = object
-                .get("count")
-                .and_then(serde_json::Value::as_u64)
-                .ok_or("Suspend: missing count")?;
-            let count = u32::try_from(count).map_err(|_| "Suspend: count exceeds u32")?;
+            let count = object.get("count").ok_or("Suspend: missing count")?;
             let cost = object.get("cost").ok_or("Suspend: missing cost")?;
             Ok(Keyword::Suspend {
-                count,
+                count: suspend_count(count)?,
                 cost: mana(cost)?,
             })
         }
@@ -4989,7 +5045,7 @@ pub mod test_helpers {
             Keyword::Ripple(4),
             // CR 702.62a: the broken arm said `{count: 0, cost: free}`.
             Keyword::Suspend {
-                count: 2,
+                count: SuspendCount::Fixed(2),
                 cost: mc("{1}{R}"),
             },
             Keyword::Warp(mc("{2}{R}")),
@@ -5170,7 +5226,7 @@ mod tests {
     fn kind_identifies_ability_accepts_one_to_one_keywords() {
         for keyword in [
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: crate::types::mana::ManaCost::generic(1),
             },
             Keyword::FirstStrike,
@@ -6620,7 +6676,7 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: ManaCost::Cost {
                     shards: vec![crate::types::mana::ManaCostShard::Blue],
                     generic: 0,
@@ -7432,10 +7488,26 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 1,
+                count: SuspendCount::Fixed(1),
                 cost: parse_keyword_mana_cost("{R}"),
             }
         );
+
+        // CR 107.3d: Detritivore — Suspend X—{X}{3}{R}, "X can't be 0."
+        let suspend_x: Keyword = serde_json::from_str(
+            r#"{"Suspend": {"count": {"type": "X", "data": {"min": 1}}, "cost": {"type": "Cost", "shards": ["X", "Red"], "generic": 3}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            suspend_x,
+            Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: parse_keyword_mana_cost("{X}{3}{R}"),
+            }
+        );
+        let round_trip: Keyword =
+            serde_json::from_value(serde_json::to_value(&suspend_x).unwrap()).unwrap();
+        assert_eq!(round_trip, suspend_x);
 
         // CR 701.57a: Discover N is a synthetic regression case: no current
         // card-data entry carries it, but the deserializer must retain N.
@@ -7526,6 +7598,8 @@ mod tests {
             r#"{"Gift": null}"#,
             r#"{"Suspend": null}"#,
             r#"{"Suspend": {"count": 1}}"#,
+            r#"{"Suspend": {"count": "X", "cost": {"type": "NoCost"}}}"#,
+            r#"{"Suspend": {"count": 4294967296, "cost": {"type": "NoCost"}}}"#,
             r#"{"Discover": null}"#,
         ] {
             let parsed: Result<Keyword, _> = serde_json::from_str(json);

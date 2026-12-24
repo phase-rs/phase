@@ -291,6 +291,7 @@ pub(crate) fn add_connive_counters(
             counter_type: CounterType::Plus1Plus1,
             // CR 614.16: connive's counter is placed by a resolving ability.
             cause: CounterCause::ResolvingEffect,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),
@@ -321,6 +322,7 @@ pub(crate) fn add_connive_counters(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{QuantityExpr, TargetFilter};
     use crate::types::card_type::CoreType;
@@ -451,7 +453,7 @@ mod tests {
         // Should have added a +1/+1 counter (nonland discarded)
         let obj = state.objects.get(&conniver).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -487,7 +489,7 @@ mod tests {
         // No counter (land discarded)
         let obj = state.objects.get(&conniver).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -555,7 +557,7 @@ mod tests {
         // No counter — conniver not on battlefield
         let obj = state.objects.get(&conniver).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -771,7 +773,7 @@ mod tests {
         // CR 701.50a: a nonland was discarded → +1/+1 counter on the conniver.
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -887,7 +889,7 @@ mod tests {
         // CR 701.50a: exactly one nonland discarded → exactly one +1/+1 counter.
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1360,7 +1362,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&opp_conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1474,7 +1476,7 @@ mod tests {
         // The connive has NOT run yet: no +1/+1 counter, no Connive completion.
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1561,7 +1563,7 @@ mod tests {
         // CR 701.50a: a nonland was discarded -> EXACTLY ONE +1/+1 counter.
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1667,7 +1669,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1891,7 +1893,7 @@ mod tests {
         // No counter.
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

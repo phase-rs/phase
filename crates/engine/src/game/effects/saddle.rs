@@ -10,61 +10,65 @@
 //!
 //! CR 702.171c records the creatures that *saddle* a permanent (tapped to pay
 //! the cost). An effect-granted saddle has no such creatures, so `saddled_by`
-//! is left empty and the `Saddled` event carries an empty creature list.
+//! is unchanged and the `Saddled` event carries an empty creature list.
 
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
 
-/// CR 702.171b: single authority for granting the saddled designation. Sets
-/// `is_saddled = true` on a battlefield permanent, records the saddling
-/// creatures (CR 702.171c) without duplicates, and emits `GameEvent::Saddled`
-/// so any "becomes saddled" trigger fires. The event is emitted only on the
-/// false→true transition: a permanent that is already saddled stays saddled
-/// until end of turn (CR 702.171b), so re-saddling it never re-fires the
-/// trigger. Used both by the Saddle keyword resolution (with the paid creatures)
-/// and the `BecomeSaddled` effect (with an empty creature list — no cost was
-/// paid).
-///
-/// No-op (and no event) when the target is no longer on the battlefield, so the
-/// designation never lands on an object that has left play (CR 702.171b: only
-/// permanents can be or become saddled).
+/// CR 702.171b + CR 702.171c: retain this turn's riders and grant the
+/// designation only to a present permanent. An effect that grants the
+/// designation directly supplies no riders.
 pub fn mark_saddled(
     state: &mut GameState,
-    mount_id: ObjectId,
+    source: ObjectIncarnationRef,
     saddling_creatures: Vec<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) {
+    let mount_id = source.object_id;
     let Some(mount) = state.objects.get_mut(&mount_id) else {
         return;
     };
     if mount.zone != Zone::Battlefield {
         return;
     }
-    // CR 702.171b: "becomes saddled" is a false→true transition. A permanent
-    // that is already saddled stays saddled until end of turn, so re-saddling it
-    // must not re-fire "whenever ~ becomes saddled" triggers.
-    let already_saddled = mount.is_saddled;
-    mount.is_saddled = true;
-    // CR 702.171c: record the creatures that saddled this permanent (deduped,
-    // accumulated across same-turn saddles). Empty for effect-granted saddles.
-    for creature_id in &saddling_creatures {
-        if !mount.saddled_by.contains(creature_id) {
-            mount.saddled_by.push(*creature_id);
+    // CR 400.7 + CR 702.26d: the rider history belongs to the original
+    // permanent, which keeps its identity while phased out.
+    let same_incarnation = ObjectIncarnationRef::from_object(mount) == source;
+    if same_incarnation {
+        for creature_id in &saddling_creatures {
+            if !mount.saddled_by.contains(creature_id) {
+                mount.saddled_by.push(*creature_id);
+            }
         }
     }
-    // CR 702.171b: only emit the "becomes saddled" event on the false→true
-    // transition so the trigger fires exactly once per turn.
-    if !already_saddled {
-        events.push(GameEvent::Saddled {
-            mount_id,
-            creatures: saddling_creatures,
-        });
+    // Preserve the engine's resolution-time report guard on the battlefield slot.
+    if mount.is_saddled {
+        return;
     }
+    // CR 400.7 + CR 702.26b: only the original, phased-in Mount can gain
+    // the designation. A report without a recipient requires paying creatures.
+    let mount_id = if same_incarnation && !mount.is_phased_out() {
+        mount.is_saddled = true;
+        Some(mount_id)
+    } else if !saddling_creatures.is_empty() {
+        None
+    } else {
+        return;
+    };
+    // CR 702.171c + CR 707.10: copies share one payment. Only a resolution
+    // that reports the riders consumes their pending report on the stack.
+    crate::game::stack::consume_shared_saddle_payment(state, source, &saddling_creatures);
+    events.push(GameEvent::Saddled {
+        mount_id,
+        source: Some(source),
+        creatures: saddling_creatures,
+    });
 }
 
 /// Resolve the object target(s) of a `BecomeSaddled` effect. Mirrors the
@@ -139,7 +143,13 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     for object_id in resolve_object_targets(state, ability) {
-        mark_saddled(state, object_id, Vec::new(), events);
+        if let Some(source) = state
+            .objects
+            .get(&object_id)
+            .map(ObjectIncarnationRef::from_object)
+        {
+            mark_saddled(state, source, Vec::new(), events);
+        }
     }
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::BecomeSaddled,
@@ -168,10 +178,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Mount".to_string());
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(4);
-        obj.power = Some(0);
-        obj.toughness = Some(4);
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(4));
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(4));
         id
     }
 
@@ -194,7 +204,7 @@ mod tests {
         // CR 702.171c: an effect-granted saddle records no saddling creatures.
         assert!(state.objects[&mount].saddled_by.is_empty());
         assert!(events.iter().any(
-            |e| matches!(e, GameEvent::Saddled { mount_id, creatures } if *mount_id == mount && creatures.is_empty())
+            |e| matches!(e, GameEvent::Saddled { mount_id, creatures, .. } if *mount_id == Some(mount) && creatures.is_empty())
         ));
     }
 
@@ -250,8 +260,9 @@ mod tests {
             "Exiled Mount".to_string(),
             Zone::Exile,
         );
+        let source = ObjectIncarnationRef::from_object(&state.objects[&id]);
         let mut events = Vec::new();
-        mark_saddled(&mut state, id, Vec::new(), &mut events);
+        mark_saddled(&mut state, source, Vec::new(), &mut events);
         assert!(!state.objects[&id].is_saddled);
         assert!(events.is_empty());
     }
@@ -263,10 +274,11 @@ mod tests {
         // resolution in stack.rs).
         let mut state = GameState::new_two_player(42);
         let mount = battlefield_mount(&mut state);
+        let source = ObjectIncarnationRef::from_object(&state.objects[&mount]);
         let rider = ObjectId(55);
         let mut events = Vec::new();
-        mark_saddled(&mut state, mount, vec![rider], &mut events);
-        mark_saddled(&mut state, mount, vec![rider], &mut events);
+        mark_saddled(&mut state, source, vec![rider], &mut events);
+        mark_saddled(&mut state, source, vec![rider], &mut events);
         assert_eq!(state.objects[&mount].saddled_by, vec![rider]);
         // CR 702.171b: "becomes saddled" is a false→true transition — re-saddling
         // an already-saddled mount must not re-fire the trigger. Exactly one
@@ -274,7 +286,9 @@ mod tests {
         // if the transition guard in `mark_saddled` is removed.
         let saddled_events = events
             .iter()
-            .filter(|e| matches!(e, GameEvent::Saddled { mount_id, .. } if *mount_id == mount))
+            .filter(
+                |e| matches!(e, GameEvent::Saddled { mount_id, .. } if *mount_id == Some(mount)),
+            )
             .count();
         assert_eq!(saddled_events, 1);
     }

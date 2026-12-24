@@ -839,6 +839,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::SetPriorityYield { .. }
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         // CR 732.2b/c: a typed enum + a single `u32` — nothing unbounded.
         | GameAction::RespondToShortcut { .. }
         // CR 732.2a-c: opaque epoch/route/breakpoint ids and a typed response
@@ -877,6 +878,14 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn blocking_attacker_choice_uses_the_admitted_choose_target_action() {
+        let action = GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(ObjectId(7))),
+        };
+        assert_eq!(guard_game_action_payload(&action), Ok(()));
     }
 
     #[test]

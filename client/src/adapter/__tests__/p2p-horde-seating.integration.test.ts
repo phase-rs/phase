@@ -84,8 +84,10 @@ function makeHost(playerCount: number) {
   hosts.push(host);
   return host;
 }
+const connections: FakeDataConnection[] = [];
 async function join(host: P2PHostAdapter, name: string) {
   const connection = new FakeDataConnection();
+  connections.push(connection);
   lifecycle.connect!(connection as unknown as DataConnection);
   await connection.simulateData({
     type: "guest_deck", displayName: name,
@@ -110,8 +112,14 @@ beforeAll(async () => {
 beforeEach(() => {
   lifecycle.initConfigs.length = 0;
 });
-afterEach(() => {
+afterEach(async () => {
   for (const host of hosts.splice(0)) host.dispose();
+  // Disposal closes each guest channel once its queued sends (the disconnect
+  // farewell included) flush; their logs must land before the worker tears down.
+  for (const connection of connections.splice(0)) {
+    await vi.waitFor(() => expect(connection.open).toBe(false), { timeout: 10_000 });
+    await connection.getSentMessages();
+  }
 });
 
 describe("hordeSeatingForFormat through the real WASM export", () => {

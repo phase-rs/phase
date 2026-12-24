@@ -33,6 +33,7 @@
 
 use engine::game::combat::has_cant_be_blocked_static;
 use engine::game::layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -270,11 +271,11 @@ fn the_token_producer_sibling_still_attaches() {
     // Printed 1/1; the equipped bonus is already applied to `power`, so assert
     // the printed value and the token flag instead of the live P/T.
     assert!(
-        host_obj.is_token && host_obj.base_power == Some(1),
+        host_obj.is_token && host_obj.copiable_base_power(Reader::Outside) == Some(1),
         "the host must be the 1/1 Soldier token, got name={:?} is_token={} base_power={:?}",
         host_obj.name,
         host_obj.is_token,
-        host_obj.base_power
+        host_obj.copiable_base_power(Reader::Outside)
     );
 }
 
@@ -312,7 +313,7 @@ fn a_plain_manifest_puts_its_counter_on_the_manifested_creature() {
     );
     assert_eq!(
         runner.state().objects[&manifested]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -442,7 +443,10 @@ fn cryptic_coat_equips_the_card_it_cloaked() {
     assert_eq!(host_of(&runner, coat), Some(cloaked));
     let state = after_layer_pass(&runner);
     let obj = &state.objects[&cloaked];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(2))
+    );
     assert!(has_cant_be_blocked_static(&state, cloaked));
 }
 
@@ -609,7 +613,7 @@ fn nim_deathmantle_does_not_equip_a_creature_another_effect_returned() {
     );
     assert!(
         returned
-            .counters
+            .counters(Reader::Outside)
             .keys()
             .any(|counter| matches!(counter, CounterType::Generic(name) if name == "mannequin")),
         "reach guard: the Bear is still Mannequin's object"
