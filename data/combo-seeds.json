@@ -1,4 +1,11 @@
 {
+  "provenance": {
+    "source": "https://json.commanderspellbook.com/variants.json.gz",
+    "export_timestamp": "2026-12-22T08:11:26.095490+00:00",
+    "export_version": "7.7.2",
+    "mtgjson_version": "5.3.0+20261221",
+    "terms": "https://commanderspellbook.com/terms/"
+  },
   "seeds": [
     {
       "name": "Abdel Adrian, Gorion's Ward",

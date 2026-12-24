@@ -15,7 +15,9 @@
 
 use std::sync::LazyLock;
 
-use crate::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
+use crate::analysis::resource::{
+    BoardDelta, ObjectGrowthVerdict, ResidualPermanent, ResourceAxis, ResourceVector,
+};
 #[cfg(test)]
 use crate::analysis::{detect_loop, LoopProbe};
 use crate::analysis::{IterationCount, LoopCertificate, WinKind};
@@ -95,7 +97,8 @@ pub(crate) enum RowSpec {
 pub enum Expect {
     /// CR 732.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
-    /// A mandatory drain the engine plays out to the opponent's loss (CR 704.5a).
+    /// A mandatory drain whose win the loop detector declared from the opponent's recorded
+    /// falling life. CR 704.5a: a player with 0 or less life loses the game.
     Drain,
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
@@ -109,6 +112,10 @@ pub enum Deferral {
     OfferedOther {
         count: IterationCount,
         win_kind: Option<WinKind>,
+        /// The offered span's resource change across one repetition.
+        delta: Box<ResourceVector>,
+        /// The offered span's residual board change.
+        residual: BoardDelta,
     },
     NotALoop,
 }
@@ -132,6 +139,9 @@ pub enum Driven {
     Resolved,
     GameOver {
         winner: Option<PlayerId>,
+        /// The winner's unbounded axes the loop detector marked falling; empty for a game end no
+        /// detector declared.
+        falling: Vec<ResourceAxis>,
     },
 }
 
@@ -145,9 +155,19 @@ impl Deferral {
             Deferral::NotReached(NotReached::NoSpanNamed) => {
                 matches!(driven, Driven::NoSpanNamed)
             }
-            Deferral::OfferedOther { count, win_kind } => matches!(
+            Deferral::OfferedOther {
+                count,
+                win_kind,
+                delta,
+                residual,
+            } => matches!(
                 driven,
-                Driven::Offered { certificate, count: read } if read == count && certificate.win_kind == *win_kind
+                Driven::Offered { certificate, count: read }
+                    if read == count
+                        && certificate.win_kind == *win_kind
+                        && certificate.per_cycle.as_ref().map(|signature| &signature.period.delta)
+                            == Some(&**delta)
+                        && certificate.residual_board_delta == *residual
             ),
             Deferral::NotALoop => matches!(driven, Driven::Resolved),
         }
@@ -703,9 +723,22 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
             spec: deferred(
+                // Phyrexian Altar sacrifices one Goblin token for one red mana ([W, U, B, R, G, C]).
                 Deferral::OfferedOther {
                     count: IterationCount::Fixed(3),
                     win_kind: None,
+                    delta: Box::new(ResourceVector {
+                        mana: [0, 0, 0, 1, 0, 0],
+                        ..ResourceVector::default()
+                    }),
+                    residual: BoardDelta {
+                        added: vec![],
+                        removed: vec![ResidualPermanent {
+                            oracle_id: String::new(),
+                            controller: P0,
+                            tapped: false,
+                        }],
+                    },
                 },
                 drive_krenko_assault_altar,
             ),
@@ -836,6 +869,7 @@ pub enum RowStatus {
     Confirmed {
         unbounded: Vec<ResourceAxis>,
         win_kind: WinKind,
+        by: Confirmation,
     },
     /// The driver's reading disagrees with its row — a regression.
     Failed { detail: String },
@@ -843,6 +877,16 @@ pub enum RowStatus {
     Gated { card: &'static str },
     /// The driver read the deferral its row declares.
     Deferred { deferral: Deferral },
+}
+
+/// What confirmed a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    /// The engine offered the loop (CR 732.2a).
+    Offered,
+    /// The loop detector declared the win from the opponent's recorded falling life. CR 704.5a: a
+    /// player with 0 or less life loses the game.
+    DetectorDeclaredWin,
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -884,6 +928,7 @@ pub(crate) fn classify_status(row: &ComboRow, outcome: Option<LoopCertificate>) 
             RowStatus::Confirmed {
                 unbounded: cert.unbounded,
                 win_kind: row.win_kind,
+                by: Confirmation::Offered,
             }
         }
         Some(cert) => RowStatus::Failed {
@@ -909,22 +954,37 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
         (Expect::Offer(expected), Driven::Offered { certificate, count }) if count == *expected => {
             classify_status(row, Some(*certificate))
         }
-        // CR 704.5a: the drain played out leaves P1 at 0 life, so P0 wins.
+        // CR 704.5a: a detector-declared win for P0, whose loop takes P1's recorded falling life to
+        // 0 or less.
         (
             Expect::Drain,
             Driven::GameOver {
                 winner: Some(winner),
+                falling,
             },
-        ) if winner == P0 && row.win_kind == WinKind::LethalDamage => RowStatus::Confirmed {
-            unbounded: vec![ResourceAxis::Life(P1)],
-            win_kind: WinKind::LethalDamage,
-        },
+        ) if winner == P0
+            && row.win_kind == WinKind::LethalDamage
+            && falling.contains(&ResourceAxis::Life(P1)) =>
+        {
+            RowStatus::Confirmed {
+                unbounded: falling,
+                win_kind: WinKind::LethalDamage,
+                by: Confirmation::DetectorDeclaredWin,
+            }
+        }
         (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
             RowStatus::Deferred {
                 deferral: deferral.clone(),
             }
         }
-        (expect, driven) => RowStatus::Failed {
+        (
+            expect @ (Expect::Offer(_) | Expect::Drain | Expect::Deferred(_)),
+            driven @ (Driven::Offered { .. }
+            | Driven::Refused(_)
+            | Driven::NoSpanNamed
+            | Driven::Resolved
+            | Driven::GameOver { .. }),
+        ) => RowStatus::Failed {
             detail: format!("read {driven:?}, expected {expect:?}"),
         },
     }
@@ -2404,9 +2464,28 @@ pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
             certificate: Box::new(certificate.clone()),
             count: schema.iteration_count.clone(),
         }),
-        WaitingFor::GameOver { winner } => Some(Driven::GameOver { winner: *winner }),
+        WaitingFor::GameOver { winner } => Some(game_over(state, *winner)),
         _ => None,
     }
+}
+
+/// A game end, with the axes the loop detector that declared `winner`'s win marked falling for that
+/// player.
+fn game_over(state: &GameState, winner: Option<PlayerId>) -> Driven {
+    let falling = winner
+        .map(|winner| {
+            let rising = state.unbounded_rising.get(&winner);
+            state
+                .unbounded_resources
+                .get(&winner)
+                .into_iter()
+                .flatten()
+                .filter(|axis| !rising.is_some_and(|rising| rising.contains(axis)))
+                .copied()
+                .collect()
+        })
+        .unwrap_or_default();
+    Driven::GameOver { winner, falling }
 }
 
 /// The confirmer's verdict on the newest span the current window's trace names; `None` for a
@@ -2937,15 +3016,13 @@ pub(crate) fn drive_kitten_firesinger_offer(db: &CardDatabase) -> Option<Driven>
     })
 }
 
-/// Drive one live drain cascade of `cards` to its first `GameOver`. P1 starts at 200 life so the
-/// win is the detector's shortcut, not the ~400-beat natural CR 704.5a death.
+/// Drive one live drain cascade of `cards` to its first `GameOver`: a detector-declared win from
+/// P1's recorded falling life. P1 starts at 200 life, so no life total reaches 0 first.
 fn drive_live_drain(db: &CardDatabase, cards: &[&str]) -> Option<Driven> {
     let mut board = build_drain_board(db, cards, 200)?;
     seed_lifegain_cascade(&mut board);
     let trace = drive_pass_priority(&mut board, 40);
-    first_gameover_beat(&trace).map(|(_, winner)| Driven::GameOver {
-        winner: Some(winner),
-    })
+    first_gameover_beat(&trace).map(|(_, winner)| game_over(board.runner.state(), Some(winner)))
 }
 
 // ===========================================================================
@@ -3119,7 +3196,10 @@ fn control(
     }
     Some(match reading {
         Driven::NoSpanNamed => Driven::Resolved,
-        other => other,
+        other @ (Driven::Offered { .. }
+        | Driven::Refused(_)
+        | Driven::Resolved
+        | Driven::GameOver { .. }) => other,
     })
 }
 
@@ -4359,7 +4439,7 @@ pub(crate) fn reversal_staff_emeritus_board(
             if let Some(ability) = top.and_then(|entry| entry.ability()) {
                 taken.extend(ability.targets.iter().filter_map(|target| match target {
                     TargetRef::Object(id) => Some(*id),
-                    _ => None,
+                    TargetRef::Player(_) => None,
                 }));
             }
             a.related_object_ids()
@@ -4589,7 +4669,10 @@ pub(crate) fn ashaya_ranger_board(db: &CardDatabase, armed: Option<&Response>) -
                     .then(|| cast(s, Zone::Hand, "Quirion Ranger"))
                     .flatten();
             }
-            ab(s, "Quirion Ranger", nonmana)
+            // Ashaya's "Nontoken creatures you control are Forest lands" makes the Forest Ranger returns.
+            (!on_bf(s, "Ashaya, Soul of the Wild").is_empty())
+                .then(|| ab(s, "Quirion Ranger", nonmana))
+                .flatten()
         },
         score: |s, a| {
             if matches!(s.waiting_for, WaitingFor::PayCost { .. }) {
@@ -4915,7 +4998,11 @@ fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
             count: IterationCount::Fixed(17),
             ..
         } => {}
-        _ => return None,
+        Driven::Offered { .. }
+        | Driven::Refused(_)
+        | Driven::NoSpanNamed
+        | Driven::Resolved
+        | Driven::GameOver { .. } => return None,
     }
     runner.act(GameAction::DeclineShortcut).ok()?;
     answer_to_offer(&mut runner, 40, &answer)
@@ -5282,7 +5369,11 @@ fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
                 first.get_or_insert(reading);
                 runner.act(GameAction::DeclineShortcut).ok()?;
             }
-            _ => return Some(reading),
+            Driven::Offered { .. }
+            | Driven::Refused(_)
+            | Driven::NoSpanNamed
+            | Driven::Resolved
+            | Driven::GameOver { .. } => return Some(reading),
         }
     }
     first

@@ -10,7 +10,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -55,6 +55,9 @@ fn settle_choosing_bearer(runner: &mut GameRunner, bearer: Option<ObjectId>) -> 
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: true }
             }
+            WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayMana; shards.len()],
+            },
             WaitingFor::ChooseRingBearer { candidates, .. } => GameAction::ChooseRingBearer {
                 target: candidates
                     .iter()
@@ -297,6 +300,150 @@ fn tergrid_still_finds_the_sacrificed_card_in_the_graveyard() {
     assert_eq!(bears.controller, P0);
 }
 
+/// Passes priority until the stack is empty, whoever holds it.
+fn pass_until_stack_empty(runner: &mut GameRunner) {
+    while !runner.state().stack.is_empty() {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "the stack resolves without a prompt: {:?}",
+            runner.state().waiting_for
+        );
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+/// CR 707.8a + CR 608.2h: Ratadrabik's token copies the Etali that died as it
+/// last existed on the battlefield, so it is a double-faced token that can transform.
+#[test]
+fn ratadrabik_copies_a_destroyed_double_faced_creature_that_transforms() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Ratadrabik of Urborg", Zone::Battlefield, db);
+    let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Battlefield, db);
+    for _ in 0..10 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(murder).target_object(etali).commit();
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&etali].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Etali, Primal Conqueror");
+    assert_eq!(tokens.len(), 1, "Etali's death made one token");
+    let card_ref = runner.state().objects[&etali].printed_ref.clone();
+    assert!(card_ref.is_some());
+    assert_eq!(runner.state().objects[&tokens[0]].printed_ref, card_ref);
+
+    activate(&mut runner, tokens[0]);
+    settle(&mut runner);
+    let token = &runner.state().objects[&tokens[0]];
+    assert_eq!(token.name, "Etali, Primal Sickness");
+    assert!(token.transformed);
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
+}
+
+/// CR 707.8a + CR 608.2h: the token copies the countered Kessig Prowler as it
+/// last existed on the stack, so it is a double-faced token that can transform.
+#[test]
+fn welcome_to_mini_apolis_copies_a_countered_double_faced_spell_that_transforms() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Welcome to Mini-apolis", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    let prowler = scenario.add_real_card(P1, "Kessig Prowler", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    runner.cast(prowler).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(counterspell).target_object(prowler).commit();
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.state().objects[&prowler].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Kessig Prowler");
+    assert_eq!(tokens.len(), 1, "the cast made one token");
+
+    runner.act(GameAction::PassPriority).unwrap();
+    activate(&mut runner, tokens[0]);
+    pass_until_stack_empty(&mut runner);
+    let token = &runner.state().objects[&tokens[0]];
+    assert_eq!(token.name, "Sinuous Predator");
+    assert!(token.transformed);
+    assert_eq!(token.controller, P0);
+}
+
+/// CR 707.8a: a token copy of a double-faced permanent with its back face up
+/// enters with its back face up, also when it copies the Conqueror as it last
+/// existed on the battlefield.
+#[test]
+fn furnace_blessed_conquerors_copy_of_itself_enters_transformed_after_it_dies() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guardian = scenario.add_real_card(P0, "Sun-Blessed Guardian", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    activate(&mut runner, guardian);
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&guardian].name,
+        "Furnace-Blessed Conqueror"
+    );
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(guardian, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("the Conqueror can attack");
+    assert_eq!(runner.state().stack.len(), 1, "the attack trigger");
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(murder).target_object(guardian).commit();
+    pass_until_stack_empty(&mut runner);
+
+    assert_eq!(runner.state().objects[&guardian].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Furnace-Blessed Conqueror");
+    assert_eq!(tokens.len(), 1, "the attack trigger made one token");
+    let token = &runner.state().objects[&tokens[0]];
+    assert!(token.transformed);
+    assert_eq!(
+        token.back_face.as_ref().map(|face| face.name.as_str()),
+        Some("Sun-Blessed Guardian")
+    );
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
+}
+
 /// Shiko and Narset, Unified under `staffs` Twinning Staffs: P0 casts Opt, then
 /// `second` (Shock at P1, or a second Opt). Returns the copies of the second spell,
 /// P0's draws after it was cast, and P1's life.
@@ -454,9 +601,20 @@ fn copies_without_a_retarget_pause_or_a_following_instruction_are_unchanged() {
     assert_eq!(bounces(&settled.events, Some(reversal)), 1);
 }
 
+struct FoomShatter {
+    copies: usize,
+    at_prompts: Vec<u32>,
+    /// Fin Fang Foom's +1/+1 counters and the stack's size right after the last
+    /// copy's target choice.
+    after_last_answer: (u32, usize),
+    counters: u32,
+}
+
 /// Fin Fang Foom under `staffs` Twinning Staffs; P0 casts Shatter at P1's Ornithopter.
-/// Returns the copies of Shatter and Fin Fang Foom's +1/+1 counters.
-fn fin_fang_foom_shatter(staffs: usize) -> (usize, u32) {
+/// Returns the copies of Shatter, Fin Fang Foom's +1/+1 counters at each copy's
+/// target choice and right after the last one, and its +1/+1 counters once the
+/// stack is empty.
+fn fin_fang_foom_shatter(staffs: usize) -> FoomShatter {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -477,20 +635,66 @@ fn fin_fang_foom_shatter(staffs: usize) -> (usize, u32) {
     let mut runner = scenario.build();
 
     runner.cast(shatter).target_object(thopter).commit();
-    let settled = settle(&mut runner);
-    let counters = runner.state().objects[&foom]
-        .counters(Reader::Outside)
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0);
-    (copies_of(&settled.events, shatter), counters)
+    let counters = |runner: &GameRunner| {
+        runner.state().objects[&foom]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut at_prompts = Vec::new();
+    let mut after_last_answer = None;
+    let mut events = Vec::new();
+    for _ in 0..128 {
+        let state = runner.state();
+        let answer = match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => {
+                return FoomShatter {
+                    copies: copies_of(&events, shatter),
+                    at_prompts,
+                    after_last_answer: after_last_answer.expect("a copy chose its targets"),
+                    counters: counters(&runner),
+                };
+            }
+            WaitingFor::Priority { .. } => false,
+            WaitingFor::CopyRetarget { .. } => {
+                at_prompts.push(counters(&runner));
+                true
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        let action = if answer {
+            GameAction::KeepAllCopyTargets
+        } else {
+            GameAction::PassPriority
+        };
+        events.extend(runner.act(action).expect("legal action").events);
+        if answer {
+            after_last_answer = Some((counters(&runner), runner.state().stack.len()));
+        }
+    }
+    panic!("the stack did not empty");
 }
 
 #[test]
 fn fin_fang_foom_puts_its_counters_once_after_every_staff_copy() {
     // CR 614.5 + CR 616.1: each Staff replaces the trigger's one copy event once;
     // CR 707.10: the copies are not cast; CR 608.2c: the counters follow the copy once.
-    assert_eq!(fin_fang_foom_shatter(0), (1, 2));
-    assert_eq!(fin_fang_foom_shatter(1), (2, 2));
-    assert_eq!(fin_fang_foom_shatter(2), (3, 2));
+    for staffs in 0..3 {
+        let run = fin_fang_foom_shatter(staffs);
+        assert_eq!(run.copies, staffs + 1);
+        assert_eq!(
+            run.at_prompts.len(),
+            run.copies,
+            "each copy chose its targets"
+        );
+        assert!(
+            run.at_prompts.iter().all(|&count| count == 0),
+            "{:?}",
+            run.at_prompts
+        );
+        // Shatter and every copy are still on the stack when the counters land.
+        assert_eq!(run.after_last_answer, (2, run.copies + 1));
+        assert_eq!(run.counters, 2);
+    }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Regenerates data/combo-seeds.json: the combo seed cards with their roles, and every Commander
-# Spellbook combo made only of seed cards, with the resource families it produces. Prints the
-# census (clean / unclean per seed) from data/coverage-data.json.
+# Spellbook variant whose listed cards are all seed cards (template requirements unchecked), with
+# the resource families it produces. Prints the census (clean / unclean per seed) from
+# data/coverage-data.json.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -49,7 +50,10 @@ jq -r --slurpfile kept "$seeds" '
 ' "$SEEDS" >&2
 
 # Feature -> ResourceFamily, first match wins; an unmatched feature names no family.
-zcat "$VARIANTS" | jq --slurpfile seeds "$seeds" '
+zcat "$VARIANTS" | jq --slurpfile seeds "$seeds" \
+  --arg mtgjson "$(jq -r .meta.version "$ATOMIC")" \
+  --arg source "$VARIANTS_URL" \
+  --arg terms "https://commanderspellbook.com/terms/" '
   def family:
     ascii_downcase as $f
     | if   ($f | contains("mana")) then "Mana"
@@ -67,6 +71,13 @@ zcat "$VARIANTS" | jq --slurpfile seeds "$seeds" '
       else empty end;
   ($seeds[0] | map({key: .name, value: true}) | from_entries) as $is_seed
   | {
+      provenance: {
+        source: $source,
+        export_timestamp: .timestamp,
+        export_version: .version,
+        mtgjson_version: $mtgjson,
+        terms: $terms
+      },
       seeds: $seeds[0],
       combos: [
         .variants[]

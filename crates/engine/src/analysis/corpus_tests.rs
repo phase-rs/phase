@@ -134,7 +134,7 @@ fn corpus_cards_present_and_implementation_status_matches_gating() {
                             gate_modeled.push(format!("{} (in {})", card, row.name));
                         }
                     }
-                    _ => {}
+                    corpus::RowSpec::Driven { .. } | corpus::RowSpec::Gated(_) => {}
                 },
             }
         }
@@ -224,7 +224,11 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
                 axes.iter().all(|axis| unbounded.contains(axis)),
                 "{name} must name {axes:?} (got {unbounded:?})"
             ),
-            other => panic!("{name} must be Confirmed, got {other:?}"),
+            other @ (corpus::RowStatus::Failed { .. }
+            | corpus::RowStatus::Gated { .. }
+            | corpus::RowStatus::Deferred { .. }) => {
+                panic!("{name} must be Confirmed, got {other:?}")
+            }
         }
     }
 }
@@ -233,13 +237,44 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
 #[test]
 fn judge_compares_reading_against_expectation() {
     use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::resource::{
+        PeriodSignature, PeriodicDelta, ResidualPermanent, ResourceVector, SignatureScope,
+    };
     use crate::game::period_confirm::OfferRefusal;
-    use corpus::{Deferral, Driven, Expect, RowStatus};
-    let offered = |count: u32, win_kind: Option<WinKind>, axis: ResourceAxis| Driven::Offered {
-        certificate: Box::new(certificate(win_kind, vec![axis])),
+    use corpus::{Confirmation, Deferral, Driven, Expect, RowStatus};
+    let offered = |count: u32, certificate: LoopCertificate| Driven::Offered {
+        certificate: Box::new(certificate),
         count: IterationCount::Fixed(count),
     };
-    let lethal_to_p1 = |count| offered(count, Some(WinKind::LethalDamage), ResourceAxis::Life(P1));
+    let lethal_to_p1 = |count| {
+        offered(
+            count,
+            certificate(Some(WinKind::LethalDamage), vec![ResourceAxis::Life(P1)]),
+        )
+    };
+    // A certificate whose offered span moves `per_cycle` a repetition and leaves `residual`.
+    let spanned = |win_kind: Option<WinKind>,
+                   per_cycle: Option<ResourceVector>,
+                   residual: BoardDelta| LoopCertificate {
+        per_cycle: per_cycle.map(|delta| PeriodSignature {
+            period: PeriodicDelta {
+                delta,
+                ..PeriodicDelta::default()
+            },
+            scope: SignatureScope::OneRepetition,
+        }),
+        residual_board_delta: residual,
+        ..certificate(win_kind, vec![])
+    };
+    // One mana of the color at `index` in `[W, U, B, R, G, C]`.
+    let one_mana = |index: usize| {
+        let mut mana = [0; 6];
+        mana[index] = 1;
+        ResourceVector {
+            mana,
+            ..ResourceVector::default()
+        }
+    };
     let judged = |name: &str, driven: Option<Driven>| {
         let (row, expect) = declared(name);
         corpus::judge(row, expect, driven)
@@ -289,7 +324,8 @@ fn judge_compares_reading_against_expectation() {
         assert!(is_failed(&celebrant_refused(Some(Driven::NoSpanNamed))));
         assert!(is_failed(&celebrant_refused(Some(Driven::Resolved))));
         assert!(is_failed(&celebrant_refused(Some(Driven::GameOver {
-            winner: Some(P0)
+            winner: Some(P0),
+            falling: vec![ResourceAxis::Life(P1)],
         }))));
     }
 
@@ -302,19 +338,31 @@ fn judge_compares_reading_against_expectation() {
     assert!(is_failed(&judged(heliod, Some(lethal_to_p1(18)))));
     assert!(is_failed(&judged(heliod, None)));
 
-    assert!(is_confirmed(&judged(
-        SANGUINE_EXQUISITE,
-        Some(Driven::GameOver { winner: Some(P0) })
-    )));
-    assert!(is_failed(&judged(
-        SANGUINE_EXQUISITE,
-        Some(Driven::GameOver { winner: Some(P1) })
-    )));
+    let game_over = |winner, falling| {
+        judged(
+            SANGUINE_EXQUISITE,
+            Some(Driven::GameOver {
+                winner: Some(winner),
+                falling,
+            }),
+        )
+    };
+    assert!(matches!(
+        game_over(P0, vec![ResourceAxis::Life(P1)]),
+        RowStatus::Confirmed {
+            by: Confirmation::DetectorDeclaredWin,
+            ..
+        }
+    ));
+    assert!(is_failed(&game_over(P0, vec![])));
+    assert!(is_failed(&game_over(P1, vec![ResourceAxis::Life(P0)])));
 
     let chatterfang = named("Chatterfang + Warren Soultrader + Academy Manufactor");
     let other_count = Expect::Deferred(Deferral::OfferedOther {
         count: IterationCount::Fixed(17),
         win_kind: None,
+        delta: Box::new(one_mana(2)),
+        residual: BoardDelta::default(),
     });
     let food = |count, win_kind| {
         corpus::judge(
@@ -322,14 +370,38 @@ fn judge_compares_reading_against_expectation() {
             &other_count,
             Some(offered(
                 count,
-                win_kind,
-                ResourceAxis::Mana(ManaType::Black),
+                spanned(win_kind, Some(one_mana(2)), BoardDelta::default()),
             )),
         )
     };
     assert!(is_deferred(&food(17, None)));
     assert!(is_failed(&food(1000, None)));
     assert!(is_failed(&food(17, Some(WinKind::LethalDamage))));
+
+    let one_token_sacrificed = || BoardDelta {
+        added: vec![],
+        removed: vec![ResidualPermanent {
+            oracle_id: String::new(),
+            controller: P0,
+            tapped: false,
+        }],
+    };
+    let krenko = |per_cycle, residual| {
+        judged(
+            "Krenko, Mob Boss + Aggravated Assault + Phyrexian Altar",
+            Some(offered(3, spanned(None, per_cycle, residual))),
+        )
+    };
+    assert!(is_deferred(&krenko(
+        Some(one_mana(3)),
+        one_token_sacrificed()
+    )));
+    assert!(is_failed(&krenko(
+        Some(one_mana(4)),
+        one_token_sacrificed()
+    )));
+    assert!(is_failed(&krenko(None, one_token_sacrificed())));
+    assert!(is_failed(&krenko(Some(one_mana(3)), BoardDelta::default())));
 }
 
 /// A seed card's mechanism, the bucket `data/combo-seeds.json` files it under.
@@ -369,10 +441,11 @@ fn front(name: &str) -> &str {
     name.split(" // ").next().unwrap_or(name)
 }
 
-/// Every seed combo's (mechanism, family) class is played by a non-gated corpus row: the row's
-/// own cards under its family, or a seed combo inside the row's cards under that combo's families.
+/// A seed combo's (mechanism, family) class counts when a non-gated corpus row holds its cards, as
+/// the row's own cards under the row's declared family or as a seed combo inside the row under
+/// every family that combo is listed with, whether or not the driver plays them.
 #[test]
-fn every_seed_class_has_a_corpus_row() {
+fn every_seed_class_has_a_row_holding_its_cards() {
     use std::collections::{HashMap, HashSet};
     let doc: ComboSeeds =
         serde_json::from_str(include_str!("../../../../data/combo-seeds.json")).unwrap();
@@ -578,10 +651,16 @@ fn every_offered_family_is_answered_by_a_response() {
         let (cast, state) = board(db, Some(response))
             .unwrap_or_else(|| panic!("{name}: board"))
             .against(response, corpus::Stance::Casts);
-        assert!(
-            !matches!(cast, Some(corpus::Driven::Offered { .. })),
-            "{name} cast: {cast:?}"
-        );
+        match &cast {
+            None => panic!("{name} cast: drive did not finish"),
+            Some(corpus::Driven::Offered { .. }) => panic!("{name} cast: {cast:?}"),
+            Some(
+                corpus::Driven::Refused(_)
+                | corpus::Driven::NoSpanNamed
+                | corpus::Driven::Resolved
+                | corpus::Driven::GameOver { .. },
+            ) => {}
+        }
         assert!(
             named_in(&state, &state.players[1].graveyard, response.card)
                 && !named_in(&state, &state.battlefield, response.target),

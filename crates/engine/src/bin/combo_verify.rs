@@ -66,9 +66,14 @@ fn main() {
             RowStatus::Confirmed {
                 unbounded,
                 win_kind,
+                by,
             } => {
                 confirmed += 1;
-                ("✓", "confirmed", format!("{win_kind:?} {unbounded:?}"))
+                (
+                    "✓",
+                    "confirmed",
+                    format!("{by:?} {win_kind:?} {unbounded:?}"),
+                )
             }
             RowStatus::Gated { card } => {
                 gated += 1;
@@ -128,8 +133,13 @@ fn deferral_label(deferral: &Deferral) -> String {
     match deferral {
         Deferral::Refused(refusal) => format!("refused {refusal:?}"),
         Deferral::NotReached(NotReached::NoSpanNamed) => "no span named".to_string(),
-        Deferral::OfferedOther { count, win_kind } => {
-            format!("offered {count:?} {win_kind:?}")
+        Deferral::OfferedOther {
+            count,
+            win_kind,
+            delta,
+            residual,
+        } => {
+            format!("offered {count:?} {win_kind:?} per repetition {delta:?} residual {residual:?}")
         }
         Deferral::NotALoop => "not a loop".to_string(),
     }

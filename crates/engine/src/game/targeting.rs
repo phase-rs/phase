@@ -1650,7 +1650,16 @@ pub(crate) fn resolve_event_referent(
     ability: &ResolvedAbility,
     filter: &TargetFilter,
 ) -> EventReferentBinding {
-    let Some(event) = state.current_trigger_event.as_ref() else {
+    resolve_event_referent_for(state, ability, filter, state.current_trigger_event.as_ref())
+}
+
+fn resolve_event_referent_for(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    event: Option<&GameEvent>,
+) -> EventReferentBinding {
+    let Some(event) = event else {
         return EventReferentBinding::NotNamed;
     };
     if !matches!(
@@ -1695,7 +1704,16 @@ pub(crate) fn bound_event_referent(
     ability: &ResolvedAbility,
     filter: &TargetFilter,
 ) -> Option<Vec<ObjectId>> {
-    match resolve_event_referent(state, ability, filter) {
+    bound_event_referent_for(state, ability, filter, state.current_trigger_event.as_ref())
+}
+
+fn bound_event_referent_for(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    event: Option<&GameEvent>,
+) -> Option<Vec<ObjectId>> {
+    match resolve_event_referent_for(state, ability, filter, event) {
         EventReferentBinding::Found(id) => Some(vec![id]),
         EventReferentBinding::Unfindable => Some(Vec::new()),
         EventReferentBinding::NotNamed => None,
@@ -3762,10 +3780,20 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
 pub(crate) fn parent_target_refs_from_attack_trigger_context(
     state: &GameState,
 ) -> Option<Vec<TargetRef>> {
-    let events: Vec<&GameEvent> = if state.current_trigger_events.is_empty() {
-        state.current_trigger_event.iter().collect()
+    attack_batch_target_refs(
+        state.current_trigger_event.as_ref(),
+        &state.current_trigger_events,
+    )
+}
+
+fn attack_batch_target_refs(
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> Option<Vec<TargetRef>> {
+    let events: Vec<&GameEvent> = if batch.is_empty() {
+        event.into_iter().collect()
     } else {
-        state.current_trigger_events.iter().collect()
+        batch.iter().collect()
     };
     let mut seen = HashSet::new();
     let targets: Vec<TargetRef> = events
@@ -3784,8 +3812,11 @@ pub(crate) fn parent_target_refs_from_attack_trigger_context(
 /// CR 603.2c + CR 608.2c: "one of those permanents" on a spell-cast trigger
 /// (Orvar, the All-Form) inherits the triggering spell's committed object
 /// targets while the `SpellCast` event is still in scope.
-fn parent_target_refs_from_spell_cast_event(state: &GameState) -> Option<Vec<TargetRef>> {
-    let spell_id = match state.current_trigger_event.as_ref()? {
+fn parent_target_refs_from_spell_cast_event(
+    state: &GameState,
+    event: Option<&GameEvent>,
+) -> Option<Vec<TargetRef>> {
+    let spell_id = match event? {
         GameEvent::SpellCast { object_id, .. } => *object_id,
         _ => return None,
     };
@@ -3808,26 +3839,48 @@ fn inferred_anaphor_referents(
     filter: &TargetFilter,
     read: ReferentRead,
 ) -> Option<Vec<TargetRef>> {
+    inferred_anaphor_referents_for(
+        state,
+        ability,
+        filter,
+        read,
+        state.current_trigger_event.as_ref(),
+        &state.current_trigger_events,
+    )
+}
+
+/// [`inferred_anaphor_referents`] under the trigger `event` and `batch` the
+/// ability resolves with, rather than the ones currently installed.
+fn inferred_anaphor_referents_for(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    read: ReferentRead,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> Option<Vec<TargetRef>> {
     if !matches!(filter, TargetFilter::ParentTarget | TargetFilter::None)
         || !ability.targets.is_empty()
     {
         return None;
     }
     if matches!(filter, TargetFilter::ParentTarget) {
-        if let Some(targets) = parent_target_refs_from_attack_trigger_context(state) {
+        if let Some(targets) = attack_batch_target_refs(event, batch) {
             return Some(targets);
         }
-        if let Some(targets) = parent_target_refs_from_spell_cast_event(state) {
+        if let Some(targets) = parent_target_refs_from_spell_cast_event(state, event) {
             return Some(targets);
         }
         // CR 400.7 + CR 608.2k: an affected event referent that became a new
         // object names nothing; it never falls back to the source tier.
         if read == ReferentRead::Affect {
-            if let Some(ids) = bound_event_referent(state, ability, filter) {
+            if let Some(ids) = bound_event_referent_for(state, ability, filter, event) {
                 return Some(ids.into_iter().map(TargetRef::Object).collect());
             }
         }
-        if let Some(target) = resolve_event_context_target(state, filter, ability.source_id) {
+        if let Some(target) =
+            resolve_event_context_target_for_event_or_state(state, filter, ability.source_id, event)
+        {
             return Some(vec![target]);
         }
     }
@@ -3851,15 +3904,18 @@ pub(crate) fn admit_inferred_source_referents(
     refs
 }
 
-/// CR 608.2h + CR 707.2: whether the untargeted anaphor `filter` infers exactly
-/// the ability's own source, so an information reader (a copy) can read the
-/// source's last known information instead of losing the referent.
+/// CR 608.2h + CR 707.2: whether the untargeted anaphor `filter`, resolving
+/// under trigger `event` and `batch`, infers exactly the ability's own source,
+/// so an information reader (a copy) can read the source's last known
+/// information instead of losing the referent.
 pub(crate) fn infers_own_source(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
 ) -> bool {
-    inferred_anaphor_referents(state, ability, filter, ReferentRead::Inform)
+    inferred_anaphor_referents_for(state, ability, filter, ReferentRead::Inform, event, batch)
         .is_some_and(|refs| refs == [TargetRef::Object(ability.source_id)])
 }
 
