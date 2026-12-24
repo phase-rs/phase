@@ -52,6 +52,20 @@ function secretCard(id: number, extra: Partial<GameObject>): GameObject {
   });
 }
 
+/** Its controller's own frame also carries the card underneath. */
+const UNDERNEATH: GameObject["back_face"] = {
+  name: "Secret underneath",
+  power: null,
+  toughness: null,
+  card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+  mana_cost: { type: "Cost", shards: [], generic: 4 },
+  keywords: [],
+  abilities: [],
+  color: ["White"],
+};
+/** With its marker token's picture over the back, and without one. */
+const CAUSES = ["Manifest", undefined] as const;
+
 /** The meld's choreography from the real board tiles of the pair, and its forge. */
 function meld(pair: Partial<GameObject>, display: BattlefieldCardDisplay) {
   usePreferencesStore.setState({ battlefieldCardDisplay: display });
@@ -130,17 +144,19 @@ const views: Array<[string, Partial<GameObject>, () => void]> = [
 ];
 
 describe("a meld of face-down cards, copied from their board tiles", () => {
-  it.each(views.flatMap(([viewer, pair, enter]) => DISPLAYS.map((display) => ({ viewer, pair, enter, display }))))(
-    "shows $viewer only card backs on $display tiles",
-    ({ pair, enter, display }) => {
+  it.each(views.flatMap(([viewer, pair, enter]) => DISPLAYS.flatMap((display) =>
+    CAUSES.map((cause) => ({ viewer, pair, enter, display, cause })))))(
+    "shows $viewer only backs and markers on $display tiles (cause: $cause)",
+    ({ pair, enter, display, cause }) => {
       enter();
-      const standIns = meld({ ...pair, face_down: true }, display);
+      const standIns = meld({ ...pair, face_down: true, face_down_cause: cause, back_face: UNDERNEATH }, display);
 
       expect(standIns).toHaveLength(2);
       for (const standIn of standIns) {
         const pictures = [...standIn.querySelectorAll("img")].map((image) => image.getAttribute("src"));
-        expect(pictures.length).toBeGreaterThan(0);
-        for (const source of pictures) expect(source).toMatch(/\/back\.png$/);
+        // The marker is looked up without a name, so its picture has none here.
+        expect(pictures).toHaveLength(cause ? 2 : 1);
+        for (const source of pictures) expect(source).toMatch(/\/(back)?\.png$/);
       }
       expect(document.body.innerHTML).not.toMatch(/secret/i);
       expect(JSON.stringify(vi.mocked(useCardImage).mock.calls)).not.toMatch(/secret/i);
