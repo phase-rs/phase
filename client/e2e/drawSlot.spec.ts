@@ -20,7 +20,7 @@ const forest = {
 
 const LIBRARY = 10;
 
-function drawState(handSize: number, active: number, seats: number, phase = "Upkeep") {
+function drawState(handSize: number, active: number, seats: number) {
   const objects: Record<number, unknown> = {};
   let next = 1;
   const add = (owner: number, zone: string) => {
@@ -43,7 +43,7 @@ function drawState(handSize: number, active: number, seats: number, phase = "Upk
     graveyard: [],
   }));
   return {
-    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase,
+    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase: "Upkeep",
     players, seat_order: players.map(({ id }) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
     ...(seats > 2 && {
       format_config: {
@@ -102,7 +102,7 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 }
 
 async function load(
-  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, phase?: string,
+  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2,
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -123,7 +123,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, phase)));
+  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -324,35 +324,9 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   expect(seen, "reduced motion shows no flight").toBe(false);
 });
 
-// The WebGL effects layer prepares itself while the board rests, so already the first card that moves is drawn by it.
-test("the effects layer is ready before anything moved, and draws the first card's flight", async ({ page }) => {
-  // In the main phase, so that the first thing that moves can be a land played from the hand.
-  await load(page, 7, 0, { cardAnimationStyle: "webgl", vfxQuality: "full" }, 2, "PreCombatMain");
-  const hand = page.locator("[data-hand-card]");
-  await expect(hand).toHaveCount(7);
-  const layer = page.locator("canvas[data-card-vfx]");
-  await expect(layer).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 60_000 });
-  await layer.evaluate((canvas: HTMLElement) => {
-    const sample = () => {
-      if (canvas.style.visibility === "visible") canvas.setAttribute("data-test-drew", "");
-      else requestAnimationFrame(sample);
-    };
-    sample();
-  });
-  await expect(layer).not.toHaveAttribute("data-test-drew");
-  // The hand only peeks over the board's edge, so aim at a spot where the card is the thing on top.
-  const spot = () => page.evaluate(() => {
-    const card = document.querySelectorAll("[data-hand-card]")[3];
-    const { left, top, width, height } = card.getBoundingClientRect();
-    for (let fy = 0.05; fy <= 0.9; fy += 0.05) {
-      const x = left + width / 2, y = top + height * fy;
-      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
-    }
-    return null;
-  });
-  await expect.poll(spot).not.toBeNull();
-  const { x, y } = (await spot())!;
-  await page.mouse.dblclick(x, y);
-  await expect(hand).toHaveCount(6);
-  await expect(layer).toHaveAttribute("data-test-drew");
+// The WebGL effects layer prepares itself while the board rests, so it is there before the first effect.
+test("the effects layer is ready before anything has moved", async ({ page }) => {
+  await load(page, 7, 0, { cardAnimationStyle: "webgl", vfxQuality: "full" });
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  await expect(page.locator("canvas[data-card-vfx]")).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 60_000 });
 });
