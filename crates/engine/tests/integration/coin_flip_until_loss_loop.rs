@@ -32,33 +32,51 @@
 //! pattern of `choose_flip_context_coverage.rs`; each coin runtime test asserts the observed
 //! `CoinFlipped` sequence as its reach guard.
 
+use std::sync::Arc;
+
+use engine::database::{CardDatabase, ComboTable};
 use engine::game::coverage::card_face_has_unimplemented_parts;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
+use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
-    CoinFlipResult, CoinFlipRun, Effect, EffectKind, TargetFilter, TargetRef,
+    CoinFace, CoinFlipCall, CoinFlipResult, CoinFlipRun, Effect, EffectKind, TargetFilter,
+    TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameRng, RandomDraw, StackEntryKind, WaitingFor};
+use engine::types::events::{CoinFlipReading, GameEvent};
+use engine::types::game_state::{
+    CastPaymentMode, GameRng, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
+    StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replay::ReplayLog;
+use engine::types::resolution::{PendingCoinFlipKind, ResolutionStateWire};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use rand::Rng;
+
+use crate::support::{coin_sets, only_coin_set};
 
 const ZNDRSPLT: &str = "Partner with Okaun, Eye of Chaos (When this creature enters, target player may put Okaun into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, draw a card.";
 const OKAUN: &str = "Partner with Zndrsplt, Eye of Wisdom (When this creature enters, target player may put Zndrsplt into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, double Okaun's power and toughness until end of turn.";
 const TOOTHY: &str = "Whenever you win a coin flip, put a +1/+1 counter on Toothy and Zndrsplt.\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhen Toothy and Zndrsplt leaves the battlefield, draw a card for each +1/+1 counter on Toothy and Zndrsplt.";
 const KRARK: &str = "If you would flip a coin, instead flip two coins and ignore one.";
 const CHAOTIC_STRIKE: &str = "Cast this spell only during combat after blockers are declared.\nFlip a coin. If you win the flip, target creature gets +1/+1 until end of turn.\nDraw a card.";
+const RAL_ZAREK: &str = "+1: Tap target permanent, then untap another target permanent.\n−2: Ral Zarek deals 3 damage to any target.\n−7: Flip five coins. Take an extra turn after this one for each coin that comes up heads.";
+
+const GUEST_LECTURER: &str = "+1: Surveil 2.\n−1: Any number of target players each discard a card.\n−2: Return target creature card with mana value 3 or less from your graveyard to the battlefield.\n−7: Flip five coins. Target opponent skips their next X turns, where X is the number of coins that came up heads.";
+const FACE_RUN: [bool; 5] = [W, W, L, W, L];
 
 const ZNDRSPLT_NAME: &str = "Zndrsplt, Eye of Wisdom";
 const OKAUN_NAME: &str = "Okaun, Eye of Chaos";
@@ -96,7 +114,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()
@@ -167,6 +185,422 @@ fn to_beginning_of_combat(scenario: GameScenario) -> GameRunner {
         "reach guard: the beginning-of-combat step was reached"
     );
     runner
+}
+
+fn coin_readings(events: &[GameEvent]) -> Vec<Option<CoinFlipReading>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CoinFlipped { reading, .. } => Some(*reading),
+            _ => None,
+        })
+        .collect()
+}
+
+fn face_reading(heads: bool) -> Option<CoinFlipReading> {
+    Some(CoinFlipReading::FaceOnly {
+        face: if heads {
+            CoinFace::Heads
+        } else {
+            CoinFace::Tails
+        },
+        result: None,
+    })
+}
+
+/// CR 705.2: Ral counts heads; nobody wins or loses these flips.
+#[test]
+fn heads_only_flips_are_neither_won_nor_lost() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    let ral = scenario
+        .add_planeswalker_from_oracle(P0, "Ral Zarek", "Ral", 7, RAL_ZAREK)
+        .id();
+    let okaun = add_okaun(&mut scenario, P0);
+    add_zndrsplt(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let hand = hand_size(&runner, P0);
+
+    pin(&mut runner, &FACE_RUN);
+    let outcome = runner.activate(ral, 2).resolve();
+    assert_eq!(flips(outcome.events()), FACE_RUN.map(|heads| (P0, heads)));
+    assert_eq!(coin_readings(outcome.events()), FACE_RUN.map(face_reading));
+    runner.advance_until_stack_empty();
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().extra_turns.len(), 3, "three heads");
+    assert_eq!(
+        runner.state().objects[&okaun].power(Reader::Outside),
+        Some(3),
+        "Okaun was not doubled"
+    );
+    assert_eq!(hand_size(&runner, P0), hand, "Zndrsplt drew nothing");
+}
+
+/// CR 705.2 + CR 614.10: the targeted opponent skips one turn per head, not
+/// one per coin, and the flipper does not skip any turns.
+#[test]
+fn guest_lecturer_coin_faces_determine_skipped_turns() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ral = scenario
+        .add_planeswalker_from_oracle(P0, "Ral Zarek, Guest Lecturer", "Ral", 7, GUEST_LECTURER)
+        .id();
+    let mut runner = scenario.build();
+    pin(&mut runner, &FACE_RUN);
+
+    let outcome = runner.activate(ral, 3).target_player(P1).resolve();
+    assert_eq!(flips(outcome.events()), FACE_RUN.map(|heads| (P0, heads)));
+    assert_eq!(coin_readings(outcome.events()), FACE_RUN.map(face_reading));
+    assert_eq!(runner.state().turns_to_skip, [0, 3]);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+}
+
+fn commit_ral_flip(runner: &mut GameRunner, ral: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ral,
+            ability_index: 2,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the ultimate");
+    assert_eq!(runner.state().stack.back().unwrap().source_id, ral);
+}
+
+fn open_thumb_choice(runner: &mut GameRunner, ral: ObjectId) {
+    commit_ral_flip(runner, ral);
+    // Deliberately alternate the indices needed for the expected heads and tails.
+    pin(runner, &[W, L, L, W, W, L, L, W, W, L]);
+    for _ in 0..2 {
+        let result = runner
+            .act(GameAction::PassPriority)
+            .expect("pass to the flip");
+        // CR 614.6: Neither option is a completed coin flip.
+        assert!(coin_readings(&result.events).is_empty());
+    }
+}
+
+/// The offered coins (true = heads) of the open Thumb prompt, one set per flip.
+fn thumb_sets(runner: &GameRunner, call: Option<CoinFlipCall>) -> Vec<Vec<bool>> {
+    let WaitingFor::CoinFlipKeepChoice {
+        player: P0,
+        sets,
+        call: offered,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a Thumb keep choice");
+    };
+    assert_eq!(*offered, call);
+    coin_sets(sets)
+}
+
+/// What answering every Thumb prompt of Ral's five flips did.
+#[derive(Debug, PartialEq)]
+struct ThumbTrace {
+    /// The number of flips each prompt offered.
+    prompts: Vec<usize>,
+    /// Each flip that happened: the kept coin and what it says about winning.
+    kept: Vec<(bool, Option<CoinFlipReading>)>,
+    extra_turns: usize,
+}
+
+/// Five flips that keep [`FACE_RUN`], read by `reading`, over prompts of `prompts` flips.
+fn face_run_trace(
+    prompts: &[usize],
+    reading: impl Fn(bool) -> Option<CoinFlipReading>,
+    extra_turns: usize,
+) -> ThumbTrace {
+    ThumbTrace {
+        prompts: prompts.to_vec(),
+        kept: FACE_RUN.map(|heads| (heads, reading(heads))).to_vec(),
+        extra_turns,
+    }
+}
+
+fn thumb_trace(runner: &mut GameRunner, call: Option<CoinFlipCall>) -> ThumbTrace {
+    let mut trace = ThumbTrace {
+        prompts: Vec::new(),
+        kept: Vec::new(),
+        extra_turns: 0,
+    };
+    let mut picks = [0, 1, 1, 1, 1].into_iter();
+    while picks.len() > 0 {
+        let sets = thumb_sets(runner, call);
+        let mut keep_indices = Vec::new();
+        let mut kept = Vec::new();
+        for coins in &sets {
+            assert_eq!(coins.len(), 2);
+            assert_ne!(coins[0], coins[1]);
+            let index = picks.next().expect("Ral flips five coins");
+            keep_indices.push(index);
+            kept.push((P0, coins[index]));
+        }
+        let result = runner
+            .act(GameAction::SelectCoinFlips { keep_indices })
+            .expect("keep the selected coins");
+        assert_eq!(flips(&result.events), kept, "only the kept coins happened");
+        trace.prompts.push(sets.len());
+        trace.kept.extend(
+            kept.iter()
+                .map(|&(_, heads)| heads)
+                .zip(coin_readings(&result.events)),
+        );
+    }
+    trace.extra_turns = runner.state().extra_turns.len();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().resolution_stack.is_empty());
+    trace
+}
+
+fn restore_coin_game(wire: serde_json::Value, db: &CardDatabase) -> GameRunner {
+    restore_persisted_coin_game(
+        serde_json::from_value(wire).expect("decode persisted state"),
+        db,
+    )
+}
+
+fn restore_persisted_coin_game(saved: PersistedGameState, db: &CardDatabase) -> GameRunner {
+    let state = saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("prepare restore")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("rehydrate the printed faces and finalize the restore");
+    GameRunner::from_state(state)
+}
+
+fn coin_wire(runner: &mut GameRunner) -> serde_json::Value {
+    runner.state_mut().capture_rng_word_pos();
+    serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone()))
+        .expect("serialize live state")
+}
+
+#[test]
+fn face_only_coin_keep_trace_survives_restore() {
+    let mut scenario = two_player_table();
+    let ral = scenario
+        .add_planeswalker_from_oracle(P0, "Ral Zarek", "Ral", 7, RAL_ZAREK)
+        .id();
+    let okaun = add_okaun(&mut scenario, P0);
+    scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARK);
+    let mut live = scenario.build();
+    open_thumb_choice(&mut live, ral);
+    let mut restored = restore_coin_game(
+        coin_wire(&mut live),
+        &engine::database::CardDatabase::default(),
+    );
+    let trace = thumb_trace(&mut live, Some(CoinFlipCall::FaceOnly));
+    assert_eq!(trace, face_run_trace(&[5], face_reading, 3));
+    assert_eq!(
+        thumb_trace(&mut restored, Some(CoinFlipCall::FaceOnly)),
+        trace
+    );
+    assert_eq!(
+        restored.state().objects[&okaun].power(Reader::Outside),
+        Some(3)
+    );
+}
+
+fn ral_printing_for_restore() -> (
+    engine::database::CardDatabase,
+    engine::database::CardDatabase,
+) {
+    let fixture = crate::support::shared_card_db().expect("the integration card fixture");
+    let mut old = serde_json::to_value(fixture.get_face_by_name("Ral Zarek").unwrap()).unwrap();
+    // Seed the fixture through the printing so the scenario initializes both
+    // the loyalty counters and the engine's loyalty field for two activations.
+    old["loyalty"] = serde_json::json!("14");
+    old["abilities"][2]["effect"]["flips"]
+        .as_object_mut()
+        .unwrap()
+        .remove("call");
+    let mut updated = old.clone();
+    let parsed = parse_oracle_text(
+        RAL_ZAREK,
+        "Ral Zarek",
+        &[],
+        &["Planeswalker".into()],
+        &["Ral".into()],
+    );
+    updated["abilities"] = serde_json::to_value(parsed.abilities).unwrap();
+    let load = |face| {
+        engine::database::CardDatabase::from_json_str(
+            &serde_json::json!({ "ral zarek": face }).to_string(),
+        )
+        .expect("load a real Ral printing")
+    };
+    (load(old), load(updated))
+}
+
+#[test]
+fn legacy_stacked_coin_ability_keeps_its_call_after_rehydration() {
+    let (old, updated) = ral_printing_for_restore();
+    let mut scenario = two_player_table();
+    let ral = scenario.add_real_card(P0, "Ral Zarek", Zone::Battlefield, &old);
+    let mut runner = scenario.build();
+    commit_ral_flip(&mut runner, ral);
+    pin(&mut runner, &FACE_RUN);
+    let mut wire = coin_wire(&mut runner);
+    wire["resolution_state_version"] = 27.into();
+    let mut runner = restore_coin_game(wire, &updated);
+    let printed_effect = runner.state().objects[&ral].abilities[2].effect.as_ref();
+    assert!(
+        matches!(
+            printed_effect,
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    call: CoinFlipCall::FaceOnly,
+                    ..
+                },
+                ..
+            }
+        ),
+        "rehydrated Ral's printed ultimate should flip for faces only, got {printed_effect:?}"
+    );
+
+    let readings: Vec<_> = (0..2)
+        .flat_map(|_| {
+            let result = runner
+                .act(GameAction::PassPriority)
+                .expect("pass to the saved ability");
+            coin_readings(&result.events)
+        })
+        .collect();
+    assert_eq!(
+        readings,
+        FACE_RUN.map(|won| Some(CoinFlipReading::Called {
+            result: CoinFlipResult::from_won(won)
+        }))
+    );
+    assert_eq!(runner.state().extra_turns.len(), 3);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn legacy_thumb_coin_choice_keeps_no_call_until_a_new_activation() {
+    let (old, updated) = ral_printing_for_restore();
+    let mut scenario = two_player_table();
+    let ral = scenario.add_real_card(P0, "Ral Zarek", Zone::Battlefield, &old);
+    scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARK);
+    let mut runner = scenario.build();
+    open_thumb_choice(&mut runner, ral);
+    assert_eq!(
+        thumb_sets(&runner, Some(CoinFlipCall::Called))[0],
+        [W, L],
+        "the old card data calls the flips"
+    );
+    // That writer had flipped only the first pair and kept no call with it.
+    runner
+        .state_mut()
+        .active_coin_flip_frame_mut()
+        .expect("the run is parked")
+        .kind = PendingCoinFlipKind::Exactly { remaining: 4 };
+    pin(&mut runner, &[L, W, W, L, L, W, W, L]);
+    let mut wire = coin_wire(&mut runner);
+    wire["resolution_state_version"] = 27.into();
+    wire["waiting_for"]["data"] =
+        serde_json::json!({ "player": 0, "results": [true, false], "keep_count": 1 });
+    let mut runner = restore_coin_game(wire, &updated);
+    // The first flip was offered alone; the four it still owed are flipped together.
+    assert_eq!(
+        thumb_trace(&mut runner, None),
+        face_run_trace(&[1, 4], |_| None, 3)
+    );
+    runner.advance_to_phase(Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "Ral granted an extra turn"
+    );
+    open_thumb_choice(&mut runner, ral);
+    assert_eq!(
+        thumb_trace(&mut runner, Some(CoinFlipCall::FaceOnly)),
+        face_run_trace(&[5], face_reading, 5)
+    );
+}
+
+/// CR 705.2: Mana Clash reads the face, but main's v12 writer recorded the
+/// resolving action under win/loss semantics. See the fixture's `.provenance`.
+#[test]
+fn main_v12_replay_stops_at_mana_clash_coin_settlement() {
+    let log: ReplayLog = serde_json::from_slice(include_bytes!(
+        "../fixtures/mana_clash_main_v12_replay.json"
+    ))
+    .expect("decode main's recording");
+    assert_eq!(log.format_version, Some(12));
+    // The old writer stopped recording immediately after the first
+    // CoinFlipped events. Its final recorded pass is the settlement action.
+    let settlement = log.actions.last().expect("recorded settlement");
+    assert_eq!(settlement.actor, P1);
+    assert!(matches!(settlement.action, GameAction::PassPriority));
+    let seq = settlement.seq;
+    let db = Arc::new(CardDatabase::from_integration_fixture_cached().expect("card fixture"));
+    let mut replay =
+        ReplayPlayer::load(log, Some(&db), &ComboTable::default()).expect("load main's recording");
+    let before = replay.seek(seq).expect("replay all the way to the flip");
+    assert_eq!(before.turn_number, 1);
+    assert_eq!(before.phase, Phase::PreCombatMain);
+    assert!(matches!(
+        before.waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    assert_eq!(before.stack.len(), 1);
+    assert_eq!(
+        before.objects[&before.stack[0].source_id].name,
+        "Mana Clash"
+    );
+
+    let Err(error) = replay.seek(seq + 1) else {
+        panic!("the settling pass at recorded action {seq} unexpectedly replayed");
+    };
+    assert!(
+        matches!(
+            error,
+            ReplayError::Desync { index, ref message }
+                if index == seq && message.contains("a face-only coin flip was treated as a win or loss")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 705.2 + CR 614.6: keep one coin per replacement. Preserve main's legacy
+/// reading for the already-paused run; Ral still grants one turn per kept head.
+#[test]
+fn main_v27_save_resumes_a_legacy_thumb_coin_choice() {
+    let saved: PersistedGameState = serde_json::from_slice(include_bytes!(
+        "../fixtures/legacy_saves/ral_thumb_main_v27_save.json"
+    ))
+    .expect("decode main's save");
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut runner = restore_persisted_coin_game(saved, db);
+    // The first flip was offered alone; the four it still owed are flipped together.
+    assert_eq!(
+        thumb_trace(&mut runner, None),
+        face_run_trace(&[1, 4], |_| None, 3)
+    );
+    assert!(runner.state().stack.is_empty());
 }
 
 fn two_player_table() -> GameScenario {
@@ -422,8 +856,41 @@ fn zndrsplt_draws_once_per_won_flip_until_the_loss() {
         vec![(P0, W), (P0, W), (P0, L)],
         "reach guard: the run looped through two wins to the loss"
     );
+    assert_eq!(
+        coin_readings(&events),
+        [W, W, L].map(|won| Some(CoinFlipReading::Called {
+            result: CoinFlipResult::from_won(won),
+        }))
+    );
     assert_eq!(hand_size(&runner, P0) - hand_before, 2, "one draw per win");
     assert_eq!(hand_size(&runner, P1), 0, "P1 drew nothing");
+}
+
+/// CR 705.2: A counted run can still be called. Traprunner asks how many flips
+/// were won, unlike the heads-based counted runs.
+#[test]
+fn goblin_traprunner_reads_three_called_coin_results() {
+    let mut scenario = two_player_table();
+    let source = scenario.add_creature_from_oracle(
+        P0, "Goblin Traprunner", 4, 2,
+        "Whenever this creature attacks, flip three coins. For each flip you win, create a 1/1 red Goblin creature token that's tapped and attacking.",
+    ).id();
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::DeclareAttackers);
+    runner
+        .declare_attackers(&[(source, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("attack with Traprunner");
+    assert_eq!(runner.state().stack.back().unwrap().source_id, source);
+    let expected = [W, L, W];
+    pin(&mut runner, &expected);
+    let events = drive_to_rest(&mut runner);
+    assert_eq!(flips(&events), expected.map(|won| (P0, won)));
+    assert_eq!(
+        coin_readings(&events),
+        expected.map(|won| Some(CoinFlipReading::Called {
+            result: CoinFlipResult::from_won(won),
+        }))
+    );
 }
 
 /// Z2. Derived: an immediate loss is one `CoinFlipped{won:false}` and no win triggers, so
@@ -801,16 +1268,12 @@ fn thumb_copy_magecraft(retarget: bool) {
 }
 
 fn keep_mixed_coin(runner: &mut GameRunner, want: bool) -> Vec<GameEvent> {
-    let WaitingFor::CoinFlipKeepChoice {
-        player,
-        results,
-        keep_count,
-    } = runner.state().waiting_for.clone()
+    let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = runner.state().waiting_for.clone()
     else {
         panic!("required Thumb prompt: {:?}", runner.state().waiting_for);
     };
     assert_eq!(player, P0);
-    assert_eq!(keep_count, 1);
+    let results = only_coin_set(&sets);
     assert_eq!(results.len(), 2);
     assert_ne!(results[0], results[1], "reach guard: mixed pair");
     let events = runner

@@ -336,7 +336,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(Go to |Pass Priority|End turn)/ }),
+        actions: rail.getByRole("button", { name: /^(Go to |Pass Priority|End turn|Pass All)/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);

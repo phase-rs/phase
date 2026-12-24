@@ -4,7 +4,7 @@ import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { selectCastableZoneObjects } from "../../../hooks/useCastableZoneObjects.ts";
+import { selectHandArea } from "../../../hooks/useHandArea.ts";
 import { isCompactHeightViewport } from "../../../hooks/useIsCompactHeight.ts";
 import { getPerspectivePlayerId } from "../../../hooks/usePlayerId.ts";
 import {
@@ -777,6 +777,18 @@ function measureOpponentHand(container: HTMLElement, ids: readonly ObjectId[], p
   }
 }
 
+/** How far the hand's row still has to glide sideways (`--band-centre-shift` in index.css), in
+ *  viewport pixels: a draw aims at where the hand is going, not at where it happens to be. */
+function remainingHandGlide(container: HTMLElement): number {
+  const row = container.closest<HTMLElement>("[data-flex-zone='playerHandRow']");
+  const glide = row?.getAnimations?.().find((running) => (running as CSSTransition).transitionProperty === "left");
+  if (!row || !glide) return 0;
+  const end = parseFloat(String((glide.effect as KeyframeEffect | null)?.getKeyframes().at(-1)?.left));
+  const left = parseFloat(getComputedStyle(row).left);
+  if (!Number.isFinite(end) || !Number.isFinite(left)) return 0;
+  return (end - left) * (row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1);
+}
+
 /** The predicted committed hand, measured without touching the live cards or
  * their pointer capture. The inert row stays in the seat's own CSS context. */
 export function measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose> {
@@ -811,7 +823,8 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   // With motion on the targeted card keeps its place in the hand until the cast is confirmed.
   const stillPendingId = skipsDrawMotion() || animationSpeedMultiplier <= 0 ? stillPendingCastId(waiting) : null;
   const filter = useUiStore.getState().handFilter;
-  const ids = organizeCards(player.hand.filter((id) => post.objects[id] && id !== stillPendingId), post.objects, {
+  const area = selectHandArea(post, actions, ownerId, stillPendingId);
+  const ids = organizeCards(area.hand, post.objects, {
     sort,
     filter,
     group: "none",
@@ -837,14 +850,9 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   }
   const handCount = ids.length;
   if (handCount === 0) return poses;
-  const wings = [
-    selectCastableZoneObjects(post, actions, "exile", ownerId).length,
-    handCount,
-    selectCastableZoneObjects(post, actions, "graveyard", ownerId).length,
-    player.companion && !player.companion.used ? 1 : 0,
-  ];
-  const total = wings.reduce((sum, count) => sum + count, 0);
-  const sections = wings.filter((count) => count > 0).length;
+  const runs = Object.entries({ ...area, hand: ids });
+  const total = runs.reduce((sum, [, cards]) => sum + cards.length, 0);
+  const sections = runs.filter(([, cards]) => cards.length > 0).length;
   const metrics = handFanVerticalMetrics(isCompactHeightViewport());
   // The lowered (slim) hand sizes, spaces and drops its cards differently from main's
   // fan, so the prediction takes the same route as the hand itself.
@@ -898,8 +906,8 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   }
   const slots: { el: HTMLElement; position: number }[] = [];
   let position = 0;
-  for (const [section, count] of wings.entries()) {
-    for (let i = 0; i < count; i++, position++) {
+  for (const [section, cards] of runs) {
+    for (let i = 0; i < cards.length; i++, position++) {
       const slot = document.createElement("div");
       Object.assign(slot.style, {
         flexShrink: "0",
@@ -909,10 +917,11 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
         marginLeft: (slim ? position === 0 : i === 0) ? "0" : fan.overlap,
       });
       row.append(slot);
-      if (section === 1) slots.push({ el: slot, position });
+      if (section === "hand") slots.push({ el: slot, position });
     }
   }
   container.append(row);
+  const glide = remainingHandGlide(container);
   try {
     const probe = peekProbe?.getBoundingClientRect();
     const peek = probe ? { width: probe.width, drop: probe.width * HAND_CARD_HEIGHT_SCALE - probe.height } : null;
@@ -925,7 +934,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
       const y = resting ? resting.y : metrics.restingY + fan.arc(position);
       slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
       const pose = measureCardPose(slot, viewportOrigin);
-      if (pose.w > 0 && pose.h > 0) poses.set(id, pose);
+      if (pose.w > 0 && pose.h > 0) poses.set(id, { ...pose, x: pose.x + glide });
     }
   } finally {
     row.remove();

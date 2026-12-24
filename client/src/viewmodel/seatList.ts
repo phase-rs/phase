@@ -10,6 +10,22 @@ type IntlWithListFormat = typeof Intl & {
 };
 
 /**
+ * Each seat's name, with its seat added where another player at the table has the
+ * same name: the server lets two players use one. `table` names every seat.
+ */
+export function distinctSeatNames(
+  seats: readonly number[],
+  table: ReadonlyMap<number, string>,
+  withSeat: (name: string, seat: number) => string,
+): string[] {
+  const names = [...table.values()];
+  return seats.map((seat) => {
+    const name = table.get(seat) ?? "";
+    return names.indexOf(name) === names.lastIndexOf(name) ? name : withSeat(name, seat);
+  });
+}
+
+/**
  * Join seat labels with the locale's own conjunction ("Alice and Bob",
  * "Alice und Bob", "Alice、Bob"). Display formatting only — the seats and their
  * order come from the engine; this adds no game logic.
