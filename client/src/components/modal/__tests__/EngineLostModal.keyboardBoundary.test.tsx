@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { notifyEngineLost, notifyEngineSlow } from "../../../game/engineRecovery.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
@@ -23,13 +23,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real engine-recovery modal under Priority, where Space would pass priority.
 describe("EngineLostModal global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -46,7 +44,7 @@ describe("EngineLostModal global activation boundary", () => {
       .withPlayers(0, 1)
       .priority(0)
       .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     renderWithShortcuts(
       <MemoryRouter initialEntries={["/game/test-game"]}>
         <EngineLostModal />
@@ -102,7 +100,6 @@ describe("EngineLostModal global activation boundary", () => {
     expect(screen.queryByRole("button", { name: "Continue waiting" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("wraps Tab and Shift+Tab inside the modal", async () => {
@@ -153,7 +150,6 @@ describe("EngineLostModal global activation boundary", () => {
     expect(screen.getByText("Main menu route")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Main Menu" })).not.toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   // Focus moved off the modal still reaches the game's shortcuts.
@@ -182,7 +178,6 @@ describe("EngineLostModal global activation boundary", () => {
     await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Engine connection lost" })).toBeInTheDocument();
     expect(reload).toHaveFocus();
   });

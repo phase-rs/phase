@@ -1,7 +1,7 @@
 /**
  * What a board tile's card says it paints. A turn and a meld landing wait for
- * the tile itself to carry the face they expect, and a tile that has shown a
- * face shows text, never a dark box, while a later one loads.
+ * the tile itself to carry the face they expect. A picture of another face
+ * stays hidden until it has decoded, so the name tile under it shows meanwhile.
  */
 import { useEffect, useLayoutEffect, useState, type SyntheticEvent } from "react";
 
@@ -83,14 +83,11 @@ export function useTileFace(
   }, [onBoard, src, srcSet]);
 
   const last = tile && tile.session === shownSession ? shown.get(tile.occurrence) : undefined;
-  // Reduced motion and speed zero keep the plain loading look.
-  const holding = last !== undefined && animated && !skipsDrawMotion();
-  // A rebuilt tile shows the picture it showed before at once, as before.
-  const unseen = holding && !loaded.decoded && last?.src !== src;
-  // Text under a picture still on its way; the picture itself is held back only
-  // when it is another face, so a new printing of one face never blinks.
-  const showText = loaded.failed === true || unseen;
-  const hidePicture = loaded.failed === true || (unseen && last?.face !== tile?.face);
+  // Held back only when it is another face, so a new printing of one face never
+  // blinks and a rebuilt tile shows its picture at once. Not under reduced
+  // motion or at speed zero, where nothing turns.
+  const hidePicture = loaded.failed === true || (last !== undefined && last.face !== tile?.face
+    && last.src !== src && !loaded.decoded && animated && !skipsDrawMotion());
 
   const painted = tile && (withoutPicture || loaded.failed || loaded.decoded) ? tile.face : undefined;
   const session = tile?.session;
@@ -118,9 +115,6 @@ export function useTileFace(
     : undefined;
 
   return {
-    /** Keep the frame and text up instead of the loading box. */
-    holding,
-    showText,
     hidePicture,
     /** For the card's `data-painted-face`. */
     painted,

@@ -257,20 +257,41 @@ describe("ArtCropCard", () => {
     expect(img!.getAttribute("src")).toBe("https://example.invalid/back.png");
   });
 
-  it("still pulses while art is genuinely resolving", () => {
-    // The companion to the case above: an in-flight lookup must NOT jump
-    // straight to the name tile, or every card flashes text before its art.
-    mockUseCardImage.mockReturnValue({
-      src: null,
-      isLoading: true,
-      isRotated: false,
-      isFlip: false,
+  it("shows the frame, power and toughness, and the card's name while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    expect(screen.getByText("/")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Kuruk, the Mastodon" })).toHaveTextContent("Kuruk, the Mastodon");
+  });
+
+  it("keeps the name tile under the art until the art paints, hidden from assistive tech", () => {
+    mockUseCardImage.mockReturnValue({ src: "art.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    const image = screen.getByAltText("Kuruk, the Mastodon");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("img", { name: "Kuruk, the Mastodon" })).toEqual([image]);
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    useGameStore.setState({
+      gameState: {
+        objects: { 101: { ...transformedPermanent(), face_down: true, face_down_cause: "Morph" } },
+      } as never,
     });
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
 
-    const { container } = render(<ArtCropCard objectId={101} />);
+    render(<ArtCropCard objectId={101} />);
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
-    expect(screen.queryByRole("img")).toBeNull();
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
   });
 
   // #11008: a reload of the same card elsewhere re-resolves this tile too. The
@@ -680,39 +701,29 @@ describe("ArtCropCard on a board tile", () => {
     await act(async () => { fireEvent.load(image); });
   }
 
-  async function showThenReload() {
+  /** The tile showed one face; now it is asked for another, whose picture has a source but has not loaded. */
+  async function showThenTurn() {
     mockUseCardImage.mockReturnValue(ready("old.png"));
     const view = render(<ArtCropCard objectId={101} keepsFace />);
-    await arrive(screen.getByRole("img", { name: "Kuruk, the Mastodon" }));
-    mockUseCardImage.mockReturnValue(loading);
-    view.rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
-    return view;
+    await arrive(view.container.querySelector('img[src="old.png"]')!);
+    mockUseCardImage.mockReturnValue(ready("new.png"));
+    act(() => {
+      useGameStore.setState(({ gameState }) => ({
+        gameState: { objects: { 101: { ...gameState!.objects[101], name: "The Legend of Kuruk" } } } as never,
+      }));
+    });
+    return { ...view, picture: () => view.container.querySelector<HTMLElement>('img[src="new.png"]')! };
   }
 
-  it("keeps the dark box on a card's first load", () => {
-    mockUseCardImage.mockReturnValue(loading);
-    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
+  it("hides another face's picture until it has decoded, also after the tile is rebuilt", async () => {
+    const { picture, rerender } = await showThenTurn();
+    expect(picture().style.opacity).toBe("0");
+    rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
+    expect(picture().style.opacity).toBe("0");
+    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent("The Legend of Kuruk");
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
-    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
-  });
-
-  it("shows the frame and text while a later face loads, also after the tile is rebuilt", async () => {
-    const { container } = await showThenReload();
-
-    expect(container.querySelector(".animate-pulse")).toBeNull();
-    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
-    expect(screen.getAllByText("7")).toHaveLength(2);
-  });
-
-  it("keeps the text under a new picture until it has decoded", async () => {
-    const view = await showThenReload();
-    mockUseCardImage.mockReturnValue(ready("new.png"));
-    view.rerender(<ArtCropCard objectId={101} keepsFace key="again" />);
-
-    expect(screen.queryByTestId("card-art-fallback")).not.toBeNull();
-    await arrive(view.container.querySelector('img[src="new.png"]')!);
-    expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+    await arrive(picture());
+    expect(picture().style.opacity).toBe("");
   });
 
   it("does not call a picture painted again until it has decoded again", async () => {
@@ -750,20 +761,20 @@ describe("ArtCropCard on a board tile", () => {
   });
 
   it("forgets the faces of the last game", async () => {
-    const { container, rerender } = await showThenReload();
+    const { picture, rerender } = await showThenTurn();
     act(() => {
       useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 });
     });
     rerender(<ArtCropCard objectId={101} keepsFace key="next game" />);
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+    expect(picture().style.opacity).toBe("");
   });
 
-  it("keeps the plain loading box at speed zero", async () => {
+  it("hides no picture at speed zero", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    const { container } = await showThenReload();
+    const { picture } = await showThenTurn();
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+    expect(picture().style.opacity).toBe("");
   });
 
   it.each(["art_crop", "full_card"] as const)("is preloaded with the lookup the %s tile makes", (display) => {

@@ -79,6 +79,10 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
             // CR 115.10a + CR 608.2d: a resolution-chosen turn-up picks the whole
             // object; unchosen candidates are not "the rest".
             | Effect::TurnFaceUp { .. }
+            // CR 707.12a + CR 608.2c: unchosen card copies cease to exist rather
+            // than becoming "the rest" for a trailing sibling clause (e.g.,
+            // "Exile Mizzix's Mastery").
+            | Effect::CastCopyOfCard { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -2283,9 +2287,9 @@ fn finish_search_found_batch(
         ));
     }
     let player = batch.searcher;
-    state.active_search_decision_controls.remove(&player);
     match &batch.continuation {
         crate::types::game_state::PendingSearchFoundContinuation::Scoped => {
+            state.active_search_decision_controls.remove(&player);
             let retry_batch = batch.clone();
             if let Err(error) = effects::scoped_library_search::complete_replaced_selection(
                 state,
@@ -2306,6 +2310,7 @@ fn finish_search_found_batch(
         crate::types::game_state::PendingSearchFoundContinuation::Standard {
             split: Some(split),
         } => {
+            state.active_search_decision_controls.remove(&player);
             reveal_search_found_survivors(state, &batch, events);
             let split = split.clone();
             let survivors = live_search_found_ids(state, &batch.survivors);
@@ -3233,13 +3238,19 @@ fn hidden_search_audiences_for_search(
 /// Finalize the ordinary (non-partitioned) SearchChoice continuation. This is
 /// the single authority for both the synchronous selection path and a
 /// SearchFound batch resumed after one or more nested replacement pauses.
+/// It ends the search's decision control and binds the continuation's
+/// searched-player readers from it (CR 701.23a).
 fn finalize_standard_search_selection(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> ResolutionChoiceOutcome {
-    state.active_search_decision_controls.remove(&player);
+    // CR 701.23a: the search's decision ends here; its searched player binds the tail below.
+    let searched_zone_owner = state
+        .active_search_decision_controls
+        .remove(&player)
+        .map(|decision| decision.searched_zone_owner);
     set_priority(state, player);
     let events_before_drain = events.len();
     // CR 608.2c: Count cards still in hand immediately before a
@@ -3299,7 +3310,12 @@ fn finalize_standard_search_selection(
                 &frame.pending.chain,
             );
         state.resolving_continuation_attach_host = frame.pending.search_attach_host;
-        bind_standard_search_selection(&mut frame.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut frame.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         frame.pending.chain.parent_target_missing_reason = chosen
@@ -3318,7 +3334,12 @@ fn finalize_standard_search_selection(
             .outer_ability_continuation_of_active_post_replacement_draw_mut()
             .expect("checked paired continuation must remain resident while the draw is active");
         continuation.pending.search_attach_host = search_attach_host;
-        bind_standard_search_selection(&mut continuation.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut continuation.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         continuation.pending.chain.parent_target_missing_reason = chosen
@@ -3356,8 +3377,8 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
     split: Option<crate::types::ability::SearchDestinationSplit>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    state.active_search_decision_controls.remove(&player);
     if let Some(split) = split {
+        state.active_search_decision_controls.remove(&player);
         let source_id = state
             .active_ability_continuation()
             .map(|continuation| continuation.chain.source_id)
@@ -4041,6 +4062,7 @@ pub(super) fn handle_resolution_choice(
                 player,
                 results,
                 keep_count,
+                call,
             },
             GameAction::SelectCoinFlips { keep_indices },
         ) => {
@@ -4079,8 +4101,9 @@ pub(super) fn handle_resolution_choice(
             let trigger_snapshot = pending.trigger_context.as_ref().map(|context| {
                 crate::game::triggers::push_resolving_trigger_context(state, context)
             });
-            let next =
-                crate::game::effects::flip_coin::resume_after_keep(state, pending, kept, events);
+            let next = crate::game::effects::flip_coin::resume_after_keep(
+                state, pending, call, kept, events,
+            );
             // CR 608.2c: resume the parent only after the coin run completes.
             let result = next.map(|next| match next {
                 Some(wf) => wf,
@@ -7520,10 +7543,12 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
             }
-            if !effects::choose_from_zone::selection_satisfies_constraint(
+            let mv_reading = effects::choose_from_zone::choose_from_zone_total_mv_reading(state);
+            if !effects::choose_from_zone::selection_satisfies_constraint_with_mv_reading(
                 state,
                 &chosen,
                 constraint.as_ref(),
+                mv_reading,
             ) {
                 return Err(EngineError::InvalidAction(
                     "Selected cards do not satisfy the tracked-set choice constraint".to_string(),
@@ -10662,7 +10687,7 @@ pub(super) fn handle_resolution_choice(
                     player_id: player,
                     source_id: source
                         .as_ref()
-                        .map(|source| source.prompt.identity.reference.object_id),
+                        .and_then(|source| naming_source(state, source)),
                     name: choice.clone(),
                 });
             }
@@ -12161,6 +12186,7 @@ pub(crate) fn abort_resolution_cast(
 
     validate_resolution_cast_cleanup_authority(player, &cleanup)?;
     withdraw_resolution_cast_delayed_triggers(state, &cleanup)?;
+    crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, hit_card);
 
     let crate::types::ability::ResolutionCastCleanup {
         source_id,
@@ -12538,6 +12564,25 @@ fn record_own_player_choice(
         }
         None => {}
     }
+}
+
+/// CR 400.7: the object a card is named for, or `None` if it is now a new object under the same
+/// id. The prompt of an activated ability records its source only as the ability resolves, and by
+/// then the source may have left (CR 113.7a), so it must also be the object that was activated.
+fn naming_source(
+    state: &GameState,
+    source: &crate::types::game_state::NamedChoiceSource,
+) -> Option<ObjectId> {
+    let prompted = source.prompt.identity.reference;
+    let activated = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .filter(|ability| ability.source_id == prompted.object_id)
+        .and_then(|ability| ability.announced_source_incarnation);
+    (prompted.is_current(state)
+        && activated.is_none_or(|incarnation| incarnation == prompted.incarnation))
+    .then_some(prompted.object_id)
 }
 
 pub(crate) fn finish_with_continuation(
@@ -13997,12 +14042,17 @@ fn resume_with_error_propagation(
 fn bind_standard_search_selection(
     chain: &mut ResolvedAbility,
     player: crate::types::player::PlayerId,
+    searched_zone_owner: Option<crate::types::player::PlayerId>,
     chosen: &[ObjectId],
 ) {
     if !effects::bind_inherited_search_delivery(chain, player, chosen) {
         let targets = search_selection_targets(chain, player, chosen);
         chain.set_unpinned_targets(targets.clone());
         propagate_targets_through_search_shuffle(chain, &targets);
+        // CR 608.2c + CR 701.23a: the found set replaced the object binding; the search's own run reads "that player" as the searched player.
+        if let Some(owner) = searched_zone_owner {
+            effects::latch_searched_player_readers(chain, owner);
+        }
     }
 }
 
@@ -19396,6 +19446,7 @@ mod random_result_resolution_context_tests {
             Boundary::Coin => Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 1 },
+                    call: Default::default(),
                 },
                 win_effect: Some(Box::new(branch)),
                 lose_effect: None,
@@ -19661,6 +19712,7 @@ mod random_result_resolution_context_tests {
                     Effect::FlipCoins {
                         flips: CoinFlipRun::Exactly {
                             count: QuantityExpr::Fixed { value: 1 },
+                            call: Default::default(),
                         },
                         win_effect: Some(Box::new(gain(2))),
                         lose_effect: Some(Box::new(gain(2))),
@@ -19854,6 +19906,7 @@ mod random_result_resolution_context_tests {
             player,
             results,
             keep_count,
+            ..
         } = &mut state.waiting_for
         else {
             panic!("Krark's Thumb must create the keep prompt");

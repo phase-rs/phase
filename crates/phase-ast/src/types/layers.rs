@@ -368,6 +368,7 @@ mod tests {
                     static_definitions: Default::default(),
                     room_halves: None,
                     prepare_face: None,
+                    solve_condition: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),
