@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cartas drafteadas por {{player}}",
     "draftedCardCount_other": "{{count}} cartas drafteadas por {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "El motor no admite completamente esta carta.",
+    "unknown": "El motor no tiene datos de reglas para esta carta."
+  },
   "setSelector": {
+    "supportNotice": "Algunas cartas aún no son totalmente compatibles. Se marcan con ! en tus sobres y en tu reserva.",
     "botDifficulty": "Dificultad de los bots",
     "pickEnhancements": {
       "label": "Usar la IA integrada con mejoras de selección de draft",

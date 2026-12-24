@@ -113,7 +113,7 @@
  * surface's own stored value.
  */
 
-import { useRef, useState, type PointerEvent } from "react";
+import { useId, useRef, useState, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ResponsiveDraftLayout } from "./workspace/workspacePreferences";
@@ -136,6 +136,7 @@ import {
   repairDraftWorkspacePileScale,
 } from "./workspace/workspacePreferences";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { useDraftCardFace } from "./DraftCardFace.tsx";
 
 /**
@@ -287,6 +288,7 @@ function RevealedCard({
   lifted: boolean;
   onLiftChange: (next: boolean) => void;
 }) {
+  const supportBadgeId = useId();
   const sourcePrinting = { setCode: card.set_code, collectorNumber: card.collector_number };
   const { src, isLoading, displayName, ownerFace, advanceFailedSource } = useDraftCardFace(
     card.name, sourcePrinting, card.printing,
@@ -398,6 +400,7 @@ function RevealedCard({
       role="button"
       tabIndex={0}
       aria-label={card.name}
+      aria-describedby={supportBadgeId}
       aria-pressed={lifted}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
@@ -484,6 +487,7 @@ function RevealedCard({
           className="h-full w-full object-contain"
         />
       )}
+      <CardSupportBadge cardName={card.name} id={supportBadgeId} />
     </div>
   );
 }

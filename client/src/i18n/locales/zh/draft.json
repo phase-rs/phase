@@ -610,7 +610,12 @@
     "passingLeft": "→ 向左传递 →",
     "passingRight": "← 向右传递 ←"
   },
+  "cardSupport": {
+    "unsupported": "引擎尚未完全支持此牌。",
+    "unknown": "引擎中没有此牌的规则数据。"
+  },
   "setSelector": {
+    "supportNotice": "部分卡牌尚未完全支持，在补充包和牌池中以 ! 标记。",
     "addCandidate": "将 {{name}} 添加为候选",
     "addCandidateSet": "添加候选系列",
     "addPackFromSet": "添加补充包",

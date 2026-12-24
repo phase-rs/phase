@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cartes draftées par {{player}}",
     "draftedCardCount_other": "{{count}} cartes draftées par {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Le moteur ne prend pas entièrement en charge cette carte.",
+    "unknown": "Le moteur n’a aucune donnée de règles pour cette carte."
+  },
   "setSelector": {
+    "supportNotice": "Certaines cartes ne sont pas encore entièrement prises en charge. Elles sont signalées par ! dans vos boosters et votre réserve.",
     "botDifficulty": "Difficulté des bots",
     "pickEnhancements": {
       "label": "Utiliser l'IA intégrée avec améliorations des choix de draft",

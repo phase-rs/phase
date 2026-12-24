@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} kart wybranych przez {{player}}",
     "draftedCardCount_other": "{{count}} kart wybranych przez {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Silnik nie obsługuje w pełni tej karty.",
+    "unknown": "Silnik nie ma danych o zasadach tej karty."
+  },
   "setSelector": {
+    "supportNotice": "Niektóre karty nie są jeszcze w pełni obsługiwane. W boosterach i puli są oznaczone znakiem !.",
     "botDifficulty": "Poziom trudności botów",
     "pickEnhancements": {
       "label": "Użyj wbudowanej SI z ulepszeniami wyborów w draftcie",

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroup, DraftPlayerView } from "../../adapter/draft-adapter";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { useDraftCardFace } from "./DraftCardFace";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -46,6 +47,7 @@ function PullCard({ card, index, delay }: { card: DraftCardInstance; index: numb
           className="aspect-[488/680] w-full object-cover"
         />
       )}
+      <CardSupportBadge cardName={card.name} />
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-5">
         <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{card.name}</span>
       </div>

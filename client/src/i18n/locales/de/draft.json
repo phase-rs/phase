@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} Karten von {{player}} gedraftet",
     "draftedCardCount_other": "{{count}} Karten von {{player}} gedraftet"
   },
+  "cardSupport": {
+    "unsupported": "Die Engine unterstützt diese Karte nicht vollständig.",
+    "unknown": "Die Engine hat keine Regeldaten für diese Karte."
+  },
   "setSelector": {
+    "supportNotice": "Einige Karten werden noch nicht vollständig unterstützt. Sie sind in deinen Boosterpackungen und deinem Pool mit ! markiert.",
     "botDifficulty": "Bot-Schwierigkeit",
     "pickEnhancements": {
       "label": "Integrierte KI mit Draft-Pick-Verbesserungen verwenden",
