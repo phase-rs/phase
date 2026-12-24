@@ -323,3 +323,22 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
   expect(seen, "reduced motion shows no flight").toBe(false);
 });
+
+// The WebGL effects layer prepares itself while the board rests, so already the first card that moves is drawn by it.
+test("the effects layer is ready before anything moved, and draws the first card's flight", async ({ page }) => {
+  await load(page, 7, 0, { cardAnimationStyle: "webgl", vfxQuality: "full" });
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  const layer = page.locator("canvas[data-card-vfx]");
+  await expect(layer).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 60_000 });
+  await layer.evaluate((canvas: HTMLElement) => {
+    const sample = () => {
+      if (canvas.style.visibility === "visible") canvas.setAttribute("data-test-drew", "");
+      else requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await expect(layer).not.toHaveAttribute("data-test-drew");
+  await page.keyboard.press("Space");
+  await expect(page.locator("[data-hand-card]")).toHaveCount(8);
+  await expect(layer).toHaveAttribute("data-test-drew");
+});

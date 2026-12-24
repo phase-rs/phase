@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useAnimationStore } from "../../../../stores/animationStore.ts";
+import { type DiceRollPayload, useUiStore } from "../../../../stores/uiStore.ts";
+import { createQuietTurns, HOVER_QUIET_MS, MISSED_QUIET_MS, PATIENCE_MS, QUIET_MS, type QuietTurns } from "../quietTurns.ts";
+
+const FRAMES_MS = 40;
+
+let turns: QuietTurns;
+let missed: boolean;
+
+/** Whether a quiet turn asked for now comes within `ms`. */
+function asked() {
+  const settled = vi.fn();
+  void turns.quiet().then(settled);
+  return settled;
+}
+
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(async () => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+  });
+  missed = false;
+  turns = createQuietTurns(() => missed);
+  await pass(QUIET_MS + FRAMES_MS);
+});
+
+afterEach(() => {
+  turns.dispose();
+  document.body.replaceChildren();
+  useAnimationStore.setState({ isPlaying: false });
+  useUiStore.setState({ isDragging: false, diceRoll: null });
+  Reflect.deleteProperty(document, "getAnimations");
+  vi.useRealTimers();
+});
+
+describe("quiet turns", () => {
+  it("follow one another without a new wait on a still board", async () => {
+    for (let turn = 0; turn < 3; turn += 1) {
+      const settled = asked();
+      expect(settled).not.toHaveBeenCalled();
+      await pass(FRAMES_MS);
+      expect(settled).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    ["a press", () => window.dispatchEvent(new PointerEvent("pointerdown")), QUIET_MS],
+    ["a key", () => window.dispatchEvent(new KeyboardEvent("keydown")), QUIET_MS],
+    ["a scroll", () => window.dispatchEvent(new Event("scroll")), QUIET_MS],
+    ["a drag's movement", () => window.dispatchEvent(new PointerEvent("pointermove", { buttons: 1 })), QUIET_MS],
+    ["a pointer passing over", () => window.dispatchEvent(new PointerEvent("pointermove")), HOVER_QUIET_MS],
+  ])("wait after %s", async (_what, disturb, quietMs) => {
+    disturb();
+    const settled = asked();
+    await pass(quietMs - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a step plays", () => useAnimationStore.setState({ isPlaying: true }), () => useAnimationStore.setState({ isPlaying: false })],
+    ["a card is dragged", () => useUiStore.setState({ isDragging: true }), () => useUiStore.setState({ isDragging: false })],
+    ["dice roll", () => useUiStore.setState({ diceRoll: {} as DiceRollPayload }), () => useUiStore.setState({ diceRoll: null })],
+  ])("wait while %s, even once patience is over", async (_what, start, stop) => {
+    start();
+    const settled = asked();
+    await pass(PATIENCE_MS + QUIET_MS);
+    expect(settled).not.toHaveBeenCalled();
+    stop();
+    await pass(FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  /** A card's style written every frame, a finite animation, or a pointer passing over, for `ms`. */
+  async function busy(kind: "spring" | "animation" | "hover", ms: number) {
+    const card = document.createElement("div");
+    // Adding a card is a movement of its own; a pointer passes over a board that rests.
+    if (kind !== "hover") document.body.appendChild(card);
+    let running = true;
+    if (kind === "animation") {
+      Object.assign(document, {
+        getAnimations: () => (running ? [{ playState: "running", effect: { target: card, getComputedTiming: () => ({ endTime: 200 }) } }] : []),
+      });
+    }
+    for (let at = 0; at < ms; at += 16) {
+      if (kind === "spring") card.style.transform = `translateY(${at}px)`;
+      if (kind === "hover") window.dispatchEvent(new PointerEvent("pointermove"));
+      await pass(16);
+    }
+    running = false;
+  }
+
+  it.each(["spring", "animation", "hover"] as const)("wait during a %s", async (kind) => {
+    const settled = asked();
+    await busy(kind, 1000);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(QUIET_MS + FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a missed effect ignore passing pointers, but still wait during a movement and a shorter rest", async () => {
+    missed = true;
+    const hovered = asked();
+    await busy("hover", 2 * FRAMES_MS);
+    expect(hovered).toHaveBeenCalledTimes(1);
+
+    const moved = asked();
+    await busy("spring", 1000);
+    expect(moved).not.toHaveBeenCalled();
+    await pass(MISSED_QUIET_MS + FRAMES_MS);
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+
+  it("come on a board that never rests once the patience has run out, except after a press", async () => {
+    const settled = asked();
+    await busy("spring", PATIENCE_MS - QUIET_MS - 2 * FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await busy("spring", 3 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    const pressed = asked();
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(pressed).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(pressed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an arrow overlay drawing itself", "data-arrow-overlay", (el: HTMLElement, at: number) => { el.style.left = `${at}px`; }],
+    ["decoration that loops", "data-ambient-motion", (el: HTMLElement, at: number) => { el.style.transform = `translateY(${at}px)`; }],
+    ["a glow on a card", "data-permanent-card", (el: HTMLElement, at: number) => { el.style.boxShadow = `0 0 ${at}px red`; }],
+  ])("ignore %s", async (_what, attribute, change) => {
+    const host = document.createElement("div");
+    host.setAttribute(attribute, "");
+    const inner = host.appendChild(document.createElement("div"));
+    document.body.appendChild(host);
+    await pass(QUIET_MS + FRAMES_MS);
+    const settled = asked();
+    for (let at = 1; at <= 3; at += 1) {
+      change(inner, at);
+      await pass(16);
+    }
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("wait after a card is added", async () => {
+    document.body.appendChild(document.createElement("div"));
+    const settled = asked();
+    await pass(QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await pass(2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("never come after dispose, and the board is no longer watched", async () => {
+    const settled = asked();
+    const removed = vi.spyOn(window, "removeEventListener");
+    turns.dispose();
+    await pass(PATIENCE_MS);
+    void turns.quiet().then(settled);
+    await pass(PATIENCE_MS);
+    expect(settled).not.toHaveBeenCalled();
+    expect(removed.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(["pointerdown", "scroll", "pointermove"]));
+  });
+});
