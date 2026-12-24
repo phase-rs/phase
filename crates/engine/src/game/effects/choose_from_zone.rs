@@ -25,6 +25,34 @@ use crate::types::player::PlayerId;
 use crate::types::resolution::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 use crate::types::zones::Zone;
 
+/// CR 608.2d: an exact pick is impossible only for an empty candidate pool.
+pub(super) fn choice_pool_is_empty(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<bool, EffectError> {
+    let Effect::ChooseFromZone {
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+        ..
+    } = &ability.effect
+    else {
+        return Err(EffectError::MissingParam("ChooseFromZone".into()));
+    };
+    Ok(resolve_candidate_cards(
+        state,
+        ability,
+        *zone,
+        additional_zones,
+        *zone_owner,
+        filter.as_ref(),
+        *candidate_source,
+    )?
+    .is_empty())
+}
+
 /// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
 /// to one) from a specified public pool. Reject an unsupported actor
 /// and pool combination before the resolver can bind an empty or random pick.

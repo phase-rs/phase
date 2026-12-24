@@ -70,7 +70,22 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming};
+    use crate::types::ability::{Effect, TargetChoiceTiming, TargetFilter};
+    // CR 608.2c + CR 701.20b: the move reads the same card just revealed.
+    if matches!(
+        chain.effect,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget
+        }
+    ) && matches!(
+        chain.sub_ability.as_deref().map(|next| &next.effect),
+        Some(Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        })
+    ) {
+        return false;
+    }
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -19328,6 +19343,28 @@ mod random_result_resolution_context_tests {
                 enters_modified_if: None,
             },
         )
+    }
+
+    #[test]
+    fn reveal_then_move_keeps_the_chosen_card() {
+        let mut movement = move_between(Zone::Hand, Zone::Battlefield);
+        let Effect::ChangeZone { target, .. } = movement.effect.as_mut() else {
+            unreachable!()
+        };
+        *target = TargetFilter::ParentTarget;
+        let mut reveal = ResolvedAbility::new(
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget,
+            },
+            vec![],
+            ObjectId(1),
+            P0,
+        );
+        assert!(continuation_forwards_unchosen_complement(&reveal));
+        reveal.sub_ability = Some(Box::new(
+            crate::game::ability_utils::build_resolved_from_def(&movement, ObjectId(1), P0),
+        ));
+        assert!(!continuation_forwards_unchosen_complement(&reveal));
     }
 
     fn move_successor() -> AbilityDefinition {

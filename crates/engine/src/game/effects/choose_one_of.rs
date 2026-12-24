@@ -15,8 +15,7 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::AppliedReplacementKey;
 
 /// CR 701.55a-b + CR 608.2d: Prompt the instructed player to choose one
-/// branch at resolution. The branch itself is not pre-validated for
-/// possibility; the chosen instructions perform as much as possible.
+/// branch at resolution. Villainous choices allow impossible options.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -53,20 +52,74 @@ pub fn resolve(
     let trigger_context = ResolvingTriggerContext::capture(state);
     let mut context = ability.context.clone();
     context.branch_instruction_card_type = ability.instruction_card_type;
-    prompt_next(
-        state,
-        PromptRequest {
-            controller: ability.controller,
-            source_id: ability.source_id,
-            branches,
-            parent_occurrences: ParentTargetOccurrences::of(ability),
-            context,
-            continuation: ability.sub_ability.clone(),
-            replacement_applied: ability.replacement_applied.clone(),
-            players,
-            trigger_context,
-        },
-    );
+    let mut request = PromptRequest {
+        controller: ability.controller,
+        source_id: ability.source_id,
+        branches,
+        parent_occurrences: ParentTargetOccurrences::of(ability),
+        context,
+        continuation: ability.sub_ability.clone(),
+        replacement_applied: ability.replacement_applied.clone(),
+        players,
+        trigger_context,
+    };
+    // CR 608.2d: only the disclosure must be possible, regardless of the card's type.
+    if crate::types::ability::is_hand_or_top_reveal(&ability.effect) {
+        let player = request.players[0];
+        for branch in std::mem::take(&mut request.branches) {
+            let head = bind_branch(
+                &branch,
+                request.source_id,
+                request.controller,
+                player,
+                &request.parent_occurrences,
+                request.context.clone(),
+                request.replacement_applied.clone(),
+            );
+            let impossible = match head.effect {
+                Effect::ChooseFromZone { .. } => {
+                    super::choose_from_zone::choice_pool_is_empty(state, &head)?
+                }
+                _ => super::optional_instruction_is_infeasible(state, &head, None),
+            };
+            if !impossible {
+                request.branches.push(branch);
+            }
+        }
+        match request.branches.len() {
+            0 => {
+                // CR 609.3: skip the reveal-dependent instruction, not a later sibling.
+                if let Some(next) = super::next_independent_instruction(
+                    request
+                        .continuation
+                        .as_deref()
+                        .and_then(|gate| gate.sub_ability.as_deref()),
+                ) {
+                    super::resolve_ability_chain(state, next, events, 1)?;
+                }
+            }
+            1 => execute_branch(
+                state,
+                BranchSelection {
+                    player,
+                    controller: request.controller,
+                    source_id: request.source_id,
+                    branches: request.branches,
+                    parent_occurrences: request.parent_occurrences,
+                    context: request.context,
+                    continuation: request.continuation,
+                    replacement_applied: request.replacement_applied,
+                    remaining_players: vec![],
+                    trigger_context: request.trigger_context,
+                    index: 0,
+                },
+                events,
+            )?,
+            _ => prompt_next(state, request),
+        }
+    } else {
+        prompt_next(state, request);
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseOneOf,
@@ -177,6 +230,16 @@ pub(crate) fn resolve_branch(
     selection: BranchSelection,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    execute_branch(state, selection, events)?;
+    resume_pending(state, events);
+    Ok(())
+}
+
+fn execute_branch(
+    state: &mut GameState,
+    selection: BranchSelection,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
     let BranchSelection {
         player,
         controller,
@@ -213,6 +276,50 @@ pub(crate) fn resolve_branch(
         });
     }
 
+    let mut resolved = bind_branch(
+        branch,
+        source_id,
+        controller,
+        player,
+        &parent_occurrences,
+        context,
+        replacement_applied,
+    );
+
+    // CR 608.2c + CR 701.55d: Instructions after a multi-player branch choice
+    // run once, after the final chooser's selected branch. Keeping the runtime
+    // continuation in the typed choice carrier preserves its exact resolved
+    // context without converting it back into an AbilityDefinition.
+    if is_final_chooser {
+        if let Some(continuation) = continuation {
+            crate::game::ability_utils::append_to_sub_chain(&mut resolved, *continuation);
+        }
+    }
+
+    // CR 608.2: replay the carried prompt-time context around branch
+    // resolution (the ChooseZoneChoice mirror) so
+    // `resolve_event_context_target(TriggeringSource)` answers exactly what
+    // it would have answered without the pause; `None`-carry is a
+    // byte-identical no-op and the restore bounds the window to this branch.
+    let trigger_snapshot = trigger_context
+        .as_ref()
+        .map(|ctx| super::super::triggers::push_resolving_trigger_context(state, ctx));
+    let result = super::resolve_ability_chain(state, &resolved, events, 1);
+    if let Some(snapshot) = trigger_snapshot {
+        super::super::triggers::restore_trigger_event_context(state, snapshot);
+    }
+    result
+}
+
+fn bind_branch(
+    branch: &AbilityDefinition,
+    source_id: ObjectId,
+    controller: PlayerId,
+    player: PlayerId,
+    parent_occurrences: &ParentTargetOccurrences,
+    context: crate::types::ability::SpellContext,
+    replacement_applied: HashSet<AppliedReplacementKey>,
+) -> ResolvedAbility {
     let mut resolved = build_resolved_from_def(branch, source_id, controller);
     resolved.context = context;
     let instruction_card_type = resolved.context.branch_instruction_card_type.take();
@@ -261,31 +368,7 @@ pub(crate) fn resolve_branch(
         resolved.push_target(TargetRef::Player(player));
     }
 
-    // CR 608.2c + CR 701.55d: Instructions after a multi-player branch choice
-    // run once, after the final chooser's selected branch. Keeping the runtime
-    // continuation in the typed choice carrier preserves its exact resolved
-    // context without converting it back into an AbilityDefinition.
-    if is_final_chooser {
-        if let Some(continuation) = continuation {
-            crate::game::ability_utils::append_to_sub_chain(&mut resolved, *continuation);
-        }
-    }
-
-    // CR 608.2: replay the carried prompt-time context around branch
-    // resolution (the ChooseZoneChoice mirror) so
-    // `resolve_event_context_target(TriggeringSource)` answers exactly what
-    // it would have answered without the pause; `None`-carry is a
-    // byte-identical no-op and the restore bounds the window to this branch.
-    let trigger_snapshot = trigger_context
-        .as_ref()
-        .map(|ctx| super::super::triggers::push_resolving_trigger_context(state, ctx));
-    let result = super::resolve_ability_chain(state, &resolved, events, 1);
-    if let Some(snapshot) = trigger_snapshot {
-        super::super::triggers::restore_trigger_event_context(state, snapshot);
-    }
-    result?;
-    resume_pending(state, events);
-    Ok(())
+    resolved
 }
 
 fn choosing_players(
@@ -485,6 +568,85 @@ mod tests {
     use crate::types::resolution::FrameKind;
     use crate::types::zones::Zone;
     use crate::types::PlayerId;
+
+    #[test]
+    fn only_exact_disclosure_alternatives_skip_impossible_choices() {
+        use crate::types::ability::{is_hand_or_top_reveal, ZoneChoiceCandidateSource};
+        let pick = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Hand,
+                additional_zones: vec![],
+                zone_owner: ZoneOwner::Controller,
+                filter: None,
+                chooser: Chooser::Controller.into(),
+                candidate_source: ZoneChoiceCandidateSource::Direct,
+                reciprocal_role: None,
+                gather_role: None,
+                up_to: false,
+                selection: CardSelectionMode::Chosen,
+                constraint: None,
+            },
+        )
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget,
+            },
+        ));
+        let top = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1,
+            },
+        );
+        let choice = |branches, kind| Effect::ChooseOneOf {
+            chooser: PlayerFilter::Controller,
+            branches,
+            kind,
+        };
+        let ordinary = ChooseOneOfKind::Ordinary;
+        let pair = choice(vec![top.clone(), pick.clone()], ordinary);
+        assert!(is_hand_or_top_reveal(&pair));
+        assert!(!is_hand_or_top_reveal(&choice(vec![top.clone()], ordinary)));
+        assert!(!is_hand_or_top_reveal(&choice(
+            vec![top.clone(), top.clone()],
+            ordinary
+        )));
+        let mut optional = pick.clone();
+        optional.sub_ability.as_mut().unwrap().optional = true;
+        let mut filtered = pick.clone();
+        let Effect::ChooseFromZone { filter, .. } = filtered.effect.as_mut() else {
+            unreachable!()
+        };
+        *filter = Some(TargetFilter::Any);
+        for effect in [
+            choice(vec![top.clone(), optional], ordinary),
+            choice(vec![top.clone(), filtered], ordinary),
+            choice(vec![top, pick], ChooseOneOfKind::Villainous),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            let ability = ResolvedAbility::new(effect, vec![], ObjectId(1), PlayerId(0));
+            resolve(&mut state, &ability, &mut vec![]).unwrap();
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+        }
+        let mut state = GameState::new_two_player(42);
+        let mut events = vec![];
+        let ability = ResolvedAbility::new(pair, vec![], ObjectId(1), PlayerId(0));
+        super::super::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [GameEvent::EffectResolved {
+                kind: EffectKind::ChooseOneOf,
+                ..
+            }]
+        ));
+    }
 
     #[test]
     fn empty_chooser_set_fails_loudly() {

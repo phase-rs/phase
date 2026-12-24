@@ -5471,6 +5471,83 @@ pub(super) fn parse_possessive_hand_look(
     Ok((rest, (target, random_count.clone(), random_count.is_some())))
 }
 
+pub(super) const HAND_OR_TOP_GAP: &str = "hand_or_top_reveal";
+
+// CR 608.2d + CR 701.20a: choose the source before disclosing one card.
+#[inline(never)]
+pub(super) fn hand_or_top_reveal(
+    tp: TextPair<'_>,
+    ctx: &ParseContext,
+) -> Option<ParsedEffectClause> {
+    let ((start, end, owner), right) = nom_on_lower(tp.original, tp.lower, |i| {
+        let (left, _) = tag("reveal ").parse(i)?;
+        let (i, _) = (nom_primitives::parse_article, tag("card from ")).parse(left)?;
+        let (after_hand, owner) = parse_hand_possessive_target(i)?;
+        let (rest, _) = tag(" or ").parse(after_hand)?;
+        Ok((
+            rest,
+            (
+                tp.lower.len() - left.len(),
+                tp.lower.len() - after_hand.len(),
+                owner,
+            ),
+        ))
+    })?;
+    let library = nom_parse_lower(&right.to_lowercase(), |i| {
+        all_consuming(preceded(
+            (tag("the top "), tag("card of ")),
+            terminated(
+                |i| parse_library_owner_phrase(i, ctx).ok_or_else(|| oracle_err(i)),
+                opt(tag(".")),
+            ),
+        ))
+        .parse(i)
+    });
+    if owner != TargetFilter::Controller || library != Some(TargetFilter::Controller) {
+        return Some(parsed_clause(Effect::unimplemented(
+            HAND_OR_TOP_GAP,
+            tp.original,
+        )));
+    }
+    let hand = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones: vec![],
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: Chooser::Controller.into(),
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        },
+    )
+    .description(tp.slice(start, end).original.to_owned())
+    .sub_ability(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget,
+        },
+    ));
+    let top = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count: 1,
+        },
+    )
+    .description(right.trim_end_matches('.').to_owned());
+    Some(parsed_clause(Effect::ChooseOneOf {
+        chooser: PlayerFilter::Controller,
+        kind: crate::types::ability::ChooseOneOfKind::Ordinary,
+        branches: vec![hand, top],
+    }))
+}
+
 pub(super) fn parse_hand_reveal_ast(
     text: &str,
     lower: &str,

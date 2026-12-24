@@ -66129,6 +66129,81 @@ fn kindred_dominance_excludes_chosen_creature_type() {
 // CR 608.2d: ChooseOneOf inline binary-choice regression.
 // ------------------------------------------------------------------
 
+const REVEAL_CHOICE: &str = "Reveal a card from your hand or the top card of your library.";
+const REVEAL_MOVE: &str = "If you reveal a creature card this way, put it onto the battlefield.";
+
+#[test]
+fn hand_or_top_reveal_binds_one_present_object_gate() {
+    let root = parse_effect_chain(
+        &format!("{REVEAL_CHOICE} {REVEAL_MOVE}"),
+        AbilityKind::Activated,
+    );
+    assert!(
+        crate::types::ability::is_hand_or_top_reveal(&root.effect),
+        "{root:?}"
+    );
+    let Effect::ChooseOneOf { branches, .. } = &*root.effect else {
+        unreachable!()
+    };
+    assert_eq!(
+        branches[0].description.as_deref(),
+        Some("a card from your hand")
+    );
+    assert_eq!(
+        branches[1].description.as_deref(),
+        Some("the top card of your library")
+    );
+    let next = root.sub_ability.unwrap();
+    assert_eq!(
+        next.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::creature()),
+            use_lki: false,
+            subject: ObjectScope::Target,
+            subject_slot: None,
+        })
+    );
+    assert!(matches!(
+        *next.effect,
+        Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::ParentTarget,
+            up_to: false,
+            ..
+        }
+    ));
+    assert!(!next.optional && next.multi_target.is_none() && next.sub_ability.is_none());
+}
+
+#[test]
+fn hand_or_top_reveal_refuses_partial_choices_and_unbound_moves() {
+    for text in [
+        REVEAL_CHOICE.to_owned(),
+        format!("{REVEAL_CHOICE} Put it onto the battlefield."),
+        format!("Reveal a card from your hand or the top two cards of your library. {REVEAL_MOVE}"),
+        format!("Reveal a card from your hand or the top card of their library. {REVEAL_MOVE}"),
+        format!("Reveal a card from your hand or the top card of your library at random. {REVEAL_MOVE}"),
+        format!("{REVEAL_CHOICE} If you reveal a creature card sideways this way, put it onto the battlefield."),
+        format!("{REVEAL_CHOICE} If a creature card is revealed this way, put it onto the battlefield."),
+        format!("{REVEAL_CHOICE} If you reveal a creature card this way, put target creature onto the battlefield."),
+        format!("{REVEAL_CHOICE} If you reveal a creature card this way, you may put it onto the battlefield."),
+    ] {
+        let root = parse_effect_chain(&text, AbilityKind::Activated);
+        assert!(matches!(&*root.effect, Effect::Unimplemented { name, .. } if name == imperative::HAND_OR_TOP_GAP)
+            && root.sub_ability.is_none(), "{text}: {root:?}");
+    }
+    let root = parse_effect_chain(
+        &format!("{REVEAL_CHOICE} If you reveal a creature card this way, exile it. Draw a card."),
+        AbilityKind::Spell,
+    );
+    assert!(matches!(*root.effect, Effect::Unimplemented { .. }));
+    assert!(matches!(
+        *root.sub_ability.unwrap().effect,
+        Effect::Draw { .. }
+    ));
+}
+
 /// Highway Robbery's spell text "You may discard a card or sacrifice a
 /// land" produces a `ChooseOneOf` with two branches (Discard + Sacrifice),
 /// wrapped in an optional outer ability.

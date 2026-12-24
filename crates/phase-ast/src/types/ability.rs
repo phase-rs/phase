@@ -25372,6 +25372,84 @@ impl ChooseOneOfKind {
     }
 }
 
+/// CR 608.2d + CR 701.20a: either source supplies exactly one revealed card.
+/// Only these alternatives can be decided by availability alone.
+pub fn is_hand_or_top_reveal(effect: &Effect) -> bool {
+    fn plain(node: &AbilityDefinition) -> bool {
+        node.kind == AbilityKind::Spell
+            && node.cost.is_none()
+            && !node.optional
+            && node.optional_player.is_none()
+            && node.optional_for.is_none()
+            && node.condition.is_none()
+            && node.unlowered_guard.is_none()
+            && node.else_ability.is_none()
+            && node.unless_pay.is_none()
+            && node.player_scope.is_none()
+            && node.starting_with.is_none()
+            && node.repeat_for.is_none()
+            && node.repeat_until.is_none()
+            && node.modal.is_none()
+            && node.mode_abilities.is_empty()
+            && !node.optional_targeting
+            && node.multi_target.is_none()
+            && node.target_constraints.is_empty()
+            && node.target_chooser.is_none()
+            && !effect_has_stack_target_declaration(&node.effect)
+    }
+
+    let Effect::ChooseOneOf {
+        kind: ChooseOneOfKind::Ordinary,
+        chooser: PlayerFilter::Controller,
+        branches,
+    } = effect
+    else {
+        return false;
+    };
+    let [first, second] = branches.as_slice() else {
+        return false;
+    };
+    let (hand, top) = if matches!(*first.effect, Effect::RevealTop { .. }) {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    plain(top)
+        && top.sub_ability.is_none()
+        && matches!(
+            *top.effect,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1
+            }
+        )
+        && plain(hand)
+        && matches!(&*hand.effect, Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones,
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        } if additional_zones.is_empty())
+        && hand.sub_ability.as_deref().is_some_and(|reveal| {
+            plain(reveal)
+                && reveal.sub_ability.is_none()
+                && matches!(
+                    *reveal.effect,
+                    Effect::Reveal {
+                        target: TargetFilter::ParentTarget
+                    }
+                )
+        })
+}
+
 /// CR 608.2c + CR 611.2a: the payload of a cast-this-way gains rider — the
 /// continuous modifications granted to the spell cast under the permission
 /// plus the printed spell-quality gate the cast must satisfy for them to

@@ -14854,6 +14854,10 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
+    if let Some(clause) = imperative::hand_or_top_reveal(tp, ctx) {
+        return clause;
+    }
+
     // CR 608.2d: Inline binary-choice imperative — "discard a card
     // or sacrifice a land" (Highway Robbery) and analogous "A or B" patterns
     // that are not bulleted `Choose one —` modals. The split happens BEFORE
@@ -55268,6 +55272,17 @@ fn leading_reveal_guard(
     clauses: &[ClauseIr],
     hand_or_search: bool,
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
+    if clauses.last().is_some_and(plain_reveal_choice) {
+        return Ok(
+            conditions::single_reveal_guard(text, |_| None).map(|(gate, body)| {
+                LeadingRevealGuard {
+                    gate,
+                    body,
+                    named_hand: false,
+                }
+            }),
+        );
+    }
     let adjacent = clauses.last().is_some_and(single_top_reveal);
     let guard = conditions::single_reveal_guard(text, |description| {
         if let Some(gate) = conditions::named_reveal_condition(description) {
@@ -63786,7 +63801,105 @@ fn parse_effect_chain_ir_body(
     if let Some(gate) = &own_target_gate {
         keep_own_target_gate_readable(&mut ir, gate);
     }
+    check_reveal_choice(&mut ir, text);
     ir
+}
+
+fn plain_reveal_choice(clause: &ClauseIr) -> bool {
+    crate::types::ability::is_hand_or_top_reveal(&clause.parsed.effect)
+        && clause.disposition.is_plain_emit()
+        && has_no_instruction_riders(clause)
+        && clause.parsed.sub_ability.is_none()
+        && clause.condition.is_none()
+        && clause.repeat_for.is_none()
+        && clause.player_scope.is_none()
+}
+
+// CR 608.2c + CR 701.20b: the immediate move must test the disclosed card.
+// Refuse the pair together if assembly lost either the gate or its referent.
+#[inline(never)]
+fn check_reveal_choice(ir: &mut EffectChainIr, text: &str) {
+    use crate::types::ability::{effect_has_stack_target_declaration, is_hand_or_top_reveal};
+    for index in (0..ir.clauses.len()).rev() {
+        let choice = &ir.clauses[index];
+        if !is_hand_or_top_reveal(&choice.parsed.effect)
+            && !matches!(&choice.parsed.effect, Effect::Unimplemented { name, .. } if name == imperative::HAND_OR_TOP_GAP)
+        {
+            continue;
+        }
+        let following = ir.clauses.get(index + 1);
+        let conditional = following
+            .and_then(|c| c.source.fragment())
+            .and_then(conditions::split_leading_conditional);
+        let gate = conditional
+            .as_ref()
+            .and_then(|(guard, _)| conditions::parse_you_reveal_this_way_condition(guard));
+        if plain_reveal_choice(choice)
+            && ir.repeat_until.is_none()
+            && matches!(
+                gate,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    use_lki: false,
+                    subject: ObjectScope::Target,
+                    subject_slot: None,
+                    ..
+                })
+            )
+        {
+            let assembled = lower::lower_effect_chain_ir(ir);
+            let ordinal = ir.clauses[..index]
+                .iter()
+                .filter(|c| is_hand_or_top_reveal(&c.parsed.effect))
+                .count();
+            let producer = std::iter::successors(Some(&assembled), |n| n.sub_ability.as_deref())
+                .filter(|n| is_hand_or_top_reveal(&n.effect))
+                .nth(ordinal);
+            if producer.is_some_and(|node| {
+                !node.optional
+                    && node.condition.is_none()
+                    && node.else_ability.is_none()
+                    && node.player_scope.is_none()
+                    && node.repeat_for.is_none()
+                    && node.sub_ability.as_deref().is_some_and(|next| {
+                        next.condition == gate
+                            && !next.optional
+                            && next.else_ability.is_none()
+                            && next.multi_target.is_none()
+                            && !next.optional_targeting
+                            && next.player_scope.is_none()
+                            && next.repeat_for.is_none()
+                            && !effect_has_stack_target_declaration(&next.effect)
+                            && matches!(
+                                *next.effect,
+                                Effect::ChangeZone {
+                                    origin: None,
+                                    destination: Zone::Battlefield,
+                                    target: TargetFilter::ParentTarget,
+                                    up_to: false,
+                                    ..
+                                }
+                            )
+                    })
+            }) {
+                continue;
+            }
+        }
+        let dependent = conditional.is_some()
+            || following.is_some_and(|c| {
+                matches!(
+                    c.parsed.effect,
+                    Effect::ChangeZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                )
+            });
+        ir.clauses[index]
+            .reset_with_effect(Effect::unimplemented(imperative::HAND_OR_TOP_GAP, text));
+        if dependent {
+            ir.clauses.remove(index + 1);
+        }
+    }
 }
 
 /// CR 608.2c: a chain root gated on its own target's controller

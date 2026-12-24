@@ -1,96 +1,399 @@
-//! Issue #1970 — Eladamri, Korvecdal's hand mode must pause on RevealChoice so
-//! the activator can pick a card from their hand.
-
-use engine::game::ability_utils::build_resolved_from_def_with_targets;
-use engine::game::effects::resolve_ability_chain;
-use engine::game::zones::create_object;
-use engine::parser::oracle_effect::parse_effect_chain;
-use engine::types::ability::{AbilityKind, Effect, TargetFilter, TargetRef};
-use engine::types::card_type::CoreType;
-use engine::types::game_state::{GameState, WaitingFor};
-use engine::types::identifiers::{CardId, ObjectId};
-use engine::types::player::PlayerId;
+//! Issue #1970 — choose where to reveal one card, then test that card.
+use crate::support::{
+    advance_until_stack_empty_and_collect_events, assert_complete, restore, save, shared_card_db,
+};
+use engine::ai_support::candidate_actions;
+use engine::game::effects::GATED_MOVE_ENTRIES;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
+use engine::types::ability::EffectKind;
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-const ELADAMRI_HAND_MODE: &str = "\
-Reveal a card from your hand. If it's a creature card, you may put it onto the battlefield.";
+const SOURCE: &str = "Eladamri, Korvecdal";
+const BEARS: &str = "Grizzly Bears";
+const LAND: &str = "Forest";
 
-fn hand_creature(state: &mut GameState, card_id: u64, owner: PlayerId, name: &str) -> ObjectId {
-    let oid = create_object(state, CardId(card_id), owner, name.to_string(), Zone::Hand);
-    let obj = state.objects.get_mut(&oid).expect("just created");
-    obj.card_types.core_types.push(CoreType::Creature);
-    obj.base_card_types = obj.card_types.clone();
-    oid
+struct Table {
+    runner: GameRunner,
+    source: ObjectId,
+    bolt: ObjectId,
+    helpers: [ObjectId; 2],
+    hand: Vec<ObjectId>,
+    library: Vec<ObjectId>,
+    events: Vec<GameEvent>,
+}
+
+fn table(hand: &[&str], library: &[&str]) -> Table {
+    let db = shared_card_db().unwrap();
+    let oracle = db
+        .get_face_by_name(SOURCE)
+        .unwrap()
+        .oracle_text
+        .as_deref()
+        .unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = s.add_creature_from_oracle(P0, SOURCE, 3, 3, oracle).id();
+    let bolt = s.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    s.with_mana_pool(P1, vec![ManaUnit::new(ManaType::Red, bolt, false, vec![])]);
+    let helpers = [s.add_vanilla(P0, 1, 1), s.add_vanilla(P0, 2, 2)];
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, source, false, vec![])],
+    );
+    let hand = hand
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Hand, db))
+        .collect();
+    let library = library
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Library, db))
+        .collect();
+    Table {
+        runner: s.build(),
+        source,
+        bolt,
+        helpers,
+        hand,
+        library,
+        events: vec![],
+    }
+}
+
+fn select(cards: &[ObjectId]) -> GameAction {
+    GameAction::SelectCards {
+        cards: cards.to_vec(),
+    }
+}
+
+impl Table {
+    fn activation(&self) -> GameAction {
+        GameAction::ActivateAbility {
+            source_id: self.source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        }
+    }
+
+    fn act(&mut self, action: GameAction) {
+        self.events.extend(self.runner.act(action).unwrap().events);
+    }
+
+    fn reload(&mut self) {
+        self.runner = GameRunner::from_state(restore(&save(&self.runner)).unwrap());
+    }
+
+    // CR 602.2b: pay green and tap three distinct creatures before resolution.
+    fn activate(&mut self) {
+        self.act(self.activation());
+        let WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::TapCreatures { .. },
+            choices,
+            count: 2,
+            min_count: 2,
+            ..
+        } = &self.runner.state().waiting_for
+        else {
+            panic!("tap cost: {:?}", self.runner.state().waiting_for)
+        };
+        assert_eq!(choices.len(), 2);
+        assert!(self.helpers.iter().all(|id| choices.contains(id)));
+        self.reload();
+        assert!(self
+            .runner
+            .act(select(&[self.source, self.helpers[0]]))
+            .is_err());
+        self.act(select(&self.helpers));
+        let state = self.runner.state();
+        assert!(state.players[0].mana_pool.is_empty());
+        assert!(self
+            .helpers
+            .iter()
+            .chain([&self.source])
+            .all(|id| state.objects[id].tapped));
+        assert_eq!(state.stack.len(), 1);
+        GATED_MOVE_ENTRIES.set(0);
+    }
+
+    fn resolve(&mut self) {
+        self.events
+            .extend(advance_until_stack_empty_and_collect_events(
+                &mut self.runner,
+            ));
+        assert_eq!(
+            self.events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::EffectResolved {
+            kind: EffectKind::ChooseOneOf, source_id, .. } if *source_id == self.source))
+                .count(),
+            1
+        );
+    }
+
+    fn assert_private(&self) {
+        assert_eq!(GATED_MOVE_ENTRIES.get(), 0);
+        assert!(!self
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+        let view = filter_state_for_viewer(self.runner.state(), P1);
+        for id in self.hand.iter().chain(&self.library) {
+            assert_eq!(view.objects[id].name, "Hidden Card");
+        }
+    }
+
+    fn choose_source(&mut self, index: usize) {
+        self.assert_private();
+        self.reload();
+        self.assert_private();
+        let state = self.runner.state();
+        let WaitingFor::ChooseOneOfBranch {
+            player: P0,
+            branch_descriptions,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("source choice: {:?}", state.waiting_for)
+        };
+        assert_eq!(
+            branch_descriptions,
+            &["a card from your hand", "the top card of your library"]
+        );
+        let actions = candidate_actions(state);
+        for index in 0..2 {
+            assert!(actions
+                .iter()
+                .any(|a| a.action == GameAction::ChooseBranch { index }));
+        }
+        assert!(self
+            .runner
+            .act(GameAction::ChooseBranch { index: 2 })
+            .is_err());
+        self.act(GameAction::ChooseBranch { index });
+    }
+
+    fn choose_hand(&mut self, index: usize) {
+        self.assert_private();
+        self.reload();
+        self.assert_private();
+        let state = self.runner.state();
+        let WaitingFor::ChooseFromZoneChoice {
+            player: P0,
+            count: 1,
+            up_to: false,
+            cards,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("hand choice: {:?}", state.waiting_for)
+        };
+        assert_eq!(cards, &self.hand);
+        let opponent = filter_state_for_viewer(state, P1);
+        assert!(
+            matches!(opponent.waiting_for, WaitingFor::ChooseFromZoneChoice { cards, .. }
+            if cards == vec![ObjectId(0); self.hand.len()])
+        );
+        let actions = candidate_actions(state);
+        for &id in &self.hand {
+            assert!(actions.iter().any(|a| a.action == select(&[id])));
+        }
+        for invalid in [
+            select(&[]),
+            select(&[self.source]),
+            select(&[self.hand[0], self.hand[index]]),
+        ] {
+            assert!(self.runner.act(invalid).is_err());
+        }
+        self.act(select(&[self.hand[index]]));
+    }
+
+    // CR 701.20a-b + CR 110.2a: disclosure is public even when the card stays put.
+    fn check(&self, disclosed: ObjectId, name: &str, origin: Zone, destination: Zone) {
+        let state = self.runner.state();
+        assert_complete(state);
+        assert!(state.resolution_stack.is_empty());
+        let public = filter_events_for_viewer(&self.events, state, P1);
+        for events in [&self.events, &public] {
+            let reveals: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::CardsRevealed {
+                        player,
+                        card_ids,
+                        card_names,
+                        ..
+                    } => Some((*player, card_ids, card_names)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reveals, [(P0, &vec![disclosed], &vec![name.to_owned()])]);
+        }
+        let moved = destination == Zone::Battlefield;
+        let moves: Vec<_> = self
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from,
+                    to,
+                    ..
+                } if self.hand.contains(object_id) || self.library.contains(object_id) => {
+                    Some((*object_id, *from, *to))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moves,
+            moved
+                .then_some((disclosed, Some(origin), destination))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(state.objects[&disclosed].zone, destination);
+        assert_eq!(
+            GATED_MOVE_ENTRIES.get(),
+            usize::from(moved),
+            "gated move entries"
+        );
+        assert_eq!(state.objects[&disclosed].controller, P0);
+        let remaining = |ids: &[ObjectId]| {
+            ids.iter()
+                .copied()
+                .filter(|&id| !moved || id != disclosed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            state.library_of(P0).iter().copied().collect::<Vec<_>>(),
+            remaining(&self.library)
+        );
+        assert_eq!(
+            state.players[0].hand.iter().copied().collect::<Vec<_>>(),
+            remaining(&self.hand)
+        );
+        let opponent = filter_state_for_viewer(state, P1);
+        for id in self
+            .hand
+            .iter()
+            .chain(&self.library)
+            .filter(|&&id| id != disclosed)
+        {
+            assert_eq!(opponent.objects[id].name, "Hidden Card");
+        }
+    }
 }
 
 #[test]
-fn eladamri_hand_mode_offers_reveal_choice_for_controller_hand() {
-    let def = parse_effect_chain(ELADAMRI_HAND_MODE, AbilityKind::Activated);
-    let Effect::RevealHand {
-        target,
-        card_filter,
-        ..
-    } = def.effect.as_ref()
-    else {
-        panic!("parsed shape: {:?}", def.effect);
-    };
-    assert_eq!(
-        *target,
-        TargetFilter::Controller,
-        "hand mode should reveal from the controller's hand"
-    );
-    assert_eq!(
-        *card_filter,
-        TargetFilter::Any,
-        "hand mode must expose every hand card for selection, got {card_filter:?}"
-    );
+fn hand_creature_keeps_the_nonfirst_pick() {
+    let mut t = table(&[LAND, BEARS], &[LAND, BEARS]);
+    t.activate();
+    t.resolve();
+    t.choose_source(0);
+    t.choose_hand(1);
+    t.check(t.hand[1], BEARS, Zone::Hand, Zone::Battlefield);
+}
 
-    let mut state = GameState::new_two_player(1970);
-    let source = create_object(
-        &mut state,
-        CardId(1),
-        PlayerId(0),
-        "Eladamri, Korvecdal".to_string(),
-        Zone::Battlefield,
-    );
-    let creature_in_hand = hand_creature(&mut state, 10, PlayerId(0), "Grizzly Bears");
-    let _land_in_hand = create_object(
-        &mut state,
-        CardId(11),
-        PlayerId(0),
-        "Forest".to_string(),
-        Zone::Hand,
-    );
+#[test]
+fn hand_land_is_public_but_stays_in_hand() {
+    let mut t = table(&[BEARS, LAND], &[BEARS, LAND]);
+    t.activate();
+    t.resolve();
+    t.choose_source(0);
+    t.choose_hand(1);
+    t.check(t.hand[1], LAND, Zone::Hand, Zone::Hand);
+}
 
-    let ability = build_resolved_from_def_with_targets(
-        &def,
-        source,
-        PlayerId(0),
-        vec![TargetRef::Player(PlayerId(0))],
-    );
-    let mut events = Vec::new();
-    resolve_ability_chain(&mut state, &ability, &mut events, 0)
-        .expect("Eladamri hand mode resolves through reveal");
+#[test]
+fn top_land_stays_above_the_second_card() {
+    let mut t = table(&[BEARS], &[LAND, BEARS]);
+    t.activate();
+    t.resolve();
+    t.choose_source(1);
+    t.check(t.library[0], LAND, Zone::Library, Zone::Library);
+}
 
-    match &state.waiting_for {
-        WaitingFor::RevealChoice {
-            player,
-            cards,
-            filter,
-            ..
-        } => {
-            assert_eq!(*player, PlayerId(0));
-            assert_eq!(*filter, TargetFilter::Any);
-            assert!(
-                cards.contains(&creature_in_hand),
-                "creature in hand must be eligible: {cards:?}"
-            );
-            assert_eq!(
-                cards.len(),
-                2,
-                "both hand cards are eligible with Any filter"
-            );
-        }
-        other => panic!("hand reveal must pause on RevealChoice, not stall or skip: {other:?}"),
+// CR 205.2b: a land creature qualifies. This instruction never casts it.
+#[test]
+fn top_creature_enters_including_a_land_creature() {
+    for name in [BEARS, "Dryad Arbor"] {
+        let mut t = table(&[LAND], &[name, LAND]);
+        t.activate();
+        t.resolve();
+        t.choose_source(1);
+        t.check(t.library[0], name, Zone::Library, Zone::Battlefield);
     }
+}
+
+#[test]
+fn empty_library_forces_hand() {
+    let mut t = table(&[BEARS], &[]);
+    t.activate();
+    t.resolve();
+    t.choose_hand(0);
+    t.check(t.hand[0], BEARS, Zone::Hand, Zone::Battlefield);
+}
+
+#[test]
+fn empty_hand_forces_top() {
+    let mut t = table(&[], &[BEARS, LAND]);
+    t.activate();
+    t.resolve();
+    t.check(t.library[0], BEARS, Zone::Library, Zone::Battlefield);
+}
+
+#[test]
+fn neither_source_ignores_a_prior_reveal() {
+    let mut t = table(&[], &[]);
+    t.activate();
+    t.runner.state_mut().last_revealed_ids = vec![t.helpers[0]];
+    t.resolve();
+    assert_complete(t.runner.state());
+    assert!(t.runner.state().resolution_stack.is_empty());
+    assert_eq!(GATED_MOVE_ENTRIES.get(), 0);
+    assert!(!t.events.iter().any(|event| matches!(
+        event,
+        GameEvent::CardsRevealed { .. } | GameEvent::ZoneChanged { .. }
+    )));
+}
+
+// CR 602.1b + CR 602.5: priority on another player's turn is insufficient.
+#[test]
+fn wrong_turn_cannot_activate() {
+    let mut t = table(&[BEARS], &[LAND]);
+    t.runner.state_mut().active_player = P1;
+    assert!(t.runner.act(t.activation()).is_err());
+    assert_complete(t.runner.state());
+    assert!(!t.runner.state().objects[&t.source].tapped);
+    assert_eq!(t.runner.state().players[0].mana_pool.total(), 1);
+}
+
+// CR 113.7a + CR 701.20e: the ability survives the source, its private look does not.
+#[test]
+fn removal_in_response_leaves_a_blind_top_choice() {
+    let mut t = table(&[LAND], &[BEARS, LAND]);
+    t.activate();
+    assert_eq!(
+        filter_state_for_viewer(t.runner.state(), P0).objects[&t.library[0]].name,
+        BEARS
+    );
+    t.act(GameAction::PassPriority);
+    t.runner.cast(t.bolt).target_object(t.source).commit();
+    assert_eq!(t.runner.state().stack.len(), 2);
+    t.resolve();
+    assert_eq!(t.runner.state().objects[&t.source].zone, Zone::Graveyard);
+    assert_eq!(
+        filter_state_for_viewer(t.runner.state(), P0).objects[&t.library[0]].name,
+        "Hidden Card"
+    );
+    t.choose_source(1);
+    t.check(t.library[0], BEARS, Zone::Library, Zone::Battlefield);
 }
