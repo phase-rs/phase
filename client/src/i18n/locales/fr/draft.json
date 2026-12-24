@@ -303,6 +303,7 @@
     "inspector": { "rail": "Carte et deck", "stats": "Stats", "empty": "Survolez ou sélectionnez une carte pour l'examiner." },
     "phoneLayout": { "tabs": "Onglets", "drawer": "Tiroir" },
     "drawer": { "label": "Deck", "view": "Voir le deck", "done": "Terminé" },
+    "picks": { "label": "Vos choix", "pending": "Lecture de vos choix…", "unavailable": "Les statistiques de vos choix sont indisponibles." },
     "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {
       "label": "Filtres",
