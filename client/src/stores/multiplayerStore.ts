@@ -1804,7 +1804,7 @@ interface MultiplayerState {
 export interface AbsenceBaseline {
   /** Whether the newest state received had the seat out of the game. */
   alreadyOut: boolean;
-  /** This viewer's own connection dropped since, so the seat's return may have been missed. */
+  /** Set by `doubtAbsences`: the message that ends this wait may never come. */
   returnMayBeMissed?: boolean;
 }
 
@@ -1860,7 +1860,7 @@ interface MultiplayerActions {
   /** `baseline` replaces whatever an earlier notice for the seat recorded. */
   setPlayerDisconnected: (playerId: number, baseline?: AbsenceBaseline) => void;
   setPlayerReconnected: (playerId: number) => void;
-  /** After this viewer's own reconnect: any absent seat may have returned meanwhile. */
+  /** After this viewer's own reconnect, or a takeback: any wait may be over without a message. */
   doubtAbsences: () => void;
   setActionPending: (pending: boolean) => void;
   setLatency: (ms: number | null) => void;

@@ -522,6 +522,7 @@ export function GamePage() {
         retryRefusedPreviews();
         if (event.resolution === "approved") {
           useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+          useMultiplayerStore.getState().doubtAbsences();
         }
         const toastKey = TAKEBACK_RESOLUTION_TOAST_KEYS[event.resolution];
         if (toastKey !== null) {

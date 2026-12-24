@@ -176,6 +176,21 @@ describe("GamePage — absent seats of a server game", () => {
     expect(popup()).toBeNull();
   });
 
+  it.each([
+    { why: "a human back in, the absent seat still out", before: [0, 1, 2], after: [2] },
+    { why: "the absent seat back in", before: [], after: [] },
+  ])("takes the popup down at the next return after an approved takeback: $why", ({ before, after }) => {
+    const seen = (eliminated: number[]) => ({ ...running, state: { ...table, eliminated_players: eliminated } });
+    send({ type: "opponentDisconnected", graceSeconds: 120, playerId: 2, newestSnapshot: seen(before) });
+    send({ type: "takebackResolved", resolution: "approved", resolvedBy: 1 });
+    expect(popup()).toBeInTheDocument();
+
+    // The server never reports seat 2: it settled it while seat 3 was away.
+    send({ type: "opponentReconnected", playerId: 3, newestSnapshot: seen(after) });
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
   it("takes a knocked-out viewer's popup down when the game goes on with everyone in it back", () => {
     act(() => showBoard(2, [0]));
     leaves(2);

@@ -32,12 +32,11 @@ export function raiseSeatAbsence(seat: number, newest: EngineSnapshot | undefine
   );
 }
 
-/** Stops waiting for `playerId`. Returns whether any seat is still awaited. */
-export function clearSeatAbsence(playerId: number): boolean {
+/** Stops waiting for `playerId`. */
+export function clearSeatAbsence(playerId: number): void {
   const store = useMultiplayerStore.getState();
   store.setPlayerReconnected(playerId);
   store.clearToast(playerToastKey(playerId));
-  return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
 
 const isUnsure = (raised: AbsenceBaseline | undefined) => !raised || raised.returnMayBeMissed === true;
@@ -47,12 +46,15 @@ const isUnsure = (raised: AbsenceBaseline | undefined) => !raised || raised.retu
  *
  * Any return also ends every wait that no later message may end by name: one
  * raised before the first state, since removing a seat before the start drops
- * it or moves it down one, and one from before this viewer's own reconnect,
- * since the seat's return may have been missed. So does one for a seat knocked
- * out since its notice: the server sends no return for a seat it settled while
- * another player was away. `newest`, the last state received, tells, not the
- * board, which is written only after its animations. A seat already out when
- * announced is one the server still waits for.
+ * it or moves it down one; one from before this viewer's own reconnect, since
+ * the seat's return may have been missed; and one from before an approved
+ * takeback, which changes who is out, and with it whom the server waits for,
+ * without a message for each seat.
+ *
+ * It also ends the wait for a seat knocked out since its notice: the server
+ * sends no return for a seat it settled while another player was away. `newest`,
+ * the last state received, tells, not the board, which is written only after its
+ * animations. A seat already out when announced is one the server still waits for.
  */
 export function clearAbsenceOnReturn(playerId: number, newest?: EngineSnapshot): boolean {
   const { disconnectedPlayers, absenceBaselines } = useMultiplayerStore.getState();
