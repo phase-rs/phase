@@ -64057,10 +64057,13 @@ fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
 
 /// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
 /// result, <create a token | put N counters on X>" and "for each flip you
-/// win/lose, <draw a card | ~ deals N damage to you>" are ONE event of (N ×
-/// matching results), not one event per result, so a replacement that modifies
-/// the event (Vorinclex's halving, Mystic Reflection's "the next time one or
-/// more creatures enter") applies once to the whole batch. A result iteration
+/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// (N × matching results), so a replacement that modifies the whole batch
+/// (Vorinclex's halving, Mystic Reflection's "the next time one or more
+/// creatures enter") applies once. Tokens, counters and damage are one event.
+/// CR 121.2 + CR 121.2a: draws are one instruction whose card draws are
+/// individual events: a replacement that refers to the number of cards drawn
+/// applies once to the instruction, before any single draw. A result iteration
 /// binds no per-iteration referent (no iterated object or player), so the fold
 /// is safe whatever siblings follow it — unlike the general
 /// `try_fold_token_repeat_into_count`, which stays single-clause because its
