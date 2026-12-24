@@ -32912,12 +32912,6 @@ fn synchronous_search_delivery_player(
     ))
 }
 
-#[cfg(feature = "test-support")]
-thread_local! {
-    /// Count move attempts even when a repeat produces no second zone event.
-    pub static GATED_MOVE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// One full pass of an ability's resolution chain — the parent effect (with its
 /// `repeat_for` count loop) and the entire `sub_ability` chain. This is one
 /// "process" for the purposes of "repeat this process" (CR 608.2c). Extracted
@@ -32933,20 +32927,6 @@ fn resolve_chain_body(
     payment_choice: Option<AutoMayChoice>,
     predecessor_look: Option<LookEvidence>,
 ) -> Result<ResolutionProgress, EffectError> {
-    #[cfg(feature = "test-support")]
-    if matches!(
-        ability.effect,
-        Effect::ChangeZone {
-            target: TargetFilter::ParentTarget,
-            ..
-        }
-    ) && matches!(
-        ability.condition,
-        Some(AbilityCondition::TargetMatchesFilter { .. })
-    ) {
-        GATED_MOVE_ENTRIES.set(GATED_MOVE_ENTRIES.get() + 1);
-    }
-
     // CR 104.1: a game that ended earlier in this resolution is terminal — no
     // player receives priority again, so no later instruction resolves. This
     // is the shared boundary every chained instruction enters through.

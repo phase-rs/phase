@@ -635,17 +635,35 @@ mod tests {
                 WaitingFor::ChooseOneOfBranch { .. }
             ));
         }
-        let mut state = GameState::new_two_player(42);
-        let mut events = vec![];
-        let ability = ResolvedAbility::new(pair, vec![], ObjectId(1), PlayerId(0));
-        super::super::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
-        assert!(matches!(
-            events.as_slice(),
-            [GameEvent::EffectResolved {
-                kind: EffectKind::ChooseOneOf,
-                ..
-            }]
-        ));
+        // Synthetic tail, nearest Eladamri, Korvecdal: a repeated life gain
+        // shows up where a repeated move would not. With one source left the
+        // tail runs once. With none, the dependent instruction is skipped.
+        for (library_cards, gained) in [(1, 1), (0, 0)] {
+            let mut state = GameState::new_two_player(42);
+            for _ in 0..library_cards {
+                create_object(
+                    &mut state,
+                    CardId(1),
+                    PlayerId(0),
+                    "Forest".into(),
+                    Zone::Library,
+                );
+            }
+            let mut ability = ResolvedAbility::new(pair.clone(), vec![], ObjectId(1), PlayerId(0));
+            ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            )));
+            let life = state.players[0].life;
+            super::super::resolve_ability_chain(&mut state, &ability, &mut vec![], 0).unwrap();
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[0].life, life + gained);
+        }
     }
 
     #[test]

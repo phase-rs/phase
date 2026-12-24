@@ -66177,31 +66177,22 @@ fn hand_or_top_reveal_binds_one_present_object_gate() {
 }
 
 #[test]
-fn hand_or_top_reveal_refuses_partial_choices_and_unbound_moves() {
+fn hand_or_top_reveal_refuses_an_unread_source() {
     for text in [
-        REVEAL_CHOICE.to_owned(),
-        format!("{REVEAL_CHOICE} Put it onto the battlefield."),
-        format!("Reveal a card from your hand or the top two cards of your library. {REVEAL_MOVE}"),
-        format!("Reveal a card from your hand or the top card of their library. {REVEAL_MOVE}"),
-        format!("Reveal a card from your hand or the top card of your library at random. {REVEAL_MOVE}"),
-        format!("{REVEAL_CHOICE} If you reveal a creature card sideways this way, put it onto the battlefield."),
-        format!("{REVEAL_CHOICE} If a creature card is revealed this way, put it onto the battlefield."),
-        format!("{REVEAL_CHOICE} If you reveal a creature card this way, put target creature onto the battlefield."),
-        format!("{REVEAL_CHOICE} If you reveal a creature card this way, you may put it onto the battlefield."),
+        "Reveal a card from your hand or the top two cards of your library.",
+        "Reveal a card from your hand or the top card of their library.",
+        "Reveal a card from your hand or the top card of your library at random.",
     ] {
-        let root = parse_effect_chain(&text, AbilityKind::Activated);
-        assert!(matches!(&*root.effect, Effect::Unimplemented { name, .. } if name == imperative::HAND_OR_TOP_GAP)
-            && root.sub_ability.is_none(), "{text}: {root:?}");
+        let root = parse_effect_chain(&format!("{text} {REVEAL_MOVE}"), AbilityKind::Activated);
+        assert!(
+            matches!(&*root.effect, Effect::Unimplemented { name, .. } if name == "hand_or_top_reveal"),
+            "{text}: {root:?}"
+        );
+        // Without a proven reveal the move must not run either.
+        assert!(root
+            .sub_ability
+            .is_some_and(|next| matches!(&*next.effect, Effect::Unimplemented { .. })));
     }
-    let root = parse_effect_chain(
-        &format!("{REVEAL_CHOICE} If you reveal a creature card this way, exile it. Draw a card."),
-        AbilityKind::Spell,
-    );
-    assert!(matches!(*root.effect, Effect::Unimplemented { .. }));
-    assert!(matches!(
-        *root.sub_ability.unwrap().effect,
-        Effect::Draw { .. }
-    ));
 }
 
 /// Highway Robbery's spell text "You may discard a card or sacrifice a

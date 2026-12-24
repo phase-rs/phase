@@ -5471,8 +5471,6 @@ pub(super) fn parse_possessive_hand_look(
     Ok((rest, (target, random_count.clone(), random_count.is_some())))
 }
 
-pub(super) const HAND_OR_TOP_GAP: &str = "hand_or_top_reveal";
-
 // CR 608.2d + CR 701.20a: choose the source before disclosing one card.
 #[inline(never)]
 pub(super) fn hand_or_top_reveal(
@@ -5505,7 +5503,7 @@ pub(super) fn hand_or_top_reveal(
     });
     if owner != TargetFilter::Controller || library != Some(TargetFilter::Controller) {
         return Some(parsed_clause(Effect::unimplemented(
-            HAND_OR_TOP_GAP,
+            "hand_or_top_reveal",
             tp.original,
         )));
     }

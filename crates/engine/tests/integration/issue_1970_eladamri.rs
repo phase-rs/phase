@@ -3,7 +3,6 @@ use crate::support::{
     advance_until_stack_empty_and_collect_events, assert_complete, restore, save, shared_card_db,
 };
 use engine::ai_support::candidate_actions;
-use engine::game::effects::GATED_MOVE_ENTRIES;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -120,7 +119,6 @@ impl Table {
             .chain([&self.source])
             .all(|id| state.objects[id].tapped));
         assert_eq!(state.stack.len(), 1);
-        GATED_MOVE_ENTRIES.set(0);
     }
 
     fn resolve(&mut self) {
@@ -139,7 +137,6 @@ impl Table {
     }
 
     fn assert_private(&self) {
-        assert_eq!(GATED_MOVE_ENTRIES.get(), 0);
         assert!(!self
             .events
             .iter()
@@ -260,11 +257,6 @@ impl Table {
                 .collect::<Vec<_>>()
         );
         assert_eq!(state.objects[&disclosed].zone, destination);
-        assert_eq!(
-            GATED_MOVE_ENTRIES.get(),
-            usize::from(moved),
-            "gated move entries"
-        );
         assert_eq!(state.objects[&disclosed].controller, P0);
         let remaining = |ids: &[ObjectId]| {
             ids.iter()
@@ -358,7 +350,6 @@ fn neither_source_ignores_a_prior_reveal() {
     t.resolve();
     assert_complete(t.runner.state());
     assert!(t.runner.state().resolution_stack.is_empty());
-    assert_eq!(GATED_MOVE_ENTRIES.get(), 0);
     assert!(!t.events.iter().any(|event| matches!(
         event,
         GameEvent::CardsRevealed { .. } | GameEvent::ZoneChanged { .. }

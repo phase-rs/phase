@@ -25376,26 +25376,7 @@ impl ChooseOneOfKind {
 /// Only these alternatives can be decided by availability alone.
 pub fn is_hand_or_top_reveal(effect: &Effect) -> bool {
     fn plain(node: &AbilityDefinition) -> bool {
-        node.kind == AbilityKind::Spell
-            && node.cost.is_none()
-            && !node.optional
-            && node.optional_player.is_none()
-            && node.optional_for.is_none()
-            && node.condition.is_none()
-            && node.unlowered_guard.is_none()
-            && node.else_ability.is_none()
-            && node.unless_pay.is_none()
-            && node.player_scope.is_none()
-            && node.starting_with.is_none()
-            && node.repeat_for.is_none()
-            && node.repeat_until.is_none()
-            && node.modal.is_none()
-            && node.mode_abilities.is_empty()
-            && !node.optional_targeting
-            && node.multi_target.is_none()
-            && node.target_constraints.is_empty()
-            && node.target_chooser.is_none()
-            && !effect_has_stack_target_declaration(&node.effect)
+        !node.optional && node.condition.is_none()
     }
 
     let Effect::ChooseOneOf {
