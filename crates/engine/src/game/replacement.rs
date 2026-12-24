@@ -3094,7 +3094,8 @@ pub(crate) fn self_entry_tap_outlook(
                 && (!matches!(
                     d.condition,
                     None | Some(
-                        ReplacementCondition::UnlessControlsSubtype { .. }
+                        ReplacementCondition::IfControlsMatching { .. }
+                            | ReplacementCondition::UnlessControlsSubtype { .. }
                             | ReplacementCondition::UnlessControlsOtherLeq { .. }
                             | ReplacementCondition::UnlessControlsCountMatching { .. }
                             | ReplacementCondition::UnlessControlsMatching { .. }

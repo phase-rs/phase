@@ -77,9 +77,10 @@ pub use evoke::{
 pub use filter::{
     BasicLegalityFilter, CandidateFilter, FilterCost, FilterPipeline, SimulationFilter,
 };
+#[cfg(feature = "test-support")]
+pub use land_development::analyze_land_plays_with_work;
 pub use land_development::{
-    analyze_land_plays, analyze_land_plays_with_work, LandAnalysis, LandAnalysisLimits,
-    LandAnalysisWork, LandPlayFacts,
+    analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
 };
 pub use payment_continuation::{
     classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,

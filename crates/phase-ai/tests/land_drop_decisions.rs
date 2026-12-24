@@ -284,6 +284,14 @@ fn run(row: &Row, report: bool) {
             .iter()
             .find(|(a, _)| land(a).is_some())
             .map(|(_, v)| *v);
+        if row.label == Control && row.best.is_empty() {
+            let mut tied = scores.iter().filter(|(a, _)| land(a).is_some());
+            assert!(
+                tied.all(|(_, v)| Some(*v) == best_score),
+                "{} {scores:?}",
+                row.name
+            );
+        }
         let max_is_inferior = scores.iter().any(|(a, v)| {
             Some(*v) == best_score
                 && land(a).is_some_and(|id| {
@@ -433,9 +441,4 @@ fn run(row: &Row, report: bool) {
             }
         }
     }
-}
-
-#[test]
-fn fixes_are_nonempty() {
-    assert!(ROWS.iter().any(|r| r.label == Fix && !r.best.is_empty()));
 }

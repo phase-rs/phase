@@ -3,8 +3,8 @@
 //! CR 305.1: every `PlayLand` candidate is otherwise unscored — `PlayLand` is
 //! declared in `BoardDevelopmentPolicy.decision_kinds()` but its `score()` only
 //! handles `CastSpell`/`PassPriority`, so equal priors made land choice a
-//! uniform sample. This policy scores the choice on three additive, card-local
-//! terms, every one of them read from the land face actually being played (the
+//! uniform sample. The ordinary verdict scores the choice on three additive,
+//! card-local terms, every one of them read from the land face actually being played (the
 //! front face, or an MDFC's land back face — CR 712.12):
 //!
 //! 1. **Bounce-land deprioritization** (#ai-suggestions "AI Cast & Bounce
@@ -21,6 +21,10 @@
 //!    "sacrifice it unless you pay" trigger (CR 118.12) — but only while a land
 //!    carrying neither rider is also playable, since a tapland that is the only
 //!    land is still the right play.
+//!
+//! At a searched root with a land preference (`PolicySweep::land_preference`),
+//! ranked lands keep the color demand term and pay one tempo charge when their
+//! forecast is below the best. Unranked lands keep the ordinary verdict.
 //!
 //! Every detector is structural, never name-matched, and reads only the
 //! candidate's own definitions plus one battlefield/hand scan, so the whole
@@ -469,13 +473,34 @@ fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
     })
 }
 
+/// CR 603.6a: an entry trigger would take the land straight back off the
+/// battlefield. A bounce land needs another land to return, and the "sacrifice
+/// it unless you pay" cost isn't forecast, so the ordinary verdict prices both.
+fn leaves_play_at_once(state: &GameState, player: PlayerId, land: ObjectId) -> bool {
+    state
+        .objects
+        .get(&land)
+        .and_then(land_face)
+        .is_some_and(|face| {
+            has_unless_pay_rider(&face)
+                || is_self_bounce_land(&face)
+                    && !state.battlefield.iter().any(|id| {
+                        let o = &state.objects[id];
+                        o.controller == player && o.card_types.core_types.contains(&CoreType::Land)
+                    })
+        })
+}
+
 pub(super) fn land_preference(
+    state: &GameState,
+    player: PlayerId,
     analysis: &engine::ai_support::LandAnalysis,
 ) -> Option<LandPreference> {
     let keys = analysis
         .lands
         .iter()
         .flatten()
+        .filter(|f| !leaves_play_at_once(state, player, f.land))
         .filter_map(|f| Some((f.land, land_key(f)?)))
         .collect::<Vec<_>>();
     if keys.len() < 2 {

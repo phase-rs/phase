@@ -19,52 +19,26 @@ use engine::types::zones::Zone;
 
 #[test]
 fn entry_candidates_and_real_play() {
-    for (name, board, opponent, witness, seats, _expected, tapped) in [
-        (
-            "Clifftop Retreat",
-            vec![],
-            Some("Mountain"),
-            None,
-            4,
-            1,
-            true,
-        ),
+    for (name, board, opponent, witness, seats, tapped) in [
+        ("Clifftop Retreat", vec![], Some("Mountain"), None, 4, true),
         (
             "Clifftop Retreat",
             vec!["Radiant Summit"],
             None,
             None,
             4,
-            0,
             false,
         ),
-        ("Castle Vantress", vec!["Island"], None, None, 4, 0, false),
-        ("Castle Vantress", vec![], None, None, 4, 1, true),
-        (
-            "Seachrome Coast",
-            vec!["Forest"; 2],
-            None,
-            None,
-            4,
-            0,
-            false,
-        ),
-        (
-            "Razorverge Thicket",
-            vec!["Forest"; 3],
-            None,
-            None,
-            4,
-            1,
-            true,
-        ),
+        ("Castle Vantress", vec!["Island"], None, None, 4, false),
+        ("Castle Vantress", vec![], None, None, 4, true),
+        ("Seachrome Coast", vec!["Forest"; 2], None, None, 4, false),
+        ("Razorverge Thicket", vec!["Forest"; 3], None, None, 4, true),
         (
             "Prairie Stream",
             vec!["Island", "Radiant Summit"],
             None,
             None,
             4,
-            1,
             true,
         ),
         (
@@ -73,46 +47,28 @@ fn entry_candidates_and_real_play() {
             None,
             None,
             4,
-            0,
             false,
         ),
-        ("Sea of Clouds", vec![], None, None, 2, 1, true),
-        ("Spire Garden", vec![], None, None, 3, 0, false),
-        ("Undergrowth Stadium", vec![], None, None, 4, 0, false),
-        ("Thriving Bluff", vec![], None, None, 4, 2, true),
-        ("Thriving Grove", vec![], None, None, 4, 2, true),
-        ("Thran Portal", vec!["Island"; 2], None, None, 4, 1, false),
-        ("Thran Portal", vec!["Island"; 3], None, None, 4, 2, true),
-        ("Forest", vec![], Some("Root Maze"), None, 4, 1, true),
-        ("Blood Crypt", vec![], None, None, 4, 1, true),
+        ("Sea of Clouds", vec![], None, None, 2, true),
+        ("Spire Garden", vec![], None, None, 3, false),
+        ("Undergrowth Stadium", vec![], None, None, 4, false),
+        ("Thriving Bluff", vec![], None, None, 4, true),
+        ("Thriving Grove", vec![], None, None, 4, true),
+        ("Thran Portal", vec!["Island"; 2], None, None, 4, false),
+        ("Thran Portal", vec!["Island"; 3], None, None, 4, true),
+        ("Forest", vec![], Some("Root Maze"), None, 4, true),
+        ("Blood Crypt", vec![], None, None, 4, true),
         (
             "Foreboding Ruins",
             vec![],
             None,
             Some("Blood Crypt"),
             4,
-            1,
             false,
         ),
-        (
-            "Port Town",
-            vec![],
-            None,
-            Some("Prairie Stream"),
-            4,
-            1,
-            false,
-        ),
-        (
-            "Port Town",
-            vec![],
-            None,
-            Some("Prairie Stream"),
-            4,
-            1,
-            true,
-        ),
-        ("Port Town", vec![], None, Some("Blood Crypt"), 4, 1, true),
+        ("Port Town", vec![], None, Some("Prairie Stream"), 4, false),
+        ("Port Town", vec![], None, Some("Prairie Stream"), 4, true),
+        ("Port Town", vec![], None, Some("Blood Crypt"), 4, true),
     ] {
         let db = shared_card_db().unwrap();
         let mut s = GameScenario::new_n_player(seats, 42);
@@ -232,7 +188,7 @@ fn issued(s: &GameState) -> Vec<CandidateAction> {
         .collect()
 }
 fn analyze(s: &GameState) -> LandAnalysis {
-    analyze_land_plays(s, P0, &issued(s), LIMITS, Deadline::none()).unwrap()
+    analyze_land_plays(s, P0, &candidate_actions(s), LIMITS, Deadline::none()).unwrap()
 }
 fn fact(a: &LandAnalysis, id: ObjectId) -> &LandPlayFacts {
     a.lands
@@ -520,6 +476,8 @@ fn e4_outlook_and_e5_consumed_witness() {
         ("Prairie Stream", vec![]),
         ("Port Town", vec![]),
         ("Foreboding Ruins", vec![]),
+        ("Lair of the Hydra", vec![]),
+        ("Lair of the Hydra", vec!["Forest"; 2]),
         ("Forest", vec![]),
     ] {
         let (mut r, ids) = position(&board, &["Swamp", name]);
@@ -555,6 +513,14 @@ fn e4_outlook_and_e5_consumed_witness() {
         let a = analyze(r.state());
         assert_eq!(a.lands.iter().flatten().count(), 2, "{name}");
         assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1), "{name}");
+        assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
+    }
+    // These enter as forecast now, but a later entry isn't forecast.
+    for name in ["Bala Ged Recovery", "Gemstone Mine"] {
+        let (r, ids) = position(&[], &["Swamp", name, "Dimir Guildgate"]);
+        let a = analyze(r.state());
+        assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1), "{name}");
+        assert_eq!(fact(&a, ids[1]).tapped_left_behind, None, "{name}");
         assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
     }
     let (r, ids) = position(&["Root Maze"], &["Swamp", "Forest"]);
@@ -602,6 +568,19 @@ fn pending_entry_trigger_skips_cast_probe() {
 }
 
 #[test]
+fn another_permanents_trigger_keeps_the_cast_forecast() {
+    let (mut r, ids) = position(
+        &["Forest", "Forest", "Lotus Cobra"],
+        &["Forest", "Simic Guildgate", "Cultivate"],
+    );
+    let a = analyze(r.state());
+    assert_eq!(fact(&a, ids[0]).enabled_now, [ids[2]]);
+    assert!(fact(&a, ids[1]).enabled_now.is_empty());
+    play(&mut r, ids[0]);
+    assert_eq!(r.state().stack.len(), 1);
+}
+
+#[test]
 fn review_affinity_enabled() {
     let (r, ids) = position(
         &["Forest"; 3],
@@ -629,7 +608,6 @@ fn review_filter_work() {
             entry_simulations: 2,
             cast_probes: 2,
             cast_checks: 6,
-            priority_queries: 1,
             outlook_queries: 2,
             ..Default::default()
         }
@@ -716,7 +694,6 @@ fn remaining_land_offer_refuses_the_whole_forecast() {
     let hand = &["Forest", "Forest", "Simic Guildgate", "Cultivate"];
     let (control, _) = position(&["Forest"], hand);
     let analysis = analyze(control.state());
-    assert_eq!(analysis.work.priority_queries, 1);
     assert!(analysis.other_root_action.is_none());
 
     // CR 305.2: Exploration allows a second play before Cultivate.
@@ -733,7 +710,6 @@ fn remaining_land_offer_refuses_the_whole_forecast() {
         &mut work
     )
     .is_none());
-    assert_eq!(work.priority_queries, 1);
     assert_eq!(work.entry_simulations, 1);
     for (i, &id) in ids[..2].iter().enumerate() {
         play(&mut runner, id);
@@ -927,7 +903,6 @@ fn e9_limits_and_work() {
             continuation_submissions: 1,
             cast_probes: 2,
             cast_checks: 10,
-            priority_queries: 1,
             outlook_queries: 9
         }
     );

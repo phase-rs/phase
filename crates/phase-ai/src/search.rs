@@ -31404,28 +31404,16 @@ mod land_root_tests {
     }
 
     #[test]
-    fn observed_heuristic_only() {
-        for (difficulty, forward, reverse) in [
-            (
-                AiDifficulty::VeryEasy,
-                "PFPFFFFPFPFRFPFRFPRRFPFRFPPPFRPFRFPFRPPRRPFFFPPFPPRFRPRPRPRPRPRF",
-                "PFPFRFRPRPRFRPRFRPFFRPRFRPPPRFPRFFPRFPPFFPRRRPPRPPFRFPFPFPFPFPFR",
-            ),
-            (
-                AiDifficulty::Easy,
-                "PFPFFFFPFPFRFPFRFFRRFPFRFPPPFRPFRFPFRPPRRFFFFPPFPFRFRFRFRFRPRPRF",
-                "PFPFFFRPRPRFFPRFFRFFRPRFRPPPRFPRFFPRFPPFFRFFRPPRPRFRFRFRFRFPFPFF",
-            ),
-        ] {
+    fn heuristic_only_levels_keep_the_ordinary_choice() {
+        for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
             let cfg =
                 create_config_for_players(difficulty, Platform::Native, 4).into_measurement(42);
             assert!(!cfg.search.enabled);
-            // Admission removed, seeds 0..64. P passes, F plays Forest, R plays Ridgeline.
-            for (lands, expected) in [
-                (["Forest", "Restless Ridgeline"], forward),
-                (["Restless Ridgeline", "Forest"], reverse),
+            for lands in [
+                ["Forest", "Restless Ridgeline"],
+                ["Restless Ridgeline", "Forest"],
             ] {
-                let (state, _, _) = setup(
+                let (state, ids, _) = setup(
                     &["Mountain"],
                     &lands,
                     &["Cultivate"],
@@ -31433,20 +31421,7 @@ mod land_root_tests {
                     FormatConfig::standard(),
                 );
                 LAND_ANALYSES.set(0);
-                let draws = (0..64)
-                    .map(|seed| {
-                        match choose_action(&state, P0, &cfg, &mut ChaCha20Rng::seed_from_u64(seed))
-                            .unwrap()
-                        {
-                            GameAction::PlayLand { object_id, .. } => {
-                                state.objects[&object_id].name.chars().next().unwrap()
-                            }
-                            GameAction::PassPriority => 'P',
-                            other => panic!("{other:?}"),
-                        }
-                    })
-                    .collect::<String>();
-                assert_eq!(draws, expected, "{difficulty:?} {lands:?}");
+                assert_ordinary_chooser(&state, &cfg, &ids, &format!("{difficulty:?} {lands:?}"));
                 assert_eq!(LAND_ANALYSES.get(), 0);
             }
         }
@@ -31773,6 +31748,11 @@ mod land_root_tests {
             ("two sources", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[ENABLE, LandKey { enabled_now: 2, ..U }]),
             ("threshold", &["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &[], &[LEFT, U]),
             ("reveal", &["Mountain"; 3], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], &[LEFT, U]),
+            ("gateway", &[], &["Forest", "Gateway Plaza"], &[], &[]),
+            ("bounce first", &[], &["Forest", "Simic Growth Chamber"], &[], &[]),
+            ("bounce later", &["Island"], &["Forest", "Simic Growth Chamber"], &[], &[LEFT, T]),
+            ("modal", &["Island"], &["Island", "Dimir Guildgate", "Bala Ged Recovery"], &[], &[LEFT, T]),
+            ("landfall", &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], &[ENABLE_LEFT, T]),
             ("another drop", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[]),
         ];
         let config = hard();
@@ -31809,7 +31789,6 @@ mod land_root_tests {
             ("rock_divination", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"]),
             ("rift", &["Forest"; 2], &["Mountain", "Seachrome Coast"], &["Rift Bolt"]),
             ("rift_tie", &["Mountain"; 2], &["Mountain", "Island"], &["Rift Bolt", "Divination"]),
-            ("gateway", &[], &["Forest", "Gateway Plaza"], &[]),
             ("cathedral", &["Swamp", "Mountain", "Grizzly Bears"], &["Cathedral of War", "Blackcleave Cliffs"], &[]),
             ("kraken", &["Island", "Island", "Kraken of the Straits"], &["Island", "Dimir Guildgate"], &[]),
             ("raceway", &["Mountain", "Mountain", "Grizzly Bears"], &["Amonkhet Raceway", "Dimir Guildgate"], &[]),

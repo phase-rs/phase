@@ -102,9 +102,10 @@ impl<'a> PolicySweep<'a> {
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources
-    /// (zero with a trigger pending), then fewer forecastable taplands left,
+    /// (zero with the land's own trigger pending), then fewer forecastable taplands left,
     /// then untapped entry. Plays changing active battlefield statics or player
-    /// designations and unsupported entries keep their local verdict. If the root
+    /// designations and unsupported entries keep their local verdict, as does a
+    /// land likely to leave play at once (`leaves_play_at_once`). If the root
     /// offers more than mana, passing and land plays, don't prefer tapped
     /// entry over a ranked untapped alternative.
     ///
@@ -127,22 +128,20 @@ impl<'a> PolicySweep<'a> {
             max_lands: 7,
             max_spell_sources: 16,
         };
-        let lands = self
-            .decision
-            .candidates
+        let issued = &self.decision.candidates;
+        let lands = issued
             .iter()
             .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
-            .take(usize::from(LIMITS.max_lands) + 1)
-            .cloned()
-            .collect::<Vec<_>>();
-        if lands.len() < 2 || lands.len() > usize::from(LIMITS.max_lands) {
+            .count();
+        if lands < 2 || lands > usize::from(LIMITS.max_lands) {
             return;
         }
         #[cfg(test)]
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
-        if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
+        if let Some(analysis) = analyze_land_plays(self.state, ai_player, issued, LIMITS, deadline)
         {
-            self.land_preference = super::land_sequencing::land_preference(&analysis);
+            self.land_preference =
+                super::land_sequencing::land_preference(self.state, ai_player, &analysis);
         }
     }
 

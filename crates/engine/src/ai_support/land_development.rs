@@ -1,4 +1,4 @@
-//! Decision-local land forecasts. The caller supplies all issued land plays.
+//! Decision-local land forecasts. The caller supplies all issued actions.
 use super::{activates_mana_ability, candidate_actions, CandidateAction};
 use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
@@ -8,7 +8,7 @@ use crate::game::{
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
     replacement,
-    static_abilities::additional_land_drops,
+    static_abilities::land_allowance_reached,
     turn_control,
 };
 use crate::types::{
@@ -62,6 +62,8 @@ pub struct LandPlayFacts {
     pub entry: EtbTapState,
     /// Hand and command-zone sources castable at empty-stack priority.
     pub enabled_now: Vec<ObjectId>,
+    /// How many other forecastable hand lands would then enter tapped. None
+    /// when this land's own later entry can't be forecast.
     pub tapped_left_behind: Option<u8>,
 }
 
@@ -69,7 +71,7 @@ pub struct LandPlayFacts {
 pub struct LandAnalysis {
     /// One root action other than playing a land, passing or activating a mana ability.
     pub other_root_action: Option<GameAction>,
-    /// Aligned with the issued plays. An unsupported entry leaves its slot empty.
+    /// Aligned with the issued land plays. An unsupported entry leaves its slot empty.
     pub lands: Vec<Option<LandPlayFacts>>,
     pub work: LandAnalysisWork,
 }
@@ -81,7 +83,6 @@ pub struct LandAnalysisLimits {
 /// Counts operations. A deadline cannot interrupt an individual cast verdict.
 #[derive(Default, PartialEq, Eq, Debug, Clone, Copy)]
 pub struct LandAnalysisWork {
-    pub priority_queries: u32,
     pub entry_simulations: u32,
     pub continuation_submissions: u32,
     pub cast_probes: u32,
@@ -89,18 +90,18 @@ pub struct LandAnalysisWork {
     pub outlook_queries: u32,
 }
 
-/// Supply every issued land play in order. A refusal or deadline discards all facts.
+/// Supply every issued action in order. A refusal or deadline discards all facts.
 pub fn analyze_land_plays(
     state: &GameState,
     actor: PlayerId,
-    lands: &[CandidateAction],
+    issued: &[CandidateAction],
     limits: LandAnalysisLimits,
     deadline: Deadline,
 ) -> Option<LandAnalysis> {
     analyze_land_plays_with_work(
         state,
         actor,
-        lands,
+        issued,
         limits,
         deadline,
         &mut LandAnalysisWork::default(),
@@ -111,16 +112,17 @@ pub fn analyze_land_plays(
 pub fn analyze_land_plays_with_work(
     state: &GameState,
     actor: PlayerId,
-    lands: &[CandidateAction],
+    issued: &[CandidateAction],
     limits: LandAnalysisLimits,
     deadline: Deadline,
     work: &mut LandAnalysisWork,
 ) -> Option<LandAnalysis> {
+    let lands = issued
+        .iter()
+        .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+        .collect::<Vec<_>>();
     // CR 305.1: only the active player's main-phase priority with an empty stack.
     if lands.is_empty()
-        || !lands
-            .iter()
-            .all(|c| matches!(c.action, GameAction::PlayLand { .. }))
         || lands.len() > usize::from(limits.max_lands)
         || state.active_player != actor
         || state.priority_player != actor
@@ -185,14 +187,14 @@ pub fn analyze_land_plays_with_work(
         work,
         sources: &sources,
     };
-    count(deadline, &mut scan.work.priority_queries)?;
-    let other_root_action = candidate_actions(state)
-        .into_iter()
-        .map(|c| c.action)
+    let other_root_action = issued
+        .iter()
+        .map(|c| &c.action)
         .find(|a| {
             !matches!(a, GameAction::PlayLand { .. } | GameAction::PassPriority)
                 && !activates_mana_ability(state, a)
-        });
+        })
+        .cloned();
     let statics = applying_statics(state).collect::<Vec<_>>();
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
@@ -204,16 +206,12 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         }
-        let Some((next, entry)) = scan.enter(state, land, &c.action)? else {
+        let Some((mut next, entry)) = scan.enter(state, land, &c.action)? else {
             facts.push(None);
             continue;
         };
         // CR 305.2a: this forecast covers only the last allowance of the turn.
-        if next.lands_played_this_turn
-            < next
-                .max_lands_per_turn
-                .saturating_add(additional_land_drops(&next, actor))
-        {
+        if !land_allowance_reached(&next, actor) {
             return None;
         }
         // CR 702.131c + CR 702.195b: player designations live outside the player record.
@@ -224,11 +222,6 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         }
-        let enabled_now = if next.stack.is_empty() {
-            scan.castable(&next)?
-        } else {
-            Vec::new()
-        };
         let mut outlook = Vec::new();
         for &other in &ids {
             if other == land
@@ -245,23 +238,43 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
+        // CR 603.3: the land's own trigger can change what it enables. For another
+        // permanent's trigger, forecast the priority after the stack empties.
+        let enabled_now = if next.stack.iter().any(|entry| entry.source_id == land) {
+            Vec::new()
+        } else {
+            next.stack.clear();
+            scan.castable(&next)?
+        };
         facts.push(Some((land, entry, enabled_now, outlook)));
     }
-    // Compare the same forecastable lands in every outlook. A choice we
-    // couldn't simulate must not invalidate the other plays.
-    let forecastable = facts.iter().flatten().map(|f| f.0).collect::<Vec<_>>();
+    // Compare the same lands in every outlook. A land whose entry we couldn't
+    // simulate or forecast must not invalidate the other plays.
+    let forecastable = facts
+        .iter()
+        .flatten()
+        .map(|f| f.0)
+        .filter(|land| {
+            facts.iter().flatten().all(|(_, _, _, outlook)| {
+                outlook.iter().all(|(other, tap)| {
+                    other != land
+                        || matches!(tap, Some(EtbTapState::Tapped | EtbTapState::Untapped))
+                })
+            })
+        })
+        .collect::<Vec<_>>();
     let lands = facts
         .into_iter()
         .map(|slot| {
             let (land, entry, enabled_now, outlook) = slot?;
-            let tapped_left_behind = outlook
-                .into_iter()
-                .filter(|(other, _)| forecastable.contains(other))
-                .try_fold(0, |n, (_, tap)| match tap? {
-                    EtbTapState::Tapped => Some(n + 1),
-                    EtbTapState::Untapped => Some(n),
-                    EtbTapState::Unspecified => None,
-                });
+            let tapped_left_behind = forecastable.contains(&land).then(|| {
+                outlook
+                    .iter()
+                    .filter(|(other, tap)| {
+                        forecastable.contains(other) && *tap == Some(EtbTapState::Tapped)
+                    })
+                    .count() as u8
+            });
             Some(LandPlayFacts {
                 land,
                 entry,
