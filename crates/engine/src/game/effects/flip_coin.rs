@@ -767,8 +767,8 @@ fn drive_flip_run(
                 }
             }
             FlipRunStep::Flip(PendingCoinFlipKind::UntilLoss { wins_so_far }) => {
-                // CR 705.3: "flip a coin until you lose a flip" flips one coin at a
-                // time, so each flip starts a new set.
+                // CR 608.2c: "flip a coin until you lose a flip" checks the kept
+                // result before the next flip, so each flip starts a new set.
                 set = FlipSet::Unstarted;
                 match flip_through_replacement(state, run.flipper, &mut set, events) {
                     FlipOutcome::Flipped(coins) => match only_coin(&coins) {
