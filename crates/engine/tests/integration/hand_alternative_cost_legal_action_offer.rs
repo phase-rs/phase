@@ -1190,7 +1190,7 @@ fn printed_cost_offer_beside_granted_warp_keeps_its_payment_mode() {
     }
 }
 
-/// CR 601.2g-h + CR 715.3a: a card that only its other face can be cast for is
+/// CR 601.2g-h + CR 720.3a: a card that only its other face can be cast for is
 /// classified by that face's cost. Stormshriek Feral ({4}{R}) with Lotus Petal can be
 /// cast only as Flush Out ({1}{R}): {R}{R} in the pool pays for it, {R} needs the Petal.
 #[test]

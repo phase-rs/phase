@@ -4226,8 +4226,7 @@ fn finish_stack_resolution(
 
             // CR 702.185a: Warp — when a permanent cast via Warp resolves to the battlefield,
             // create a delayed trigger to exile it at end step with WarpExile permission.
-            // Only triggers on the initial Warp cast (CastingVariant::Warp), NOT on re-casts
-            // from exile (which use CastingVariant::Normal and stay permanently).
+            // Recasting through WarpExile does not pay the warp cost or schedule this trigger.
             if casting_variant == CastingVariant::Warp {
                 // CR 702.185a + CR 603.7d. Chooser: who controls the end-step exile
                 // trigger for the PERMANENT this spell became.
@@ -7672,10 +7671,8 @@ pub(crate) fn apply_warp_cast_epilogue(
     // Impending / Suspend stamps. Read by the target-scoped
     // "if that creature was cast for its warp cost" rider (Full Bore)
     // via `AbilityCondition::CastVariantPaid { subject: Target }`. The
-    // marker rides this incarnation only — a zone change makes a new
-    // object (CR 400.7) and re-casts from exile use
-    // `CastingVariant::Normal`, so the warp tag never persists past
-    // the cast turn's end-step exile.
+    // marker is cleared whenever the object enters the battlefield, so a
+    // permanent recast from exile does not carry it (CR 400.7).
     stamp_cast_variant_paid(
         state,
         object_id,
