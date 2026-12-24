@@ -361,6 +361,7 @@
       "view": "デッキを見る",
       "done": "完了"
     },
+    "picks": { "label": "ピックしたカード", "pending": "ピックしたカードを読み込んでいます…", "unavailable": "ピックの統計は利用できません。" },
     "stacks": {
       "rail": "デッキの概要",
       "otherLands": "その他の土地"

@@ -313,6 +313,7 @@
     "inspector": { "rail": "Carta y mazo", "stats": "Estadísticas", "empty": "Pasa el cursor o enfoca una carta para examinarla." },
     "phoneLayout": { "tabs": "Pestañas", "drawer": "Cajón" },
     "drawer": { "label": "Mazo", "view": "Ver mazo", "done": "Listo" },
+    "picks": { "label": "Tus elecciones", "pending": "Leyendo tus elecciones...", "unavailable": "Las estadísticas de tus elecciones no están disponibles." },
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",
