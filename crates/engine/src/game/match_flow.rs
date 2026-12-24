@@ -667,6 +667,8 @@ fn restart_between_games_with_starting_player(
     // resolves to no token — and the database-derived registries below are
     // never rebuilt.
     next_state.card_db = state.card_db.clone();
+    next_state.card_identity_rules = state.card_identity_rules;
+    next_state.copied_card_data = state.copied_card_data;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {

@@ -244,3 +244,15 @@ describe("native engine desktop boundary", () => {
     expect(listenMock).toHaveBeenCalledWith("native-engine-progress", expect.any(Function));
   });
 });
+
+describe("nativeEngineFailure", () => {
+  it.each([
+    ["a typed shell error", { kind: "download", detail: "timed out" }, { stage: "download", detail: "timed out" }],
+    ["a kind this build does not know", { kind: "future", detail: "why" }, { stage: "other", detail: "why" }],
+    ["an older shell's plain string", "Command not found", { stage: "other", detail: "Command not found" }],
+    ["a client-side error", new Error("unsupported"), { stage: "other", detail: "unsupported" }],
+  ])("reads %s", async (_label, error, expected) => {
+    const { nativeEngineFailure } = await nativeEngine();
+    expect(nativeEngineFailure(error)).toEqual(expected);
+  });
+});

@@ -119,9 +119,15 @@ describe.each([
       const [first, second] = view.outcomes;
       switch (defect) {
         case "old": view.question = { ...view.question, type: "PayBuyback" } as never; break;
-        case "unknown": view.question = { ...view.question, family: { type: "Once", keyword: "Squad" } } as never; break;
-        case "opposite": view.question = { ...view.question, family: { type: "Once", keyword: keyword === "Buyback" ? "Offspring" : "Buyback" } } as never; break;
-        case "missing keyword": if (view.question.type === "PayKeywordCost") Reflect.deleteProperty(view.question.family, "keyword"); break;
+        case "unknown":
+        case "opposite":
+        case "missing keyword": {
+          if (view.question.type !== "PayKeywordCost" || view.question.family.type !== "Once") throw Error();
+          const operand = view.question.family.cost;
+          if (defect === "missing keyword") Reflect.deleteProperty(operand, "type");
+          else Object.assign(operand, { type: defect === "unknown" ? "Squad" : keyword === "Buyback" ? "Offspring" : "Buyback" });
+          break;
+        }
         case "absent": frame.view = undefined; break;
         case "wrong": view.question = { type: "DrawCards", player: { type: "You" }, count: 1 }; break;
         case "absent outcomes": Reflect.deleteProperty(view, "outcomes"); break;
@@ -150,7 +156,7 @@ describe.each([
   ])("falls back on question price %j", (cost) => {
     for (const name of printed) {
       const frame = capturedDeclaration(name);
-      frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", keyword }, cost } as never;
+      frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", cost: { type: keyword, cost } } } as never;
       fallback(frame, frame.view!.interaction_id!, name);
     }
   });
@@ -166,7 +172,7 @@ describe.each([
     frame.wait.data.origin = origin;
     offer.data.repeatable = origin === "Replicate";
     offer.data.cost.cost = cost;
-    frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", keyword }, cost };
+    frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", cost: { type: keyword, cost } } };
     for (const view of [undefined, frame.view]) {
       mount({ ...frame, view });
       expect(screen.queryByText(yes)).toBeNull();
@@ -189,7 +195,7 @@ describe.each([
       else if (cost === "operand") offer.data.cost = undefined as never;
       else offer.data.cost.cost = cost;
       for (const mode of ["valid", "matched", "absent"]) {
-        if (mode === "matched") frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", keyword }, cost } as never;
+        if (mode === "matched") frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", cost: { type: keyword, cost } } } as never;
         if (mode === "absent") frame.view = undefined;
         const previous = startValid(name);
         const valid = capturedDeclaration(name);
@@ -255,7 +261,8 @@ describe.each([
       expect(button(/^Pay (squad|replicate|once more)/)).toBeTruthy();
       cleanup();
       vi.clearAllMocks();
-    } else expect(frame.view).toBeUndefined();
+    } else if (name === "Bargain" || name === "Casualty") expect(frame.view).toBeDefined();
+    else expect(frame.view).toBeUndefined();
     for (const view of [undefined, capturedDeclaration(primary).view]) for (const index of [0, 1]) {
       mount({ ...frame, view });
       noInspection();
@@ -454,7 +461,7 @@ describe.each([
     if (offer.type !== "Optional") throw Error();
     const cost: ManaCost = { type: "Cost", generic: 0, shards: ["Red", "Blue"] };
     offer.data.cost.cost = cost;
-    frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", keyword }, cost };
+    frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", cost: { type: keyword, cost } } };
     mount(frame);
     expect(button(yes)).toBeTruthy();
     expect(screen.getAllByRole("img").map((img) => img.getAttribute("alt"))).toEqual(["R", "U"]);
@@ -468,7 +475,7 @@ describe.each([
     dispatch.mockClear();
     offer.data.cost.cost = cost;
     for (const shards of [["Blue", "Red"], ["Red", "Black"]]) {
-      frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", keyword }, cost: { ...cost, shards } } as never;
+      frame.view!.question = { type: "PayKeywordCost", family: { type: "Once", cost: { type: keyword, cost: { ...cost, shards } } } } as never;
       publish(structuredClone(frame), frame.view!.interaction_id);
       expect(screen.queryByText(yes)).toBeNull();
       const pay = button(/^Pay /);

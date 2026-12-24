@@ -79,9 +79,13 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
 }
 
 pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str) -> Value {
-    family_view(r, id, c, json!({"type":"Once","keyword":keyword}))
+    family_view(
+        r,
+        id,
+        json!({"type":"Once","cost":{"type":keyword,"cost":price(c)}}),
+    )
 }
-pub(super) fn family_view(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
+pub(super) fn family_view(r: &GameRunner, id: ObjectId, family: Value) -> Value {
     let state = r.state();
     let obj = &state.objects[&id];
     let before = checkpoint(state);
@@ -108,7 +112,7 @@ pub(super) fn family_view(r: &GameRunner, id: ObjectId, c: &str, family: Value) 
         })
     });
     let mut expected = json!({
-        "question":{"type":"PayKeywordCost","family":family,"cost":price(c)},
+        "question":{"type":"PayKeywordCost","family":family},
         "source":{"name":obj.name,"object_id":id},
         "trigger_events":[], "done_steps":[], "later_steps":[],
         "default_answer":null, "outcomes":outcomes
@@ -439,7 +443,13 @@ pub(super) fn check_filtered(r: &GameRunner, id: ObjectId, wrong: Keyword) {
             0 => *player = P1,
             1 => p.object_id = ObjectId(0),
             2 => p.card_id.0 ^= 1,
-            3 => *origin = Origin::Casualty,
+            3 => {
+                *origin = if *origin == Origin::Casualty {
+                    Origin::Bargain
+                } else {
+                    Origin::Casualty
+                }
+            }
             4 => *gift_kind = Some(GiftKind::Card),
             5 => *cost = optional("{4}"),
             6 => *times_kicked = 1,
@@ -1390,19 +1400,17 @@ fn buyback_serde() {
         if let Some(view) = frame["viewers"][actor].get("choice_presentation") {
             let decoded: engine::game::derived_views::ChoicePresentation =
                 serde_json::from_value(view.clone()).unwrap();
+            let cost = &frame["wait"]["data"]["cost"]["data"]["cost"]["cost"];
+            let family = if name == "Repeat" {
+                json!({"type":"Repeatable","keyword":"Squad","cost":cost,"declared":0,"next_total":1})
+            } else {
+                json!({"type":"Once","cost":{"type":"Buyback","cost":cost}})
+            };
             assert_eq!(
-                view["question"]["family"],
-                if name == "Repeat" {
-                    json!({"type":"Repeatable","keyword":"Squad","declared":0,"next_total":1})
-                } else {
-                    json!({"type":"Once","keyword":"Buyback"})
-                }
+                view["question"],
+                json!({"type":"PayKeywordCost","family":family})
             );
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
-            assert_eq!(
-                view["question"]["cost"],
-                frame["wait"]["data"]["cost"]["data"]["cost"]["cost"]
-            );
         }
     }
 }

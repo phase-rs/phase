@@ -47,6 +47,9 @@ const EMPTY_STATE: BoardInteractionState = {
 export const BoardInteractionContext =
   createContext<BoardInteractionState>(EMPTY_STATE);
 
+// GamePage's existing input gate, also available to controls that render portals.
+export const BoardInputGatedContext = createContext(false);
+
 export function useBoardInteractionState(): BoardInteractionState {
   return useContext(BoardInteractionContext);
 }

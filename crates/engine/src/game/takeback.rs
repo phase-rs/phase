@@ -381,15 +381,19 @@ impl TakebackLedger {
     }
 
     /// While a vote is open the authoritative state must not move out from
-    /// under it; only a concession is admitted.
+    /// under it; only a concession and a loop-recording key are admitted.
     pub fn admit_action(&self, action: &GameAction) -> Result<(), ActionRejection> {
-        if matches!(action, GameAction::Concede { .. }) {
+        // CR 732.2a: the key is a player's live input, not a move of the game.
+        if matches!(
+            action,
+            GameAction::Concede { .. } | GameAction::SetLoopRecordingKey { .. }
+        ) {
             return Ok(());
         }
         self.refuse_while_pending()
     }
 
-    /// [`Self::admit_action`] without the concession exception.
+    /// [`Self::admit_action`] without its exceptions.
     pub fn refuse_while_pending(&self) -> Result<(), ActionRejection> {
         if self.pending.is_some() {
             return Err(ActionRejection::new(ActionRejectionCode::ActionNotAllowed));

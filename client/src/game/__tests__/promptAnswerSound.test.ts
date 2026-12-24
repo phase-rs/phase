@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, GameAction, GameEvent, LocalMutationResult } from "../../adapter/types";
+import type { EngineAdapter, GameAction, GameEvent, LocalMutationResult, WaitingFor } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
+import { director } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
-import { discardTimedOutLocalPublication, getLocalGameBinding, useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
-import { buildGameState } from "../../test/factories/gameStateFactory";
-import { abandonPendingDispatches, processRemoteUpdate } from "../dispatch";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
+import { buildGameState, buildPriorityWaitingFor, buildStackEntry } from "../../test/factories/gameStateFactory";
+import { abandonPendingDispatches, dispatchAction, processRemoteUpdate } from "../dispatch";
 
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
@@ -18,9 +21,10 @@ vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
 }));
 
-// These prompts answer through the store's own dispatch, which plays no animation.
 const cast: GameEvent = { type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } };
 const land: GameEvent = { type: "LandPlayed", data: { object_id: 1, player_id: 0, from_zone: "Hand" } };
+const turn = { type: "TurnStarted", data: { player_id: 0, turn_number: 2 } } as GameEvent;
+const PASS = { type: "PassPriority" } as GameAction;
 const token = (object_id: number): GameEvent => ({ type: "TokenCreated", data: { object_id, name: "Bear", source_id: 9 } });
 
 const PROMPTS: [string, GameAction, GameEvent[], string][] = [
@@ -34,10 +38,12 @@ const PROMPTS: [string, GameAction, GameEvent[], string][] = [
 ];
 
 const cues = () => vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+const originalFlash = useUiStore.getState().flashTurnBanner;
 
 afterEach(() => {
   abandonPendingDispatches();
   vi.restoreAllMocks();
+  useUiStore.setState({ flashTurnBanner: originalFlash });
   useGameStore.getState().reset();
 });
 
@@ -82,22 +88,22 @@ async function localGame(events: GameEvent[]) {
 }
 
 describe("the sound for the player who answers a prompt", () => {
-  it.each(PROMPTS)("plays once for %s in a network game", async (_, action, events, sound) => {
+  it.each(PROMPTS)("sounds each event once for %s in a network game", async (_, action, events, sound) => {
     seatAnswering(vi.fn().mockResolvedValue({ events }));
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(action);
+    await dispatchAction(action, 0);
 
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual([sound]);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
-  it.each(PROMPTS)("plays once for %s in a game on this device", async (_, action, events, sound) => {
+  it.each(PROMPTS)("sounds each event once for %s in a game on this device", async (_, action, events, sound) => {
     await localGame(events);
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(action);
+    await dispatchAction(action, 0);
 
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual([sound]);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
   it.each(PROMPTS)("still sounds for the other seat after %s", async (_, _action, events, sound) => {
@@ -108,10 +114,9 @@ describe("the sound for the player who answers a prompt", () => {
     const state = buildGameState();
     await processRemoteUpdate(
       { state, legalResult: await buildEngineAdapterMock(state).getLegalActions(), seq: Number.MAX_SAFE_INTEGER - PROMPTS.length },
-      events,
+      [...events],
     );
 
-    // The animated presenter keeps its own count: two tokens sound twice there, as on main.
     expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
@@ -119,19 +124,15 @@ describe("the sound for the player who answers a prompt", () => {
     seatAnswering(vi.fn().mockRejectedValue(actionRejectionError({ code: "invalid_action", message: "no" } as never)));
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(PROMPTS[0][1]).catch(() => undefined);
+    await dispatchAction(PROMPTS[0][1], 0).catch(() => undefined);
 
     expect(playSfx).not.toHaveBeenCalled();
   });
 });
 
-/**
- * Two answers in a game on this device, the first's board still to be read: the
- * engine applied it, but the read that came with it failed and the retry is held.
- */
-async function unreadAnswer() {
+/** A game on this device that takes two answers, one after the other. */
+async function twoAnswers(boards = [1, 2, 3].map((turn_number) => buildGameState({ turn_number }))) {
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-  const boards = [1, 2, 3].map((turn_number) => buildGameState({ turn_number }));
   const positions = boards.map((board) => mockLocalPosition(board));
   const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
   const adapter = buildEngineAdapterMock(boards[0], {
@@ -149,8 +150,8 @@ async function unreadAnswer() {
   useGameStore.setState({ gameMode: "ai" });
   await useGameStore.getState().resumeGame("prompt-sounds", adapter, { state: boards[0] });
 
-  /** The next answer takes board `from` to the one after it. */
-  const answer = async (from: number, events: GameEvent[], read: boolean, beforeReply?: () => Promise<void>) => {
+  /** The engine's next reply takes board `from` to the one after it; `read: false` fails its board read. */
+  const reply = async (from: number, events: GameEvent[], read: boolean) => {
     adapter.getState.mockResolvedValue(boards[from + 1]);
     const receipt: LocalMutationResult = {
       kind: "completed", before: positions[from], after: positions[from + 1],
@@ -160,96 +161,193 @@ async function unreadAnswer() {
     mutateLocal.mockImplementationOnce(async (_request, admission) => {
       admission.posted();
       admission.settled(receipt);
-      await beforeReply?.();
       return receipt;
     });
-    await useGameStore.getState().dispatch({ type: "ChooseBranch", data: { index: 0 } });
+  };
+  /** The next answer takes board `from` to the one after it. */
+  const answer = async (from: number, events: GameEvent[],
+    { read = true, action = { type: "ChooseBranch", data: { index: 0 } } }: { read?: boolean; action?: GameAction } = {}) => {
+    await reply(from, events, read);
+    return dispatchAction(action, 0);
+  };
+  /** A mutation outside the action queue (as `ContestOverlay` submits) taking board `from` onward. */
+  const submitOutOfQueue = async (from: number, events: GameEvent[], read: boolean) => {
+    await reply(from, events, read);
+    return submitLocalMutation(getLocalGameBinding()!, { kind: "action", actor: 0, action: PASS });
   };
 
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   const read = adapter.getSnapshot.getMockImplementation()!;
-  /** Holds the retry's read until `release`. */
-  const holdRetry = () => adapter.getSnapshot.mockImplementationOnce(async () => {
-    await held;
-    return read();
-  });
+  /** The next board read (the store's retry) waits for `release`. */
+  const holdRetry = () => adapter.getSnapshot.mockImplementationOnce(async () => { await held; return read(); });
+  const shown = () => useGameStore.getState().localPosition?.position;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-  return { answer, holdRetry, release, settle, shown: () => useGameStore.getState().localPosition?.position, positions };
+  return { answer, submitOutOfQueue, holdRetry, release: () => release(), shown, positions, settle };
 }
 
-describe("the sound follows the answer's own board", () => {
-  it("plays once when a failed first read publishes on the retry", async () => {
-    const game = await unreadAnswer();
-    const playSfx = cues();
-    game.holdRetry();
+/** Bloodbraid Elf (2RG) on the stack, its cascade offering Dark Ritual (B), then the board after the free cast. */
+function cascadeIntoDarkRitual() {
+  const creature = { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Berserker"] };
+  const instant = { supertypes: [], core_types: ["Instant"], subtypes: [] };
+  const elf = buildGameObject({ id: 10, card_id: 10, name: "Bloodbraid Elf", zone: "Stack", card_types: creature,
+    mana_cost: { type: "Cost", shards: ["Red", "Green"], generic: 2 } });
+  const ritual = (zone: "Exile" | "Stack") => buildGameObject({ id: 11, card_id: 11, name: "Dark Ritual", zone,
+    card_types: instant, mana_cost: { type: "Cost", shards: ["Black"], generic: 0 } });
+  const spell = (id: number) => buildStackEntry({ id, source_id: id, kind: { type: "Spell", data: { card_id: id, ability: { targets: [] } } } });
+  const offer: WaitingFor = { type: "CastOffer", data: { player: 0, kind: { type: "Cascade", hit_card: 11, exiled_misses: [], source_mv: 4 } } };
+  return [
+    buildGameState({ objects: buildObjectMap(elf, ritual("Exile")), exile: [11], stack: [spell(10)], waiting_for: offer, derived: { state_revision: 1 } }),
+    buildGameState({ objects: buildObjectMap(elf, ritual("Stack")), stack: [spell(10), spell(11)], waiting_for: buildPriorityWaitingFor(), derived: { state_revision: 2 } }),
+    buildGameState({ derived: { state_revision: 3 } }),
+  ];
+}
 
-    await game.answer(0, [cast], false);
-    await game.settle();
-    expect(playSfx).not.toHaveBeenCalled();
-
-    game.release();
-    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
-    await game.settle();
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
-  });
-
-  it("is silent for an answer that a later answer's board published over first", async () => {
-    const game = await unreadAnswer();
-    const playSfx = cues();
-    let reply!: () => void;
-    let applied!: () => void;
-    const held = new Promise<void>((resolve) => { reply = resolve; });
-    const reached = new Promise<void>((resolve) => { applied = resolve; });
-
-    // The engine has applied the first answer, but its reply is still on the way
-    // when the second answer's board, which covers it, publishes.
-    const first = game.answer(0, [cast], true, () => { applied(); return held; });
-    await reached;
-    await game.answer(1, [land], true);
-    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[2].position));
-    reply();
-    await first;
-    await game.settle();
-
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["LandPlayed"]);
-  });
-
+describe("answers on this device", () => {
   it("plays each of two answers in quick succession once", async () => {
-    const game = await unreadAnswer();
+    const game = await twoAnswers();
     const playSfx = cues();
 
-    await game.answer(0, [cast], true);
-    await game.answer(1, [land], true);
+    await game.answer(0, [cast]);
+    await game.answer(1, [land]);
     await game.settle();
 
     expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast", "LandPlayed"]);
   });
 
-  it.each([
-    ["an undo is under way", () => useGameStore.setState({ pendingUndoId: 1 })],
-    ["the engine was lost and its board is being recovered", () => discardTimedOutLocalPublication(getLocalGameBinding()!)],
-  ])("is silent when %s before the answer's board shows", async (_, interrupt) => {
-    const game = await unreadAnswer();
+  it.each([true, false])("flashes the turn banner once and plays no sound in a hidden tab (read succeeds: %s)", async (read) => {
+    const game = await twoAnswers();
     const playSfx = cues();
-    game.holdRetry();
+    const flash = vi.fn();
+    useUiStore.setState({ flashTurnBanner: flash });
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
 
-    await game.answer(0, [cast], false);
-    interrupt();
-    game.release();
+    await game.answer(0, [turn, cast], { read, action: PASS });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
     await game.settle();
 
+    expect(flash).toHaveBeenCalledTimes(1);
     expect(playSfx).not.toHaveBeenCalled();
   });
 
   it("is silent in a hidden tab", async () => {
-    const game = await unreadAnswer();
+    const game = await twoAnswers();
     const playSfx = cues();
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
 
-    await game.answer(0, [cast], true);
+    await game.answer(0, [cast]);
     await game.settle();
 
+    expect(playSfx).not.toHaveBeenCalled();
+  });
+});
+
+describe("answers on this device whose board read fails", () => {
+  it("sounds a cascade cast once when the retried read publishes the board it leads to", async () => {
+    const game = await twoAnswers(cascadeIntoDarkRitual());
+    const playSfx = cues();
+    const offer = useGameStore.getState().gameState?.waiting_for;
+    expect(offer?.type === "CastOffer" && offer.data.kind).toEqual({ type: "Cascade", hit_card: 11, exiled_misses: [], source_mv: 4 });
+
+    const ritualCast: GameEvent = { type: "SpellCast", data: { card_id: 11, controller: 0, object_id: 11 } };
+    await game.answer(0, [ritualCast], { read: false, action: { type: "CascadeChoice", data: { choice: { type: "Cast" } } } });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
+    await game.settle();
+
+    const board = useGameStore.getState().gameState;
+    expect(board?.stack.map((entry) => entry.id)).toEqual([10, 11]);
+    expect(board?.objects[11].zone).toBe("Stack");
+    expect(board?.waiting_for.type).toBe("Priority");
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+  });
+
+  it("sounds a board action once when the retried read publishes its board", async () => {
+    const game = await twoAnswers();
+    const playSfx = cues();
+
+    await game.answer(0, [land], { read: false, action: { type: "PlayLand", data: { object_id: 1, card_id: 1 } } as GameAction });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
+    await game.settle();
+
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["LandPlayed"]);
+  });
+
+  it.each([[true, 1], [false, 0]])("shows a trailing all-targets-illegal report only for a board not yet shown (read succeeds: %s)", async (read, shows) => {
+    const game = await twoAnswers();
+    const present = vi.spyOn(director, "presentImmediately").mockImplementation(() => {});
+    // Flametongue Kavu's enter trigger, whose target creature left before it resolved.
+    const fizzle: GameEvent = { type: "StackResolved", data: { object_id: 20, outcome: "AllTargetsIllegal" } };
+
+    await game.answer(0, [fizzle], { read, action: PASS });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
+    await game.settle();
+
+    const reported = present.mock.calls.flatMap(([{ steps }]) => steps.flatMap((step) => step.effects.map((effect) => effect.event)));
+    expect(reported).toEqual(shows ? [fizzle] : []);
+  });
+
+  it.each([false, true])("flashes the turn banner once (read succeeds: %s)", async (read) => {
+    const game = await twoAnswers();
+    const flash = vi.fn();
+    useUiStore.setState({ flashTurnBanner: flash });
+
+    await game.answer(0, [turn], { read, action: PASS });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
+    await game.settle();
+
+    expect(flash).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[false, []], [true, [1]]])("hands a cast, a bounce and a draw to the director, at the pace the normalizer stamps, only for a board not yet shown (read succeeds: %s)", async (read, paces) => {
+    const game = await twoAnswers();
+    const playSfx = cues();
+    const play = vi.spyOn(director, "play");
+    const bounce = { type: "ZoneChanged", data: { object_id: 5, from: "Battlefield", to: "Hand", record: { owner: 0 } } } as GameEvent;
+    const draw = [
+      { type: "ZoneChanged", data: { object_id: 7, from: "Library", to: "Hand", record: { owner: 0 } } },
+      { type: "CardDrawn", data: { object_id: 7, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+    ] as GameEvent[];
+
+    await game.answer(0, [cast, bounce, ...draw], { read, action: PASS });
+    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
+    await game.settle();
+
+    const effects = play.mock.calls.flatMap(([{ steps }]) => steps.flatMap((step) => step.effects));
+    expect(effects.flatMap((effect) => effect.boardFlightPacing ?? [])).toEqual(paces);
+    expect(effects.flatMap((effect) => effect.drawFlight ? [effect.drawFlight.pace] : [])).toEqual(paces);
+    expect(effects.filter((effect) => effect.event === bounce).map(() => 1)).toEqual(paces);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast", "CardDrawn"]);
+  });
+
+  it("is silent when an undo starts as the retried board is published", async () => {
+    const game = await twoAnswers();
+    const playSfx = cues();
+    const unsubscribe = useGameStore.subscribe((state) => {
+      if (state.localPosition?.position !== game.positions[1].position) return;
+      unsubscribe();
+      useGameStore.setState({ pendingUndoId: 1 });
+    });
+
+    await game.answer(0, [cast], { read: false });
+    await game.settle();
+
+    expect(game.shown()).toBe(game.positions[1].position);
+    expect(playSfx).not.toHaveBeenCalled();
+  });
+
+  it("is silent when a later mutation's board is the one published", async () => {
+    const game = await twoAnswers();
+    const playSfx = cues();
+    game.holdRetry();
+
+    const answered = game.answer(0, [cast], { read: false });
+    await game.settle();
+    await game.submitOutOfQueue(1, [land], false);
+    game.release();
+    await answered;
+    await game.settle();
+
+    expect(game.shown()).toBe(game.positions[2].position);
     expect(playSfx).not.toHaveBeenCalled();
   });
 });

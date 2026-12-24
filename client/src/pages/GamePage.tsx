@@ -52,7 +52,7 @@ import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
 import { requestBarRefit } from "../components/hud/barRefit";
 import { usePlayerHudBounds } from "../hooks/usePlayerHudBounds.ts";
-import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
+import { useFittingRailNudge } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
 import { useUndoClearOfFan } from "../hooks/useUndoClearOfFan.ts";
@@ -60,7 +60,6 @@ import { useBandCentring } from "../hooks/useBandCentring.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
-import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
 import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
@@ -97,12 +96,11 @@ import { BattlefieldBackground } from "../components/board/BattlefieldBackground
 import { BoardContextMenu } from "../components/board/BoardContextMenu.tsx";
 import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.tsx";
 import { DebugLibraryViewer } from "../components/chrome/DebugLibraryViewer.tsx";
-import { AttackTargetLines } from "../components/board/AttackTargetLines.tsx";
-import { BlockAssignmentLines } from "../components/board/BlockAssignmentLines.tsx";
-import { SharedArrowMeasurementsProvider } from "../hooks/useSharedArrowMeasurements.tsx";
+import { ArrowLayer } from "../arrows/ArrowLayer.tsx";
 import { BlockRequirementBadges } from "../components/combat/BlockRequirementBadges.tsx";
 import { AttackRequirementBadges } from "../components/combat/AttackRequirementBadges.tsx";
 import { BlockerConstraintBadges } from "../components/combat/BlockerConstraintBadges.tsx";
+import { BoardInputGatedContext } from "../components/board/BoardInteractionContext.tsx";
 import { GameBoard } from "../components/board/GameBoard.tsx";
 import { CardImage } from "../components/card/CardImage.tsx";
 import { GameCardPreview } from "../components/card/GameCardPreview.tsx";
@@ -232,6 +230,7 @@ import {
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
+import { presentTerminalResult } from "../stores/terminalResult.ts";
 import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID, SPECTATOR_PLAYER_ID } from "../constants/game";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -613,12 +612,7 @@ export function GamePage() {
         clearPromptOverlayState({ keepPresentation: true });
         if (gameId) clearGame(gameId);
         setTerminalReason(event.delivery.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-          ...(event.delivery.finalView && isValidFinalView(event.delivery.finalView)
-            ? { gameState: event.delivery.finalView }
-            : {}),
-        });
+        presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);
@@ -858,9 +852,7 @@ export function GamePage() {
         // Display is independent of native guest convergence. The provider /
         // adapter owns deletion after durable cleanup ownership is established.
         setTerminalReason(event.result.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.result.display.winner } },
-        });
+        presentTerminalResult(event.result.display.winner);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);
@@ -1972,9 +1964,6 @@ function GamePageContent({
       ? { "--hand-piles-reserve": "0px" }
       : {
           "--player-piles-widget-scale": `${playerPilesScale}`,
-          // The desktop game log docks beside the board (`lg:w-80`), so the
-          // fan's budget gives up its width too.
-          "--game-log-width": logPanelOpen ? "20rem" : "0px",
         }),
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
@@ -2021,12 +2010,10 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // Sequenced after the flow nudge (requires it dismissed first) so the two
-  // first-run hints never stack. Same calm-moment guards as the flow nudge,
+  // Next in the first-run hint order. Same calm-moment guards as the flow nudge,
   // plus: hidden once the panel is already open (nothing left to advertise).
   const showSandboxToolsNudge =
     !dismissedSandboxToolsNudge &&
-    dismissedFlowHelpNudge &&
     !debugPanelOpen &&
     !helpSheetOpen &&
     (mode === "ai" || mode === "local") &&
@@ -2044,12 +2031,10 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // Last in the first-run hint chain (requires the sandbox nudge dismissed first)
-  // so the three hints never stack. Same calm-moment guards, plus: gated on the
+  // Last in the first-run hint order. Same calm-moment guards, plus: gated on the
   // report affordance being available and hidden once the dialog is already open.
   const showReportCardNudge =
     !dismissedReportCardNudge &&
-    dismissedSandboxToolsNudge &&
     canReportCard &&
     !cardReportDialogOpen &&
     !debugPanelOpen &&
@@ -2069,19 +2054,22 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // A first-run hint yields only while it would push the action rail over an
-  // opponent's battlefield rows (measured), so their lands are never covered.
-  const railNudge = showFlowHelpNudge
-    ? "flow"
-    : showSandboxToolsNudge
-      ? "sandbox"
-      : showReportCardNudge
-        ? "report"
-        : null;
-  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge, effectiveMultiplayerBoardLayout);
+  // One first-run hint at a time: the first that would not push the action rail
+  // over an opponent's or the viewer's own cards (measured). One passed over is
+  // not dismissed and gets its turn later.
+  const railNudge = useFittingRailNudge(
+    [
+      showFlowHelpNudge && "flow",
+      showSandboxToolsNudge && "sandbox",
+      showReportCardNudge && "report",
+    ].filter((id): id is string => id !== false),
+    effectiveMultiplayerBoardLayout,
+  );
 
   return (
     <div
+      // The desktop hand fan and docked preview both need the log column's width (lg:w-80).
+      style={{ "--game-log-width": !isMobile && logPanelOpen ? "20rem" : "0px" } as CSSProperties}
       className={`game-no-select flex h-[100dvh] w-full flex-col bg-gray-950 lg:flex-row${showDebugBounds ? " debug-bounds" : ""}`}
     >
       <div
@@ -2282,17 +2270,19 @@ function GamePageContent({
           data-flex-zone="battlefield"
           data-tap-through
         >
-          <GameBoard
-            effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-            oppHud={oppHud}
-            playerHud={slimBar ? undefined : playerHud}
-            commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={commandReserve}
-            commandInRail={slimBar && !isSpectatorMode}
-            onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-            onViewZone={handleViewZone}
-            tableWashHost={tableWashHost}
-          />
+          <BoardInputGatedContext.Provider value={isReconnecting}>
+            <GameBoard
+              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+              oppHud={oppHud}
+              playerHud={slimBar ? undefined : playerHud}
+              commandUnderPilesFor={opponentDockPlayerId}
+              commandReserve={commandReserve}
+              commandInRail={slimBar && !isSpectatorMode}
+              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+              onViewZone={handleViewZone}
+              tableWashHost={tableWashHost}
+            />
+          </BoardInputGatedContext.Provider>
         </div>
 
         {/* Row 3: Player hand + zones. The hand is top-anchored in this row, so
@@ -2506,9 +2496,9 @@ function GamePageContent({
           // placed from it: a wider one-time tip overhangs to the left instead.
           className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-(--corner-panel-width) [&>[data-rail-nudge]]:w-max" : "tight-rail:w-[12.5rem]"} tight-rail:gap-0.5 tight-rail:[&>*]:max-w-full`}
         >
-          {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
-          {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
-          {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
+          {railNudge === "flow" && <FlowHelpNudge />}
+          {railNudge === "sandbox" && <SandboxToolsNudge />}
+          {railNudge === "report" && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
               short desktop); only landscape phones keep this copy in the rail.
               On a short screen the strip hides itself (its steps are the status
@@ -2791,11 +2781,7 @@ function GamePageContent({
           <ScryOutcomeOverlay />
           <UnActionsHost />
 
-          {/* Combat SVG overlays: blocker assignments + attack target arrows */}
-          <SharedArrowMeasurementsProvider>
-            <BlockAssignmentLines />
-            <AttackTargetLines />
-          </SharedArrowMeasurementsProvider>
+          <ArrowLayer />
           {/* Per-attacker "needs N blockers" badges (menace / "blocked by N or more").
               Self-gates: renders nothing unless the local player is assigning blockers
               to attackers that carry a minimum-blocker requirement. */}
@@ -4494,7 +4480,24 @@ export function manaRestrictionLabel(
   }
 }
 
-function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPresentationSurface[]): {
+// The two restrictions AND together, so together they mean abilities of that type's sources.
+function manaRestrictionLabels(t: TFunction<"game">, restrictions: InteractionManaRestriction[]): string[] {
+  const ofTypeSources = restrictions.some((restriction) => restriction.type === "onlyForActivation")
+    ? restrictions.find(
+        (restriction): restriction is Extract<InteractionManaRestriction, { type: "onlyForTypeSpellsOrAbilities" }> =>
+          restriction.type === "onlyForTypeSpellsOrAbilities" && restriction.data.ability === "ofSpellType",
+      )
+    : undefined;
+  if (!ofTypeSources) return restrictions.map((restriction) => manaRestrictionLabel(t, restriction));
+  return [
+    t("gamePage.manaRestrictions.onlyForActivationOfTypeSources", { spellType: ofTypeSources.data.spellType }),
+    ...restrictions
+      .filter((restriction) => restriction.type !== "onlyForActivation" && restriction !== ofTypeSources)
+      .map((restriction) => manaRestrictionLabel(t, restriction)),
+  ];
+}
+
+export function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPresentationSurface[]): {
   label: string;
   description?: string;
 } {
@@ -4518,17 +4521,25 @@ function projectedManaChoiceLabel(t: TFunction<"game">, surfaces: InteractionPre
       });
     }
   }
-  const label = [...grouped.values()]
-    .map(({ symbols, count }) => {
-      const mana = symbols.map((symbol) => `{${symbol}}`).join("");
-      return count === 1 ? mana : `${mana} × ${count}`;
-    })
-    .join(" + ");
-  const restrictions = [...grouped.values()]
-    .flatMap((group) => group.restrictions.map((restriction) => manaRestrictionLabel(t, restriction)));
+  const groups = [...grouped.values()].map((group) => {
+    const mana = group.symbols.map((symbol) => `{${symbol}}`).join("");
+    return {
+      mana: group.count === 1 ? mana : `${mana} × ${group.count}`,
+      restrictions: [...new Set(manaRestrictionLabels(t, group.restrictions))].join(" "),
+    };
+  });
+  const label = groups.map((group) => group.mana).join(" + ");
+  // With several groups, each sentence names its own mana so it isn't read as covering the rest.
+  const restrictions = groups
+    .filter((group) => group.restrictions)
+    .map((group) =>
+      groups.length === 1
+        ? group.restrictions
+        : t("gamePage.manaRestrictions.forMana", { mana: group.mana, restrictions: group.restrictions }),
+    );
   return {
     label: t("gamePage.manaRestrictions.tapFor", { mana: label }),
-    description: restrictions.length > 0 ? [...new Set(restrictions)].join(" ") : undefined,
+    description: restrictions.length > 0 ? restrictions.join(" ") : undefined,
   };
 }
 

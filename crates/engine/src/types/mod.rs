@@ -15,6 +15,7 @@ pub mod game_state;
 mod game_state_size;
 pub mod identifiers;
 pub mod interaction;
+pub mod js_safe_json;
 pub mod log;
 pub mod mana;
 pub mod match_config;

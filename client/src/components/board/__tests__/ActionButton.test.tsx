@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
@@ -205,6 +206,30 @@ describe("ActionButton", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
     press("Tap Again: Block with None", 1);
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it.each([
+    {
+      name: "Attack with None", prompt: attackerPrompt, phase: "DeclareAttackers" as const, active: 0,
+      declaration: { type: "DeclareAttackers", data: { attacks: [] } },
+    },
+    {
+      name: "Block with None", prompt: blockerPrompt, phase: "DeclareBlockers" as const, active: 1,
+      declaration: { type: "DeclareBlockers", data: { assignments: [] } },
+    },
+  ])("three quick clicks on $name declare none, and a fourth does nothing more", async ({ name, prompt, phase, active, declaration }) => {
+    const waitingFor = prompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase, active_player: active }, waitingFor });
+    render(<ActionButton />);
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name });
+    for (const run of ["[MouseLeft][MouseLeft][MouseLeft]", "[MouseLeft][MouseLeft][MouseLeft][MouseLeft]"]) {
+      vi.mocked(dispatchAction).mockClear();
+      // One call is one run of fast clicks (`detail` counts up); the next call starts a new run.
+      await user.pointer([{ target: button }, run]);
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
+      expect(button).toHaveAccessibleName(name);
+    }
   });
 
   it("drops keyboard presses on Attack with None while its confirmation is still fading in", () => {
@@ -1159,6 +1184,28 @@ describe("ActionButton", () => {
     expect(useUiStore.getState().pendingBlocker).toBe(100);
     expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("places the block prompt again while the rail is dragged, before the drop", async () => {
+    let railTop = 0;
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        return this.matches("[data-block-prompt]") ? new DOMRect(10, 0, 200, 40) : new DOMRect(10, railTop, 200, 100);
+      });
+    try {
+      render(<div data-flex-zone="actionRail"><ActionButton /></div>);
+      act(() => useUiStore.getState().combatClickHandler?.(100));
+      const prompt = document.querySelector<HTMLElement>("[data-block-prompt]")!;
+      Object.defineProperties(prompt, { offsetParent: { value: prompt.parentElement }, offsetWidth: { value: 200 } });
+      // The frame after the render places it; from there on only the drag can.
+      await waitFor(() => expect(prompt.style.top).toBe("100%"));
+
+      railTop = 600;
+      prompt.closest<HTMLElement>("[data-flex-zone]")!.style.transform = "translateY(600px)";
+      await waitFor(() => expect(prompt.style.top).toBe(""));
+    } finally {
+      rect.mockRestore();
+    }
   });
 
   it("drops the old draft and refuses its Confirm the moment an equal restored decision arrives, before any takeback notice", () => {
