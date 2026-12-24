@@ -5934,7 +5934,7 @@ fn parse_wave_of_rats_dies_dealt_combat_damage_intervening_if() {
     );
 }
 
-/// CR 603.4: the battlefield count belongs to the trigger itself.
+/// SHAPE — CR 603.4: the battlefield count belongs to the trigger itself.
 #[test]
 fn leading_battlefield_counts_bind_to_the_trigger() {
     for (name, text, kind, threshold, other) in [
@@ -5966,7 +5966,7 @@ fn leading_battlefield_counts_bind_to_the_trigger() {
     }
 }
 
-/// CR 603.4: only a leading, complete clause can supply this intervening condition.
+/// SHAPE — CR 603.4: only a leading, complete clause can supply this intervening condition.
 #[test]
 fn leading_battlefield_count_respects_clause_boundaries() {
     let (rest, condition) = parse_intervening_condition_clause(
