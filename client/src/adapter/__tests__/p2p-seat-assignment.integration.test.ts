@@ -229,17 +229,18 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
     const joining = join();
     await admission.started;
     let submitted: Promise<void> | undefined;
-    renderControls(host, (mutation) => { submitted = host.applySeatMutation(mutation); }, (mutation) => (submitted = host.applySeatMutation(mutation)));
+    renderControls(host, (mutation) => { void host.applySeatMutation(mutation); }, (mutation) => (submitted = host.applySeatMutation(mutation)));
     fireEvent.click(screen.getAllByRole("button", { name: "Add AI" })[0]);
-    // Add AI prepares a deck first, then submits through the async path.
-    await vi.waitFor(() => expect(submitted).toBeDefined());
+    // Add AI prepares a deck first, then submits through the async path. The
+    // preparation alone may take 5 s (PREPARATION_MS, deckSubmission.ts).
+    await vi.waitFor(() => expect(submitted).toBeDefined(), { timeout: 10_000 });
     admission.release();
     await submitted;
     const guest = await joining;
     await settled(host);
     retainGuest(host, guest);
     await publishedMutation(guest);
-  });
+  }, 20_000);
 
   it("Fill With AI retains a later captured seat claimed during its first await, then dispatches Start", async () => {
     const host = makeHost();
