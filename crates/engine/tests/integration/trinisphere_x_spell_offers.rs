@@ -532,3 +532,262 @@ fn blaze_paid_with_rosheen_meanderer_under_trinisphere_is_offered() {
         real_card(scenario, P0, "Blaze", Zone::Hand)
     });
 }
+
+/// The arguments of [`offered_beside`].
+type ManaBoard<'a> = (&'a str, (usize, ManaColor), usize, &'a [(&'a str, Zone)]);
+
+/// Whether `spell` in P0's hand is offered under an untapped Trinisphere, beside `lands` basics of
+/// `color`, `creatures` vanilla creatures and the named `others`. P1 has a creature to target.
+fn offered_beside(
+    spell: &str,
+    (lands, color): (usize, ManaColor),
+    creatures: usize,
+    others: &[(&str, Zone)],
+) -> bool {
+    let (runner, spell) = board(Untapped, lands, color, |scenario| {
+        scenario.add_vanilla(P1, 2, 2);
+        for _ in 0..creatures {
+            scenario.add_vanilla(P0, 1, 1);
+        }
+        for &(name, zone) in others {
+            real_card(scenario, P0, name, zone);
+        }
+        match spell {
+            "Battle at the Bridge" => {
+                sorcery(scenario, spell, "improvise", BATTLE_AT_THE_BRIDGE, "{X}{B}")
+            }
+            "Delve too Deep" => sorcery(scenario, spell, "delve", DELVE_TOO_DEEP, "{X}{B}"),
+            _ => real_card(scenario, P0, spell, Zone::Hand),
+        }
+    });
+    offered(&runner, spell)
+}
+
+/// A player may activate mana abilities as often as they can while paying (CR 601.2g), and some
+/// aren't on the battlefield. Each board makes the three mana Trinisphere asks for.
+#[test]
+fn x_spells_are_offered_when_repeated_or_hand_mana_abilities_pay_three() {
+    use Zone::{Battlefield, Graveyard, Hand};
+    const RED: ManaColor = ManaColor::Red;
+    const BLACK: ManaColor = ManaColor::Black;
+    let chalice = "Chalice of the Void";
+    let bridge = "Battle at the Bridge";
+    let relic = ("Darksteel Relic", Battlefield);
+    let rows: &[ManaBoard] = &[
+        (chalice, (0, RED), 2, &[("Ashnod's Altar", Battlefield)]),
+        (
+            chalice,
+            (0, RED),
+            0,
+            &[("Krark-Clan Ironworks", Battlefield), relic],
+        ),
+        (chalice, (2, RED), 0, &[("Simian Spirit Guide", Hand)]),
+        (
+            chalice,
+            (0, RED),
+            0,
+            &[
+                ("Urza, Lord High Artificer", Battlefield),
+                relic,
+                relic,
+                relic,
+            ],
+        ),
+        (chalice, (0, RED), 0, &[("Treasonous Ogre", Battlefield)]),
+        ("Blaze", (1, RED), 2, &[("Phyrexian Altar", Battlefield)]),
+        // {X}{G}{G} less Defiler of Vigor's {G}: three sacrifices, Defiler of Vigor included.
+        (
+            "Primordial Hydra",
+            (0, RED),
+            2,
+            &[
+                ("Defiler of Vigor", Battlefield),
+                ("Phyrexian Altar", Battlefield),
+            ],
+        ),
+        // Blood Pet taps for one mana and is then sacrificed for {B}.
+        (
+            chalice,
+            (1, ManaColor::Green),
+            0,
+            &[("Cryptolith Rite", Battlefield), ("Blood Pet", Battlefield)],
+        ),
+        // Two activations kick Emblazoned Golem with X = 0.
+        (
+            "Emblazoned Golem",
+            (0, RED),
+            0,
+            &[("Krark-Clan Ironworks", Battlefield), relic],
+        ),
+        // Improvise and delve pay {1} beside a sacrificed creature's mana.
+        (
+            bridge,
+            (1, BLACK),
+            0,
+            &[relic, ("Skirk Prospector", Battlefield)],
+        ),
+        (
+            "Delve too Deep",
+            (1, BLACK),
+            0,
+            &[("Shock", Graveyard), ("Skirk Prospector", Battlefield)],
+        ),
+        (
+            bridge,
+            (0, BLACK),
+            1,
+            &[relic, ("Phyrexian Tower", Battlefield)],
+        ),
+        // Mana Flare doubles the Forest's {G} and Skirk Prospector adds {R}.
+        (
+            chalice,
+            (1, ManaColor::Green),
+            0,
+            &[
+                ("Mana Flare", Battlefield),
+                ("Skirk Prospector", Battlefield),
+            ],
+        ),
+    ];
+    let missing: Vec<_> = rows
+        .iter()
+        .filter(|(spell, lands, creatures, others)| {
+            !offered_beside(spell, *lands, *creatures, others)
+        })
+        .collect();
+    assert!(missing.is_empty(), "not offered: {missing:#?}");
+}
+
+/// Each board makes at most two mana, or none of the spell's color.
+#[test]
+fn x_spells_are_not_offered_when_every_mana_ability_falls_short_of_three() {
+    use Zone::{Battlefield, Hand};
+    const RED: ManaColor = ManaColor::Red;
+    const BLUE: ManaColor = ManaColor::Blue;
+    let chalice = "Chalice of the Void";
+    let ironworks = ("Krark-Clan Ironworks", Battlefield);
+    let rows: &[ManaBoard] = &[
+        (chalice, (0, RED), 0, &[ironworks]),
+        ("Emblazoned Golem", (0, RED), 0, &[ironworks]),
+        (chalice, (0, RED), 1, &[("Ashnod's Altar", Battlefield)]),
+        (chalice, (0, RED), 0, &[("Ancient Tomb", Battlefield)]),
+        (chalice, (1, BLUE), 0, &[("Shivan Reef", Battlefield)]),
+        // It isn't an artifact, and P0 has none.
+        (
+            chalice,
+            (2, BLUE),
+            0,
+            &[("Urza, Lord High Artificer", Battlefield)],
+        ),
+        // Vivi Ornitier's {0} ability adds mana equal to its power, 0.
+        (chalice, (2, BLUE), 0, &[("Vivi Ornitier", Battlefield)]),
+        // Mishra's Workshop's mana can't pay for a sorcery.
+        ("Blaze", (1, RED), 0, &[("Mishra's Workshop", Battlefield)]),
+        // No red mana, however often a creature is sacrificed.
+        ("Blaze", (2, BLUE), 3, &[("Ashnod's Altar", Battlefield)]),
+        ("Blaze", (2, BLUE), 0, &[("Elvish Spirit Guide", Hand)]),
+        (
+            "Battle at the Bridge",
+            (1, ManaColor::Black),
+            0,
+            &[("Darksteel Relic", Battlefield)],
+        ),
+    ];
+    for &(spell, lands, creatures, others) in rows {
+        assert!(
+            !offered_beside(spell, lands, creatures, others),
+            "{spell}: {lands:?}, {creatures} creatures, {others:?}"
+        );
+    }
+}
+
+/// Activates `source`'s mana ability in the payment step, sacrificing `sacrificed` if it asks.
+fn activate_while_paying(runner: &mut GameRunner, source: ObjectId, sacrificed: Option<ObjectId>) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a mana ability can be activated during payment");
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: sacrificed.into_iter().collect(),
+            })
+            .expect("the sacrifice is legal");
+    }
+}
+
+/// Chalice of the Void is cast for X = 0 with both of Krark-Clan Ironworks' sacrifices.
+#[test]
+fn chalice_of_the_void_is_cast_with_two_krark_clan_ironworks_sacrifices() {
+    let (mut runner, (chalice, ironworks, relic)) =
+        board(Untapped, 0, ManaColor::White, |scenario| {
+            (
+                real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
+                ironworks(scenario),
+                real_card(scenario, P0, "Darksteel Relic", Zone::Battlefield),
+            )
+        });
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    announce_x(&mut runner, 0, 0);
+    activate_while_paying(&mut runner, ironworks, Some(relic));
+    activate_while_paying(&mut runner, ironworks, Some(ironworks));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
+}
+
+/// Chalice of the Void is cast for X = 0 with two lands and Simian Spirit Guide's {R}.
+#[test]
+fn chalice_of_the_void_is_cast_with_simian_spirit_guide() {
+    let (mut runner, (chalice, guide)) = board(Untapped, 2, ManaColor::White, |scenario| {
+        (
+            real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
+            real_card(scenario, P0, "Simian Spirit Guide", Zone::Hand),
+        )
+    });
+    assert!(offered(&runner, chalice));
+    cast(&mut runner, chalice);
+    announce_x(&mut runner, 0, 0);
+    activate_while_paying(&mut runner, guide, None);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&guide].zone, Zone::Exile);
+    assert_eq!(untapped_lands(&runner), 0);
+}
+
+/// Emblazoned Golem kicked for X = 0 costs {2}, raised to {3}.
+#[test]
+fn emblazoned_golem_is_kicked_with_two_krark_clan_ironworks_sacrifices() {
+    let (mut runner, (golem, ironworks, relic)) =
+        board(Untapped, 0, ManaColor::White, |scenario| {
+            (
+                real_card(scenario, P0, "Emblazoned Golem", Zone::Hand),
+                ironworks(scenario),
+                real_card(scenario, P0, "Darksteel Relic", Zone::Battlefield),
+            )
+        });
+    assert!(offered(&runner, golem));
+    cast(&mut runner, golem);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("the kicker is on offer");
+    announce_x(&mut runner, 0, 0);
+    activate_while_paying(&mut runner, ironworks, Some(relic));
+    activate_while_paying(&mut runner, ironworks, Some(ironworks));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the cost is payable");
+    assert_eq!(runner.state().objects[&golem].zone, Zone::Stack);
+}

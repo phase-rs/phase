@@ -27658,13 +27658,13 @@ fn granted_alternative_cost(
 /// CR 601.2b + CR 601.2f + CR 107.3a: `prepared` with X at the lowest value its caster
 /// may announce, reductions and then floors (Trinisphere) applied after X as they are when
 /// it's paid. As priced here (cost modifiers read the spell's mana value with X as 0), the
-/// total is non-decreasing in X, so no announcement is cheaper. `None` when its cost has no
-/// {X}.
+/// total is non-decreasing in X, so no announcement is cheaper. Beside it, that X. `None`
+/// when its cost has no {X}.
 fn prepared_at_lowest_x(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
-) -> Option<PreparedSpellCast> {
+) -> Option<(u32, PreparedSpellCast)> {
     if !casting_costs::cost_has_x(&prepared.base_mana_cost) {
         return None;
     }
@@ -27673,20 +27673,62 @@ fn prepared_at_lowest_x(
     let mut at_x = prepared.clone();
     at_x.base_mana_cost.concretize_x(x);
     at_x.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(x));
-    Some(at_x)
+    Some((x, at_x))
+}
+
+/// CR 601.2g + CR 605.3a: whether the payment planner's "no" for `total`, the cost of
+/// `spell` at `x`, its lowest legal X, rules the cast out. Once X is announced the payment
+/// opens without asking the planner again, so its player may pay by hand with mana the
+/// planner leaves out (a second Krark-Clan Ironworks sacrifice, Simian Spirit Guide in
+/// hand). A "no" that isn't final leaves the offer to the cost before its floor.
+///
+/// Always final at a printed X floor and where no cost floor (Trinisphere) can apply.
+pub(super) fn lowest_x_refusal_is_final(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    x: u32,
+    total: &ManaCost,
+) -> bool {
+    use super::mana_sources::{usable_mana_coverage, ManaCoverage};
+
+    x > 0
+        || !static_kind_present(state, StaticModeKind::ModifyCost)
+        || (usable_mana_coverage(state, player, spell, total) == ManaCoverage::Complete
+            && !reserved_assignment_payable(state, player, spell, total, &PaymentReservation::NONE))
 }
 
 /// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its
-/// caster may announce, counting target-dependent and Defiler reductions. `state` must
-/// already carry the cast's payment terms ([`prepared_payment_terms_state`]).
+/// caster may announce, counting target-dependent and Defiler reductions. Where the
+/// planner can't tell ([`lowest_x_refusal_is_final`]), the cost floor is left out. `state`
+/// must already carry the cast's payment terms ([`prepared_payment_terms_state`]).
 fn prepared_mana_is_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    let at_lowest_x = prepared_at_lowest_x(state, player, prepared);
-    let prepared = at_lowest_x.as_ref().unwrap_or(prepared);
+    let Some((x, at_lowest_x)) = prepared_at_lowest_x(state, player, prepared) else {
+        return prepared_price_is_payable(state, player, prepared, probe);
+    };
+    prepared_price_is_payable(state, player, &at_lowest_x, probe)
+        || (!lowest_x_refusal_is_final(
+            state,
+            player,
+            prepared.object_id,
+            x,
+            &at_lowest_x.mana_cost,
+        ) && prepared_price_is_payable(state, player, prepared, probe))
+}
+
+/// [`prepared_mana_is_payable`] for the cost `prepared` carries. An {X} still in it counts
+/// as 0, with a cost floor only where a target-dependent reduction is priced.
+fn prepared_price_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
     can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
         player,

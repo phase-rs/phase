@@ -3215,16 +3215,11 @@ pub(super) fn reserved_offer_coverage(
     // delve and assist are counted in full on their own, and for a generic cost
     // beside sources like an Island. Skirk Prospector makes {R} and is then a
     // card for delve to exile.
-    let has_help = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
-        || super::casting::effective_spell_keywords(state, player, spell)
-            .contains(&Keyword::Assist);
+    let has_help = spell_has_payment_help(state, player, spell);
     if has_help && !held.is_empty() {
         return ManaCoverage::MayFallShort;
     }
-    let symbols = match cost {
-        ManaCost::Cost { shards, .. } => shards.len(),
-        _ => 0,
-    };
+    let symbols = cost_symbol_count(cost);
     let complete = sources.iter().all(|(id, _, ability)| {
         // `mana_capacity` counts one ability per permanent, and not always the
         // larger one (Crystal Vein). A creature can also tap for mana and then
@@ -3239,9 +3234,7 @@ pub(super) fn reserved_offer_coverage(
         // It counts no cards in other zones (Simian Spirit Guide).
         state.objects[id].zone == Zone::Battlefield
             && activations.coverage == ManaCoverage::Complete
-            // Colored symbols are planned with one activation of each ability, so
-            // Phyrexian Altar pays {B} but not {B}{B}.
-            && (symbols < 2 || activations.times == 1)
+            && !repeats_for_symbols(&activations, symbols)
             && (taps_for_one_mana
                 || (!has_help && sources.iter().filter(|(other, ..)| other == id).count() == 1))
             && (!has_help || symbols == 0)
@@ -3252,6 +3245,94 @@ pub(super) fn reserved_offer_coverage(
     } else {
         ManaCoverage::MayFallShort
     }
+}
+
+/// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`], or the Auto payer
+/// alone, counts all the mana toward `spell`'s `cost` of each ability `player` can
+/// activate now. Unlike [`reserved_offer_coverage`], an ability that can't be activated
+/// now isn't asked about, and a {T} source like Ancient Tomb counts as complete.
+pub(super) fn usable_mana_coverage(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    cost: &ManaCost,
+) -> ManaCoverage {
+    // Help, triggered mana (Mana Flare) and changed production aren't added in full to
+    // the mana of abilities the Auto payer can't activate itself (Skirk Prospector).
+    if (spell_has_payment_help(state, player, spell) || has_uncounted_mana_effect(state))
+        && super::casting::has_manual_mana_ability_for_spell_payment(
+            state,
+            player,
+            spell,
+            ManualManaAbilityScope::AnyManual,
+        )
+    {
+        return ManaCoverage::MayFallShort;
+    }
+    let spell_meta = super::casting::build_spell_meta(state, player, spell);
+    let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
+    let abilities = super::casting::witness_mana_ability_candidates(state, player);
+    let usable = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
+        *id != spell
+            && mana_ability_usable_for_payment(
+                state,
+                player,
+                *id,
+                *index,
+                ability,
+                payment_context.as_ref(),
+            )
+    };
+    let symbols = cost_symbol_count(cost);
+    let uncounted = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
+        if state.objects[id].zone != Zone::Battlefield {
+            return true;
+        }
+        if has_tap_component(&ability.cost) || has_untap_component(&ability.cost) {
+            return false;
+        }
+        let activations = payment_activations(state, *id, player, ability);
+        // Vivi Ornitier's "only once each turn" is the one activation counted.
+        let counted_in_full = (activations.coverage == ManaCoverage::Complete
+            || ability
+                .activation_restrictions
+                .contains(&ActivationRestriction::OnlyOnceEachTurn))
+            && !repeats_for_symbols(&activations, symbols);
+        // One ability is counted per permanent: Blood Pet under Cryptolith Rite
+        // can tap for mana and then be sacrificed for more.
+        !counted_in_full
+            || abilities
+                .iter()
+                .any(|other| other.0 == *id && other.1 != *index && usable(other))
+    };
+    if abilities
+        .iter()
+        .any(|candidate| uncounted(candidate) && usable(candidate))
+    {
+        ManaCoverage::MayFallShort
+    } else {
+        ManaCoverage::Complete
+    }
+}
+
+/// Colored symbols are planned with one activation of each ability, so Phyrexian Altar
+/// pays {B} but not {B}{B}.
+fn repeats_for_symbols(activations: &PaymentActivations, symbols: usize) -> bool {
+    symbols >= 2 && activations.times > 1
+}
+
+fn cost_symbol_count(cost: &ManaCost) -> usize {
+    match cost {
+        ManaCost::Cost { shards, .. } => shards.len(),
+        _ => 0,
+    }
+}
+
+/// Whether something other than mana can pay for `spell`: convoke, waterbend,
+/// improvise, delve (CR 702.66a) or another player's assist (CR 702.132a).
+fn spell_has_payment_help(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
+    super::casting::spell_tap_payment_mode(state, player, spell).is_some()
+        || super::casting::effective_spell_keywords(state, player, spell).contains(&Keyword::Assist)
 }
 
 /// Mana that no count of a permanent's own abilities includes: triggered mana
