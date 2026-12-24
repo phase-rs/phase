@@ -44,13 +44,14 @@ export function clearSeatAbsence(playerId: number): boolean {
  *
  * Removing a seat before the start moves every later seat down one, so a player
  * announced away as one seat can return as another. A return for a seat nobody
- * is waiting for therefore ends every wait.
+ * is waiting for therefore ends every wait raised before the first state. Once
+ * the game runs seats keep their numbers, so its waits stay.
  */
 export function clearAbsenceOnReturn(playerId: number): boolean {
-  const awaited = useMultiplayerStore.getState().disconnectedPlayers;
-  if (awaited.has(playerId)) return clearSeatAbsence(playerId);
-  awaited.forEach(clearSeatAbsence);
-  return false;
+  const { disconnectedPlayers, absenceBaselines } = useMultiplayerStore.getState();
+  if (disconnectedPlayers.has(playerId)) return clearSeatAbsence(playerId);
+  [...disconnectedPlayers].filter((seat) => !absenceBaselines.has(seat)).forEach(clearSeatAbsence);
+  return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
 
 /** The awaited seats that no longer have a part in the game `game` shows. */

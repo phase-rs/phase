@@ -92,12 +92,20 @@ describe("a seat that comes back", () => {
     expect(clearAbsenceOnReturn(1)).toBe(false);
   });
 
-  it("ends every wait when nobody awaited it, as a renumbered seat does", () => {
+  it("ends every wait from before the game when nobody awaited it, as a renumbered seat does", () => {
     away(1);
     away(3);
     expect(clearAbsenceOnReturn(2)).toBe(false);
     expect(awaited()).toEqual([]);
     expect(countdowns()).toEqual([]);
+  });
+
+  it("leaves the waits of a running game alone when nobody awaited it", () => {
+    // This viewer's own connection was down when seat 2 left.
+    away(3, received(5, []));
+    expect(clearAbsenceOnReturn(2)).toBe(true);
+    expect(awaited()).toEqual([3]);
+    expect(countdowns()).toEqual([playerToastKey(3)]);
   });
 });
 
