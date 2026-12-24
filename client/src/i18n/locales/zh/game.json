@@ -640,6 +640,7 @@
         "additionalCost": "额外费用",
         "connive": "筹谋",
         "manaAbility": "法术力异能",
+        "unless": "除非",
         "ward": "守护"
       },
       "subtitleExact_one": "选择{{count}}张牌弃掉",
@@ -661,6 +662,7 @@
       "titleMin_one": "至少弃{{count}}张牌",
       "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
+      "titleUnless": "除非 —— 弃一张牌",
       "titleWard": "守护 —— 弃一张牌"
     },
     "drawnThisTurn": {
@@ -1198,7 +1200,11 @@
     },
     "keep": {
       "heads": "正面",
-      "subtitle": "抛两枚硬币并忽略其中一枚 —— 选择要保留哪个结果。",
+      "subtitle_one": "保留其中一枚硬币，忽略其余的。",
+      "subtitle_few": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_many": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_other": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "flipLabel": "第{{number}}次抛掷",
       "tails": "反面",
       "title": "Krark's Thumb"
     }
@@ -1711,10 +1717,12 @@
       "cannotCastSpellFromZone": "不能用于从{{zone}}施放咒语。",
       "cannotCastSpellsOutsideType": "不能用于施放类别不属于{{spellType}}的咒语。",
       "convokePayment": "仅可用于本次召集支付。",
+      "forMana": "{{mana}}：{{restrictions}}",
       "hasXInCostCriterion": "费用中包含 X",
       "impossible": "此法术力无法被使用。",
       "manaValueCriterion": "总法术力费用{{comparator}} {{value}}",
       "onlyForActivation": "仅可用于起动式异能。",
+      "onlyForActivationOfTypeSources": "仅可用于起动{{spellType}}来源的异能。",
       "onlyForAny": "仅可用于以下用途之一：{{restrictions}}",
       "onlyForCreatureType": "仅可用于{{creatureType}}咒语。",
       "onlyForFaceDownSpell": "仅可用于面朝下的咒语。",
@@ -2328,6 +2336,12 @@
       "more": "再支付一次（共{{total}}次）",
       "stop": "支付{{declared}}次后停止"
     },
+    "casualty": {
+      "question": "支付催命{{power}}？",
+      "pay": "支付催命{{power}}",
+      "description": "牺牲一个力量等于或大于{{power}}的生物",
+      "without": "不支付催命并继续"
+    },
     "bargain": {
       "question": "为此咒语议价？",
       "pay": "为此咒语议价",
@@ -2669,6 +2683,7 @@
   "preview": {
     "activateCost": "起动 —— {{cost}}",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "altParsedAbilities": "Alt：已解析的异能",
     "attacking": {
       "battle": "正在攻击战役{{name}}",

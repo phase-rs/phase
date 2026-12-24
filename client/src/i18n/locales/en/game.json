@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine Parse",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} ruling",
@@ -1391,6 +1392,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Only for {{spellType}} spells or abilities of {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Only for {{spellType}} spells or abilities.",
       "onlyForActivation": "Only for activating abilities.",
+      "onlyForActivationOfTypeSources": "Only for activating abilities of {{spellType}} sources.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Only for activating {{tag}} abilities.",
       "onlyForXCosts": "Only for costs containing X.",
       "onlyForSpellWithKeywordKind": "Only for spells with {{keyword}}.",
@@ -2026,9 +2029,11 @@
       "titleExact_one": "Discard a card",
       "titleExact_other": "Discard {{count}} cards",
       "titleWard": "Ward — Discard a card",
+      "titleUnless": "Unless — Discard a card",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Unless",
         "connive": "Connive",
         "additionalCost": "Additional cost",
         "manaAbility": "Mana ability"
@@ -2358,6 +2363,12 @@
       },
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
+    },
+    "casualty": {
+      "question": "Pay casualty {{power}}?",
+      "pay": "Pay casualty {{power}}",
+      "description": "Sacrifice a creature with power {{power}} or greater",
+      "without": "Continue without casualty"
     },
     "bargain": {
       "question": "Bargain this spell?",
@@ -3093,7 +3104,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Keep one of the coins and ignore the rest.",
+      "subtitle_few": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_many": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_other": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "flipLabel": "Flip {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

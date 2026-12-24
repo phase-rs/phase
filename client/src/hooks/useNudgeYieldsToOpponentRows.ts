@@ -304,7 +304,9 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * read again: drawing it re-renders the page, which can move a card, and if it
  * now covers it yields in the same measure. A hidden reading takes the layout
  * rounding as covered (`nudgeWouldCoverCards`), so an edge between the
- * drawn and the predicted band does not draw it again. The rail's resize after
+ * drawn and the predicted band does not draw it again. A measure whose draws
+ * end back at the hint they began with is not repeated until what it measured
+ * changes. The rail's resize after
  * such a commit still reaches the size observer on the next frame, so a card
  * whose box changes with each draw is measured again each frame while that
  * lasts, each time ending yielded.
@@ -332,6 +334,9 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
     // inside this effect need not, and must not.
     let applyNow = false;
     let current: string | null | undefined;
+    // What the last `read` measured, and the measured board whose draws ended back at the hint they began with.
+    let measured: () => string = () => "";
+    let triedInVain: string | null = null;
     // Kept apart: an element first observed for size, as a sibling on one path,
     // still gets its mutation subscription when it lies on another path.
     const sized = new Set<Element>();
@@ -435,6 +440,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
           if (holder.matches("[data-player-hand]") || element.closest(OWN_CREATURES_SELECTOR)) ownGuarded.push(box);
         }
       }
+      measured = () => JSON.stringify([drawn, viewport, [railRect, ...theirs, ...own].map(({ left, right, top, bottom }) => [left, right, top, bottom])]);
       const footprintOf = (id: string) => rememberedFootprint(footprints.get(id), viewport);
       // The rail without the hint it draws now: another hint would stand on that.
       const bare = {
@@ -499,6 +505,15 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
         current = next;
         return;
       }
+      if (next === current) {
+        triedInVain = null;
+        return;
+      }
+      // An animation can write its styles just after a commit, too late for `takeRecords`: the measure those records start would
+      // draw the same hints in vain again, forever and without a frame between. Only a board that has changed is worth another try.
+      const before = measured();
+      if (before === triedInVain) return;
+      const began = current;
       // A hint just drawn is read again: drawing it re-renders the page, which
       // can move what is read (a card re-rendered mid-turn). If it now covers,
       // it gives way, so it is never painted over a card; each hint is rejected
@@ -507,6 +522,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
         apply(next);
         next = read(rejected, crowded);
       }
+      triedInVain = current === began ? before : null;
     };
     measure();
     const stopViewport = observeViewportSize(measure);

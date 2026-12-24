@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Análisis del motor",
     "altKey": "Alt",
+    "pageKeys": "Re Pág / Av Pág",
     "parse": "Analizar",
     "rulings": "Aclaraciones",
     "rulingCount_one": "{{count}} aclaración",
@@ -1355,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Solo para hechizos de tipo {{spellType}} o habilidades de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Solo para hechizos o habilidades de tipo {{spellType}}.",
       "onlyForActivation": "Solo para activar habilidades.",
+      "onlyForActivationOfTypeSources": "Solo para activar habilidades de fuentes de tipo {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Solo para activar habilidades {{tag}}.",
       "onlyForXCosts": "Solo para costes que contengan X.",
       "onlyForSpellWithKeywordKind": "Solo para hechizos con {{keyword}}.",
@@ -1977,9 +1980,11 @@
       "titleExact_one": "Descarta una carta",
       "titleExact_other": "Descarta {{count}} cartas",
       "titleWard": "Guarda — Descarta una carta",
+      "titleUnless": "A menos que — Descarta una carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Guarda",
+        "unless": "A menos que",
         "connive": "Conspirar",
         "additionalCost": "Coste adicional",
         "manaAbility": "Habilidad de maná"
@@ -2317,6 +2322,12 @@
       },
       "more": "Pagar una vez más ({{total}} en total)",
       "stop": "Parar en {{declared}}"
+    },
+    "casualty": {
+      "question": "¿Pagar victimizar {{power}}?",
+      "pay": "Pagar victimizar {{power}}",
+      "description": "Sacrifica una criatura con fuerza de {{power}} o más",
+      "without": "Continuar sin victimizar"
     },
     "bargain": {
       "question": "¿Negociar este hechizo?",
@@ -3052,7 +3063,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Conserva una de las monedas e ignora las demás.",
+      "subtitle_few": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_many": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_other": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "flipLabel": "Lanzamiento {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

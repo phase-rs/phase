@@ -808,6 +808,32 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     expect(renders).toBeLessThan(8);
   });
 
+  it("does not draw a hint in vain again when an animation writes a card's style just after the commit", async () => {
+    // As above, and the card's animation writes once more in a microtask, after the hook has dropped its commit's records.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    let renders = 0;
+    const place = (drawn: boolean, clearBottom = 190) => {
+      const bottom = drawn ? 205 : clearBottom;
+      rects.set(card, { left: 1400, right: 1460, top: bottom - 84, bottom });
+      // Unfixed, the writes and draws go on forever without yielding: stop writing so that the test can fail.
+      if (renders <= 50) queueMicrotask(() => card.setAttribute("style", `transform: translateY(${bottom}px)`));
+    };
+    place(true);
+    const { result } = renderHook(() => useDrawnHint(() => { renders += 1; }, place));
+    for (let turn = 0; turn < 60; turn++) await flushMutations();
+    expect(result.current).toBe(true);
+    expect(hint).toBeNull();
+    expect(renders).toBeLessThan(8);
+    // Once the board has changed the hint is tried again.
+    const settled = renders;
+    place(false, 180);
+    for (let turn = 0; turn < 5; turn++) await flushMutations();
+    expect(renders).toBeGreaterThan(settled);
+    expect(result.current).toBe(true);
+  });
+
   it("measures afresh when the board layout switches, before any observer fires", () => {
     const { result, rerender } = renderHook(({ layout }) => useNudgeYieldsToCards("flow", layout), {
       initialProps: { layout: "focused" },
