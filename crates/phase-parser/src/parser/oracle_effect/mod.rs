@@ -9629,6 +9629,7 @@ fn try_parse_unless_player_have_deal_damage(
         return None;
     }
     clause.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::AllPlayers,
     });
@@ -64415,6 +64416,7 @@ pub(super) fn parse_battlefield_entry_qualifiers(tail_lower: &str) -> (bool, boo
 /// `effects/counter.rs` did.
 pub(super) fn counter_unless_pay_modifier(cost: AbilityCost) -> UnlessPayModifier {
     UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::ParentTargetController,
     }
@@ -65003,6 +65005,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: AbilityCost::say_phrase(phrase.trim().to_string()),
                     payer,
                 }),
@@ -65027,6 +65030,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::AllPlayers,
                 }),
@@ -65073,7 +65077,14 @@ fn extract_resolution_unless_pay_modifier(
                 } else {
                     TargetFilter::Controller
                 };
-                return (cleaned, Some(UnlessPayModifier { cost, payer }));
+                return (
+                    cleaned,
+                    Some(UnlessPayModifier {
+                        kind: Default::default(),
+                        cost,
+                        payer,
+                    }),
+                );
             }
         }
         if let Some((cost, payer)) = parse_unless_have_deal_damage_cost(after_unless_lower) {
@@ -65084,7 +65095,14 @@ fn extract_resolution_unless_pay_modifier(
             // preceding word. The mask preserves byte length, so `.len()` indexes
             // the original text exactly.
             let cleaned = text[..before_unless.len()].trim().to_string();
-            return (cleaned, Some(UnlessPayModifier { cost, payer }));
+            return (
+                cleaned,
+                Some(UnlessPayModifier {
+                    kind: Default::default(),
+                    cost,
+                    payer,
+                }),
+            );
         }
         if let Some(cost) = parse_unless_have_you_draw_cost(after_unless_lower) {
             // Slice the ORIGINAL text at the (untrimmed) `unless` offset, then trim.
@@ -65097,6 +65115,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::ParentTargetController,
                 }),
@@ -65138,6 +65157,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: alt_cost.cost,
                     payer,
                 }),
@@ -65178,7 +65198,14 @@ fn extract_resolution_unless_pay_modifier(
 
     // See the note above: slice original at the untrimmed offset (mask-safe).
     let cleaned = text[..before.len()].trim().to_string();
-    (cleaned, Some(UnlessPayModifier { cost, payer }))
+    (
+        cleaned,
+        Some(UnlessPayModifier {
+            kind: Default::default(),
+            cost,
+            payer,
+        }),
+    )
 }
 
 /// Un-card: the payer of an "unless <payer> says" clause, through the trailing

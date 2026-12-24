@@ -1944,9 +1944,11 @@
       "titleExact_one": "Descarta una carta",
       "titleExact_other": "Descarta {{count}} cartas",
       "titleWard": "Guarda — Descarta una carta",
+      "titleUnless": "A menos que — Descarta una carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Guarda",
+        "unless": "A menos que",
         "connive": "Conspirar",
         "additionalCost": "Coste adicional",
         "manaAbility": "Habilidad de maná"

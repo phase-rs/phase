@@ -11,8 +11,8 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
     CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
-    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, UnlessPaymentKind,
-    WaitingFor, ZoneChangeRecord,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -7425,6 +7425,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::events::PlayerActionKind;
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::UnlessPaymentKind;
     use crate::types::game_state::{
         ActiveLibrarySearch, AutoMayChoice, BattlefieldEntryRecord, CastPaymentMode,
         CastingVariant, CostResume, CounterAddedRecord, DamageRecord, DelayedTrigger,
@@ -8290,6 +8291,7 @@ mod tests {
             crate::types::game_state::PendingSimultaneousUnless {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), paid, owner)),
                 unless_pay: crate::types::ability::UnlessPayModifier {
+                    kind: Default::default(),
                     cost: crate::types::ability::AbilityCost::Tap,
                     payer: TargetFilter::ScopedPlayer,
                 },
@@ -10127,6 +10129,7 @@ mod tests {
                         crate::types::game_state::PendingSimultaneousUnless {
                             ability: effect(),
                             unless_pay: crate::types::ability::UnlessPayModifier {
+                                kind: Default::default(),
                                 cost: pay_life(),
                                 payer: TargetFilter::ScopedPlayer,
                             },

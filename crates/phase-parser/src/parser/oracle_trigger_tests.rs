@@ -46145,7 +46145,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
         !def.optional,
         "the 'may' is the opponent's payment choice, never trigger optionality"
     );
-    let UnlessPayModifier { cost, payer } = def.unless_pay.as_ref().expect("unless_pay set");
+    let UnlessPayModifier { cost, payer, .. } = def.unless_pay.as_ref().expect("unless_pay set");
     assert_eq!(*payer, TargetFilter::TriggeringPlayer);
     assert_eq!(
         cost,

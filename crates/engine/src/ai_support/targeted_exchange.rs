@@ -1508,6 +1508,7 @@ mod tests {
 
         let mut unless_pay = benign_def();
         unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });
@@ -1819,6 +1820,7 @@ mod tests {
 
         let mut trigger_unless_pay = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger_unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });

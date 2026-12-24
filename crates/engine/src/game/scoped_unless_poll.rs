@@ -303,7 +303,7 @@ pub(crate) fn record_sacrifice_pick(
     push_current_pick(state, chosen);
     if remaining > 1 {
         let eligible = permanents.into_iter().filter(|id| *id != chosen).collect();
-        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+        let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
             UnlessPaymentKind::Ward
         } else {
             UnlessPaymentKind::Unless
@@ -367,7 +367,7 @@ pub(crate) fn record_discard_pick(
         .into_iter()
         .filter(|id| !picked.contains(id))
         .collect();
-        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+        let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
             UnlessPaymentKind::Ward
         } else {
             UnlessPaymentKind::Unless

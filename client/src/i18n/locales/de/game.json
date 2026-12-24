@@ -1944,9 +1944,11 @@
       "titleExact_one": "Wirf eine Karte ab",
       "titleExact_other": "Wirf {{count}} Karten ab",
       "titleWard": "Schutz — Wirf eine Karte ab",
+      "titleUnless": "Solange nicht — Wirf eine Karte ab",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Schutz",
+        "unless": "Solange nicht",
         "connive": "Tricksen",
         "additionalCost": "Zusätzliche Kosten",
         "manaAbility": "Manafähigkeit"

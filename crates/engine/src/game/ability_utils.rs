@@ -18900,6 +18900,7 @@ mod tests {
     /// companion player slot from COST shape alone, independent of the effect.
     fn declared_target_payer(payer: TargetFilter) -> UnlessPayModifier {
         UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -20411,6 +20412,7 @@ mod tests {
 
         // A declared-target opponent payer (Athreos) surfaces the slot.
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -20438,6 +20440,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -20465,6 +20468,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -22446,6 +22450,7 @@ mod tests {
     #[test]
     fn build_resolved_from_def_preserves_unless_pay_modifier() {
         let modifier = UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },

@@ -1944,9 +1944,11 @@
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
+      "titleUnless": "Chyba że — Odrzuć kartę",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Chyba że",
         "connive": "Connive",
         "additionalCost": "Koszt dodatkowy",
         "manaAbility": "Zdolność manowa"

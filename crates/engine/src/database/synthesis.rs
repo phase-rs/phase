@@ -5790,6 +5790,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
                 .to_string(),
         );
     trigger.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         // CR 702.30a: echo cost may be mana (errata/Urza-block) or non-mana
         // ("Echo—Discard a card"). Map both to the general AbilityCost the
         // unless-pay interceptor + handle_unless_payment already understand.
@@ -5887,6 +5888,7 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
         },
     );
     sacrifice_branch.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::PerCounter {
             counter: CounterType::Age,
             target: TargetFilter::SelfRef,
@@ -7163,6 +7165,7 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
         build_recover_self_change_zone(Zone::Exile),
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana { cost },
         // CR 702.59a: "you may pay" — the controller of the Recover card pays.
         payer: TargetFilter::Controller,
@@ -19089,6 +19092,7 @@ mod echo_synthesis_tests {
         assert!(matches!(
             trigger.unless_pay.as_ref(),
             Some(UnlessPayModifier {
+                kind: _,
                 cost: AbilityCost::Mana {
                     cost: ManaCost::Cost { generic: 3, .. },
                 },

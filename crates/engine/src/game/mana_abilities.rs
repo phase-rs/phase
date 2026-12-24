@@ -8466,10 +8466,12 @@ mod tests {
     #[test]
     fn unless_pay_mill_cost_is_not_a_mana_ability() {
         let mill_unless = crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mill { count: 1 },
             payer: TargetFilter::Opponent,
         };
         let paid_unless = crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: pay_life_one(),
             payer: TargetFilter::Opponent,
         };

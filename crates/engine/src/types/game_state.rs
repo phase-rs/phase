@@ -8606,6 +8606,11 @@ pub enum SimultaneousUnlessAnswer {
 pub struct PendingUnlessEffect {
     #[serde(flatten)]
     pub ability: ResolvedAbility,
+    /// CR 702.21a + CR 118.12a: Typed origin of this payment, carried so a
+    /// prompt and its retries never re-derive it from display text. Defaults
+    /// to `Unless` for serialized data written before this field existed.
+    #[serde(default)]
+    pub kind: UnlessPaymentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
@@ -8617,10 +8622,13 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
             #[serde(flatten)]
             ability: ResolvedAbility,
             #[serde(default)]
+            kind: UnlessPaymentKind,
+            #[serde(default)]
             terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
         }
         let Wire {
             ability,
+            kind,
             terminal_report,
         } = Wire::deserialize(deserializer)?;
         if terminal_report
@@ -8633,6 +8641,7 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
         }
         Ok(Self {
             ability,
+            kind,
             terminal_report,
         })
     }
@@ -8640,8 +8649,13 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
 
 impl From<ResolvedAbility> for PendingUnlessEffect {
     fn from(ability: ResolvedAbility) -> Self {
+        let kind = ability
+            .unless_pay
+            .as_ref()
+            .map_or(UnlessPaymentKind::Unless, |modifier| modifier.kind);
         Self {
             ability,
+            kind,
             terminal_report: None,
         }
     }
@@ -8649,10 +8663,7 @@ impl From<ResolvedAbility> for PendingUnlessEffect {
 
 impl From<Box<ResolvedAbility>> for Box<PendingUnlessEffect> {
     fn from(ability: Box<ResolvedAbility>) -> Self {
-        Box::new(PendingUnlessEffect {
-            ability: *ability,
-            terminal_report: None,
-        })
+        Box::new(PendingUnlessEffect::from(*ability))
     }
 }
 
@@ -29869,15 +29880,15 @@ pub enum NamedChoicePurpose {
     PerPlayerChoiceOrder,
 }
 
-/// CR 702.21a + CR 118.12a: Distinguishes whether a selection-based payment
-/// prompt (discard or sacrifice) originates from a ward ability or an unless
-/// cost. This controls the prompt title shown to the player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum UnlessPaymentKind {
-    #[default]
-    Ward,
-    Unless,
+/// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
+/// engine share one definition of the payment origin. See
+/// `phase_ast::types::ability::UnlessPaymentKind`.
+pub use crate::types::ability::UnlessPaymentKind;
+
+/// Wire default for a payment prompt that predates the typed `kind` field:
+/// CR 702.21a prompts default to Ward, matching the historical behavior.
+fn default_ward_payment_kind() -> UnlessPaymentKind {
+    UnlessPaymentKind::Ward
 }
 
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
@@ -32004,7 +32015,7 @@ pub enum WaitingFor {
         #[serde(default)]
         filter: Option<TargetFilter>,
         /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
-        #[serde(default)]
+        #[serde(default = "default_ward_payment_kind")]
         kind: UnlessPaymentKind,
     },
     /// CR 701.68a: a player chooses the creature receiving an unless payment.
@@ -32043,7 +32054,7 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
         /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
-        #[serde(default)]
+        #[serde(default = "default_ward_payment_kind")]
         kind: UnlessPaymentKind,
     },
     /// CR 118.12: Player must choose permanent(s) to return to hand as unless cost.
@@ -89050,6 +89061,7 @@ mod restored_exact_attack_authority_tests {
                     state.pending_simultaneous_unless = Some(Box::new(PendingSimultaneousUnless {
                         ability: node.clone(),
                         unless_pay: crate::types::ability::UnlessPayModifier {
+                            kind: Default::default(),
                             cost: AbilityCost::Tap,
                             payer: crate::types::ability::TargetFilter::ScopedPlayer,
                         },

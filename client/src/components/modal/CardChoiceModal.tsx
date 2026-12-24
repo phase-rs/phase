@@ -468,9 +468,11 @@ export function CardChoiceModal() {
       const heroEventKey = `${waitingFor.data.event_id}:${waitingFor.data.player}:${waitingFor.data.copies_pending}:${waitingFor.data.answers?.length ?? 0}:${waitingFor.data.cards.join(",")}`;
       return <HeroEventModal key={heroEventKey} data={waitingFor.data} />;
     }
-    case "WardDiscardChoice":
+    case "WardDiscardChoice": {
       if (!canActForWaitingState) return null;
-      const isWard = waitingFor.data.kind === "ward";
+      // Default to Ward title for backward compatibility with older servers
+      // that don't send the `kind` field. Only show Unless title when explicitly "unless".
+      const isWard = waitingFor.data.kind !== "unless";
       return (
         <DiscardModal
           key={waitingFor.data.cards.join(",")}
@@ -479,6 +481,7 @@ export function CardChoiceModal() {
           reason={t(isWard ? "cardChoice.discard.reason.ward" : "cardChoice.discard.reason.unless")}
         />
       );
+    }
     case "WardSacrificeChoice":
       if (!canActForWaitingState) return null;
       return null;

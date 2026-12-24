@@ -23,7 +23,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, CardSelectionMode, QuantityExpr};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{UnlessPaymentKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -394,4 +394,39 @@ fn plain_ward_discard_still_offers_every_hand_card() {
     let mut expected = vec![a, b];
     expected.sort();
     assert_eq!(offered, expected, "every hand card may pay a plain discard");
+}
+
+/// CR 702.21a: Ward discard prompts must carry kind=Ward so the client shows
+/// the correct "Ward — Discard a card" title instead of "Unless — Discard a card".
+#[test]
+fn ward_discard_prompt_carries_kind_ward() {
+    let mut board = target_warded_creature(
+        "Arna Kennerüd, Skycaptain",
+        4,
+        &["Double", "Flying", "Lifelink", "Ward"],
+        ARNA,
+        |s| {
+            let a = s.add_card_to_hand(P1, "Card A");
+            (vec![a], vec![])
+        },
+    );
+
+    // Pay the ward cost to reach the discard choice prompt
+    assert_discard_payment_prompt(&board.runner);
+    board
+        .runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .unwrap();
+
+    let WaitingFor::WardDiscardChoice { kind, .. } = &board.runner.state().waiting_for else {
+        panic!(
+            "expected WardDiscardChoice prompt, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        *kind,
+        UnlessPaymentKind::Ward,
+        "Ward discard prompt must have kind=Ward"
+    );
 }

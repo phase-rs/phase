@@ -17475,6 +17475,7 @@ mod tests {
         ];
         let mut paying = allowlisted();
         paying.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         });
@@ -17571,6 +17572,7 @@ mod tests {
             )
         };
         let rider = || UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         };

@@ -1304,13 +1304,19 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     };
 
     let mut pending_effect = ability.clone();
+    let kind = pending_effect
+        .unless_pay
+        .as_ref()
+        .map_or(UnlessPaymentKind::Unless, |modifier| modifier.kind);
     pending_effect.player_scope = None;
     pending_effect.unless_pay = None;
     if let Effect::Token { owner, .. } = &mut pending_effect.effect {
         *owner = TargetFilter::OriginalController;
     }
+    let mut pending_effect: crate::types::game_state::PendingUnlessEffect = pending_effect.into();
+    pending_effect.kind = kind;
     state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
-        pending_effect: Box::new(pending_effect.into()),
+        pending_effect: Box::new(pending_effect),
         remaining_players: remaining_players.to_vec(),
         declining_players: Vec::new(),
         current_player: *current_player,
@@ -1329,7 +1335,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
     state.set_waiting_for(WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
-        pending_effect: Box::new(pending.pending_effect.ability.clone().into()),
+        pending_effect: pending.pending_effect.clone(),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -1491,12 +1497,8 @@ fn handle_player_scope_token_unless_payment(
         .as_ref()
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
-        .ability
         .clone();
-    let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
-        pending_effect,
-    ));
-    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
         UnlessPaymentKind::Ward
     } else {
         UnlessPaymentKind::Unless
@@ -4169,7 +4171,7 @@ fn finish_chosen_discard_payment(
                 events,
             );
         }
-        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+        let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
             UnlessPaymentKind::Ward
         } else {
             UnlessPaymentKind::Unless
@@ -4509,7 +4511,7 @@ pub(crate) fn prepare_unless_selection_payment(
                     eligible: hand_cards,
                 })
             } else {
-                let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
                     UnlessPaymentKind::Ward
                 } else {
                     UnlessPaymentKind::Unless
@@ -4540,7 +4542,7 @@ pub(crate) fn prepare_unless_selection_payment(
                 if eligible.len() < *count as usize {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
-                    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
                         UnlessPaymentKind::Ward
                     } else {
                         UnlessPaymentKind::Unless
@@ -4578,7 +4580,7 @@ pub(crate) fn prepare_unless_selection_payment(
                 ) {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
-                    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                    let kind = if pending_effect.kind == UnlessPaymentKind::Ward {
                         UnlessPaymentKind::Ward
                     } else {
                         UnlessPaymentKind::Unless
@@ -4958,6 +4960,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                         events,
                     );
                 }
+                let kind = pending_effect.kind;
                 state.set_waiting_for(WaitingFor::WardSacrificeChoice {
                     player,
                     permanents: eligible,
@@ -4965,7 +4968,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                     remaining: remaining - 1,
                     min_total_power: None,
                     trigger_event,
-                    kind: UnlessPaymentKind::Ward,
+                    kind,
                 });
                 Ok(state.waiting_for.clone())
             } else {
@@ -6033,6 +6036,7 @@ mod tests {
             let mut second = payment_root(100);
             second.sub_link = SubAbilityLink::SequentialSibling;
             second.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+                kind: Default::default(),
                 cost: zero_payment(),
                 payer: TargetFilter::Controller,
             });
@@ -6296,6 +6300,7 @@ mod tests {
         let mut definition = AbilityDefinition::new(AbilityKind::Spell, gain_life(5));
         definition.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
         definition.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_payment(),
             payer: TargetFilter::Controller,
         });

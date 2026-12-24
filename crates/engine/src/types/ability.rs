@@ -3709,6 +3709,7 @@ mod chosen_target_slots_tests {
             excess: None,
         };
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },

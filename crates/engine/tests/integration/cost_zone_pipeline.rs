@@ -7092,6 +7092,7 @@ fn masked_unless_payment_root_mana_batch_stays_queued_until_the_owner_settles() 
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -7835,6 +7836,7 @@ fn unless_pay_one_punisher() -> AbilityDefinition {
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
