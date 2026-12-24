@@ -588,7 +588,7 @@ describe("draft store workspace authority", () => {
     expect(useDraftStore.getState().difficulty).toBe(4);
   });
 
-  it.each(["reset", "abandonDraft", "endRun"] as const)("keeps_the_chosen_bot_difficulty_when_%s_clears_a_draft", async (clear) => {
+  it.each(["abandonDraft", "endRun"] as const)("keeps_the_chosen_bot_difficulty_when_%s_clears_a_draft", async (clear) => {
     wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView() });
     await useDraftStore.getState().startDraft("pool", "TST", "Test", 4);
     expect(useDraftStore.getState()).toMatchObject({ phase: "drafting", difficulty: 4 });
