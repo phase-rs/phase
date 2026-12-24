@@ -601,10 +601,20 @@ fn copies_without_a_retarget_pause_or_a_following_instruction_are_unchanged() {
     assert_eq!(bounces(&settled.events, Some(reversal)), 1);
 }
 
+struct FoomShatter {
+    copies: usize,
+    at_prompts: Vec<u32>,
+    /// Fin Fang Foom's +1/+1 counters and the stack's size right after the last
+    /// copy's target choice.
+    after_last_answer: (u32, usize),
+    counters: u32,
+}
+
 /// Fin Fang Foom under `staffs` Twinning Staffs; P0 casts Shatter at P1's Ornithopter.
 /// Returns the copies of Shatter, Fin Fang Foom's +1/+1 counters at each copy's
-/// target choice, and its +1/+1 counters once the stack is empty.
-fn fin_fang_foom_shatter(staffs: usize) -> (usize, Vec<u32>, u32) {
+/// target choice and right after the last one, and its +1/+1 counters once the
+/// stack is empty.
+fn fin_fang_foom_shatter(staffs: usize) -> FoomShatter {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -633,21 +643,35 @@ fn fin_fang_foom_shatter(staffs: usize) -> (usize, Vec<u32>, u32) {
             .unwrap_or(0)
     };
     let mut at_prompts = Vec::new();
+    let mut after_last_answer = None;
     let mut events = Vec::new();
     for _ in 0..128 {
         let state = runner.state();
-        let action = match &state.waiting_for {
+        let answer = match &state.waiting_for {
             WaitingFor::Priority { .. } if state.stack.is_empty() => {
-                return (copies_of(&events, shatter), at_prompts, counters(&runner));
+                return FoomShatter {
+                    copies: copies_of(&events, shatter),
+                    at_prompts,
+                    after_last_answer: after_last_answer.expect("a copy chose its targets"),
+                    counters: counters(&runner),
+                };
             }
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::Priority { .. } => false,
             WaitingFor::CopyRetarget { .. } => {
                 at_prompts.push(counters(&runner));
-                GameAction::KeepAllCopyTargets
+                true
             }
             other => panic!("unexpected prompt: {other:?}"),
         };
+        let action = if answer {
+            GameAction::KeepAllCopyTargets
+        } else {
+            GameAction::PassPriority
+        };
         events.extend(runner.act(action).expect("legal action").events);
+        if answer {
+            after_last_answer = Some((counters(&runner), runner.state().stack.len()));
+        }
     }
     panic!("the stack did not empty");
 }
@@ -657,10 +681,20 @@ fn fin_fang_foom_puts_its_counters_once_after_every_staff_copy() {
     // CR 614.5 + CR 616.1: each Staff replaces the trigger's one copy event once;
     // CR 707.10: the copies are not cast; CR 608.2c: the counters follow the copy once.
     for staffs in 0..3 {
-        let (copies, at_prompts, counters) = fin_fang_foom_shatter(staffs);
-        assert_eq!(copies, staffs + 1);
-        assert_eq!(at_prompts.len(), copies, "each copy chose its targets");
-        assert!(at_prompts.iter().all(|&count| count == 0), "{at_prompts:?}");
-        assert_eq!(counters, 2);
+        let run = fin_fang_foom_shatter(staffs);
+        assert_eq!(run.copies, staffs + 1);
+        assert_eq!(
+            run.at_prompts.len(),
+            run.copies,
+            "each copy chose its targets"
+        );
+        assert!(
+            run.at_prompts.iter().all(|&count| count == 0),
+            "{:?}",
+            run.at_prompts
+        );
+        // Shatter and every copy are still on the stack when the counters land.
+        assert_eq!(run.after_last_answer, (2, run.copies + 1));
+        assert_eq!(run.counters, 2);
     }
 }
