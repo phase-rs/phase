@@ -2625,7 +2625,7 @@ fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
         for member in [alteration, serra, mirror.object_id] {
             assert!(record.co_departed.contains(&member));
         }
-        // CR 603.10a: the host's LKI keeps the values its departure observation read.
+        // CR 608.2h: the host's LKI keeps the values its departure observation read.
         let host = record.trigger_source_context().unwrap().identity.reference;
         let observed = serde_json::to_value(&record.departure_copy).unwrap();
         let lki = &runner.state().lki_copiable_values_by_incarnation[&bear][&host.incarnation];
@@ -2776,8 +2776,7 @@ fn ratadrabik_v0149_save_of_a_destroyed_single_faced_card_still_loads() {
 
 #[test]
 fn ratadrabik_v0149_save_reads_only_the_departure_its_trigger_names() {
-    // CR 608.2h: "that creature" is Boromir; Delver is not legendary, so its
-    // earlier death triggered nothing.
+    // CR 603.2: Delver is not legendary, so only Boromir's death triggered Ratadrabik and "that creature" is Boromir.
     let (mut runner, donors) = murder_donors(&[RATADRABIK], &[DELVER, BOROMIR]);
     assert_eq!(runner.state().stack.len(), 1);
     let mut save = capture_save(&mut runner);
