@@ -13,7 +13,10 @@ use engine::types::actions::GameAction;
 use engine::types::events::LossReason;
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_record::{FinishedGame, GameDeparture, GameRecord};
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreFinalization, TrustedGameStateEnvelope,
+    WaitingFor,
+};
 use engine::types::identifiers::CardId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -284,11 +287,14 @@ fn a_drawn_archenemy_game_ranks_the_heroes_together() {
     assert_over(&runner, true);
     let result = only_result(&runner);
     assert_eq!(result.departures.len(), 2);
-    assert!(
-        places(&result)
-            .iter()
-            .all(|(_, place, won)| *place == 1 && !won),
-        "{result:?}"
+    assert_eq!(
+        places(&result),
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![P2], 1, false),
+            (vec![P3], 1, false),
+        ]
     );
 }
 
@@ -393,28 +399,40 @@ fn every_viewer_receives_the_same_record() {
     }
 }
 
+/// A save as the engine's hosts write it.
+fn save(state: &GameState) -> serde_json::Value {
+    serde_json::to_value(TrustedGameStateEnvelope::capture(state.clone())).expect("save")
+}
+
+/// The checked restore of [`save`], with its finalization.
+fn restore(save: serde_json::Value) -> GameState {
+    let save: PersistedGameState = serde_json::from_value(save).expect("read the save");
+    assert!(matches!(save, PersistedGameState::Trusted(_)));
+    save.prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .and_then(|prepared| prepared.finalize_immediately())
+        .expect("restore")
+}
+
 /// A display-only value always compares equal, so this compares what it holds.
 #[test]
 fn a_save_keeps_the_record_and_an_older_save_is_marked() {
     let mut runner = free_for_all(4);
     assert!(
-        serde_json::to_value(runner.state())
-            .expect("save")
-            .get("game_record")
-            .is_none(),
+        save(runner.state())["state"].get("game_record").is_none(),
         "a game nobody left saves no new key"
     );
     concede(&mut runner, P3);
-    let mut save = serde_json::to_value(runner.state()).expect("save");
-    let restored: GameState = serde_json::from_value(save.clone()).expect("restore");
-    assert!(!restored.game_record.is_none());
+    let mut saved = save(runner.state());
+    let restored = restore(saved.clone());
+    assert_eq!(record(&restored).departures.len(), 1);
     assert_eq!(restored.game_record.get(), runner.state().game_record.get());
 
-    save.as_object_mut()
+    saved["state"]
+        .as_object_mut()
         .expect("an object")
         .remove("game_record")
         .expect("the key an older version did not write");
-    let restored: GameState = serde_json::from_value(save).expect("restore an older save");
+    let restored = restore(saved);
     assert!(derive_views(&restored, None).game_record.is_none());
 
     let mut runner = GameRunner::from_state(restored);
@@ -435,8 +453,8 @@ fn a_save_keeps_the_record_and_an_older_save_is_marked() {
     assert_eq!(lives(&result), [Some(20), Some(20), Some(20), None]);
 
     // The save of a finished game keeps its result.
-    let save = serde_json::to_value(runner.state()).expect("save");
-    let restored: GameState = serde_json::from_value(save).expect("restore a finished game");
+    let restored = restore(save(runner.state()));
+    assert_eq!(record(&restored).finished, [result]);
     assert_eq!(restored.game_record.get(), runner.state().game_record.get());
     assert_eq!(derive_views(&restored, None).shown_result, Some(0));
 }

@@ -792,7 +792,8 @@ mod tests {
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        ActivePlayerControl, CompanionDeclaration, PersistedGameState, ScheduledTurnControl,
+        ActivePlayerControl, CompanionDeclaration, PersistedGameState,
+        PersistedRestoreFinalization, ScheduledTurnControl, TrustedGameStateEnvelope,
     };
     use crate::types::mana::ManaCost;
     use crate::types::stickers::StickerKind;
@@ -1475,12 +1476,21 @@ mod tests {
             assert_eq!(shown(&decided), None, "game one did not decide the match");
         }
 
-        let mut left_while_sideboarding = state.clone();
-        let _ = crate::game::elimination::concede(
-            &mut left_while_sideboarding,
-            PlayerId(0),
-            &mut Vec::new(),
+        // `game_end` is not saved, so after a load only the match phase says that game one is
+        // over.
+        let saved = serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
+            .expect("save while sideboarding");
+        let mut left_while_sideboarding = serde_json::from_str::<PersistedGameState>(&saved)
+            .expect("read the save")
+            .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+            .and_then(|prepared| prepared.finalize_immediately())
+            .expect("restore");
+        assert!(left_while_sideboarding.game_end.is_none());
+        assert_eq!(
+            left_while_sideboarding.match_phase,
+            MatchPhase::BetweenGames
         );
+        concede(&mut left_while_sideboarding, PlayerId(0));
         assert!(left_while_sideboarding.players[0].is_eliminated);
         assert_eq!(
             left_while_sideboarding.game_record.get(),

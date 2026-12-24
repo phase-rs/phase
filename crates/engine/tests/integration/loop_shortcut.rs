@@ -228,6 +228,52 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
     assert_eq!(result.standings[1].life, None);
 }
 
+/// Marauding Blight-Priest and Exquisite Blood. Without an answer in P1's hand the engine crowns
+/// P0 and P1's life total is unbounded. With one, P1 accepts a number of repetitions, which are
+/// played, so P1 leaves with the life total they reached.
+#[test]
+fn a_printed_drain_shows_a_life_total_only_where_its_repetitions_are_played() {
+    let lives = |runner: &GameRunner| -> Vec<Option<i32>> {
+        let standings = recorded_result(runner).standings;
+        assert_eq!(
+            standings
+                .iter()
+                .map(|standing| (standing.players.clone(), standing.won))
+                .collect::<Vec<_>>(),
+            [(vec![P0], true), (vec![P1], false)]
+        );
+        standings.iter().map(|standing| standing.life).collect()
+    };
+
+    let (mut crowned, wine) = setup_2p_drain(LoopDetectionMode::Interactive);
+    let _ = crowned.cast(wine).resolve();
+    let (_events, end) = drive_collect(&mut crowned, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(
+        life(&crowned, P1) > 0 && !is_eliminated(&crowned, P1),
+        "reach guard: the shortcut ended the game"
+    );
+    assert_eq!(lives(&crowned), [None, None]);
+
+    let (mut played, wine, _bolt, _priest) = setup_2p_blight_priest_drain();
+    let _ = played.cast(wine).resolve();
+    let (_events, offer) = drive_collect(&mut played, 500);
+    assert!(
+        matches!(offer, WaitingFor::LoopShortcut { .. }),
+        "{offer:?}"
+    );
+    declare_and_accept(&mut played, IterationCount::Fixed(19));
+    assert_eq!(
+        played.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        lives(&played),
+        [Some(life(&played, P0)), Some(life(&played, P1))]
+    );
+    assert!(life(&played, P1) <= 0);
+}
+
 fn recorded_result(runner: &GameRunner) -> engine::types::game_record::FinishedGame {
     let record = runner.state().game_record.get().as_ref();
     let finished = &record.expect("the game is recorded").finished;
