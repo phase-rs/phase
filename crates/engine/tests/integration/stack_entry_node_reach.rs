@@ -8,8 +8,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TriggerCondition,
+    AbilityCost, AbilityKind, Effect, MultiTargetSpec, QuantityExpr, ResolvedAbility,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -933,6 +933,26 @@ fn every_routed_single_target_effect_acts_on_its_declared_target() {
             vec![TargetRef::Object(aimed)],
             "{card}"
         );
+    }
+}
+
+/// CR 115.6: "up to one target creature phases out" with no target chosen acts
+/// on nothing; with one chosen, it acts only on that creature.
+#[test]
+fn talon_gates_phase_out_acts_on_nothing_when_its_target_is_declined() {
+    let phase_out: Effect = serde_json::from_str(
+        r#"{"type":"PhaseOut","target":{"type":"Typed","type_filters":["Creature"],"controller":null,"properties":[]}}"#,
+    )
+    .expect("parsed effect");
+    let mut state = GameState::new_two_player(42);
+    let aimed = creature(&mut state, PlayerId(0));
+    creature(&mut state, PlayerId(0));
+    for targets in [vec![], vec![TargetRef::Object(aimed)]] {
+        let source = spell_object(&mut state, PlayerId(1));
+        let mut root = node(phase_out.clone(), targets.clone(), source);
+        root.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
+        let entry = push_spell(&mut state, PlayerId(1), root);
+        assert_eq!(reach(&state, entry)[0].2, targets);
     }
 }
 
@@ -3924,8 +3944,12 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
             Vec::new(),
             source,
         );
-        // Every creature the filter matches, not a target to choose.
-        phase_out.optional_targeting = true;
+        // CR 115.10a: every creature the filter matches, not a target to choose.
+        // `Resolution` is how another phase-out that announces no target,
+        // "Enchanted creature phases out" (Vanishing), is timed. Synthetic: no
+        // printed phase-out selects by power. The nearest card is The City on the
+        // Edge of Forever, "All artifacts and creatures phase out".
+        phase_out.target_choice_timing = TargetChoiceTiming::Resolution;
         let mut root = node(first, Vec::new(), source);
         root.sub_ability = Some(Box::new(phase_out));
         state.stack.push_back(StackEntry {
