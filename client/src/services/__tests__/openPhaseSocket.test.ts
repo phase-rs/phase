@@ -1726,6 +1726,10 @@ describe("openPhaseSocket — codec stream, recovery and teardown", () => {
   });
 });
 
+// These frames are megabytes of real gzip: inflating them outlasts waitFor's
+// second on a busy machine.
+const INFLATE_WAIT = { timeout: 10_000 };
+
 describe("openPhaseSocket — bounded expanded codec backlog", () => {
   // Count includes the logical active decode; bytes bound only queued backlog.
   const messageLimit = 64;
@@ -1791,7 +1795,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
       expect(full[0]).toBe(0x01);
       expect(delta[0]).toBe(0x01);
       raw.deliverMessage(full.buffer);
-      await vi.waitFor(() => expect(fake.decode).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(fake.decode).toHaveBeenCalledOnce(), INFLATE_WAIT);
 
       if (bound === "message count") {
         // One active Full plus 64 queued Deltas exceeds the 64-message budget.
@@ -1805,7 +1809,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
         raw.deliverMessage((await encodeJsonEnvelope(paddedFrame("Delta"))).buffer);
       }
 
-      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce(), INFLATE_WAIT);
       expect(recovery.mock.calls).toEqual([[
         { kind: "failed", reason: "receiveOverload", joinCredentials: null },
       ]]);
@@ -1830,6 +1834,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
       expect(fake.close).toHaveBeenCalledOnce();
       expect(raw.close).toHaveBeenCalledOnce();
     },
+    15_000,
   );
 
   it("preserves FIFO delivery and restores the message budget as each backlog drains", async () => {
@@ -1957,7 +1962,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
       const closed = vi.fn();
       socket.ws.onclose = closed;
       raw.deliverMessage(compressed.buffer);
-      await vi.waitFor(() => expect(fake.decode).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(fake.decode).toHaveBeenCalledOnce(), INFLATE_WAIT);
       expect(raw.close).not.toHaveBeenCalled();
       expect(fake.close).not.toHaveBeenCalled();
       if (bound === "another oversized Full") {
@@ -1970,7 +1975,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
         // This must be the overflowing frame, not the active large Full.
         raw.deliverMessage((await encodeJsonEnvelope(paddedFrame("Delta"))).buffer);
       }
-      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce(), INFLATE_WAIT);
       expect(recovery.mock.calls).toEqual([[
         { kind: "failed", reason: "receiveOverload", joinCredentials: null },
       ]]);
@@ -1991,6 +1996,7 @@ describe("openPhaseSocket — bounded expanded codec backlog", () => {
       expect(fake.close).toHaveBeenCalledOnce();
       expect(raw.close).toHaveBeenCalledOnce();
     },
+    15_000,
   );
 });
 
