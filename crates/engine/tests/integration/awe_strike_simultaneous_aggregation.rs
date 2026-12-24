@@ -17,6 +17,7 @@
 //!
 //! Oracle texts are verbatim (Scryfall).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -65,7 +66,11 @@ fn counters_on(runner: &GameRunner, obj: ObjectId) -> u32 {
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -260,7 +265,7 @@ fn one_shot_prevention_covering_redirected_and_trample_portions_aggregates() {
                         });
                     let awe_door = candidates
                         .iter()
-                        .position(|c| c.description == "Prevent damage")
+                        .position(|c| c.description == "Prevent damage with Awe Strike")
                         .unwrap_or_else(|| {
                             panic!("Awe must be offered alongside, got {candidates:?}")
                         });
@@ -328,13 +333,13 @@ fn one_shot_prevention_covering_redirected_and_trample_portions_aggregates() {
          pre-fix it triggers twice for (1+1) + (2+1) = 5"
     );
     assert_eq!(
-        runner.state().objects[&y].damage_marked,
+        runner.state().objects[&y].damage_marked(Reader::Outside),
         0,
         "reach guard: the redirected 1 never touched Y"
     );
     assert_eq!(runner.state().objects[&y].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&x].damage_marked,
+        runner.state().objects[&x].damage_marked(Reader::Outside),
         1,
         "reach guard: Y's independent combat damage still occurred"
     );

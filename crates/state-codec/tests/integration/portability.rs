@@ -202,6 +202,7 @@ fn produce_native_portability_corpus() {
         }
     };
     let header = ReplayHeader {
+        accepted_registrations: None,
         seed: 88,
         player_count: 2,
         first_player: Some(0),

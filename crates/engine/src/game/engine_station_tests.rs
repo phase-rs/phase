@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::object_reads::Reader;
 use crate::game::zones::create_object;
 use crate::types::ability::{
     ContinuousModification, StaticCondition, StaticDefinition, TargetFilter,
@@ -49,10 +50,10 @@ fn setup_station_scenario() -> (GameState, ObjectId, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&power_5).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
-        obj.base_power = Some(5);
-        obj.base_toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
+        obj.set_copiable_base_power(Some(5));
+        obj.set_copiable_base_toughness(Some(5));
     }
 
     let power_2 = create_object(
@@ -65,10 +66,10 @@ fn setup_station_scenario() -> (GameState, ObjectId, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&power_2).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     (state, spacecraft_id, power_5, power_2)
@@ -165,7 +166,7 @@ fn station_resolution_taps_creature_and_adds_counters_equal_to_power() {
         .objects
         .get(&spacecraft_id)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0);
@@ -189,7 +190,7 @@ fn station_resolution_taps_creature_and_adds_counters_equal_to_power() {
         .objects
         .get(&spacecraft_id)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0);
@@ -226,8 +227,8 @@ fn stationed_perpetual_grant_keywords_applies_to_stationing_creature() {
                 },
             ));
         let obj = state.objects.get_mut(&spacecraft_id).unwrap();
-        obj.trigger_definitions.push(trigger_def.clone());
         std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger_def);
+        obj.materialize_base_trigger_definitions();
     }
     reindex_object_triggers(&mut state, spacecraft_id);
 
@@ -369,7 +370,7 @@ fn station_resolution_uses_snapshot_power_when_tapped_creature_leaves_battlefiel
         .objects
         .get(&spacecraft_id)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0);

@@ -1,3 +1,4 @@
+import { FifoWebLocks } from "./fifoWebLocks";
 import "fake-indexeddb/auto";
 import { createStore, get, set } from "idb-keyval";
 import { vi } from "vitest";
@@ -6,111 +7,6 @@ import { setSavedDeckTxnLockWaitForTests, type SavedDeckTxn } from "../../servic
 
 /** A cast to `SavedDeckTxn` for calling a token-gated primitive directly in test code. */
 export const testSavedDeckTxn = {} as SavedDeckTxn;
-
-interface HeldLock {
-  name: string;
-  mode: "exclusive";
-}
-
-interface QueuedRequest {
-  name: string;
-  resolve: () => void;
-  reject: (error: Error) => void;
-  signal?: AbortSignal;
-  onAbort?: () => void;
-}
-
-/**
- * An in-memory, single-realm LockManager: two simulated tabs in one test share it, exactly as
- * same-origin tabs share one lock manager.
- */
-class FifoWebLocks {
-  private held = new Map<string, HeldLock>();
-  private queues = new Map<string, QueuedRequest[]>();
-
-  request<T>(
-    name: string,
-    options: { mode?: "exclusive" | "shared"; signal?: AbortSignal; ifAvailable?: boolean; steal?: boolean },
-    callback: () => Promise<T>,
-  ): Promise<T> {
-    if (options.mode === "shared" || options.ifAvailable || options.steal) {
-      throw new TypeError("FifoWebLocks models exclusive, non-ifAvailable, non-steal requests only");
-    }
-    const signal = options.signal;
-    if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new DOMException("aborted", "AbortError"));
-    }
-    return new Promise<T>((resolvePromise, rejectPromise) => {
-      const grant = () => {
-        this.held.set(name, { name, mode: "exclusive" });
-        queueMicrotask(() => {
-          if (signal?.aborted) {
-            this.held.delete(name);
-            this.advance(name);
-            rejectPromise(signal.reason ?? new DOMException("aborted", "AbortError"));
-            return;
-          }
-          callback().then(
-            (value) => {
-              this.held.delete(name);
-              this.advance(name);
-              resolvePromise(value);
-            },
-            (error) => {
-              this.held.delete(name);
-              this.advance(name);
-              rejectPromise(error);
-            },
-          );
-        });
-      };
-
-      if (!this.held.has(name)) {
-        grant();
-        return;
-      }
-
-      const entry: QueuedRequest = {
-        name,
-        resolve: grant,
-        reject: rejectPromise,
-      };
-      if (signal) {
-        entry.onAbort = () => {
-          const queue = this.queues.get(name);
-          if (!queue) return;
-          const index = queue.indexOf(entry);
-          if (index !== -1) queue.splice(index, 1);
-          entry.reject(signal.reason ?? new DOMException("aborted", "AbortError"));
-        };
-        signal.addEventListener("abort", entry.onAbort);
-      }
-      const queue = this.queues.get(name) ?? [];
-      queue.push(entry);
-      this.queues.set(name, queue);
-    });
-  }
-
-  private advance(name: string): void {
-    const queue = this.queues.get(name);
-    if (!queue || queue.length === 0) return;
-    const next = queue.shift()!;
-    if (next.signal && next.onAbort) next.signal.removeEventListener("abort", next.onAbort);
-    if (next.signal?.aborted) {
-      next.reject(next.signal.reason ?? new DOMException("aborted", "AbortError"));
-      this.advance(name);
-      return;
-    }
-    next.resolve();
-  }
-
-  query(): Promise<{ held: { name: string; mode: string }[]; pending: { name: string; mode: string }[] }> {
-    return Promise.resolve({
-      held: [...this.held.values()].map(({ name, mode }) => ({ name, mode })),
-      pending: [...this.queues.values()].flatMap((queue) => queue.map((r) => ({ name: r.name, mode: "exclusive" }))),
-    });
-  }
-}
 
 /** A double whose `request` rejects before granting, modeling a refused lock request. */
 export function refusingWebLocks(error: DOMException): { request: () => Promise<never>; query: () => Promise<{ held: never[]; pending: never[] }> } {

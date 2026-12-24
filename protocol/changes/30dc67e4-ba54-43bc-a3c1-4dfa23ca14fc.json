@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Carry pawprint modal header provenance and an instruction-local chosen card type"
+}

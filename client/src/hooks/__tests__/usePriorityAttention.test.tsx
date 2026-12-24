@@ -11,7 +11,6 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePriorityAttentionStore } from "../../stores/priorityAttentionStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
 import { buildGameObject } from "../../test/factories/gameObjectFactory.ts";
 import {
   buildFormatConfig,
@@ -85,7 +84,7 @@ describe("usePriorityAttentionController", () => {
       waitingFor: null,
       autoPassRecommended: false,
     });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });
@@ -134,13 +133,35 @@ describe("usePriorityAttentionController", () => {
     const { result } = mount();
 
     act(() => {
-      useUiStore.setState({ fullControl: true });
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
       vi.advanceTimersByTime(MIN_WAIT_BEFORE_ALERT_MS);
     });
     commit(LOCAL, true);
 
     expect(result.current.cue).toBe("announced");
     expect(result.current.chimeCount).toBe(0);
+  });
+
+  it("treats a live Auto-pass over a saved Full Control as Auto-pass", () => {
+    const { result } = mount();
+
+    act(() => {
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+      vi.advanceTimersByTime(MIN_WAIT_BEFORE_ALERT_MS * 2);
+    });
+    const waitingFor = buildPriorityWaitingFor({ type: "Priority", data: { player: LOCAL } });
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...stateWithPriorityOn(LOCAL),
+          priority_passing_modes: { [LOCAL]: "AutoPass" },
+        },
+        waitingFor,
+        autoPassRecommended: true,
+      });
+    });
+
+    expect(result.current).toEqual({ cue: "none", chimeCount: 0 });
   });
 
   it("stays silent when the opponent holds priority", () => {
@@ -604,7 +625,7 @@ describe("windows that differ only below the phase", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, autoPassRecommended: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });
@@ -742,7 +763,7 @@ describe("presence and visibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, autoPassRecommended: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });

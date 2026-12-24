@@ -10,6 +10,7 @@
 //! instances (CR 510.2) are preserved while only pre-batch damage heals.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::events::GameEvent;
@@ -63,7 +64,7 @@ fn wolverine_noncombat_separate_instance_heals_prior_damage() {
         "Wolverine's inline heal must not leave a dead post-replacement drain"
     );
     assert_eq!(
-        runner.state().objects[&wolverine].damage_marked,
+        runner.state().objects[&wolverine].damage_marked(Reader::Outside),
         2,
         "first instance marks 2"
     );
@@ -77,7 +78,7 @@ fn wolverine_noncombat_separate_instance_heals_prior_damage() {
     )
     .expect("second damage resolves");
     assert_eq!(
-        runner.state().objects[&wolverine].damage_marked,
+        runner.state().objects[&wolverine].damage_marked(Reader::Outside),
         2,
         "CR 120.6: prior 2 healed, only the new 2 remains (not 4)"
     );
@@ -108,7 +109,7 @@ fn wolverine_single_large_instance_is_not_prevented() {
     )
     .expect("damage resolves");
     assert_eq!(
-        runner.state().objects[&wolverine].damage_marked,
+        runner.state().objects[&wolverine].damage_marked(Reader::Outside),
         5,
         "the new instance is dealt in full (5), not prevented — lethal vs toughness 5"
     );
@@ -133,7 +134,7 @@ fn wolverine_combat_batch_preserves_same_batch_damage() {
     let mut runner = scenario.build();
 
     assert_eq!(
-        runner.state().objects[&wolverine].damage_marked,
+        runner.state().objects[&wolverine].damage_marked(Reader::Outside),
         1,
         "precondition: pre-batch marked damage is 1"
     );
@@ -146,7 +147,8 @@ fn wolverine_combat_batch_preserves_same_batch_damage() {
 
     let wolverine_obj = &runner.state().objects[&wolverine];
     assert_eq!(
-        wolverine_obj.damage_marked, 4,
+        wolverine_obj.damage_marked(Reader::Outside),
+        4,
         "CR 510.2: pre-batch 1 healed, both same-batch combat instances (2+2) preserved"
     );
     assert_eq!(

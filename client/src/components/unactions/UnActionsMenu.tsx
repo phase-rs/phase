@@ -60,16 +60,26 @@ export function UnActionsMenu() {
   };
 
   return (
-    <div className="fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2">
+    // When the log stacks below the board, give the launcher the first 44px
+    // of the log header, 9px below the top border, clear of the land piles.
+    <div data-un-launcher="" className={[
+      "pointer-events-none fixed left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto",
+      "[--un-bottom:7rem] max-lg:[body:has([data-log-open])_&]:[--un-bottom:calc(min(50dvh,28rem)_-_53px)]",
+      "max-lg:[body:has([data-log-open])_&]:[--spacing:4px] max-lg:[body:has([data-peek-tab])_&]:[--spacing:4px]",
+      "max-lg:[body:has([data-peek-tab])_&]:[--text-sm:min(0.875rem,18px)]",
+      "bottom-[var(--un-bottom)] max-h-[calc(100dvh_-_var(--un-bottom)_-_env(safe-area-inset-top,0px))]",
+    ].join(" ")}>
       <AnimatePresence>
         {open && (
           <motion.div
-            className="w-56 rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
+            className="w-56 max-w-[calc(100dvw_-_1.5rem_-_env(safe-area-inset-left,0px)_-_env(safe-area-inset-right,0px))] ml-[env(safe-area-inset-left,0px)] overflow-y-auto rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
             initial={{ opacity: 0, y: 12, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.95 }}
             role="menu"
             aria-label={t("unActions.menu.title")}
+            // A moved-aside dialog's restore tab yields while this is open (`PEEK_RESTORE_TAB`).
+            data-peek-yields=""
           >
             <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-[0.2em] text-fuchsia-200">
               {t("unActions.menu.title")}
@@ -136,7 +146,18 @@ export function UnActionsMenu() {
           setSpeaking(null);
           setText("");
         }}
-        className={gameButtonClass({ tone: "indigo", size: "md", className: "text-xl" })}
+        // Shift the button alone beside left-side Restore. The 5.25rem
+        // allowance includes a left-docked stack. Leave a 12px margin and
+        // the 44px button inside the opposite safe edge on narrow phones.
+        className={gameButtonClass({ tone: "indigo", size: "md", className: [
+          "relative shrink-0 text-xl left-[env(safe-area-inset-left,0px)]",
+          "[--un-shift:min(5.25rem_+_env(safe-area-inset-left,0px),100dvw_-_env(safe-area-inset-right,0px)_-_68px)]",
+          "[body:has([data-peek-tab])_&]:[@media(max-height:499px)]:left-[var(--un-shift)]",
+          "[body:has([data-peek-tab=square])_&]:left-[var(--un-shift)]",
+          "max-lg:[body:has([data-peek-tab])_&]:size-11 max-lg:[body:has([data-peek-tab])_&]:p-0 max-lg:[body:has([data-peek-tab])_&]:text-[20px]",
+          "max-lg:[body:has([data-log-open])_&]:left-[env(safe-area-inset-left,0px)]!",
+          "max-lg:[body:has([data-log-open])_&]:size-11 max-lg:[body:has([data-log-open])_&]:p-0 max-lg:[body:has([data-log-open])_&]:text-[20px]",
+        ].join(" ") })}
       >
         {"\u{1F3AD}"}
       </button>

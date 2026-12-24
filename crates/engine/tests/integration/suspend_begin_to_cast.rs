@@ -9,21 +9,22 @@ use engine::ai_support::{
 use engine::game::casting::can_cast_object_now;
 use engine::game::keywords::effective_sneak_cost;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::{
     ability_confined_to_sorcery_timing, check_activation_restrictions,
     spell_confined_to_sorcery_timing,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ChosenAttribute, Effect, TargetFilter};
+use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, SuspendCount};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -42,6 +43,19 @@ const BENALISH_COMMANDER: &str = "Benalish Commander's power and toughness are e
 const DETRITIVORE: &str = "Detritivore's power and toughness are each equal to the number of nonbasic land cards in your opponents' graveyards.\nSuspend X—{X}{3}{R}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{3}{R} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, destroy target nonbasic land.";
 const FUNGAL_BEHEMOTH: &str = "Fungal Behemoth's power and toughness are each equal to the number of +1/+1 counters on creatures you control.\nSuspend X—{X}{G}{G}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{G}{G} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, you may put a +1/+1 counter on target creature.";
 const ROILING_HORROR: &str = "Roiling Horror's power and toughness are each equal to your life total minus the life total of an opponent with the most life.\nSuspend X—{X}{B}{B}{B}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{B}{B}{B} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, target player loses 1 life and you gain 1 life.";
+const LAIR_OF_THE_HYDRA: &str = "If you control two or more other lands, this land enters tapped.\n{T}: Add {G}.\n{X}{G}: Until end of turn, this land becomes an X/X green Hydra creature. It's still a land. X can't be 0.";
+const ZIRDA_THE_DAWNWAKER: &str = "Companion — Each permanent card in your starting deck has an activated ability. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nAbilities you activate that aren't mana abilities cost {2} less to activate. This effect can't reduce the mana in that cost to less than one mana.\n{1}, {T}: Target creature can't block this turn.";
+const ROSHEEN_MEANDERER: &str =
+    "{T}: Add {C}{C}{C}{C}. Spend this mana only on costs that contain {X}.";
+const SIMIAN_SPIRIT_GUIDE: &str = "Exile this card from your hand: Add {R}.";
+const THE_FACE_OF_BOE: &str = "{T}: You may cast a spell with suspend from your hand. If you do, pay its suspend cost rather than its mana cost. Activate only as a sorcery.";
+const SPHERE_OF_RESISTANCE: &str = "Spells cost {1} more to cast.";
+const OMNISPELL_ADEPT: &str = "{2}{U}, {T}: You may cast an instant or sorcery spell from your hand without paying its mana cost.";
+const SRAMS_EXPERTISE: &str = "Create three 1/1 colorless Servo artifact creature tokens.\nYou may cast a spell with mana value 3 or less from your hand without paying its mana cost.";
+const FOUNDRY_INSPECTOR: &str = "Artifact spells you cast cost {1} less to cast.";
+const SOMBERWALD_SAGE: &str =
+    "{T}: Add three mana of any one color. Spend this mana only to cast creature spells.";
+const INSPIRING_STATUARY: &str = "Nonartifact spells you cast have improvise. (Your artifacts can help cast those spells. Each artifact you tap after you're done activating mana abilities pays for {1}.)";
 const STEEL_GOLEM: &str = "You can't cast creature spells.";
 const MEDDLING_MAGE: &str = "As this creature enters, choose a nonland card name.\nSpells with the chosen name can't be cast.";
 const RULE_OF_LAW: &str = "Each player can't cast more than one spell each turn.";
@@ -210,7 +224,7 @@ fn suspended(r: &GameRunner, card: ObjectId) -> Option<GameRunner> {
     assert_eq!(copy.state().stack, r.state().stack);
     if accepted {
         assert!(!object.face_down);
-        assert!(object.counters[&CounterType::Time] > 0);
+        assert!(object.counters(Reader::Outside)[&CounterType::Time] > 0);
     }
     accepted.then_some(copy)
 }
@@ -627,57 +641,1229 @@ fn d1_block_reasons() {
     }
 }
 
+/// CR 107.3d: every printed "Suspend X" card, its mana cost and its suspend cost's mana
+/// other than {X}.
+const SUSPEND_X_CARDS: [(&str, &str, &str, u32); 5] = [
+    ("Aeon Chronicler", "{3}{U}{U}", AEON_CHRONICLER, 4),
+    ("Benalish Commander", "{3}{W}", BENALISH_COMMANDER, 2),
+    ("Detritivore", "{2}{R}{R}", DETRITIVORE, 4),
+    ("Fungal Behemoth", "{3}{G}", FUNGAL_BEHEMOTH, 2),
+    ("Roiling Horror", "{3}{B}{B}", ROILING_HORROR, 3),
+];
+
+fn detritivore(s: &mut GameScenario) -> ObjectId {
+    creature_card(s, P0, "Detritivore", (0, 0), "{2}{R}{R}", DETRITIVORE)
+}
+
+/// Detritivore in hand beside `mountains` Mountains, and whatever `setup` adds.
+fn detritivore_board<T>(
+    mountains: usize,
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, ObjectId, Vec<ObjectId>, T) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        s.with_library_top(player, &["Wastes"; 8]);
+    }
+    let lands = (0..mountains)
+        .map(|_| s.add_basic_land(P0, ManaColor::Red))
+        .collect();
+    let extra = setup(&mut s);
+    let card = detritivore(&mut s);
+    let mut r = s.build();
+    window(&mut r, P0, Phase::PreCombatMain);
+    (r, card, lands, extra)
+}
+
+/// The legal range of the X choice `P0` faces.
+fn x_range(r: &GameRunner) -> (u32, u32) {
+    match r.state().waiting_for {
+        WaitingFor::ChooseXValue {
+            player: P0,
+            min,
+            max,
+            ..
+        } => (min, max),
+        ref other => panic!("expected the X choice, got {other:?}"),
+    }
+}
+
+fn tapped_lands(r: &GameRunner) -> usize {
+    r.state()
+        .objects
+        .values()
+        .filter(|obj| obj.tapped && obj.card_types.core_types.contains(&CoreType::Land))
+        .count()
+}
+
+fn time_counters(r: &GameRunner, card: ObjectId) -> u32 {
+    r.state().objects[&card]
+        .counters(Reader::Outside)
+        .get(&CounterType::Time)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// CR 107.3d + CR 702.62a: the player suspending the card chooses X just before paying,
+/// X can't be 0, and the card is exiled with X time counters without using the stack.
 #[test]
-fn x1_suspend_x_has_no_hand_ability() {
-    for (name, cost, text) in [
-        ("Aeon Chronicler", "{3}{U}{U}", AEON_CHRONICLER),
-        ("Benalish Commander", "{3}{W}", BENALISH_COMMANDER),
-        ("Detritivore", "{2}{R}{R}", DETRITIVORE),
-        ("Fungal Behemoth", "{3}{G}", FUNGAL_BEHEMOTH),
-        ("Roiling Horror", "{3}{B}{B}", ROILING_HORROR),
-    ] {
-        let (r, card) = board(|s| creature_card(s, P0, name, (0, 0), cost, text));
-        let obj = &r.state().objects[&card];
+fn x1_suspend_x_pays_and_places_the_chosen_x() {
+    for (name, cost, text, fixed_mana) in SUSPEND_X_CARDS {
+        let (mut r, card) = board(|s| creature_card(s, P0, name, (0, 0), cost, text));
         assert!(
-            obj.keywords
-                .iter()
-                .any(|k| matches!(k, Keyword::Suspend { .. })),
+            r.state().objects[&card].keywords.iter().any(|k| matches!(
+                k,
+                Keyword::Suspend {
+                    count: SuspendCount::X { min: 1 },
+                    ..
+                }
+            )),
             "{name}"
         );
-        assert_eq!(suspend_index(&r, card), None, "{name}");
-        assert!(
-            !legal_actions(r.state()).iter().any(
-                |a| matches!(a, GameAction::ActivateAbility { source_id, .. } if *source_id == card)
-            ),
-            "{name}"
+        let action = suspend_action(&r, card);
+        assert!(legal_actions(r.state()).contains(&action), "{name}");
+        r.act(action).expect("suspend X begins");
+        assert_eq!(x_range(&r).0, 1, "{name}");
+        assert_eq!(r.state().objects[&card].zone, Zone::Hand, "{name}");
+        assert_eq!(tapped_lands(&r), 0, "{name}");
+
+        assert!(r.act(GameAction::ChooseX { value: 0 }).is_err(), "{name}");
+        assert_eq!(x_range(&r).0, 1, "{name}");
+
+        let result = r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+        check_suspend_delivery(&r, card, 2);
+        assert_counter_event(&result.events, card, 2);
+        assert_eq!(tapped_lands(&r) as u32, fixed_mana + 2, "{name}");
+    }
+}
+
+/// CR 107.3d: backing out of the X choice leaves the card in hand with nothing paid.
+#[test]
+fn x2_canceling_the_x_choice_pays_nothing() {
+    let (mut r, card, ..) = detritivore_board(6, |_| ());
+    r.act(suspend_action(&r, card)).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 2));
+    let choices: Vec<u32> = legal_actions(r.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseX { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(choices, [1, 2]);
+    r.act(GameAction::CancelCast)
+        .expect("the X choice can be canceled");
+    assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+    assert_eq!(tapped_lands(&r), 0);
+    assert_eq!(time_counters(&r, card), 0);
+    assert!(legal_actions(r.state()).contains(&suspend_action(&r, card)));
+}
+
+/// CR 118.3 + CR 107.3d: mana for {3}{R} alone can't suspend Detritivore, whose X can't
+/// be 0. One more Mountain can, for exactly X = 1.
+#[test]
+fn x3_the_lowest_x_must_be_affordable() {
+    for (mountains, payable) in [(4, false), (5, true)] {
+        let (mut r, card, ..) = detritivore_board(mountains, |_| ());
+        let actions = [suspend_action(&r, card), manual_suspend(&r, card)];
+        let offered = legal_actions(r.state());
+        assert_eq!(
+            actions.iter().any(|action| offered.contains(action)),
+            payable,
+            "{mountains} Mountains"
         );
-        let has_trigger = |matches: fn(&Effect) -> bool| {
-            obj.base_trigger_definitions.iter().any(|t| {
-                t.trigger_zones == [Zone::Exile]
-                    && t.execute.as_ref().is_some_and(|a| matches(&a.effect))
-            })
+        if payable {
+            r.act(actions[0].clone()).expect("suspend X begins");
+            assert_eq!(x_range(&r), (1, 1));
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            check_suspend_delivery(&r, card, 1);
+        } else {
+            for action in actions {
+                assert!(r.act(action).is_err());
+                assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+            }
+        }
+    }
+}
+
+/// CR 118.3: three lands cover Benalish Commander's lowest suspend cost, {1}{W}{W}, in
+/// amount, but it takes two Plains to pay it. Neither payment mode is offered below that.
+#[test]
+fn x3_the_colored_part_must_be_payable() {
+    for (plains, payable) in [(1, false), (2, true)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for i in 0..3 {
+            s.add_basic_land(
+                P0,
+                if i < plains {
+                    ManaColor::White
+                } else {
+                    ManaColor::Green
+                },
+            );
+        }
+        let card = creature_card(
+            &mut s,
+            P0,
+            "Benalish Commander",
+            (0, 0),
+            "{3}{W}",
+            BENALISH_COMMANDER,
+        );
+        let mut r = s.build();
+        assert!(restriction_alone(&r, P0, card));
+        for action in [suspend_action(&r, card), manual_suspend(&r, card)] {
+            let mut copy = GameRunner::from_state(r.state().clone());
+            assert_eq!(copy.act(action).is_ok(), payable, "{plains} Plains");
+        }
+        let offered = legal_actions(r.state());
+        assert_eq!(offered.contains(&suspend_action(&r, card)), payable);
+        assert!(!offered.contains(&manual_suspend(&r, card)));
+        if payable {
+            r.act(suspend_action(&r, card)).expect("suspend X begins");
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            check_suspend_delivery(&r, card, 1);
+        }
+    }
+}
+
+/// CR 107.3a + CR 118.3: the floor binds any activated ability with "X can't be 0.".
+/// {G} alone would pay Lair of the Hydra's {X}{G} for X = 0 only, so it isn't offered.
+#[test]
+fn x3_an_activated_ability_is_offered_only_at_its_lowest_x() {
+    for (forests, payable) in [(1, false), (2, true)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for _ in 0..forests {
+            s.add_basic_land(P0, ManaColor::Green);
+        }
+        let lair = s
+            .add_land_from_oracle(P0, "Lair of the Hydra", LAIR_OF_THE_HYDRA)
+            .id();
+        let mut r = s.build();
+        // Its own mana ability would pay for X.
+        r.state_mut().objects.get_mut(&lair).unwrap().tapped = true;
+        let ability_index = r.state().objects[&lair]
+            .abilities
+            .iter()
+            .position(|ability| ability.min_x_value == 1)
+            .expect("the animation ability can't have X = 0");
+        let animate = GameAction::ActivateAbility {
+            source_id: lair,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
         };
-        assert!(
-            has_trigger(|e| matches!(
-                e,
-                Effect::RemoveCounter {
-                    target: TargetFilter::SelfRef,
-                    ..
+        assert_eq!(legal_actions(r.state()).contains(&animate), payable);
+        assert_eq!(r.act(animate).is_ok(), payable, "{forests} Forests");
+        if payable {
+            assert_eq!(x_range(&r), (1, 1));
+        }
+    }
+}
+
+/// CR 116.2f + CR 106.6 + CR 702.126a: suspending isn't casting, so creature-spell mana
+/// and improvise neither pay the suspend cost nor raise the X the player may choose.
+#[test]
+fn x4_spell_only_payments_do_not_fund_suspend_x() {
+    for mountains in [4, 5] {
+        let (mut r, card, lands, (sage, statuary)) = detritivore_board(mountains, |s| {
+            let sage = s
+                .add_creature_from_oracle(P0, "Somberwald Sage", 0, 1, SOMBERWALD_SAGE)
+                .id();
+            let statuary = s
+                .add_artifact_from_oracle(P0, "Inspiring Statuary", INSPIRING_STATUARY)
+                .id();
+            (sage, statuary)
+        });
+        // Reach guard: the same two permanents do fund casting the card.
+        let mut casting = GameRunner::from_state(r.state().clone());
+        for land in lands.iter().skip(1) {
+            casting.state_mut().objects.get_mut(land).unwrap().tapped = true;
+        }
+        assert!(can_cast_object_now(casting.state(), P0, card));
+
+        if mountains == 4 {
+            assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
+            assert!(!legal_actions(r.state()).contains(&manual_suspend(&r, card)));
+            continue;
+        }
+        r.act(suspend_action(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, 1));
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        check_suspend_delivery(&r, card, 1);
+        assert!(!r.state().objects[&sage].tapped);
+        assert!(!r.state().objects[&statuary].tapped);
+    }
+}
+
+/// CR 601.2g + CR 107.3d: a manual payment chooses X, then opens the mana window for the
+/// locked total.
+#[test]
+fn x5_manual_suspend_x_chooses_x_before_the_mana_window() {
+    let (mut r, card, lands, ()) = detritivore_board(6, |_| ());
+    r.act(manual_suspend(&r, card)).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 2));
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(
+        r.state().pending_cast.as_ref().expect("payment root").cost,
+        parse_mtgjson_mana_cost("{5}{R}")
+    );
+    for land in lands {
+        tap_land(&mut r, land);
+    }
+    let finished = r
+        .act(GameAction::PassPriority)
+        .expect("the suspend is paid");
+    check_suspend_delivery(&r, card, 2);
+    assert_counter_event(&finished.events, card, 2);
+    assert_eq!(payment_pool(&r).total(), 0);
+}
+
+/// CR 107.3a + CR 601.2f: X is chosen before the total cost is determined, so Zirda's
+/// reduction applies to {1}{G} at the lowest X and the Lair's own {G} animates it.
+#[test]
+fn x3_the_lowest_x_is_priced_after_cost_reductions() {
+    for with_zirda in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        if with_zirda {
+            s.add_creature(P0, "Zirda, the Dawnwaker", 3, 3)
+                .as_legendary()
+                .from_oracle_text(ZIRDA_THE_DAWNWAKER);
+        }
+        let lair = s
+            .add_land_from_oracle(P0, "Lair of the Hydra", LAIR_OF_THE_HYDRA)
+            .id();
+        let mut r = s.build();
+        let animate = GameAction::ActivateAbility {
+            source_id: lair,
+            ability_index: r.state().objects[&lair]
+                .abilities
+                .iter()
+                .position(|ability| ability.min_x_value == 1)
+                .expect("the animation ability can't have X = 0"),
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert_eq!(legal_actions(r.state()).contains(&animate), with_zirda);
+        assert_eq!(r.act(animate).is_ok(), with_zirda);
+        if with_zirda {
+            assert_eq!(x_range(&r).0, 1);
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            r.resolve_top();
+            evaluate_layers(r.state_mut());
+            let hydra = &r.state().objects[&lair];
+            assert!(hydra.tapped, "its own mana paid the cost");
+            assert!(hydra.card_types.core_types.contains(&CoreType::Creature));
+            assert_eq!(hydra.power(Reader::Outside), Some(1));
+        }
+    }
+}
+
+/// CR 106.6 + CR 107.3d: Detritivore's suspend cost contains {X}, so Rosheen's mana pays
+/// any part of it, already floating or not. Nantuko Shaman's {2}{G}{G} contains none.
+#[test]
+fn x7_mana_for_costs_that_contain_x_pays_suspend_x_only() {
+    let rosheen = |s: &mut GameScenario| {
+        s.add_creature_from_oracle(P0, "Rosheen Meanderer", 4, 4, ROSHEEN_MEANDERER)
+            .id()
+    };
+    for manual in [false, true] {
+        for floating in [false, true] {
+            let (mut r, card, lands, giant) = detritivore_board(1, rosheen);
+            if floating {
+                r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+                assert_eq!(payment_pool(&r).total(), 4);
+            }
+            let action = if manual {
+                manual_suspend(&r, card)
+            } else {
+                suspend_action(&r, card)
+            };
+            assert!(
+                legal_actions(r.state()).contains(&suspend_action(&r, card)),
+                "manual: {manual}, floating: {floating}"
+            );
+            r.act(action).expect("suspend X begins");
+            assert_eq!(
+                x_range(&r),
+                (1, 1),
+                "manual: {manual}, floating: {floating}"
+            );
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            if manual {
+                if !floating {
+                    r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
                 }
-            )),
-            "{name}"
-        );
+                tap_land(&mut r, lands[0]);
+                r.act(GameAction::PassPriority).expect("{1}{3}{R} is paid");
+            }
+            check_suspend_delivery(&r, card, 1);
+            assert!(r.state().objects[&giant].tapped);
+            assert_eq!(payment_pool(&r).total(), 0);
+        }
+    }
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..2 {
+        s.add_basic_land(P0, ManaColor::Green);
+    }
+    let giant = rosheen(&mut s);
+    let card = shaman(&mut s);
+    let mut r = s.build();
+    for floating in [false, true] {
+        if floating {
+            r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+            assert_eq!(payment_pool(&r).total(), 4);
+        }
+        for action in [suspend_action(&r, card), manual_suspend(&r, card)] {
+            assert!(!legal_actions(r.state()).contains(&action));
+            let mut copy = GameRunner::from_state(r.state().clone());
+            assert!(copy.act(action).is_err(), "floating: {floating}");
+        }
+    }
+}
+
+/// CR 605.3a + CR 107.3d: the payment window offers the Guide in hand, so its mana counts
+/// toward the highest X. Only a manual payment exiles it.
+#[test]
+fn x8_a_mana_ability_in_hand_raises_the_highest_x() {
+    let (mut r, card, lands, guide) = detritivore_board(4, |s| {
+        s.add_creature_to_hand_from_oracle(P0, "Simian Spirit Guide", 2, 2, SIMIAN_SPIRIT_GUIDE)
+            .id()
+    });
+    assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
+    assert!(GameRunner::from_state(r.state().clone())
+        .act(suspend_action(&r, card))
+        .is_err());
+
+    let action = manual_suspend(&r, card);
+    assert!(legal_actions(r.state()).contains(&action));
+    r.act(action).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 1));
+    assert_eq!(r.state().objects[&guide].zone, Zone::Hand);
+    r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+    for land in lands {
+        tap_land(&mut r, land);
+    }
+    r.act(mana_ability(&r, guide)).expect("the Guide adds {R}");
+    assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
+    r.act(GameAction::PassPriority).expect("{1}{3}{R} is paid");
+    check_suspend_delivery(&r, card, 1);
+    assert_eq!(payment_pool(&r).total(), 0);
+}
+
+/// CR 106.6 + CR 116.2f: creature-spell mana already floating can't pay a suspend cost, so
+/// it neither raises the highest X nor is spent.
+#[test]
+fn x9_floating_spell_only_mana_does_not_raise_the_highest_x() {
+    for mountains in [4, 5] {
+        let (mut r, card, _, sage) = detritivore_board(mountains, |s| {
+            s.add_creature_from_oracle(P0, "Somberwald Sage", 0, 1, SOMBERWALD_SAGE)
+                .id()
+        });
+        r.act(mana_ability(&r, sage)).expect("the Sage adds mana");
+        if matches!(r.state().waiting_for, WaitingFor::ChooseManaColor { .. }) {
+            r.act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Red),
+                count: 1,
+            })
+            .expect("the Sage's mana is red");
+        }
+        assert_eq!(payment_pool(&r).count_color(ManaType::Red), 3);
+        let action = suspend_action(&r, card);
+        assert_eq!(legal_actions(r.state()).contains(&action), mountains == 5);
+        if mountains == 4 {
+            assert!(r.act(action).is_err());
+            continue;
+        }
+        r.act(action).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, 1));
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        check_suspend_delivery(&r, card, 1);
+        assert_eq!(payment_pool(&r).count_color(ManaType::Red), 3);
+        assert_eq!(tapped_lands(&r), 5);
+    }
+}
+
+/// CR 107.4f + CR 119.4 + CR 107.3d: K'rrik lets 2 life pay each {B} of Roiling Horror's
+/// {X}{B}{B}{B}, so those symbols take no mana away from X. The highest X counts only the
+/// life the player has, plus what their mana abilities can gain while they pay by hand.
+#[test]
+fn x13_life_paid_for_colored_mana_raises_the_highest_x() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let horror_board = |permanents: &[&str], life: i32| {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.with_life(P0, life);
+        for name in permanents {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let card = s.add_real_card(P0, "Roiling Horror", Zone::Hand, db);
+        (s.build(), card)
+    };
+    let krrik = "K'rrik, Son of Yawgmoth";
+    for (permanents, life, manual_max, auto_max) in [
+        (vec![krrik, "Wastes"], 7, Some(1), Some(1)),
+        (vec![krrik, "Wastes"], 5, None, None),
+        (vec!["Wastes"], 20, None, None),
+        (vec![krrik, "Swamp", "Swamp", "Swamp"], 7, Some(3), Some(3)),
+        (vec![krrik, "Swamp", "Swamp", "Swamp"], 5, Some(2), Some(2)),
+        // The Talisman's 1 life makes 6, but an automatic payment doesn't use it for life.
+        (vec![krrik, "Pristine Talisman"], 5, Some(1), None),
+    ] {
+        for (manual, highest) in [(true, manual_max), (false, auto_max)] {
+            let context = format!("{permanents:?} at {life} life, manual: {manual}");
+            let (mut r, card) = horror_board(&permanents, life);
+            let action = if manual {
+                manual_suspend(&r, card)
+            } else {
+                suspend_action(&r, card)
+            };
+            // The manual action is listed when only it can pay.
+            let legal = legal_actions(r.state());
+            let offered = legal.contains(&action) || legal.contains(&suspend_action(&r, card));
+            assert_eq!(offered, highest.is_some(), "{context}");
+            let Some(highest) = highest else {
+                assert!(r.act(action).is_err(), "{context}");
+                assert_eq!(r.state().objects[&card].zone, Zone::Hand, "{context}");
+                continue;
+            };
+            r.act(action).expect("suspend X begins");
+            assert_eq!(x_range(&r), (1, highest), "{context}");
+        }
+    }
+
+    for manual in [true, false] {
+        let (mut r, card) = horror_board(&[krrik, "Wastes"], 7);
+        r.act(if manual {
+            manual_suspend(&r, card)
+        } else {
+            suspend_action(&r, card)
+        })
+        .expect("suspend X begins");
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        if manual {
+            let wastes = r.state().battlefield.iter().copied().find(|id| {
+                r.state().objects[id]
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Land)
+            });
+            tap_land(&mut r, wastes.expect("the Wastes"));
+            r.act(GameAction::PassPriority).expect("pay the cost");
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::PhyrexianPayment { player: P0, ref shards, .. } if shards.len() == 3
+        ));
+        let result = r
+            .act(GameAction::SubmitPhyrexianChoices {
+                choices: vec![engine::types::game_state::ShardChoice::PayLife; 3],
+            })
+            .expect("one mana and 6 life suspend the Horror");
+        check_suspend_delivery(&r, card, 1);
+        assert_counter_event(&result.events, card, 1);
+        assert_eq!(r.state().players[0].life, 1);
+        assert_eq!(tapped_lands(&r), 1);
+        assert_eq!(payment_pool(&r).total(), 0);
+    }
+}
+
+/// CR 119.4 + CR 601.2g + CR 107.3d: the highest X of a manual payment counts only life the
+/// player can have when they pay: what they have, plus what their mana abilities can gain
+/// now. Roiling Horror costs {X}{B}{B}{B}, and K'rrik lets 2 life pay each {B}.
+#[test]
+fn x19_only_life_that_can_be_gained_now_raises_the_highest_x() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let talisman = "Pristine Talisman";
+    let horror_board = |life: i32, others: &[&str], tapped: &[&str], banana: bool| {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.with_life(P0, life);
+        for name in ["K'rrik, Son of Yawgmoth", "Swamp", "Swamp", "Swamp"]
+            .iter()
+            .chain(others)
+        {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let tapped: Vec<_> = tapped
+            .iter()
+            .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db))
+            .collect();
+        if banana {
+            // The token Kibo, Uktabi Prince creates.
+            s.add_artifact_from_oracle(
+                P0,
+                "Banana",
+                "{T}, Sacrifice this token: Add {R} or {G}. You gain 2 life.",
+            );
+        }
+        let card = s.add_real_card(P0, "Roiling Horror", Zone::Hand, db);
+        let mut r = s.build();
+        for id in tapped {
+            r.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        (r, card)
+    };
+    for (life, others, tapped, banana, highest) in [
+        // Two {B} are paid with life, so a Swamp pays the third.
+        (5, vec![], vec![], false, 2),
+        (5, vec![], vec![talisman], false, 2),
+        // Untapped, the Talisman adds {C} and makes it 6 life: three {B}.
+        (5, vec![talisman], vec![], false, 4),
+        (5, vec![talisman], vec![talisman], false, 4),
+        // 3 life and one Talisman pay two {B}, not three.
+        (3, vec![talisman], vec![], false, 3),
+        // The amount gained is what the board makes it.
+        (5, vec![talisman, "Leyline of Punishment"], vec![], false, 3),
+        (4, vec![talisman], vec![], false, 3),
+        (4, vec![talisman, "Boon Reflection"], vec![], false, 4),
+        // A color choice and a sacrifice don't hide the 2 life.
+        (4, vec![], vec![], true, 4),
+    ] {
+        let context = format!("{others:?}, tapped {tapped:?}, Banana {banana}, {life} life");
+        let (mut r, card) = horror_board(life, &others, &tapped, banana);
+        r.act(manual_suspend(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, highest), "{context}");
         assert!(
-            has_trigger(|e| matches!(
-                e,
-                Effect::CastFromZone {
-                    target: TargetFilter::SelfRef,
-                    ..
-                }
-            )),
-            "{name}"
+            r.act(GameAction::ChooseX { value: highest + 1 }).is_err(),
+            "{context}"
         );
     }
+
+    // The highest X is then paid: with the Talisman already tapped, and with two untapped.
+    for (others, tapped, x, by_life) in [
+        (vec![], vec![talisman], 2, 2),
+        (vec![talisman, talisman], vec![], 5, 3),
+    ] {
+        let (mut r, card) = horror_board(5, &others, &tapped, false);
+        r.act(manual_suspend(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, x));
+        r.act(GameAction::ChooseX { value: x }).expect("choose X");
+        let sources: Vec<_> = r
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| {
+                let object = &r.state().objects[id];
+                !object.tapped && ["Swamp", talisman].contains(&object.name.as_str())
+            })
+            .collect();
+        for source in sources {
+            tap_land(&mut r, source);
+        }
+        r.act(GameAction::PassPriority).expect("pay the cost");
+        let mut choices = vec![engine::types::game_state::ShardChoice::PayLife; by_life];
+        choices.resize(3, engine::types::game_state::ShardChoice::PayMana);
+        r.act(GameAction::SubmitPhyrexianChoices { choices })
+            .expect("the mana and life pay the highest X");
+        check_suspend_delivery(&r, card, x);
+        assert_eq!(r.state().players[0].life, 1);
+        assert_eq!(payment_pool(&r).total(), 0);
+    }
+}
+
+/// CR 118.3 + CR 107.3d: every X the payment can pay may be chosen, including with mana
+/// other objects add when a land is tapped. {X}{3}{R} at X = 1 needs five mana.
+#[test]
+fn x14_mana_added_by_other_objects_raises_the_highest_x() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    for (name, mountains, highest) in [
+        ("Mana Flare", 2, None),
+        ("Mana Flare", 3, Some(2)),
+        ("Mana Reflection", 3, Some(2)),
+        ("Nyxbloom Ancient", 1, None),
+        ("Nyxbloom Ancient", 2, Some(2)),
+    ] {
+        for manual in [true, false] {
+            let context = format!("{name}, {mountains} Mountains, manual: {manual}");
+            let (mut r, card, lands, _) = detritivore_board(mountains, |s| {
+                s.add_real_card(P0, name, Zone::Battlefield, db);
+            });
+            let action = if manual {
+                manual_suspend(&r, card)
+            } else {
+                suspend_action(&r, card)
+            };
+            // The manual action is listed when only it can pay.
+            let legal = legal_actions(r.state());
+            let offered = legal.contains(&action) || legal.contains(&suspend_action(&r, card));
+            assert_eq!(offered, highest.is_some(), "{context}");
+            let Some(highest) = highest else {
+                assert!(r.act(action).is_err(), "{context}");
+                continue;
+            };
+            r.act(action).expect("suspend X begins");
+            assert_eq!(x_range(&r), (1, highest), "{context}");
+            r.act(GameAction::ChooseX { value: highest })
+                .expect("the highest X can be paid");
+            if manual {
+                for land in lands {
+                    tap_land(&mut r, land);
+                }
+                r.act(GameAction::PassPriority).expect("pay the cost");
+            }
+            check_suspend_delivery(&r, card, highest);
+            assert_eq!(payment_pool(&r).total(), 0, "{context}");
+        }
+    }
+}
+
+/// CR 118.3 + CR 601.2b: the same holds for the other announcements whose X can't be 0. With
+/// Nyxbloom Ancient, two Mountains pay {X}{3}{R} at X = 2 for a Detritivore The Face of Boe
+/// has cast, and Lair of the Hydra alone pays its own {X}{G} at X = 2.
+#[test]
+fn x18_mana_added_by_other_objects_counts_wherever_x_cannot_be_0() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let (mut r, card, _, face) = detritivore_board(2, |s| {
+        s.add_real_card(P0, "Nyxbloom Ancient", Zone::Battlefield, db);
+        face_of_boe(s)
+    });
+    assert!(cards_offered_by(&mut r, face).contains(&card));
+    r.act(choose_card(card)).expect("Detritivore is cast");
+    assert_eq!(x_range(&r), (1, 2));
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    assert_eq!(r.state().objects[&card].zone, Zone::Stack);
+    assert_eq!(tapped_lands(&r), 2);
+
+    let (mut r, _, _, lair) = detritivore_board(0, |s| {
+        s.add_real_card(P0, "Nyxbloom Ancient", Zone::Battlefield, db);
+        s.add_land_from_oracle(P0, "Lair of the Hydra", LAIR_OF_THE_HYDRA)
+            .id()
+    });
+    let animate = legal_actions(r.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::ActivateAbility { source_id, ability_index: 1, .. }
+                if *source_id == lair)
+        })
+        .expect("the Lair's ability is offered");
+    r.act(animate).expect("the Lair's ability is announced");
+    assert_eq!(x_range(&r), (1, 2));
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(tapped_lands(&r), 1);
+}
+
+/// Activates the ability of `source` that lets the player cast a spell from hand (The Face
+/// of Boe), accepts its offer if there is one, and returns the cards offered.
+fn cards_offered_by(r: &mut GameRunner, source: ObjectId) -> Vec<ObjectId> {
+    r.act(GameAction::ActivateAbility {
+        source_id: source,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("the ability is activated");
+    r.resolve_top();
+    assert!(r.state().objects[&source].tapped);
+    cards_offered(r)
+}
+
+/// Accepts the offer to cast a spell from hand, if there is one, and returns the cards.
+fn cards_offered(r: &mut GameRunner) -> Vec<ObjectId> {
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ) {
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("the player may cast a spell");
+    }
+    match &r.state().waiting_for {
+        WaitingFor::EffectZoneChoice { cards, .. } => cards.clone(),
+        WaitingFor::Priority { player: P0 } => {
+            assert!(r.state().stack.is_empty());
+            vec![]
+        }
+        other => panic!("expected the card choice or priority, got {other:?}"),
+    }
+}
+
+fn face_of_boe(s: &mut GameScenario) -> ObjectId {
+    // A nonbasic land in an opponent's graveyard, so Detritivore isn't 0/0.
+    s.add_land_to_graveyard(P1, "Command Tower");
+    s.add_creature_from_oracle(P0, "The Face of Boe", 3, 5, THE_FACE_OF_BOE)
+        .id()
+}
+
+/// CR 608.2d + CR 118.9 + CR 702.62a: The Face of Boe has Detritivore cast for its printed
+/// suspend cost, whose X can't be 0. {3}{R} isn't enough, so the card isn't offered, and
+/// {1}{3}{R} is.
+#[test]
+fn x10_a_spell_cast_for_its_suspend_x_cost_keeps_the_floor() {
+    for (mountains, payable) in [(4, false), (5, true)] {
+        let (mut r, card, _, face) = detritivore_board(mountains, face_of_boe);
+        let offered = cards_offered_by(&mut r, face);
+        assert_eq!(offered.contains(&card), payable, "{mountains} Mountains");
+        if !payable {
+            assert!(r.act(choose_card(card)).is_err());
+            assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+            continue;
+        }
+        assert!(legal_actions(r.state()).contains(&choose_card(card)));
+        r.act(choose_card(card)).expect("Detritivore is cast");
+        assert_eq!(x_range(&r), (1, 1));
+        assert!(r.act(GameAction::ChooseX { value: 0 }).is_err());
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        assert_eq!(r.state().objects[&card].zone, Zone::Stack);
+        assert_eq!(tapped_lands(&r), 5);
+        r.resolve_top();
+        assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
+        assert_eq!(time_counters(&r, card), 0);
+    }
+}
+
+/// CR 608.2d + CR 118.3: only the cards whose suspend cost can be paid are offered, whether
+/// or not it has {X}. Nantuko Shaman's is {2}{G}{G}, Lotus Bloom's {0}.
+#[test]
+fn x11_the_face_of_boe_offers_only_suspend_costs_that_can_be_paid() {
+    for (forests, payable) in [(3, false), (4, true)] {
+        let (mut r, detritivore, _, (face, shaman, bloom)) = detritivore_board(0, |s| {
+            for _ in 0..forests {
+                s.add_basic_land(P0, ManaColor::Green);
+            }
+            let bloom = s
+                .add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)
+                .with_mana_cost(ManaCost::NoCost)
+                .id();
+            (face_of_boe(s), shaman(s), bloom)
+        });
+        let offered = cards_offered_by(&mut r, face);
+        assert!(offered.contains(&bloom), "{forests} Forests");
+        assert!(!offered.contains(&detritivore), "{forests} Forests");
+        assert_eq!(offered.contains(&shaman), payable, "{forests} Forests");
+        let cast = if payable { shaman } else { bloom };
+        r.act(choose_card(cast)).expect("the offered card is cast");
+        assert_eq!(r.state().objects[&cast].zone, Zone::Stack);
+        assert_eq!(tapped_lands(&r), if payable { 4 } else { 0 });
+    }
+}
+
+/// CR 601.2f + CR 118.9d: increases and reductions apply to an alternative cost, so whether
+/// Lotus Bloom's {0} can be paid is decided from the total: {1} under Sphere of Resistance,
+/// and {0} again with Foundry Inspector.
+#[test]
+fn x15_the_face_of_boe_judges_the_total_cost() {
+    for (spheres, inspector, forests, payable) in [
+        (1, false, 0, false),
+        (1, false, 1, true),
+        (2, false, 1, false),
+        (1, true, 0, true),
+        (0, false, 0, true),
+    ] {
+        let context = format!("{spheres} Spheres, Inspector: {inspector}, {forests} Forests");
+        let (mut r, _, _, (face, bloom)) = detritivore_board(0, |s| {
+            for _ in 0..forests {
+                s.add_basic_land(P0, ManaColor::Green);
+            }
+            for _ in 0..spheres {
+                s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+            }
+            if inspector {
+                s.add_creature_from_oracle(P0, "Foundry Inspector", 3, 2, FOUNDRY_INSPECTOR);
+            }
+            let bloom = s
+                .add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)
+                .with_mana_cost(ManaCost::NoCost)
+                .id();
+            (face_of_boe(s), bloom)
+        });
+        let offered = cards_offered_by(&mut r, face);
+        assert_eq!(offered.contains(&bloom), payable, "{context}");
+        if payable {
+            r.act(choose_card(bloom)).expect("Lotus Bloom is cast");
+            assert_eq!(r.state().objects[&bloom].zone, Zone::Stack, "{context}");
+            assert_eq!(tapped_lands(&r), forests, "{context}");
+        } else {
+            assert_eq!(r.state().objects[&bloom].zone, Zone::Hand, "{context}");
+        }
+    }
+}
+
+/// Starts `P0`'s next turn and passes until `card` leaves exile, a target is asked for, or
+/// the draw step. Whether a cast was offered; every offer is accepted.
+fn upkeep_offers_cast(r: &mut GameRunner, card: ObjectId) -> bool {
+    {
+        let state = r.state_mut();
+        for (_, object) in state.objects.iter_mut() {
+            object.tapped &= object.controller != P0;
+        }
+        state.turn_number += 2;
+        state.phase = Phase::Untap;
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    let mut offered = false;
+    for _ in 0..40 {
+        if r.state().phase == Phase::Draw || r.state().objects[&card].zone != Zone::Exile {
+            break;
+        }
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                offered = true;
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::TargetSelection { player: P0, .. } => break,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        r.act(action).expect("the upkeep advances");
+    }
+    offered
+}
+
+/// Leaves one time counter on the suspended `card`.
+fn leave_one_time_counter(r: &mut GameRunner, card: ObjectId) {
+    r.state_mut()
+        .objects
+        .get_mut(&card)
+        .expect("the suspended card")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Time, 1);
+}
+
+fn destroy(r: &mut GameRunner, permanents: &[ObjectId]) {
+    for &id in permanents {
+        engine::game::zones::move_to_zone(r.state_mut(), id, Zone::Graveyard, &mut Vec::new());
+    }
+}
+
+/// CR 118.9d + CR 608.2d + CR 702.62a: the same total decides the cast suspend's last time
+/// counter allows "without paying its mana cost". Under Sphere of Resistance it costs {1}.
+/// Without that mana the cast isn't offered and the card stays in exile, with a target
+/// (Ancestral Vision) or without one (Lotus Bloom).
+#[test]
+fn x16_a_suspended_card_is_offered_only_when_its_tax_can_be_paid() {
+    for (name, mana_to_suspend, has_target) in
+        [("Lotus Bloom", 0, false), ("Ancestral Vision", 1, true)]
+    {
+        for lands_left in [0, 1] {
+            let context = format!("{name} with {lands_left} lands");
+            let (mut r, _, _, (card, islands)) = detritivore_board(0, |s| {
+                let islands: Vec<_> = (0..2)
+                    .map(|_| s.add_basic_land(P0, ManaColor::Blue))
+                    .collect();
+                s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+                let card = if has_target {
+                    s.add_spell_to_hand_from_oracle(P0, name, false, ANCESTRAL_VISION)
+                } else {
+                    s.add_artifact_to_hand_from_oracle(P0, name, LOTUS_BLOOM)
+                }
+                .with_mana_cost(ManaCost::NoCost)
+                .id();
+                (card, islands)
+            });
+            r.act(suspend_action(&r, card)).expect("suspend the card");
+            assert_eq!(tapped_lands(&r), mana_to_suspend, "{context}");
+            leave_one_time_counter(&mut r, card);
+            destroy(&mut r, &islands[lands_left..]);
+
+            let payable = lands_left == 1;
+            assert_eq!(upkeep_offers_cast(&mut r, card), payable, "{context}");
+            assert_eq!(time_counters(&r, card), 0, "{context}");
+            if payable && has_target {
+                r.act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P0)),
+                })
+                .expect("target a player");
+            }
+            let object = &r.state().objects[&card];
+            assert_eq!(
+                object.zone,
+                if payable { Zone::Stack } else { Zone::Exile },
+                "{context}"
+            );
+            assert!(object.casting_permissions.is_empty() || payable);
+            let tapped = r.state().battlefield.iter();
+            let tapped = tapped.filter(|id| r.state().objects[id].tapped).count();
+            assert_eq!(tapped, lands_left, "{context}");
+        }
+    }
+}
+
+/// CR 118.9d + CR 608.2d: the other single-card free casts are judged the same way, also
+/// when the spell needs a target. Under Sphere of Resistance: rebound (Distortion Strike), a
+/// card in your own graveyard (Torrential Gearhulk) and one in an opponent's (Memory
+/// Plunder), each with and without the last {1}.
+#[test]
+fn x20_other_free_casts_are_offered_only_when_their_tax_can_be_paid() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let cast = |r: &mut GameRunner, spell: ObjectId| {
+        let card_id = r.state().objects[&spell].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the spell");
+    };
+    let target = |r: &mut GameRunner, target: TargetRef| {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .expect("choose the target");
+        }
+    };
+
+    for payable in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            s.with_library_top(player, &["Wastes"; 8]);
+        }
+        let islands = [0; 2].map(|_| s.add_basic_land(P0, ManaColor::Blue));
+        s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+        let bears = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        s.add_creature(P0, "Runeclaw Bear", 2, 2);
+        let strike = s.add_real_card(P0, "Distortion Strike", Zone::Hand, db);
+        let mut r = s.build();
+        cast(&mut r, strike);
+        target(&mut r, TargetRef::Object(bears));
+        r.resolve_top();
+        assert_eq!(r.state().objects[&strike].zone, Zone::Exile);
+        destroy(&mut r, &islands[usize::from(payable)..]);
+        assert_eq!(upkeep_offers_cast(&mut r, strike), payable, "rebound");
+        if payable {
+            target(&mut r, TargetRef::Object(bears));
+        }
+        assert_eq!(
+            r.state().objects[&strike].zone,
+            if payable { Zone::Stack } else { Zone::Exile }
+        );
+    }
+
+    for (name, mana, graveyard) in [("Torrential Gearhulk", 7, P0), ("Memory Plunder", 5, P1)] {
+        for payable in [false, true] {
+            let context = format!("{name}, payable: {payable}");
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            for _ in 0..mana + usize::from(payable) {
+                s.add_basic_land(P0, ManaColor::Blue);
+            }
+            s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+            let bolt = s.add_real_card(graveyard, "Lightning Bolt", Zone::Graveyard, db);
+            let spell = s.add_real_card(P0, name, Zone::Hand, db);
+            let mut r = s.build();
+            cast(&mut r, spell);
+            let mut offered = false;
+            for _ in 0..20 {
+                let action = match &r.state().waiting_for {
+                    WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+                    _ if r.state().objects[&bolt].zone == Zone::Stack => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                        offered = true;
+                        GameAction::DecideOptionalEffect { accept: true }
+                    }
+                    _ => GameAction::ChooseTarget {
+                        target: Some(if offered {
+                            TargetRef::Player(P1)
+                        } else {
+                            TargetRef::Object(bolt)
+                        }),
+                    },
+                };
+                r.act(action).expect("the resolution advances");
+            }
+            assert_eq!(offered, payable, "{context}");
+            let zone = r.state().objects[&bolt].zone;
+            assert_eq!(
+                zone,
+                if payable {
+                    Zone::Stack
+                } else {
+                    Zone::Graveyard
+                },
+                "{context}"
+            );
+            assert_eq!(tapped_lands(&r), mana + usize::from(payable), "{context}");
+        }
+    }
+}
+
+/// CR 118.9d + CR 608.2d: a spell picked from hand to cast for free is offered by the same
+/// total. Omnispell Adept's activation costs {2}{U}, and Sphere of Resistance makes the free
+/// Divination cost {1} more.
+#[test]
+fn x17_a_free_cast_from_hand_is_offered_only_when_its_tax_can_be_paid() {
+    for (islands, payable) in [(3, false), (4, true)] {
+        let (mut r, _, _, (adept, divination)) = detritivore_board(0, |s| {
+            for _ in 0..islands {
+                s.add_basic_land(P0, ManaColor::Blue);
+            }
+            s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+            let adept = s
+                .add_creature_from_oracle(P0, "Omnispell Adept", 3, 4, OMNISPELL_ADEPT)
+                .id();
+            let divination = s
+                .add_spell_to_hand_from_oracle(P0, "Divination", false, "Draw two cards.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
+                .id();
+            (adept, divination)
+        });
+        let offered = cards_offered_by(&mut r, adept);
+        assert_eq!(offered.contains(&divination), payable, "{islands} Islands");
+        if payable {
+            r.act(choose_card(divination)).expect("Divination is cast");
+            assert_eq!(r.state().objects[&divination].zone, Zone::Stack);
+            assert_eq!(tapped_lands(&r), 4);
+        }
+    }
+
+    // Sram's Expertise costs {3}{W}{W} under Sphere, and its Lightning Bolt costs {1}.
+    for (plains, payable) in [(5, false), (6, true)] {
+        let (mut r, _, _, (expertise, bolt)) = detritivore_board(0, |s| {
+            for _ in 0..plains {
+                s.add_basic_land(P0, ManaColor::White);
+            }
+            s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+            [
+                ("Sram's Expertise", false, "{2}{W}{W}", SRAMS_EXPERTISE),
+                (
+                    "Lightning Bolt",
+                    true,
+                    "{R}",
+                    "Lightning Bolt deals 3 damage to any target.",
+                ),
+            ]
+            .map(|(name, instant, cost, text)| {
+                s.add_spell_to_hand_from_oracle(P0, name, instant, text)
+                    .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                    .id()
+            })
+            .into()
+        });
+        let card_id = r.state().objects[&expertise].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: expertise,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Sram's Expertise");
+        r.resolve_top();
+        let offered = cards_offered(&mut r);
+        assert_eq!(offered.contains(&bolt), payable, "{plains} Plains");
+        if payable {
+            r.act(choose_card(bolt)).expect("Lightning Bolt is cast");
+            r.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .expect("target the opponent");
+            assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
+            assert_eq!(tapped_lands(&r), 6);
+        }
+    }
+}
+
+/// CR 601.2f + CR 106.6: the total cost of a spell cast for its suspend cost contains the
+/// {X} of that cost, so Rosheen's mana pays any part of it, already floating or not.
+/// Nantuko Shaman's suspend cost {2}{G}{G} contains none, so the Face doesn't offer it.
+#[test]
+fn x12_mana_for_costs_that_contain_x_pays_a_borrowed_suspend_x_cost() {
+    for (forests, highest_x) in [(0, 1), (2, 3)] {
+        for floating in [false, true] {
+            let (mut r, card, _, (face, giant)) = detritivore_board(1, |s| {
+                for _ in 0..forests {
+                    s.add_basic_land(P0, ManaColor::Green);
+                }
+                let giant = s
+                    .add_creature_from_oracle(P0, "Rosheen Meanderer", 4, 4, ROSHEEN_MEANDERER)
+                    .id();
+                shaman(s);
+                (face_of_boe(s), giant)
+            });
+            if floating {
+                r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+                assert_eq!(payment_pool(&r).total(), 4);
+            }
+            // Reach guard: the printed {2}{R}{R} can't use Rosheen's mana.
+            assert!(!can_cast_object_now(r.state(), P0, card));
+            let context = format!("Forests: {forests}, floating: {floating}");
+            assert_eq!(cards_offered_by(&mut r, face), vec![card], "{context}");
+            r.act(choose_card(card)).expect("Detritivore is cast");
+            assert_eq!(x_range(&r), (1, highest_x), "{context}");
+            r.act(GameAction::ChooseX { value: highest_x })
+                .expect("the highest X can be paid");
+            assert_eq!(r.state().objects[&card].zone, Zone::Stack, "{context}");
+            assert!(r.state().objects[&giant].tapped);
+            assert_eq!(tapped_lands(&r), 1 + forests);
+            assert_eq!(payment_pool(&r).total(), 0);
+        }
+    }
+}
+
+/// CR 702.62a, clause by clause for Detritivore: each upkeep removal from the exiled card
+/// destroys a nonbasic land, and removing the last counter casts it for free with haste.
+#[test]
+fn x6_detritivore_destroys_a_land_per_counter_then_is_cast() {
+    let (mut r, card, _, [first, second]) = detritivore_board(6, |s| {
+        // Two nonbasic lands to destroy, and one already in the graveyard so the
+        // creature is not 0/0 whichever land goes last.
+        s.add_land_to_graveyard(P1, "Command Tower");
+        ["Wasteland", "Strip Mine"]
+            .map(|name| s.add_land_from_oracle(P1, name, "{T}: Add {C}.").id())
+    });
+    r.act(suspend_action(&r, card)).expect("suspend X begins");
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    check_suspend_delivery(&r, card, 2);
+
+    for (land, left) in [(first, 1), (second, 0)] {
+        {
+            let state = r.state_mut();
+            state.turn_number += 2;
+            state.phase = Phase::Untap;
+            state.active_player = P0;
+            state.priority_player = P0;
+            state.waiting_for = WaitingFor::Priority { player: P0 };
+        }
+        for _ in 0..40 {
+            let done = r.state().objects[&land].zone == Zone::Graveyard
+                && r.state().stack.is_empty()
+                && (left > 0 || r.state().objects[&card].zone == Zone::Battlefield);
+            if done {
+                break;
+            }
+            let action = match &r.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::TriggerTargetSelection { player: P0, .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(land)),
+                },
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                other => panic!("unexpected prompt {other:?}"),
+            };
+            r.act(action).expect("the upkeep advances");
+        }
+        assert_eq!(r.state().objects[&land].zone, Zone::Graveyard);
+        assert_eq!(time_counters(&r, card), left);
+    }
+    evaluate_layers(r.state_mut());
+    let creature = &r.state().objects[&card];
+    assert_eq!(creature.zone, Zone::Battlefield);
+    assert!(creature.has_keyword(&Keyword::Haste));
+    assert_eq!(creature.power(Reader::Outside), Some(3));
+}
+
+#[test]
+fn suspend_cards_without_a_cast_route_from_hand_are_offered() {
     let (r, (bloom, cicadas)) = board(|s| {
         let bloom = s
             .add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)
@@ -867,7 +2053,7 @@ fn mana_ability(r: &GameRunner, object: ObjectId) -> GameAction {
         .into_iter()
         .find(|action| match action {
             GameAction::ActivateAbility { source_id, .. } => *source_id == object,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => selection.source.object_id == object,
             _ => false,
         })
@@ -892,7 +2078,7 @@ fn check_suspend_delivery(r: &GameRunner, card: ObjectId, count: u32) {
     let object = &r.state().objects[&card];
     assert_eq!(object.zone, Zone::Exile);
     assert!(!object.face_down);
-    assert_eq!(object.counters[&CounterType::Time], count);
+    assert_eq!(object.counters(Reader::Outside)[&CounterType::Time], count);
     assert!(r.state().stack.is_empty());
     assert!(matches!(
         r.state().waiting_for,
@@ -907,6 +2093,8 @@ fn assert_counter_event(events: &[GameEvent], card: ObjectId, count: u32) {
             .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: added, actor: P0,
             instruction_lead: _,
+            zone: _,
+            battlefield_incarnation: _,
         } if *object_id == card && *added == count))
             .count(),
         1
@@ -961,6 +2149,8 @@ fn discard_choices(r: &GameRunner) -> &[ObjectId] {
 }
 
 /// CR 118.3 + CR 702.62a: the hand action holds one exact occurrence for self-exile.
+/// CR 701.9b + CR 400.2: with two spare copies the Familiar's discard is still a
+/// choice among the spares; a lone discardable card is paid without a prompt.
 #[test]
 fn suspend_payment_holds_the_announced_hand_occurrence() {
     for spare in [false, true] {
@@ -969,12 +2159,12 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
         let swamp = s.add_basic_land(P0, ManaColor::Black);
         let skirge = familiar(&mut s);
         let card = sentence(&mut s);
-        let extra = spare.then(|| sentence(&mut s));
+        let extra = spare.then(|| [sentence(&mut s), sentence(&mut s)]);
         let mut r = s.build();
         assert!(restriction_alone(&r, P0, card));
         assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
 
-        let Some(extra) = extra else {
+        let Some([extra, extra2]) = extra else {
             let manual = manual_suspend(&r, card);
             assert!(!legal_actions(r.state()).contains(&manual));
             assert!(r.act(manual).is_err());
@@ -982,11 +2172,10 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
             assert!(!r.state().objects[&swamp].tapped);
             assert_eq!(payment_pool(&r).total(), 0);
 
+            // The card is the whole hand, so the discard is paid without a prompt.
             r.act(mana_ability(&r, skirge))
                 .expect("outside Suspend the Familiar can discard the card");
-            assert_eq!(discard_choices(&r), &[card]);
-            r.act(choose_card(card))
-                .expect("complete the ordinary mana ability");
+            assert!(!matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
             assert_eq!(r.state().objects[&card].zone, Zone::Graveyard);
             assert_eq!(payment_pool(&r).count_color(ManaType::Black), 1);
             continue;
@@ -1007,12 +2196,12 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
         open_manual_suspend(&mut r, card, "{1}{B}");
         r.act(mana_ability(&r, skirge))
             .expect("a distinct copy pays the Familiar");
-        assert_eq!(discard_choices(&r), &[extra]);
+        assert_eq!(discard_choices(&r), &[extra, extra2]);
         assert!(
             r.act(choose_card(card)).is_err(),
             "the same-name held card can't be submitted"
         );
-        assert_eq!(discard_choices(&r), &[extra]);
+        assert_eq!(discard_choices(&r), &[extra, extra2]);
         assert_eq!(payment_pool(&r).total(), 0);
         r.act(choose_card(extra))
             .expect("discard the distinct occurrence");
@@ -1038,6 +2227,7 @@ fn suspend_payment_holds_the_announced_hand_occurrence() {
             .expect("spend the two eligible units");
         check_suspend_delivery(&r, card, 3);
         assert_eq!(r.state().objects[&extra].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&extra2].zone, Zone::Hand);
         assert_eq!(payment_pool(&r).total(), 0);
         assert_counter_event(&finished.events, card, 3);
     }
@@ -1064,12 +2254,16 @@ fn suspend_payment_witness_counts_distinct_discards_and_certifies_completion() {
         open_manual_suspend(&mut r, card, "{1}{B}");
         let first = mana_ability(&r, sources[0]);
         assert!(witness_payment_continuation(r.state(), &first).is_some());
-        for (source, spare) in sources.into_iter().zip(&spares) {
-            r.act(mana_ability(&r, source)).unwrap();
-            assert!(discard_choices(&r).contains(spare));
-            assert!(!discard_choices(&r).contains(&card));
-            r.act(choose_card(*spare)).unwrap();
-        }
+        r.act(first).unwrap();
+        assert!(discard_choices(&r).contains(&spares[0]));
+        assert!(!discard_choices(&r).contains(&card));
+        r.act(choose_card(spares[0])).unwrap();
+        // CR 701.9b + CR 400.2: the held card is not discardable, so the last
+        // spare is the whole discardable hand and pays without a prompt.
+        r.act(mana_ability(&r, sources[1])).unwrap();
+        assert!(!matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+        assert_eq!(r.state().objects[&spares[1]].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&card].zone, Zone::Hand);
         let confirm = GameAction::PassPriority;
         let actions = payment_candidates(&r);
         let batch = witness_payment_continuations(r.state(), &actions);
@@ -1205,7 +2399,7 @@ fn suspend_payment_offers_a_hand_source_even_above_the_witness_limit() {
         for (id, incarnation) in [(card, card_incarnation), (guide, guide_incarnation)] {
             assert_eq!(r.state().objects[&id].zone, Zone::Hand);
             assert_eq!(r.state().objects[&id].incarnation, incarnation);
-            assert!(r.state().objects[&id].counters.is_empty());
+            assert!(r.state().objects[&id].counters(Reader::Outside).is_empty());
         }
         assert!(matches!(
             r.state().waiting_for,
@@ -1218,7 +2412,9 @@ fn suspend_payment_offers_a_hand_source_even_above_the_witness_limit() {
         r.act(mana_ability(&r, guide)).unwrap();
         assert_eq!(payment_pool(&r).count_color(ManaType::Red), 1);
         assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
-        assert!(r.state().objects[&guide].counters.is_empty());
+        assert!(r.state().objects[&guide]
+            .counters(Reader::Outside)
+            .is_empty());
         let finished = r.act(GameAction::PassPriority).unwrap();
         check_suspend_delivery(&r, card, 10);
         assert_counter_event(&finished.events, card, 10);
@@ -1434,8 +2630,10 @@ fn suspend_manual_confirmation_leaves_legacy_activation_mana_unspent() {
         r.act(GameAction::PassPriority).is_err(),
         "one eligible mana and one denied mana are insufficient"
     );
+    // CR 701.9b + CR 400.2: the spare is the only discardable card (the
+    // suspended card is held), so the discard is paid without a prompt.
     r.act(mana_ability(&r, skirge)).unwrap();
-    r.act(choose_card(spare)).unwrap();
+    assert_eq!(r.state().objects[&spare].zone, Zone::Graveyard);
     let result = r.act(GameAction::PassPriority).unwrap();
     check_suspend_delivery(&r, card, 3);
     assert_counter_event(&result.events, card, 3);
@@ -1657,7 +2855,10 @@ fn manual_suspend_life_payment_triggers_vilis() {
     assert_eq!(r.state().players[0].life, life - 2);
     assert_eq!(payment_pool(&r).total(), 0);
     assert_eq!(r.state().objects[&card].zone, Zone::Exile);
-    assert_eq!(r.state().objects[&card].counters[&CounterType::Time], 3);
+    assert_eq!(
+        r.state().objects[&card].counters(Reader::Outside)[&CounterType::Time],
+        3
+    );
     assert_counter_event(&events, card, 3);
 
     let stack = &r.state().stack;

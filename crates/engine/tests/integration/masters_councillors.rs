@@ -29,6 +29,7 @@
 
 use engine::game::effects::draw::resolve as resolve_draw;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::triggers::process_triggers;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -53,8 +54,8 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("has power"),
-        obj.toughness.expect("has toughness"),
+        obj.power(Reader::Outside).expect("has power"),
+        obj.toughness(Reader::Outside).expect("has toughness"),
     )
 }
 

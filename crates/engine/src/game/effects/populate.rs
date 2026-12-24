@@ -49,11 +49,11 @@ pub fn resolve(
         }
         // Multiple → player chooses which token to copy.
         _ => {
-            state.waiting_for = WaitingFor::PopulateChoice {
+            state.set_waiting_for(WaitingFor::PopulateChoice {
                 player: ability.controller,
                 source_id: ability.source_id,
                 valid_tokens,
-            };
+            });
         }
     }
 
@@ -120,10 +120,10 @@ mod tests {
         obj.is_token = true;
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         id
     }
 

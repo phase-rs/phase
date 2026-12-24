@@ -2,8 +2,8 @@ use super::*;
 use crate::game::zones::create_object;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef, Effect, ModalChoice,
-    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter,
-    TargetRef, TypedFilter,
+    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, SharedQualityRelation,
+    StaticCondition, TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{TargetEffectDetail, TargetSelectionConstraint};
@@ -121,6 +121,7 @@ fn trigger_target_selection_select_targets_pushes_to_stack() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -240,6 +241,7 @@ fn trigger_target_selection_rejects_illegal_target() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -335,6 +337,7 @@ fn triggered_modal_modes_with_targets_wait_for_target_selection() {
         description: Some("Choose two target players".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -460,6 +463,7 @@ fn vindictive_lich_discard_mode() -> AbilityDefinition {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )
 }
@@ -510,6 +514,7 @@ fn setup_vindictive_lich_pending_trigger(state: &mut GameState) {
         description: Some("When this creature dies".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -663,6 +668,7 @@ fn triggered_modal_modes_without_targets_consume_pending_trigger() {
         description: Some("Whenever you cast your second spell each turn".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -791,6 +797,7 @@ fn triggered_commander_modal_cap_uses_controller_board_state() {
         description: Some("Choose one or both with commander".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -879,6 +886,7 @@ fn trigger_target_selection_enforces_different_player_constraint() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -1039,6 +1047,7 @@ fn choose_target_action_advances_trigger_selection_from_engine_state() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -1162,6 +1171,7 @@ fn triggered_modal_modes_reject_unsatisfiable_target_constraints() {
         description: Some("Choose different target players".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -1280,6 +1290,7 @@ fn all_modes_exhausted_clears_pending_trigger() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -1398,6 +1409,7 @@ fn no_legal_target_trigger_drop_releases_pending_trigger_event_batch() {
         description: Some("When you cycle this card, counter target ability".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -1550,7 +1562,9 @@ fn required_target_loss_during_vandal_construction_reports_the_pending_entry() {
         .chosen_x = Some(2);
     pending
         .target_constraints
-        .push(TargetSelectionConstraint::DifferentObjectControllers);
+        .push(TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        });
     let slots = crate::game::ability_utils::build_trigger_target_slots(
         &incompatible,
         &incompatible.pending_trigger.as_ref().unwrap().ability,

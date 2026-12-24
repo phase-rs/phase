@@ -1,12 +1,15 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest, ZoneMoveResult};
+use crate::game::zone_pipeline::{
+    self, BatchMoveResult, PausedMoveOwner, SimultaneousMoveResult, ZoneMoveRequest, ZoneMoveResult,
+};
 use crate::types::ability::{
     BounceSelection, ControllerRef, Effect, EffectError, EffectKind, FilterProp, ResolvedAbility,
     TargetChoiceTiming, TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastingVariant, GameState, PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
+    BatchCompletion, CastingVariant, GameState, PausedZonePublication, PendingPlayerScopeChoice,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -265,7 +268,8 @@ pub fn resolve(
                 // the existing `EffectZoneChoice` intake
                 // (`engine_resolution_choices.rs`) which honors `destination`
                 // for the battlefield → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: ability.controller,
                     cards: eligible,
@@ -296,7 +300,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -366,7 +370,8 @@ pub fn resolve(
                 // `EffectKind::ChangeZone` routes through the existing
                 // `EffectZoneChoice` intake (`engine_resolution_choices.rs`)
                 // which honors `destination` for the graveyard → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: selecting_player,
                     cards: matching,
@@ -397,7 +402,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -410,46 +415,68 @@ pub fn resolve(
         return Ok(());
     }
 
-    for obj_id in targets {
-        // CR 114.5: Emblems cannot be bounced
-        if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
-            continue;
-        }
+    // CR 400.3: each returned object goes to its owner's corresponding zone. All
+    // targets are handed to the zone-change pipeline as one batch. Battlefield is
+    // the usual origin; graveyard covers LTB self-return triggers (Rancor class).
+    // CR 112.1 also lets return-to-hand effects move targeted spell objects off
+    // the stack; activated and triggered ability stack entries are not cards and
+    // are intentionally excluded here.
+    //
+    // CR 614.6 + CR 903.9b: each move is proposed separately, so a replacement
+    // can redirect it (for example a commander's owner choosing the command zone
+    // over their hand). A choice on one target parks the batch, and the remaining
+    // targets are delivered after the answer. Moves to a hand are not approved as
+    // a group (`zone_pipeline::staged_batch_admission`), so choices are asked in
+    // target order and earlier targets have already moved by then. A batch that
+    // pauses returns before `EffectResolved`.
+    let reqs: Vec<ZoneMoveRequest> = targets
+        .into_iter()
+        .filter_map(|obj_id| {
+            // CR 114.5: Emblems cannot be bounced
+            if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
+                return None;
+            }
+            let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
+            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
+                Some(destination)
+            } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
+                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
+                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
+                        Zone::Exile
+                    } else {
+                        destination
+                    }
+                })
+            } else {
+                None
+            };
+            move_dest.map(|move_dest| ZoneMoveRequest::effect(obj_id, move_dest, ability.source_id))
+        })
+        .collect();
 
-        // CR 400.3 + CR 603.10: Bounce moves the object from its current zone to
-        // the destination zone. Battlefield is the usual case; graveyard covers
-        // both LTB self-return triggers (Rancor class) and explicit
-        // graveyard-targeted return spells (Treasured Find class — `Card` typed
-        // filter scoped to graveyard via `InZone` property). CR 112.1 also lets
-        // return-to-hand effects move targeted spell objects off the stack;
-        // activated and triggered ability stack entries are not cards and are
-        // intentionally excluded here.
-        // CR 614.6: route each targeted bounce through the pipeline so
-        // destination redirects fire. A single applicable redirect never
-        // prompts; a CR 616.1 ordering choice (two simultaneous redirects) is
-        // parked by `move_object` itself — bail and let the replacement-choice
-        // resume path deliver the paused move. Any remaining targets are
-        // abandoned (single-target is the dominant shape, and no parsed card
-        // combines a multi-target bounce with a double destination redirect).
-        let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
-        let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
-            Some(destination)
-        } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
-            stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
-                if casting_variant.exiles_when_leaving_stack_for_any_reason() {
-                    Zone::Exile
-                } else {
-                    destination
-                }
-            })
-        } else {
-            None
-        };
-        if let Some(move_dest) = move_dest {
-            let req = ZoneMoveRequest::effect(obj_id, move_dest, ability.source_id);
-            if let ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice =
-                zone_pipeline::move_object(state, req, events)
-            {
+    if !reqs.is_empty() {
+        match zone_pipeline::move_objects_simultaneously(state, reqs, events) {
+            SimultaneousMoveResult::Done => {}
+            SimultaneousMoveResult::NeedsChoice(owner) => {
+                // CR 608.2c + CR 616.1: The paused batch drains the events of
+                // targets already moved, so the producer's "this way" outcome
+                // must be published from the settled member records once every
+                // target has finished, before the following instruction reads it.
+                zone_pipeline::defer_completion_on_paused_move(
+                    state,
+                    PausedMoveOwner::Batch(owner),
+                    BatchCompletion::PublishPausedZoneResult {
+                        publication: if super::resolution_next_needs_tracked_set(state, ability) {
+                            PausedZonePublication::TrackedSet {
+                                effect_kind: EffectKind::from(&ability.effect),
+                                destination,
+                            }
+                        } else {
+                            PausedZonePublication::LedgerOnly { destination }
+                        },
+                        settled_records: None,
+                    },
+                );
                 return Ok(());
             }
         }
@@ -570,7 +597,8 @@ fn set_scoped_bounce_waiting_for(
     // "a permanent": exactly one when anything is eligible; an emptied pool
     // (a departure took everything, CR 800.4a) admits only the empty answer.
     let count = cards.len().min(1);
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         player,
         cards,
         count,
@@ -601,7 +629,7 @@ fn set_scoped_bounce_waiting_for(
         duration: None,
         performed_by: None,
         privacy_zones: None,
-    };
+    });
 }
 
 /// CR 101.4: deliver every announced return as ONE simultaneous batch through
@@ -664,6 +692,7 @@ fn collect_scoped_bounce_choices(
                     ability: Box::new(template.clone()),
                     remaining_players: remaining,
                     selections,
+                    announced_discarders: Default::default(),
                 });
                 set_scoped_bounce_waiting_for(state, template, player, cards);
                 return PendingPlayerScopeBounceOutcome::WaitingForNextChoice;
@@ -950,7 +979,10 @@ pub fn resolve_all(
             .max(0) as usize;
         if count == 0 {
             state.last_effect_count = Some(0);
-            if let Some(result_id) = ability.declares_return_result {
+            if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(
+                result_id,
+            )) = ability.declares_return_result
+            {
                 let occurrence = state.active_return_result_occurrence.ok_or_else(|| {
                     EffectError::MissingParam("return result occurrence".to_string())
                 })?;
@@ -965,7 +997,8 @@ pub fn resolve_all(
         }
 
         if matching.len() > count {
-            state.waiting_for = crate::types::game_state::WaitingFor::EffectZoneChoice {
+            state.set_waiting_for(crate::types::game_state::WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: ability.controller,
                 cards: matching,
@@ -996,7 +1029,7 @@ pub fn resolve_all(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
-            };
+            });
             return Ok(());
         }
     }
@@ -1027,19 +1060,22 @@ pub fn resolve_all(
         .iter()
         .map(|&obj_id| ZoneMoveRequest::effect(obj_id, destination, ability.source_id))
         .collect();
-    let completion = if let Some(result_id) = ability.declares_return_result {
-        Some(
-            crate::types::game_state::BatchCompletion::RecordInstructionZoneResult {
-                occurrence_id: state.active_return_result_occurrence.ok_or_else(|| {
-                    EffectError::MissingParam("return result occurrence".to_string())
-                })?,
-                result_id,
-                settled_records: None,
-            },
-        )
-    } else {
-        None
-    };
+    let completion =
+        if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(result_id)) =
+            ability.declares_return_result
+        {
+            Some(
+                crate::types::game_state::BatchCompletion::RecordInstructionZoneResult {
+                    occurrence_id: state.active_return_result_occurrence.ok_or_else(|| {
+                        EffectError::MissingParam("return result occurrence".to_string())
+                    })?,
+                    result_id,
+                    settled_records: None,
+                },
+            )
+        } else {
+            None
+        };
     if let BatchMoveResult::NeedsChoice =
         zone_pipeline::move_objects_simultaneously_then(state, reqs, completion, events)
     {
@@ -1062,6 +1098,7 @@ pub fn resolve_all(
 mod tests {
     use super::*;
     use crate::game::effects::change_zone;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{CastingVariant, StackEntry};
@@ -1107,6 +1144,7 @@ mod tests {
                 "unless_pay",
                 Box::new(|a| {
                     a.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::PayLife {
                             amount: QuantityExpr::Fixed { value: 2 },
                         },
@@ -1151,7 +1189,13 @@ mod tests {
             ),
             (
                 "declares_return_result",
-                Box::new(|a| a.declares_return_result = Some(ReturnResultId(1))),
+                Box::new(|a| {
+                    a.declares_return_result = Some(
+                        crate::types::ability::InstructionResultDeclaration::ZoneChanges(
+                            ReturnResultId(1),
+                        ),
+                    )
+                }),
             ),
         ];
         for (modifier, apply) in gated {
@@ -1242,7 +1286,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1396,6 +1440,7 @@ mod tests {
                 description: None,
                 source_name: "Ability Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

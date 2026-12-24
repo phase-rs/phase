@@ -81,13 +81,11 @@ pub const EMRAKUL_NAME: &str = "Emrakul, the Aeons Torn";
 
 pub struct MomirCurvePolicy;
 
-/// Whether `player` is on the play or on the draw.
+/// Whether `player` is on the play or on the draw. Delegates to the mulligan
+/// helper so CR 103.8 has one reading in this crate; Momir is a two-player
+/// format (`FormatConfig::momir`), where the starting seat skips its first draw.
 fn turn_order(state: &GameState, player: PlayerId) -> TurnOrder {
-    if state.current_starting_player == player {
-        TurnOrder::OnPlay
-    } else {
-        TurnOrder::OnDraw
-    }
+    super::mulligan::turn_order_for(state, player)
 }
 
 /// The player's own turn index (their Nth turn), derived from the shared

@@ -4,6 +4,7 @@
 //! `WithKeyword(Flying)` onto every Or disjunct, so a lone enchantment did not
 //! satisfy the activation gate.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::casting::can_activate_ability_now;
@@ -66,12 +67,13 @@ fn setup_vivien_with_minus_three() -> (engine::game::scenario::GameRunner, Objec
         obj.card_types.core_types.clear();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.loyalty = Some(5);
-        obj.counters.insert(CounterType::Loyalty, 5);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_loyalty(Some(5));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 5);
 
         let minus_three =
             AbilityDefinition::new(AbilityKind::Activated, vivien_minus_three_destroy_effect())
@@ -195,10 +197,10 @@ fn vivien_minus_three_activates_with_only_flying_creature_on_battlefield() {
     );
     {
         let obj = runner.state_mut().objects.get_mut(&flyer).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.keywords.push(Keyword::Flying);
         obj.base_keywords.push(Keyword::Flying);
     }
@@ -223,10 +225,10 @@ fn vivien_minus_three_not_activatable_with_only_nonflying_creature() {
     );
     {
         let obj = runner.state_mut().objects.get_mut(&walker).unwrap();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
     }
 
     assert!(

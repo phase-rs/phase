@@ -2,6 +2,7 @@
 //! Generic grammar cases are not full card-support claims.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ControllerRef, FilterProp, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -121,7 +122,7 @@ fn start_attack(fixture: &mut AttackFixture) {
         }), "a genuine attack exile instruction requires a creature object target before its optional resolution");
     fixture.runner.advance_to_combat();
     assert_eq!(
-        fixture.runner.state().objects[&fixture.source].power,
+        fixture.runner.state().objects[&fixture.source].power(Reader::Outside),
         Some(3)
     );
     fixture
@@ -257,7 +258,13 @@ fn gyrus_announces_own_graveyard_card_then_exiles_and_copies_selected_card() {
     assert_eq!(created.len(), 1);
     let token = &fixture.runner.state().objects[&created[0]];
     assert_eq!(token.name, "Own card 1");
-    assert_eq!((token.base_power, token.base_toughness), (Some(2), Some(3)));
+    assert_eq!(
+        (
+            token.copiable_base_power(Reader::Outside),
+            token.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(2), Some(3))
+    );
 }
 
 #[test]
@@ -733,7 +740,7 @@ fn gyrus_exile_result_does_not_replace_an_unrelated_tracked_set() {
     // CR 608.2c + CR 202.3 + CR 122.1: the selected exiled permanent supplies X.
     assert_eq!(
         outcome.state().objects[&fixture.recipient]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -767,8 +774,8 @@ fn gyrus_exile_result_does_not_replace_an_unrelated_tracked_set() {
     );
     assert_eq!(
         (
-            fixture.runner.state().objects[&created[0]].base_power,
-            fixture.runner.state().objects[&created[0]].base_toughness
+            fixture.runner.state().objects[&created[0]].copiable_base_power(Reader::Outside),
+            fixture.runner.state().objects[&created[0]].copiable_base_toughness(Reader::Outside)
         ),
         (Some(2), Some(3))
     );
@@ -786,7 +793,7 @@ fn ruinous_intrusion_reference_producer_consumer() {
     // CR 608.2c + CR 202.3 + CR 122.1: X refers to the selected exiled permanent.
     assert_eq!(
         outcome.state().objects[&fixture.recipient]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -883,7 +890,10 @@ fn arcane_proxy_cast_etb_preserves_zoned_target_acquisition() {
         }
     }
     assert_eq!(runner.state().objects[&proxy].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&proxy].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&proxy].power(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(
         runner.state().objects[&proxy].cast_from_zone,
         Some(Zone::Hand)
@@ -991,7 +1001,10 @@ fn narset_attack_preserves_zoned_target_acquisition() {
         .declare_attackers(&[(narset, AttackTarget::Player(P1))])
         .unwrap();
     to_target_or_optional(&mut runner);
-    assert_eq!(runner.state().objects[&narset].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&narset].power(Reader::Outside),
+        Some(3)
+    );
     let WaitingFor::TriggerTargetSelection {
         source_id,
         trigger_controller,
@@ -1415,7 +1428,7 @@ fn scavenging_ooze_preserves_any_graveyard_target_and_creature_result() {
     assert_eq!(runner.state().objects[&own].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&ooze]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -1535,7 +1548,7 @@ fn doom_time_platform_full_oracle_preserves_enter_with_counters_rider() {
     assert_eq!(runner.state().objects[&chosen].zone, Zone::Exile);
     assert_eq!(
         runner.state().objects[&chosen]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time),
         Some(&2)
     );

@@ -2,6 +2,7 @@
 //! and their shared infrastructure (meta-triggers, AI candidates, mana payment finalization).
 
 use engine::ai_support::candidate_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
@@ -162,7 +163,9 @@ fn badgermole_cub_earthbend_returns_khalni_garden_after_yawgmoth_sacrifice() {
         "Earthbend must animate Khalni Garden"
     );
     assert_eq!(
-        animated_garden.counters.get(&CounterType::Plus1Plus1),
+        animated_garden
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1),
         "Earthbend must put its +1/+1 counter on Khalni Garden"
     );
@@ -1084,6 +1087,7 @@ fn test_search_changezone_shuffle_continuation_completes() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1293,10 +1297,10 @@ fn test_earthbender_ascension_etb_completes_with_landfall() {
         let obj = state.objects.get_mut(&chocobo_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(0);
-        obj.toughness = Some(1);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(1));
         obj.entered_battlefield_turn = Some(1);
 
         let chocobo_trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
@@ -1463,6 +1467,7 @@ fn test_earthbender_ascension_etb_completes_with_landfall() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1598,10 +1603,10 @@ fn test_earthbender_landfall_trigger_resolves_without_hang() {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
     }
 
@@ -1760,7 +1765,7 @@ fn test_earthbender_landfall_trigger_resolves_without_hang() {
         .get(&enchantment_id)
         .expect("enchantment exists");
     let quest_count = enchantment
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .find_map(|(ct, &count)| {
             if format!("{:?}", ct).to_lowercase().contains("quest") {
@@ -1806,10 +1811,10 @@ fn test_ai_passes_priority_on_earthbender_landfall() {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
     }
 
@@ -2186,8 +2191,8 @@ fn build_earthbend_ability(
 ) -> ResolvedAbility {
     use engine::types::ability::TypeFilter;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, TargetRef,
-        TypedFilter,
+        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+        DelayedTriggerLifetime, TargetRef, TypedFilter,
     };
 
     // Inner delayed-trigger payload — an `AbilityDefinition` per the
@@ -2226,6 +2231,7 @@ fn build_earthbend_ability(
         Effect::CreateDelayedTrigger {
             condition: DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             effect: Box::new(return_effect_def),
             uses_tracked_set: false,
@@ -2301,6 +2307,7 @@ fn cast_synthetic_earthbend(
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -2348,7 +2355,11 @@ fn plus_one_counter_count(state: &GameState, object_id: ObjectId) -> u32 {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -2490,7 +2501,7 @@ fn earthbended_land_returns_tapped_after_lethal_damage() {
     // counters = 4/4; deal 4 damage → toughness 4 with 4 marked = lethal).
     {
         let obj = runner.state_mut().objects.get_mut(&land_id).unwrap();
-        obj.damage_marked = 4;
+        obj.set_damage_marked(4);
     }
 
     // Pass priority — engine triggers SBA, which destroys the land. The delayed
@@ -2620,6 +2631,7 @@ fn earthbended_land_returns_tapped_after_exile() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -2740,7 +2752,7 @@ fn earthbending_lesson_returned_tapped_after_dies_e2e() {
         .objects
         .get_mut(&mountain_id)
         .unwrap()
-        .damage_marked = 4;
+        .set_damage_marked(4);
     let mut safety = 0;
     while safety < 30 {
         let _ = apply_as_current(runner.state_mut(), GameAction::PassPriority);
@@ -2811,7 +2823,7 @@ fn earthbend_registers_dies_or_exiled_delayed_trigger_on_target() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let trigger = &runner.state().delayed_triggers[0];
     match &trigger.condition {
-        DelayedTriggerCondition::WhenDiesOrExiled { filter } => match filter {
+        DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => match filter {
             TargetFilter::SpecificObject { id } => assert_eq!(*id, land_id),
             other => panic!(
                 "Expected SpecificObject filter bound to land_id, got {:?}",
@@ -2938,7 +2950,10 @@ fn setup_bumis_feast_lecture_with_opponent_removal(
         land_before.card_types.core_types
     );
     assert_eq!(
-        land_before.counters.get(&CounterType::Plus1Plus1).copied(),
+        land_before
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2),
         "earthbend X with one Food must put 2 +1/+1 counters on {land_card}"
     );
@@ -3036,7 +3051,7 @@ fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_murder() {
     );
     assert_eq!(
         forest
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -3149,7 +3164,7 @@ fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_path_to_exile() {
     );
     assert_eq!(
         forest
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -3277,7 +3292,7 @@ fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_path_to_exile_accep
     assert_eq!(forest.controller, P0);
     assert_eq!(
         forest
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -3418,7 +3433,7 @@ fn earthbent_artifact_land_returns_after_artisans_sorrow_scry_pause() {
     );
     assert_eq!(seat.controller, P0);
     assert_eq!(
-        seat.counters
+        seat.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

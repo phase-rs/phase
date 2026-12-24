@@ -267,54 +267,56 @@ pub(super) fn start_with_completion(
     }
 }
 
-/// Returns `true` only when the current optional prompt belongs to this
-/// protocol. The ordinary optional-effect handler must continue to own every
-/// other `OptionalEffectChoice`.
-pub(crate) fn handle_optional_decision(
-    state: &mut GameState,
-    accept: bool,
-    events: &mut Vec<GameEvent>,
-) -> Result<bool, EffectError> {
+pub(crate) fn acceptance_offer(state: &GameState) -> Option<(PlayerId, &ResolvedAbility)> {
     // CR 608.2c: A regular optional effect owns its direct-choice frame until
     // its answer is consumed. The scoped protocol has no such frame, so it
     // must not claim a coincidentally matching player/source prompt and leave
     // that ordinary frame orphaned.
     if state.active_optional_effect_frame().is_some() {
-        return Ok(false);
+        return None;
     }
-    let Some(pending) = state.pending_scoped_library_search.as_ref() else {
-        return Ok(false);
+    let pending = state.pending_scoped_library_search.as_ref()?;
+    let WaitingFor::OptionalEffectChoice {
+        player, source_id, ..
+    } = &state.waiting_for
+    else {
+        return None;
     };
-    let (player, source_id) = match &state.waiting_for {
-        WaitingFor::OptionalEffectChoice {
-            player, source_id, ..
-        } => (*player, *source_id),
-        _ => return Ok(false),
+    let ScopedLibrarySearchPhase::CollectAcceptance {
+        current_player: Some(current),
+        ..
+    } = &pending.phase
+    else {
+        return None;
     };
-    if pending.current_player() != Some(player) || pending.ability.source_id != source_id {
-        return Ok(false);
-    }
+    (current == player && pending.ability.source_id == *source_id)
+        .then_some((*player, &pending.ability))
+}
 
-    let mut pending = state
+pub(crate) fn handle_optional_decision(
+    state: &mut GameState,
+    player: PlayerId,
+    accept: bool,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let pending = state
         .pending_scoped_library_search
-        .take()
-        .expect("pending scoped search checked above");
+        .as_mut()
+        .expect("acceptance offer owns a pending scoped search");
     let ScopedLibrarySearchPhase::CollectAcceptance {
         accepted_players,
         current_player,
         ..
     } = &mut pending.phase
     else {
-        return Ok(false);
+        unreachable!("acceptance offer owns the acceptance phase");
     };
     if accept {
         accepted_players.push(player);
     }
     *current_player = None;
-    state.pending_scoped_library_search = Some(pending);
     set_priority(state, player);
-    advance_acceptance(state, events)?;
-    Ok(true)
+    advance_acceptance(state, events)
 }
 
 /// CR 701.23b + CR 701.23i: Validate and collect one private search selection. The normal
@@ -464,52 +466,80 @@ pub(crate) fn submit_selection(
     Ok(true)
 }
 
-/// CR 101.4: Collect simultaneous optional choices in APNAP order before the
-/// accepted searches begin.
+/// CR 101.4 + CR 805.6: collect all optional answers in APNAP team order
+/// before the accepted searches begin.
 fn advance_acceptance(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let next = state
+    let pending = state
         .pending_scoped_library_search
         .as_ref()
-        .and_then(|pending| match &pending.phase {
-            ScopedLibrarySearchPhase::CollectAcceptance {
-                remaining_players, ..
-            } => remaining_players.first().copied(),
-            _ => None,
-        });
-    let Some(player) = next else {
-        return prepare_scoped_group(state, events);
-    };
-
-    let mut pending = state
-        .pending_scoped_library_search
-        .take()
-        .expect("pending scoped search checked above");
+        .expect("acceptance advance requires pending scoped search");
     let ScopedLibrarySearchPhase::CollectAcceptance {
-        remaining_players,
-        current_player,
-        ..
-    } = &mut pending.phase
+        remaining_players, ..
+    } = &pending.phase
     else {
         return Err(EffectError::InvalidParam(
             "acceptance cursor advanced outside CollectAcceptance".to_string(),
         ));
     };
-    remaining_players.remove(0);
-    *current_player = Some(player);
-    let source_id = pending.ability.source_id;
-    let description = pending.ability.description.clone();
-    state.pending_scoped_library_search = Some(pending);
-    state.waiting_for = WaitingFor::OptionalEffectChoice {
+    if let Some(prompt) = crate::game::turns::apnap_team_order_prompt(state, remaining_players) {
+        crate::game::public_state::sync_waiting_for(state, &prompt);
+        return Ok(());
+    }
+    let Some(&player) = remaining_players.first() else {
+        return prepare_scoped_group(state, events);
+    };
+    offer_acceptance(state, player)
+}
+
+fn offer_acceptance(state: &mut GameState, player: PlayerId) -> Result<(), EffectError> {
+    let (source_id, description, ability) = {
+        let pending = state
+            .pending_scoped_library_search
+            .as_mut()
+            .expect("pending scoped search checked above");
+        let ScopedLibrarySearchPhase::CollectAcceptance {
+            remaining_players,
+            current_player,
+            ..
+        } = &mut pending.phase
+        else {
+            unreachable!("acceptance phase was checked before offering it");
+        };
+        let index = remaining_players
+            .iter()
+            .position(|&seat| seat == player)
+            .ok_or_else(|| {
+                EffectError::InvalidParam("No remaining search offer for that player".into())
+            })?;
+        remaining_players.remove(index);
+        *current_player = Some(player);
+        (
+            pending.ability.source_id,
+            pending.ability.description.clone(),
+            pending.ability.clone(),
+        )
+    };
+    let source_display_name = crate::types::display_only::DisplayOnly::new(
+        crate::game::triggers::prompt_source_display_name(
+            state,
+            source_id,
+            &ability,
+            description.as_deref(),
+        ),
+    );
+    let prompt = WaitingFor::OptionalEffectChoice {
         player,
         decision_subject_id: None,
         source_id,
+        source_display_name,
         description,
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
     };
+    crate::game::public_state::sync_waiting_for(state, &prompt);
     Ok(())
 }
 
@@ -608,9 +638,9 @@ fn prepare_scoped_group(
                 scry_top_count: None,
             });
             state.players_who_searched_library_this_turn.insert(player);
-            state
-                .player_actions_this_way
-                .insert((player, PlayerActionKind::SearchedLibrary));
+            super::edit_player_actions_this_way(state, |actions| {
+                actions.insert((player, PlayerActionKind::SearchedLibrary))
+            });
             super::record_player_action_this_turn(state, player, PlayerActionKind::SearchedLibrary);
         }
         if let Some(search) = prepared.active_search {
@@ -628,7 +658,10 @@ fn prepare_scoped_group(
         state
             .active_search_decision_controls
             .insert(prepared.decision);
-        let auto_completed = prepared.candidates.is_empty();
+        // CR 401.2 + CR 701.23b: A hidden stated-quality match count cannot
+        // determine team order eligibility. Even with no matches, the
+        // searcher submits an empty selection from their private prompt.
+        let auto_completed = prepared.candidates.is_empty() && !prepared.allows_partial_find;
         prepared_choices.push(
             crate::types::game_state::PreparedScopedLibrarySearchChoice {
                 player,
@@ -664,44 +697,100 @@ fn prepare_scoped_group(
     advance_selection(state, events)
 }
 
-/// CR 101.4: Collect simultaneous search choices in APNAP order before the
-/// selected cards move together.
+/// CR 101.4 + CR 805.6: collect simultaneous search choices in APNAP team
+/// order before the selected cards move together.
 fn advance_selection(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let choice = {
-        let pending = state
-            .pending_scoped_library_search
-            .as_mut()
-            .expect("selection advance requires pending scoped search");
-        let ScopedLibrarySearchPhase::CollectSelections {
-            prepared_choices,
-            next_selection_index,
-            selections,
-            ..
-        } = &mut pending.phase
-        else {
-            return Err(EffectError::InvalidParam(
-                "selection advance requires CollectSelections".to_string(),
-            ));
-        };
-        let mut next_choice = None;
-        while let Some(choice) = prepared_choices.get(*next_selection_index).cloned() {
-            *next_selection_index += 1;
-            if !selections
-                .iter()
-                .any(|(completed, _)| *completed == choice.player)
-            {
-                next_choice = Some(choice);
-                break;
-            }
-        }
-        next_choice
+    let pending = state
+        .pending_scoped_library_search
+        .as_ref()
+        .expect("selection advance requires pending scoped search");
+    let ScopedLibrarySearchPhase::CollectSelections {
+        prepared_choices,
+        next_selection_index,
+        selections,
+        ..
+    } = &pending.phase
+    else {
+        return Err(EffectError::InvalidParam(
+            "selection advance requires CollectSelections".to_string(),
+        ));
     };
-    let Some(choice) = choice else {
+    let eligible: Vec<_> = prepared_choices[*next_selection_index..]
+        .iter()
+        .map(|choice| choice.player)
+        .filter(|player| !selections.iter().any(|(completed, _)| completed == player))
+        .collect();
+    if let Some(prompt) = crate::game::turns::apnap_team_order_prompt(state, &eligible) {
+        crate::game::public_state::sync_waiting_for(state, &prompt);
+        return Ok(());
+    }
+    let Some(&player) = eligible.first() else {
         return deliver_collected_cards(state, events);
     };
+    offer_selection(state, player)
+}
+
+pub(crate) fn awaits_team_order(state: &GameState) -> bool {
+    state
+        .pending_scoped_library_search
+        .as_ref()
+        .is_some_and(|pending| {
+            pending.current_player().is_none()
+                && !matches!(pending.phase, ScopedLibrarySearchPhase::Delivering { .. })
+        })
+}
+
+pub(crate) fn choose_team_order(
+    state: &mut GameState,
+    player: PlayerId,
+) -> Result<(), EffectError> {
+    if !crate::game::players::is_alive(state, player) {
+        return Err(EffectError::InvalidParam(
+            "Search chooser has left the game".into(),
+        ));
+    }
+    let pending = state
+        .pending_scoped_library_search
+        .as_ref()
+        .expect("search order requires a pending scoped search");
+    match pending.phase {
+        ScopedLibrarySearchPhase::CollectAcceptance { .. } => offer_acceptance(state, player),
+        ScopedLibrarySearchPhase::CollectSelections { .. } => offer_selection(state, player),
+        ScopedLibrarySearchPhase::Delivering { .. } => {
+            unreachable!("delivery has no remaining search choices")
+        }
+    }
+}
+
+fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), EffectError> {
+    let pending = state
+        .pending_scoped_library_search
+        .as_mut()
+        .expect("selection offer requires pending scoped search");
+    let ScopedLibrarySearchPhase::CollectSelections {
+        prepared_choices,
+        next_selection_index,
+        selections,
+        ..
+    } = &mut pending.phase
+    else {
+        unreachable!("selection phase was checked before offering it");
+    };
+    let offset = prepared_choices[*next_selection_index..]
+        .iter()
+        .position(|choice| {
+            choice.player == player && !selections.iter().any(|(completed, _)| *completed == player)
+        })
+        .ok_or_else(|| {
+            EffectError::InvalidParam("No remaining search choice for that player".into())
+        })?;
+    let index = *next_selection_index;
+    prepared_choices.swap(index, index + offset);
+    let choice = prepared_choices[index].clone();
+    *next_selection_index += 1;
     let cards: Vec<ObjectId> = choice
         .candidates
         .iter()
@@ -726,7 +815,7 @@ fn advance_selection(
         .expect("advanced scoped choice remains prepared")
         .offered_count = Some(cards.len());
     *current_player = Some(choice.player);
-    state.waiting_for = WaitingFor::SearchChoice {
+    state.set_waiting_for(WaitingFor::SearchChoice {
         player: choice.player,
         library_owner: choice.library_owner,
         count: choice.count.min(cards.len()),
@@ -737,7 +826,7 @@ fn advance_selection(
         constraint: choice.constraint,
         ordering_hint: choice.ordering_hint,
         split: None,
-    };
+    });
     state.priority_player = choice.player;
     Ok(())
 }
@@ -1086,7 +1175,7 @@ pub(crate) fn finish_delivery_tail(
 }
 
 fn set_priority(state: &mut GameState, player: PlayerId) {
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
 }
 
@@ -1321,11 +1410,13 @@ mod tests {
         ordinary_optional.optional = true;
         ordinary_optional.set_controller_recursive(PlayerId(0));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ordinary_optional),
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,

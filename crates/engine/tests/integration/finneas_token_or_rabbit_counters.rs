@@ -7,6 +7,7 @@
 //! CR 508.3a: the attack trigger fires when Finneas is declared as an attacker.
 //! CR 608.2c: the draw checks total power after the counters are placed.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -20,7 +21,7 @@ Whenever Finneas attacks, put a +1/+1 counter on each other creature you control
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

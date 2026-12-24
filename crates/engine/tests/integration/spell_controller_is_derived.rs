@@ -104,10 +104,10 @@ fn creature_on_battlefield(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     obj.base_characteristics_initialized = true;
     id
 }
@@ -1117,6 +1117,7 @@ mod resolution_choices_route_to_the_live_controller {
                 description: None,
                 source_name: "Trigger Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1908,8 +1909,8 @@ fn cr603_10d_delayed_specific_object_shape_still_attributes_to_its_own_source() 
         obj.card_types = engine::types::card_type::CardType::default();
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
     }
     {
         let st = runner.state_mut();
@@ -2076,6 +2077,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
             std::sync::Arc::make_mut(&mut obj.base_abilities).push(pump);
             obj.casting_permissions.push(
                 engine::types::ability::CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
                     duration: Duration::UntilEndOfTurn,
                     granted_to: caster,
@@ -2083,6 +2085,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
                     frequency: engine::types::statics::CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -2092,6 +2095,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: engine::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
             );
             obj.mana_cost = ManaCost::zero();
@@ -2603,10 +2607,10 @@ mod paused_permanent_spell_keeps_the_cast_time_controller_for_keep_riders {
             let obj = state.objects.get_mut(&spell).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.keywords.push(Keyword::Warp(ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],
                 generic: 0,

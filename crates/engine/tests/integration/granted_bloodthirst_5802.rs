@@ -25,6 +25,7 @@
 //! - CR 613.1 + CR 400.7a: a keyword granted to a spell on the stack applies to
 //!   the permanent that spell becomes.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::card_type::CoreType;
@@ -52,7 +53,7 @@ fn counters_of(runner: &GameRunner, id: ObjectId, ct: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(ct))
+        .and_then(|o| o.counters(Reader::Outside).get(ct))
         .copied()
         .unwrap_or(0)
 }

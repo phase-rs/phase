@@ -25,6 +25,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     Effect, PreventionAmount, QuantityExpr, ResolvedAbility, ShieldKind, TargetFilter, TargetRef,
@@ -194,7 +195,11 @@ fn plus1plus1_counters(runner: &engine::game::scenario::GameRunner, obj: ObjectI
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -203,7 +208,7 @@ fn damage_marked(runner: &engine::game::scenario::GameRunner, obj: ObjectId) -> 
         .state()
         .objects
         .get(&obj)
-        .map(|o| o.damage_marked)
+        .map(|o| o.damage_marked(Reader::Outside))
         .unwrap_or(0)
 }
 

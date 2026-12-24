@@ -1,5 +1,6 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to_player;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
@@ -101,9 +102,11 @@ fn a_battle_protected_by_the_enchanted_player_does_not_break_the_truce() {
     battle.card_types.core_types = vec![CoreType::Battle];
     battle.card_types.subtypes = vec!["Siege".into()];
     battle.base_card_types = battle.card_types.clone();
-    battle.defense = Some(3);
+    battle.set_defense(Some(3));
     battle.base_defense = Some(3);
-    battle.counters.insert(CounterType::Defense, 3);
+    battle
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
     battle.chosen_attributes.push(ChosenAttribute::Player(P1));
     attach_truce(&mut runner, aura, P1);
 

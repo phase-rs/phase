@@ -37,7 +37,7 @@ it("renders the owner's printing rather than the canonical image", async () => {
     const path = new URL(String(input), "http://localhost/").pathname;
     const data = path === "/scryfall-data.json"
       ? { twin: entry, [oracleId]: entry }
-      : path === "/scryfall-printings.json"
+      : path === "/scryfall-printings.json" || path === "/scryfall-printings-shard-a.json"
         ? { [oracleId]: [{
           id: "11111111-1111-4111-8111-111111111111",
           set: "own", collector_number: "1", set_name: "Owner", released_at: "2026-01-01",

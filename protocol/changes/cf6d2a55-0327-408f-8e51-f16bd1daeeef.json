@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Bind reaction-aware Pass turn to its engine decision and preserve explicit request intent"
+}

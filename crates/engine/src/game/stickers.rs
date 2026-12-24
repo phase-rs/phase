@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -7,7 +8,7 @@ use serde::Deserialize;
 use crate::database::synthesis::{
     merge_extracted_keywords, parse_oracle_with_cleave_brackets, synthesize_all,
 };
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, KeywordGrantSource};
 use crate::types::ability::{
     ContinuousModification, FilterProp, TargetFilter, TypeFilter, TypedFilter,
 };
@@ -219,16 +220,17 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
 /// setter writes over — its prototype values for a prototyped spell, else its
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
-    let (power, toughness) = obj
-        .prototype_form
-        .as_ref()
-        .map_or((obj.base_power, obj.base_toughness), |form| {
-            (Some(form.power), Some(form.toughness))
-        });
-    obj.power = power;
-    obj.toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    let (power, toughness) = obj.prototype_form.as_ref().map_or(
+        (
+            obj.copiable_base_power(Reader::Bookkeeping),
+            obj.copiable_base_toughness(Reader::Bookkeeping),
+        ),
+        |form| (Some(form.power), Some(form.toughness)),
+    );
+    obj.set_power(power);
+    obj.set_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
 }
 
 /// The inverse of [`insert_name_sticker_words`] (CR 123.6b + CR 123.6c): the
@@ -313,22 +315,13 @@ pub(crate) fn ability_sticker_keywords(obj: &GameObject) -> Vec<Keyword> {
         .collect()
 }
 
-pub fn apply_battlefield_name_and_ability_stickers(
-    state: &mut GameState,
-    battlefield: &[ObjectId],
-) -> bool {
-    let mut has_ability_sticker = false;
-    for &id in battlefield {
-        let Some(obj) = state.objects.get_mut(&id) else {
-            continue;
-        };
-        has_ability_sticker |= obj
-            .stickers
-            .iter()
-            .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
-        apply_name_stickers_from_current(obj);
-        apply_ability_stickers(obj);
-    }
+pub(super) fn apply_name_and_ability_stickers(obj: &mut GameObject) -> bool {
+    let has_ability_sticker = obj
+        .stickers
+        .iter()
+        .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
+    apply_name_stickers_from_current(obj);
+    apply_ability_stickers(obj);
     has_ability_sticker
 }
 
@@ -418,6 +411,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
             bucket.push(ActiveContinuousEffect {
                 source_id: id,
@@ -437,6 +431,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
         }
     }
@@ -788,7 +783,7 @@ fn apply_ability_stickers(obj: &mut GameObject) {
 fn grant_ability_sticker(obj: &mut GameObject, text: &str) {
     let parsed = parse_sticker_ability_face(text);
     for keyword in parsed.keywords {
-        obj.keywords.push(keyword);
+        obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
     }
     Arc::make_mut(&mut obj.abilities).extend(parsed.abilities);
     for trigger in parsed.triggers {

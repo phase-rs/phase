@@ -20,6 +20,7 @@
 //! cross-checked against `client/public/card-data.json`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ChosenAttribute, CombatDamageScope, ControllerRef, Effect, FilterProp, QuantityExpr,
@@ -290,8 +291,8 @@ fn scenario_attacker_on_built_runner(runner: &mut GameRunner, player: PlayerId) 
         .core_types
         .push(engine::types::card_type::CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(3);
-    obj.toughness = Some(3);
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(3));
     obj.summoning_sick = false;
     id
 }
@@ -450,7 +451,7 @@ fn statecraft_prevents_damage_dealt_to_controllers_own_blocking_creature() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         0,
         "P0's own blocking creature must take zero marked damage — Statecraft's \
          recipient-half shield (CR 614.1a valid_card) must prevent it, or the \
@@ -645,7 +646,7 @@ fn candletrap_real_cast_prevents_enchanted_creatures_combat_damage() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         0,
         "the enchanted creature's own combat damage while blocking must be prevented \
          (source half, real cast + real combat) — the attacker must take zero damage"
@@ -708,7 +709,7 @@ fn defang_and_charm_school_parser_shape() {
     assert_eq!(
         prevention.damage_source_filter,
         Some(TargetFilter::Typed(
-            TypedFilter::default().properties(vec![FilterProp::IsChosenColor])
+            TypedFilter::default().properties(vec![FilterProp::CHOSEN_COLOR])
         )),
         "Charm School's source clause ('sources of the chosen color') must scope \
          the shield to the linked chosen color — an unscoped shield prevents \
@@ -797,7 +798,7 @@ fn fog_bank_both_directions_correct_after_unifying_self_ref() {
     );
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&fog_bank_id].damage_marked,
+        runner.state().objects[&fog_bank_id].damage_marked(Reader::Outside),
         0,
         "Fog Bank must still take zero damage when blocking (recipient-half \
          non-regression)"
@@ -811,7 +812,7 @@ fn fog_bank_both_directions_correct_after_unifying_self_ref() {
         .objects
         .get_mut(&fog_bank_id)
         .unwrap()
-        .power = Some(5);
+        .set_power(Some(5));
     let mut events = Vec::new();
     let proposed = engine::types::proposed_event::ProposedEvent::Damage {
         source_id: fog_bank_id,
@@ -926,13 +927,13 @@ fn gaseous_form_real_cast_and_combat_both_directions() {
     );
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&host].damage_marked,
+        runner.state().objects[&host].damage_marked(Reader::Outside),
         0,
         "the enchanted creature must take zero damage when blocking (recipient half, \
          real cast + real combat)"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         0,
         "the enchanted creature's own combat damage while blocking must also be \
          prevented (source half, real cast + real combat) — the attacker must take \
@@ -1205,7 +1206,7 @@ fn heart_of_light_parser_shape_and_self_damage_cr616_choice() {
     }
 
     assert_eq!(
-        runner.state().objects[&host].damage_marked,
+        runner.state().objects[&host].damage_marked(Reader::Outside),
         0,
         "Heart of Light must fully prevent the enchanted creature's self-damage \
          regardless of which co-matching shield the CR 616.1 choice selects"
@@ -1267,13 +1268,13 @@ fn heart_of_light_real_cast_prevents_combat_and_noncombat_damage() {
     );
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&host].damage_marked,
+        runner.state().objects[&host].damage_marked(Reader::Outside),
         0,
         "the enchanted creature must take zero combat damage when blocking \
          (recipient half, real cast + real combat)"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         0,
         "the enchanted creature's own combat damage while blocking must also be \
          prevented (source half, real cast + real combat)"
@@ -1328,7 +1329,7 @@ fn shield_counters_on(runner: &GameRunner, object: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object)
-        .and_then(|obj| obj.counters.get(&CounterType::Shield))
+        .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Shield))
         .copied()
         .unwrap_or(0)
 }
@@ -1372,7 +1373,7 @@ fn gateway_express_pause_consumes_exactly_one_shield_counter() {
         .iter()
         .filter(|id| {
             let obj = &runner.state().objects[id];
-            obj.controller == P0 && obj.power.is_some()
+            obj.controller == P0 && obj.power(Reader::Outside).is_some()
         })
         .copied()
         .collect();
@@ -1452,7 +1453,7 @@ fn gateway_express_pause_consumes_exactly_one_shield_counter() {
         "prefix + resumed entry must publish as ONE aggregate application"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         0,
         "both damage must be prevented (none dealt through)"
     );
@@ -1490,7 +1491,7 @@ fn gateway_express_pause_survives_save_load() {
         .iter()
         .filter(|id| {
             let obj = &runner.state().objects[id];
-            obj.controller == P0 && obj.power.is_some()
+            obj.controller == P0 && obj.power(Reader::Outside).is_some()
         })
         .copied()
         .collect();
@@ -1581,7 +1582,7 @@ fn gateway_express_pause_survives_save_load() {
         "prefix + resumed entry must publish as ONE aggregate application"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         0,
         "both damage must be prevented (none dealt through)"
     );

@@ -19,6 +19,7 @@
 //! (`blocker_count >= 2`) and that pump breaks on any non-`Priority` state,
 //! delivering no combat damage at all.
 
+use engine::game::object_reads::Reader;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 
@@ -174,7 +175,7 @@ fn damage_at_different_times_does_not_fire() {
         "indestructible recipient must survive both damage sub-steps"
     );
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         4,
         "both 2-damage instances must actually land — this is what makes the 0 below non-vacuous"
     );
@@ -210,7 +211,7 @@ fn damage_at_different_times_control_same_event_does_fire() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         4,
         "same total damage as the different-times row"
     );
@@ -257,12 +258,12 @@ fn two_bystanders_each_fire_once() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bystander_a].damage_marked,
+        runner.state().objects[&bystander_a].damage_marked(Reader::Outside),
         4,
         "first Bystander must take its whole batch"
     );
     assert_eq!(
-        runner.state().objects[&bystander_b].damage_marked,
+        runner.state().objects[&bystander_b].damage_marked(Reader::Outside),
         4,
         "second Bystander must take its whole batch"
     );

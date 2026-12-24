@@ -24,6 +24,7 @@
 //! full CR 205.1b table live in `borg_queen_assimilate.rs`.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -111,7 +112,7 @@ fn the_borg_queen_assimilates_the_found_creature_and_bottoms_the_rest() {
     // CR 122.1: exactly one +1/+1 counter.
     assert_eq!(
         found_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -138,7 +139,10 @@ fn the_borg_queen_assimilates_the_found_creature_and_bottoms_the_rest() {
         .contains(&CoreType::Creature));
     // CR 613.4c: printed 2/2 + counter (1,1) + the Queen's +2/+2 artifact lord.
     assert_eq!(
-        (found_obj.power, found_obj.toughness),
+        (
+            found_obj.power(Reader::Outside),
+            found_obj.toughness(Reader::Outside)
+        ),
         (Some(5), Some(5)),
         "printed 2/2 + (1,1) counter + (2,2) from the artifact-creature lord"
     );

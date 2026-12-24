@@ -43,6 +43,11 @@ if [ -n "${IMAGE:-}" ]; then
   fi
 fi
 
+# The locale card-art shards are read from DATA_BASE_URL, so they need not be
+# here, but a stale whole map in client/public is no data-files.json entry: the
+# strip below would miss it and ship it in the image as dead data.
+bash scripts/lib/require-locale-art-shards.sh external data-files.json client/public
+
 # Reuse the upstream data plane by default: these JSONs are large, versioned
 # with the card pool rather than the engine, and served with
 # `access-control-allow-origin: *`. Point this at your own bucket to self-host

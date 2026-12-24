@@ -11,6 +11,7 @@
 //! to pay its total cost (CR 601.2f), the mana a trigger added, a +1/+1
 //! counter, or whether the convert was offered.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -984,7 +985,7 @@ At the beginning of your end step, if a player lost 4 or more life this turn, pu
         runner.act(action).unwrap();
     }
     let counters = runner.state().objects[&knight]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

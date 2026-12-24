@@ -110,10 +110,14 @@ pub fn resolve(
                         .unwrap_or_default(),
                 })
                 .collect::<Vec<_>>();
+            // CR 406.3 + CR 701.24a + CR 701.58a: exile the chosen creatures in a
+            // face-down pile so their departure from exile when cloaked stays
+            // concealed in the public log and opponent event channel.
             let requests = members
                 .iter()
                 .map(|member| {
                     ZoneMoveRequest::effect(member.object_id, Zone::Exile, ability.source_id)
+                        .face_down_in_exile()
                 })
                 .collect();
 
@@ -282,6 +286,7 @@ pub(crate) fn complete_tracked_set_exile_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{QuantityExpr, TargetFilter};
     use crate::types::identifiers::{CardId, ObjectId};
@@ -320,8 +325,8 @@ mod tests {
         let obj = &state.objects[&card];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.face_down);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         // allow-raw-authority: unit test asserts the exact Ward {2} cost the cloak profile grants on the raw keyword vec
         assert!(obj.keywords.iter().any(|keyword| matches!(
             keyword,
@@ -414,8 +419,16 @@ mod tests {
         for &id in &creatures {
             let obj = &runner.state().objects[&id];
             assert!(obj.face_down, "creature {id:?} must be face down");
-            assert_eq!(obj.power, Some(2), "creature {id:?} must be a 2/2");
-            assert_eq!(obj.toughness, Some(2), "creature {id:?} must be a 2/2");
+            assert_eq!(
+                obj.power(Reader::Outside),
+                Some(2),
+                "creature {id:?} must be a 2/2"
+            );
+            assert_eq!(
+                obj.toughness(Reader::Outside),
+                Some(2),
+                "creature {id:?} must be a 2/2"
+            );
             assert_eq!(obj.zone, Zone::Battlefield);
             assert!(
                 // allow-raw-authority: test — asserts the cloaked creature's OWN ward keyword, already checked on-battlefield above; not an off-zone effective query.
@@ -530,7 +543,7 @@ mod tests {
         // battlefield before the cast.
         assert_eq!(
             runner.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1)
@@ -545,7 +558,7 @@ mod tests {
         // CR 122.2: the +1/+1 counter is gone (a real Battlefield→Exile move).
         assert_eq!(
             runner.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -554,7 +567,10 @@ mod tests {
         );
         // CR 701.58a: it returns as a fresh face-down 2/2, not a boosted 3/3.
         assert!(runner.state().objects[&creature].face_down);
-        assert_eq!(runner.state().objects[&creature].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&creature].power(Reader::Outside),
+            Some(2)
+        );
         // CR 704.5m: the Aura's host became a new object, so the Aura fell off and
         // the post-resolution SBA put it into its owner's graveyard.
         assert_eq!(
@@ -597,7 +613,7 @@ mod tests {
         // Inert: the bystander is untouched and nothing was cloaked.
         let obj = &runner.state().objects[&bystander];
         assert!(!obj.face_down, "bystander must be untouched (face up)");
-        assert_eq!(obj.power, Some(3));
+        assert_eq!(obj.power(Reader::Outside), Some(3));
         assert!(
             !result.events.iter().any(|e| matches!(
                 e,

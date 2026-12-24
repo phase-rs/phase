@@ -12,6 +12,7 @@
 //! Eldrazi creature instead of its other card types and creature types
 //! (CR 205.1a), keeping its supertypes.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -273,11 +274,17 @@ fn benthic_anomaly_copies_one_chosen_creature_with_the_chosen_creatures_total_pt
     let object = &runner.state().objects[&token];
     assert_eq!(object.name, "Solemn Simulacrum");
     assert_eq!(object.controller, P0);
-    assert_eq!((object.power, object.toughness), (Some(9), Some(7)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(9), Some(7))
+    );
     assert!(
-        object.counters.is_empty(),
+        object.counters(Reader::Outside).is_empty(),
         "counters aren't copied: {:?}",
-        object.counters
+        object.counters(Reader::Outside)
     );
     assert_colorless_eldrazi_creature(&runner, token);
 }
@@ -315,7 +322,13 @@ fn benthic_anomaly_single_chosen_creature_is_copied_with_its_supertypes_kept() {
     let token = tokens[0];
     let object = &runner.state().objects[&token];
     assert_eq!(object.name, "Commander Eesha");
-    assert_eq!((object.power, object.toughness), (Some(2), Some(4)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(4))
+    );
     assert!(object.card_types.supertypes.contains(&Supertype::Legendary));
     assert!(object.has_keyword(&Keyword::Flying));
     assert_colorless_eldrazi_creature(&runner, token);
@@ -352,7 +365,13 @@ fn benthic_anomaly_opponent_without_creatures_adds_nothing() {
     assert_eq!(created.len(), 1, "one token copy");
     let object = &runner.state().objects[&created[0]];
     assert_eq!(object.name, "Grizzly Bears");
-    assert_eq!((object.power, object.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
 
     let mut scenario = GameScenario::new_n_player(3, 302);
     scenario.at_phase(Phase::PreCombatMain);

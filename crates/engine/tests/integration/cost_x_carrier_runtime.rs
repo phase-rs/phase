@@ -18,6 +18,7 @@
 //! VERBATIM Oracle text (pool export, `cargo export-cards`) via the `*_from_oracle` builders,
 //! and the control below exists precisely to catch a regression back into that vacuum.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{AbilityTag, Effect, ResolvedAbility};
 use engine::types::actions::GameAction;
@@ -54,8 +55,8 @@ fn named_on_battlefield(
         .map(|o| {
             (
                 o.name.clone(),
-                o.power.unwrap_or(0),
-                o.toughness.unwrap_or(0),
+                o.power(Reader::Outside).unwrap_or(0),
+                o.toughness(Reader::Outside).unwrap_or(0),
             )
         })
         .collect()
@@ -214,7 +215,11 @@ fn gated_etb_multi_target_sibling_field() {
         .state()
         .objects
         .get(&bear)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
     assert_eq!(
         counters, 2,
@@ -666,6 +671,7 @@ fn pending_repeat_iteration_order_fixed_loads_old_copy_order_fixed_key() {
         staged_copies: None,
         spell_copy_sources: Default::default(),
         spell_copy_base_counts: None,
+        created_tokens: None,
     };
 
     // (1) NEW SHAPE: round-trips with the current key.
@@ -766,7 +772,11 @@ fn filter_mana_value_bound_binds_x_and_destroys_within_bound() {
         .state()
         .objects
         .get(&ooze)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
     let relic_alive = runner
         .state()
@@ -830,7 +840,11 @@ fn filter_mana_value_bound_excludes_targets_above_x() {
         .state()
         .objects
         .get(&ooze)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
     let relic_alive = runner
         .state()

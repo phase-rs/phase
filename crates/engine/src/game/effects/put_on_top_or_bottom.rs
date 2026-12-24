@@ -53,11 +53,11 @@ pub fn resolve(
         subject: None,
     });
 
-    state.waiting_for = WaitingFor::TopOrBottomChoice {
+    state.set_waiting_for(WaitingFor::TopOrBottomChoice {
         player: choice_player,
         object_id,
         top_position: top_position.clone(),
-    };
+    });
 
     Ok(())
 }

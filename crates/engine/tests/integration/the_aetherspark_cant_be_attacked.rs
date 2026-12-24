@@ -8,6 +8,7 @@ use engine::game::combat::{
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::layers::{evaluate_layers, flush_layers};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter, TargetRef};
@@ -94,7 +95,7 @@ fn to_declare_blockers(runner: &mut GameRunner) {
 
 fn counters(runner: &GameRunner, object: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or_default()
@@ -371,10 +372,10 @@ fn winota_can_put_a_creature_in_attacking_the_attached_aetherspark() {
     human_card.card_types.core_types = vec![CoreType::Creature];
     human_card.card_types.subtypes = vec!["Human".into(), "Soldier".into()];
     human_card.base_card_types = human_card.card_types.clone();
-    human_card.power = Some(2);
-    human_card.base_power = Some(2);
-    human_card.toughness = Some(1);
-    human_card.base_toughness = Some(1);
+    human_card.set_power(Some(2));
+    human_card.set_copiable_base_power(Some(2));
+    human_card.set_toughness(Some(1));
+    human_card.set_copiable_base_toughness(Some(1));
 
     attach(&mut runner, spark, host);
     runner.advance_to_combat();

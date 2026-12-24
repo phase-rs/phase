@@ -18,6 +18,7 @@
 //! (Saffi Eriksdotter's "when that creature dies", Lagrella's "when an exiled
 //! card enters") expects the referent to have moved, and must keep working.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     DelayedTriggerCondition, Effect, TargetFilter, TargetRef, TypeFilter, WheneverEventExpiry,
@@ -111,7 +112,9 @@ fn together_forever_does_not_install_when_its_target_loses_its_last_counter_in_r
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&victim].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&victim].incarnation, occurrence);
-    assert!(runner.state().objects[&victim].counters.is_empty());
+    assert!(runner.state().objects[&victim]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(runner.state().delayed_triggers.is_empty());
     let death = runner.cast(removal).target_object(victim).resolve();
     assert_eq!(death.zone_of(victim), Zone::Graveyard);
@@ -198,7 +201,9 @@ fn together_forever_queues_on_a_token_death_after_the_token_ceases_to_exist() {
         .target_objects(&[*token, *other])
         .resolve();
     assert_eq!(supported.zone_of(support), Zone::Battlefield);
-    assert!(!supported.state().objects[token].counters.is_empty());
+    assert!(!supported.state().objects[token]
+        .counters(Reader::Outside)
+        .is_empty());
     runner.activate(support, 0).target_object(*token).resolve();
     let [watcher] = runner.state().delayed_triggers.as_slice() else {
         panic!("the activation must install one watcher");
@@ -898,8 +903,14 @@ fn grim_javelineer_surveillance_uses_the_selected_attackers_death() {
             })
             .expect("choose attacking creature");
         runner.advance_until_stack_empty();
-        assert_eq!(runner.state().objects[&attacker].power, Some(3));
-        assert_eq!(runner.state().objects[&other].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&attacker].power(Reader::Outside),
+            Some(3)
+        );
+        assert_eq!(
+            runner.state().objects[&other].power(Reader::Outside),
+            Some(2)
+        );
         let [watcher] = runner.state().delayed_triggers.as_slice() else {
             panic!("the attack trigger must install the delayed watcher");
         };
@@ -1165,14 +1176,16 @@ fn fatal_fissure_targets_a_land_on_the_watched_death_and_preserves_its_return() 
         .core_types
         .contains(&engine::types::card_type::CoreType::Land));
     assert!(animated_land.has_keyword(&engine::types::Keyword::Haste));
-    assert_eq!(animated_land.power, Some(4));
+    assert_eq!(animated_land.power(Reader::Outside), Some(4));
     assert_eq!(
         runner.state().objects[&land]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );
-    assert!(runner.state().objects[&bystander].counters.is_empty());
+    assert!(runner.state().objects[&bystander]
+        .counters(Reader::Outside)
+        .is_empty());
     let animated = runner.state().objects[&land].incarnation;
     let resolved = runner.cast(destroy_land).target_object(land).resolve();
     assert!(resolved.events().iter().any(|event| matches!(
@@ -1355,7 +1368,7 @@ fn printed_pump_watchers_fire_only_for_the_selected_creature_this_turn() {
             let mut runner = scenario.build();
             let announced = runner.state().objects[&selected].incarnation;
             let cast = runner.cast(spell).target_object(selected).resolve();
-            assert_eq!(cast.state().objects[&selected].power, Some(2 + bonus));
+            assert_eq!(cast.state().objects[&selected].power(Reader::Outside), Some(2 + bonus));
             let [watcher] = cast.state().delayed_triggers.as_slice() else {
                 panic!("the spell must install one watcher");
             };
@@ -1383,7 +1396,7 @@ fn printed_pump_watchers_fire_only_for_the_selected_creature_this_turn() {
                     panic!("the selected death must create exactly one token");
                 };
                 // CR 111.3: the effect defines the token's characteristics.
-                assert_eq!((created.power, created.toughness), (Some(3), Some(2)));
+                assert_eq!((created.power(Reader::Outside), created.toughness(Reader::Outside)), (Some(3), Some(2)));
                 assert_eq!(created.zone, Zone::Battlefield);
                 assert_eq!(created.card_types.core_types, [engine::types::card_type::CoreType::Creature]);
                 assert_eq!(created.card_types.subtypes.len(), subtypes.len());
@@ -1770,7 +1783,9 @@ fn together_forever_returns_the_matched_arrival_and_expires_at_cleanup() {
             Some(watched)
         );
         runner.activate(hexmage, 0).target_object(victim).resolve();
-        assert!(runner.state().objects[&victim].counters.is_empty());
+        assert!(runner.state().objects[&victim]
+            .counters(Reader::Outside)
+            .is_empty());
         if blinked {
             runner.cast(blink).target_object(victim).resolve();
             assert_eq!(runner.state().objects[&victim].zone, Zone::Battlefield);
@@ -2349,7 +2364,7 @@ fn t_z4_lagrella_does_not_counter_opponents_returned_card() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let delayed = &runner.state().delayed_triggers[0];
     assert_eq!(delayed.controller, P0);
-    let DelayedTriggerCondition::WhenEntersBattlefield { filter } = &delayed.condition else {
+    let DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } = &delayed.condition else {
         panic!(
             "reach-guard: expected a delayed entry condition, got {:?}",
             delayed.condition
@@ -2390,7 +2405,7 @@ fn t_z4_lagrella_does_not_counter_opponents_returned_card() {
     assert!(runner.state().stack.is_empty());
 
     let counters = runner.state().objects[&opposing]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -2433,7 +2448,7 @@ fn t_z4_lagrella_counters_own_returned_card() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&own]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2687,7 +2702,7 @@ fn t_z5_cycle_of_life_places_no_counter_on_a_blinked_referent() {
     // T-D1's `WhenDies`, through the same gate. That contrast is deliberate.
     fn counters_on(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u32 {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -2878,7 +2893,7 @@ fn gilraen_decline_pins_the_exile_arrival_and_returns_it() {
         ] {
             assert_eq!(
                 permanent
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Keyword(kind))
                     .copied()
                     .unwrap_or(0),

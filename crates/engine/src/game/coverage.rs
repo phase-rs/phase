@@ -22,6 +22,7 @@ use crate::parser::oracle_ir::diagnostic::{
 };
 use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
 };
@@ -32,20 +33,23 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
-    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
-    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
-    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
-    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    CounterSourceRider, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
+    DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
+    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
+    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
+    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
+    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
+    PlayerRelation, PlayerScope, PreventionApplicationScope, ProhibitedActivity,
     ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
     SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
     SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
     TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
-use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
+use crate::types::ability::{
+    CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
+};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
@@ -53,10 +57,12 @@ use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
-use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
+use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, CostReductionReach, RuleModExemptionAction, StaticMode,
+};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 use nom::branch::alt;
@@ -84,6 +90,9 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
         // marked damage from permanents matching an active such static's
         // `affected` filter. Not registry-keyed (mirrors the marker cluster).
         StaticMode::DamageNotRemovedDuringCleanup
+            // CR 609.4 + CR 120.3d: damage resolution and forecasts read the
+            // keyword and recipient scope through damage_results_in_counters.
+            | StaticMode::DamageAsThoughSourceHad { .. }
             // CR 701.60a + CR 701.60d: nullary marker static — runtime
             // enforcement is the suspect resolver's `can_become_suspected` gate
             // (effects/suspect.rs), which refuses to designate a permanent
@@ -319,6 +328,12 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
 /// support status and any nested children (sub-abilities, modal modes, etc.).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_block: Option<Box<crate::types::ability::PawprintBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_row: Option<crate::types::ability::PawprintRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_pawprint_block: Option<Box<crate::types::ability::PawprintBlock>>,
     /// Category of the parsed item.
     pub category: ParseCategory,
     /// Human-readable label (e.g. "DealDamage", "Flying", "ChangesZone").
@@ -922,6 +937,7 @@ fn fmt_target(filter: &TargetFilter) -> String {
         TargetFilter::TrackedSetFiltered { id, filter, .. } => {
             format!("tracked set #{} matching {}", id.0, fmt_target(filter))
         }
+        TargetFilter::ChoiceResult => "choice result objects".into(),
         TargetFilter::ChoiceAssignment { side } => match side {
             ChoiceAssignmentSide::Objects => "the objects chosen for players".into(),
             ChoiceAssignmentSide::PlayerForObject => "the player chosen for each object".into(),
@@ -1219,7 +1235,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::HasSupertype { value } => {
                 parts.push(format!("{value}").to_lowercase());
             }
-            FilterProp::IsChosenCreatureType => parts.push("chosen creature type".into()),
+            FilterProp::IsChosenCreatureType { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenCreatureTypeBy::Source => "chosen creature type",
+                    ChosenCreatureTypeBy::AnyPlayer => "creature type chosen by any player",
+                }
+                .into(),
+            ),
             FilterProp::MostPrevalentCreatureTypeIn { zone, scope } => {
                 let scope_str = match scope {
                     ControllerRef::You => "your",
@@ -1395,7 +1417,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
-            FilterProp::IsChosenColor => parts.push("chosen color".into()),
+            FilterProp::IsChosenColor { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenColorBy::Source => "chosen color",
+                    ChosenColorBy::ObjectController => "color chosen by object controller",
+                }
+                .into(),
+            ),
             FilterProp::PowerGTSource => parts.push("power > source".into()),
             FilterProp::AnyOf { props } => {
                 let inner_tf = TypedFilter::default().properties(props.clone());
@@ -2169,6 +2197,10 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
+        QuantityRef::InstructionResultAmount { producer } => {
+            format!("instruction result amount {producer:?}")
+        }
         QuantityRef::PreviousEffectAmount { channel, aggregate } => match (channel, aggregate) {
             // Byte-identical to the pre-change string, so no existing card's
             // coverage signature moves. Must stay FIRST: the Excess-channel
@@ -2205,6 +2237,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             )
         }
         QuantityRef::EventContextAmount => "event amount".into(),
+        QuantityRef::PreventionDamageAmount { basis } => match basis {
+            crate::types::ability::PreventionDamageBasis::Offered => "damage offered to prevention",
+            crate::types::ability::PreventionDamageBasis::Prevented => "damage prevented",
+        }
+        .into(),
         QuantityRef::SpellsCast {
             scope,
             filter,
@@ -2247,7 +2284,12 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         QuantityRef::RingTemptCount => "completed Ring temptations".into(),
         QuantityRef::EnergyPaidOrLostThisTurn => "energy paid or lost this turn".into(),
         QuantityRef::BendTypesThisTurn => "distinct bend types this turn".into(),
-        QuantityRef::LifeGainedThisTurn { player } => {
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        } => "life gained in the triggering event".into(),
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        } => {
             format!("life gained this turn ({})", fmt_player_scope(player))
         }
         QuantityRef::CardsDrawnThisTurn { player } => {
@@ -2302,6 +2344,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             group_by,
             damage_kind,
             channel,
+            window,
         } => {
             let group = match group_by {
                 None => "ungrouped".to_string(),
@@ -2318,10 +2361,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 crate::types::ability::DamageChannel::Total => "",
             };
             format!(
-                "{}{}{} damage dealt this turn ({} -> {}) [{group}]",
+                "{}{}{} damage dealt {} ({} -> {}) [{group}]",
                 fmt_aggregate_function(*aggregate),
                 kind,
                 excess_tag,
+                fmt_turn_window(*window),
                 fmt_target(source),
                 fmt_target(target)
             )
@@ -2343,8 +2387,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             name,
         } => {
             let window = match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => "this turn",
-                crate::types::ability::CyclingHistoryWindow::ThisGame => "this game",
+                crate::types::ability::HistoryWindow::ThisTurn => "this turn",
+                crate::types::ability::HistoryWindow::ThisGame => "this game",
             };
             match name {
                 None => format!("cards cycled {window} ({scope:?})"),
@@ -2503,6 +2547,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         // and "damage from three distinct Pirates" into one signature, which
         // makes a real semantic change invisible in the coverage receipt.
         PlayerFilter::OpponentDealtDamage {
+            window,
             kind,
             source,
             min_sources,
@@ -2530,7 +2575,10 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
             if *min_sources > 1 {
                 rendered.push_str(&format!(" by {min_sources} distinct sources"));
             }
-            rendered.push_str(" this turn");
+            rendered.push_str(match window {
+                crate::types::ability::HistoryWindow::ThisTurn => " this turn",
+                crate::types::ability::HistoryWindow::ThisGame => " this game",
+            });
             return rendered;
         }
         PlayerFilter::OpponentAttacked { subject, scope } => match (subject, scope) {
@@ -2736,13 +2784,18 @@ fn fmt_mana_production(mp: &ManaProduction) -> String {
         ManaProduction::NotedType { count } => {
             format!("{} of noted type", fmt_quantity(count))
         }
-        ManaProduction::OpponentLandColors { count } => {
-            format!("{} of opponent land colors", fmt_quantity(count))
-        }
-        ManaProduction::AnyTypeProduceableBy { count, land_filter } => {
+        ManaProduction::AnyProduceableBy {
+            count,
+            measure,
+            land_filter,
+        } => {
             format!(
-                "{} of any type {} could produce",
+                "{} of any {} {} could produce",
                 fmt_quantity(count),
+                match measure {
+                    CouldProduceMeasure::Types => "type",
+                    CouldProduceMeasure::Colors => "color",
+                },
                 fmt_target(land_filter)
             )
         }
@@ -2877,14 +2930,22 @@ fn fmt_delayed_condition(cond: &DelayedTriggerCondition) -> String {
             format!("at that granted turn's {}", fmt_phase(phase))
         }
         DelayedTriggerCondition::WhenLeavesPlay { .. } => "when leaves play".into(),
-        DelayedTriggerCondition::WhenDies { .. } => "when dies".into(),
-        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter } => {
-            format!("when {} leaves play", fmt_target(filter))
+        DelayedTriggerCondition::WhenDies { .. } => {
+            format!("when dies{}", fmt_stated_duration(cond))
         }
-        DelayedTriggerCondition::WhenEntersBattlefield { filter } => {
-            format!("when {} enters", fmt_target(filter))
+        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. } => format!(
+            "when {} leaves play{}",
+            fmt_target(filter),
+            fmt_stated_duration(cond)
+        ),
+        DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => format!(
+            "when {} enters{}",
+            fmt_target(filter),
+            fmt_stated_duration(cond)
+        ),
+        DelayedTriggerCondition::WhenDiesOrExiled { .. } => {
+            format!("when dies or exiled{}", fmt_stated_duration(cond))
         }
-        DelayedTriggerCondition::WhenDiesOrExiled { .. } => "when dies or exiled".into(),
         DelayedTriggerCondition::WheneverEvent { .. } => "whenever event this turn".into(),
         DelayedTriggerCondition::WhenNextEvent {
             lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
@@ -2892,6 +2953,24 @@ fn fmt_delayed_condition(cond: &DelayedTriggerCondition) -> String {
         } => "when next event (persistent)".into(),
         DelayedTriggerCondition::WhenNextEvent { .. } => "when next event this turn".into(),
     }
+}
+
+/// CR 603.7b: the stated-duration suffix of an event-anchored one-shot delayed
+/// trigger, read through the single lifetime accessor and worded as the
+/// `WhenNextEvent` label words it. No stated duration renders nothing.
+fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
+    match cond.one_shot_lifetime() {
+        Some(DelayedTriggerLifetime::ThisTurn | DelayedTriggerLifetime::Reflexive) => " this turn",
+        Some(DelayedTriggerLifetime::Persistent) | None => "",
+    }
+}
+
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 fn fmt_phase(p: &Phase) -> &'static str {
@@ -3183,6 +3262,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 match recipient {
                     EachDamageRecipient::Shared(filter) => fmt_target(filter),
                     EachDamageRecipient::EachController => "its controller".into(),
+                    EachDamageRecipient::Itself => "itself".into(),
                     EachDamageRecipient::OtherBatchSource { source_filters } => format!(
                         "the other batch source of ({}, {})",
                         fmt_target(&source_filters[0]),
@@ -3594,8 +3674,8 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 .map_or_else(|| "all".to_string(), |counter| counter.into_owned());
             d.push(("counter".into(), format!("{} {counter}", fmt_qty(count))));
             let subject_key = match scope {
-                EffectScope::Single => "target",
-                EffectScope::All => "filter",
+                crate::types::ability::CounterRemovalScope::Single => "target",
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => "filter",
             };
             d.push((subject_key.into(), fmt_target(target)));
         }
@@ -3838,6 +3918,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             reveal,
             enter_with_counters,
             second_keep,
+            constraint,
             // The remaining fields are bound with leading underscores rather
             // than projected; the pattern is fully destructured (no `..`) so a
             // newly added parser field is a compile error, not a silent
@@ -3880,6 +3961,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     "enter_with_counters".into(),
                     format!("{enter_with_counters:?}"),
                 ));
+            }
+            // The whole-set keep constraint is parser-alterable and must be
+            // signature-visible; absent → no row, so existing signatures stay
+            // byte-identical.
+            if let Some(constraint) = constraint {
+                d.push(("constraint".into(), format!("{constraint:?}")));
             }
             // The second from-among selection (Wakanda Forever!'s hand
             // keep, Choco's land keep) projects one row per active sub-field
@@ -4048,6 +4135,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             selection,
             cardinality,
+            choice_count,
             ..
         } => {
             d.push(("player".into(), fmt_target(target)));
@@ -4060,7 +4148,9 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if selection.is_random() {
                 d.push(("selection".into(), "random".into()));
             }
-            if *cardinality == ObjectSelectionCardinality::AnyNumber {
+            if let Some(c) = choice_count {
+                d.push(("choice count".into(), fmt_quantity(c)));
+            } else if *cardinality == ObjectSelectionCardinality::AnyNumber {
                 d.push(("cardinality".into(), "any number".into()));
             }
         }
@@ -4293,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -4930,11 +5023,33 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // as "no changes". Same key as the trigger projection of the
             // same axis ("attack target", not "target").
             if let GameRestriction::ProhibitActivity {
-                activity: ProhibitedActivity::Attack { defended, .. },
+                activity,
+                affected_players,
+                expiry,
                 ..
             } = restriction
             {
-                d.push(("attack target".into(), fmt_attack_target_filter(defended)));
+                match activity {
+                    ProhibitedActivity::Attack { defended, .. } => {
+                        d.push(("attack target".into(), fmt_attack_target_filter(defended)));
+                    }
+                    ProhibitedActivity::BlockWithMoreThan { max } => {
+                        d.push(("maximum blockers".into(), max.to_string()));
+                        d.push(("affected players".into(), format!("{affected_players:?}")));
+                        d.push(("expiry".into(), format!("{expiry:?}")));
+                    }
+                    ProhibitedActivity::CastOnlyFromZones { .. }
+                    | ProhibitedActivity::CastSpells { .. }
+                    | ProhibitedActivity::ActivateAbilities { .. }
+                    | ProhibitedActivity::ProhibitPlayFromZone { .. }
+                    | ProhibitedActivity::PlayLands { .. } => {}
+                }
+            }
+        }
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            d.push(("amount".into(), fmt_quantity(amount)));
+            if let Some(spell_filter) = spell_filter {
+                d.push(("spell filter".into(), fmt_target(spell_filter)));
             }
         }
         // Effects with no interesting parameters
@@ -4949,7 +5064,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::EndCombatPhase
         | Effect::SolveCase
         | Effect::Cleanup { .. }
-        | Effect::ReduceNextSpellCost { .. }
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::PayCost { .. }
@@ -5020,6 +5134,10 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     if let Some(dur) = &def.duration {
         d.push(("duration".into(), fmt_duration(dur)));
     }
+    // Limit this receipt change to damage-history scopes in either window.
+    if let Some(scope @ PlayerFilter::OpponentDealtDamage { .. }) = &def.player_scope {
+        d.push(("player_scope".into(), fmt_player_filter(scope)));
+    }
     // CR 608.2c: a lifted "[once] for each ⟨set⟩" repeat multiplier is an
     // `AbilityDefinition` field. Surface it in the per-card parse-diff signature ONLY
     // for the shapes THIS PR's lift produces — a fieldless `Effect::Investigate` whose
@@ -5038,13 +5156,15 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     // Incubate def carries that repeat count, so admitting it moves only the cards the
     // suffix lift newly reaches; other effects' `EventContextAmount` repeats (rider
     // forms) stay unprojected for the same global-migration reason.
+    // Also expose the damage basis on repeated counter placement in prevention
+    // riders. The basis distinguishes offered damage from damage actually prevented.
     // COUPLING: if either lift's eligible quantity or effect set ever widens (e.g. the
     // Gap B leading-adjective fix for `for_each_repeatable_repeat_for`, or a new
     // effect reaching `strip_repeat_count_suffix` with "that many times"), this scope
     // MUST widen in lockstep, or the new lift class becomes false-green in the
     // parse-diff.
     if let Some(rf) = &def.repeat_for {
-        let is_lift_shape = matches!(
+        let projects_repeat = matches!(
             (&*def.effect, rf),
             (
                 Effect::Investigate,
@@ -5056,9 +5176,14 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
                 QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
                 },
+            ) | (
+                Effect::PutCounter { .. },
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PreventionDamageAmount { .. },
+                },
             )
         );
-        if is_lift_shape {
+        if projects_repeat {
             d.push(("repeat_for".into(), fmt_quantity(rf)));
         }
     }
@@ -5174,11 +5299,8 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     }
     match trig.damage_received_grouping {
         crate::types::ability::DamageReceivedGrouping::PerEvent => {}
-        crate::types::ability::DamageReceivedGrouping::PerPlayerRecipient => {
-            d.push((
-                "damage received grouping".into(),
-                "per player recipient".into(),
-            ));
+        crate::types::ability::DamageReceivedGrouping::PerRecipient => {
+            d.push(("damage received grouping".into(), "per recipient".into()));
         }
         crate::types::ability::DamageReceivedGrouping::WholeBatch => {
             d.push(("damage received grouping".into(), "whole batch".into()));
@@ -5208,6 +5330,9 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     }
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
+    }
+    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
+        d.push(("zone change occurrence".into(), "first each turn".into()));
     }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
@@ -5553,6 +5678,7 @@ fn fmt_trigger_condition(
         TC::ControlsNone { filter } => format!("you control no {}", fmt_target(filter)),
         TC::AttackedThisTurn => "attacked this turn".into(),
         TC::SourceAttackedThisCombat => "source attacked this combat".into(),
+        TC::SourceBlockedThisCombat => "source blocked this combat".into(),
         TC::FirstCombatPhaseOfTurn => "first combat phase of the turn".into(),
         TC::CastSpellThisTurn { filter } => match filter {
             Some(f) => format!("cast a {} spell this turn", fmt_target(f)),
@@ -5611,14 +5737,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -5936,6 +6056,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -6093,7 +6214,10 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::AddStaticMode { mode } => format!("{mode}"),
         ContinuousModification::GrantStaticAbility { .. } => "grant static ability".into(),
         ContinuousModification::SwitchPowerToughness => "switch P/T".into(),
-        ContinuousModification::AssignDamageFromToughness => "damage from toughness".into(),
+        ContinuousModification::AssignDamageFrom { basis } => match basis {
+            DamageAssignmentBasis::Toughness => "damage from toughness".into(),
+            DamageAssignmentBasis::PositivePower => "damage from positive power".into(),
+        },
         ContinuousModification::AssignDamageAsThoughUnblocked => {
             "damage as though unblocked".into()
         }
@@ -6187,7 +6311,19 @@ fn generic_effect_label(statics: &[StaticDefinition]) -> String {
 /// Extract detail pairs from a `StaticDefinition`.
 fn static_details(stat: &StaticDefinition) -> Vec<(String, String)> {
     let mut d = Vec::new();
-    if let Some(affected) = &stat.affected {
+    if let StaticMode::DamagePreventionDisabled { combat_scope } = &stat.mode {
+        use crate::types::ability::CombatDamageScope;
+
+        let scope = match combat_scope {
+            None => "all damage",
+            Some(CombatDamageScope::CombatOnly) => "combat damage",
+            Some(CombatDamageScope::NoncombatOnly) => "noncombat damage",
+        };
+        d.push(("damage scope".into(), scope.into()));
+        if let Some(filter) = &stat.affected {
+            d.push(("damage source".into(), fmt_target(filter)));
+        }
+    } else if let Some(affected) = &stat.affected {
         d.push(("affects".into(), fmt_target(affected)));
     }
     // CR 601.2f: a cost modifier's dynamic multiplier is parse-significant but
@@ -6302,6 +6438,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(scope) = &repl.combat_scope {
         d.push(("combat".into(), format!("{scope:?}")));
+    }
+    let scope = repl.prevention_application_scope;
+    if scope != PreventionApplicationScope::default() {
+        d.push(("prevention application scope".into(), format!("{scope:?}")));
     }
     if let Some(dm) = &repl.damage_modification {
         d.push(("damage mod".into(), format!("{dm:?}")));
@@ -6429,6 +6569,9 @@ pub fn build_parse_details(
     // Keywords
     for kw in &face.keywords {
         items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Keyword,
             label: keyword_label(kw),
             source_text: None,
@@ -6448,6 +6591,26 @@ pub fn build_parse_details(
             static_registry,
             TokenStaticTraversal::Include,
         ));
+    }
+
+    if let Some(block) = face
+        .modal
+        .as_ref()
+        .and_then(|modal| modal.pawprint_block.clone())
+    {
+        items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: Some(block),
+            category: ParseCategory::Ability,
+            label: "Modal".to_owned(),
+            source_text: None,
+            supported: true,
+            details: Vec::new(),
+            children: Vec::new(),
+            diagnoses: Vec::new(),
+            gap: None,
+        });
     }
 
     // Triggers
@@ -6487,6 +6650,9 @@ pub fn build_parse_details(
             children.push(item);
         });
         items.push(ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Replacement,
             label: format!("{}", repl.event),
             source_text: repl.description.clone(),
@@ -6514,7 +6680,37 @@ pub fn build_parse_details(
         build_casting_option_item(option, &mut items);
     }
 
+    for item in &mut items {
+        keep_legacy_chosen_quality_labels(item);
+    }
     items
+}
+
+/// Debug-formatted labels print a source-bound chosen color or creature type
+/// with its default selector. Print it as before so legacy coverage signatures
+/// stay byte-identical; the other selectors keep their field.
+fn keep_legacy_chosen_quality_labels(item: &mut ParsedItem) {
+    const LEGACY: [(&str, &str); 2] = [
+        ("IsChosenColor { chosen_by: Source }", "IsChosenColor"),
+        (
+            "IsChosenCreatureType { chosen_by: Source }",
+            "IsChosenCreatureType",
+        ),
+    ];
+    let normalize = |text: &mut String| {
+        for (current, legacy) in LEGACY {
+            if text.contains(current) {
+                *text = text.replace(current, legacy);
+            }
+        }
+    };
+    normalize(&mut item.label);
+    for (_, value) in &mut item.details {
+        normalize(value);
+    }
+    for child in &mut item.children {
+        keep_legacy_chosen_quality_labels(child);
+    }
 }
 
 /// Digital-only Alchemy (no CR entry): a boon grant requires an executable
@@ -6553,6 +6749,9 @@ fn build_trigger_item(
         ));
     }
     ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Trigger,
         label: format!("{}", trig.mode),
         source_text: trig.description.clone(),
@@ -6771,6 +6970,12 @@ fn build_ability_item(
     });
 
     ParsedItem {
+        pawprint_block: def
+            .modal
+            .as_ref()
+            .and_then(|modal| modal.pawprint_block.clone()),
+        pawprint_row: def.pawprint_row.as_deref().copied(),
+        face_pawprint_block: None,
         category: ParseCategory::Ability,
         label,
         source_text,
@@ -6804,6 +7009,9 @@ fn build_static_item(
         );
     }
     ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Static,
         label: format!("{}", stat.mode),
         source_text: stat.description.clone(),
@@ -6970,6 +7178,9 @@ fn build_cost_item(cost: &AbilityCost, items: &mut Vec<ParsedItem>) {
     cost.for_each_cost_node(&mut |node| match node {
         AbilityCost::Unimplemented { description } => {
             items.push(ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Cost,
                 label: description.clone(),
                 source_text: Some(description.clone()),
@@ -6983,6 +7194,9 @@ fn build_cost_item(cost: &AbilityCost, items: &mut Vec<ParsedItem>) {
         AbilityCost::EffectCost { effect } => {
             if let Effect::Unimplemented { name, description } = effect.as_ref() {
                 items.push(ParsedItem {
+                    pawprint_block: None,
+                    pawprint_row: None,
+                    face_pawprint_block: None,
                     category: ParseCategory::Cost,
                     label: name.clone(),
                     source_text: description.clone().or_else(|| Some(name.clone())),
@@ -7055,6 +7269,9 @@ fn build_additional_cost_items(additional_cost: &AdditionalCost, items: &mut Vec
         AdditionalCost::Choice(_) => "AdditionalCost:Choice",
     };
     items.push(ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Cost,
         label: label.to_string(),
         source_text: None,
@@ -7104,6 +7321,9 @@ fn build_casting_option_item(option: &SpellCastingOption, items: &mut Vec<Parsed
         .as_ref()
         .is_none_or(|c| !c.contains_unimplemented());
     items.push(ParsedItem {
+        pawprint_block: None,
+        pawprint_row: None,
+        face_pawprint_block: None,
         category: ParseCategory::Cost,
         label: format!("CastingOption:{kind_label}"),
         source_text: None,
@@ -7498,6 +7718,7 @@ fn swallowed_clause_excerpt<'a>(detector: &str, oracle_text: &'a str) -> Option<
     };
 
     let lower = oracle_text.to_ascii_lowercase();
+    #[expect(clippy::disallowed_methods, reason = "earliest text position")]
     let (marker_start, marker) = markers
         .iter()
         .filter_map(|marker| lower.find(marker).map(|index| (index, *marker)))
@@ -8431,6 +8652,17 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
     }
 }
 
+/// Coverage-tooling detail (not a game rule): an unrecognized face keyword
+/// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
+/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// so it stays out of the executable spell chain. It counts as an unimplemented
+/// part so precon playability cannot read such a card as supported.
+///
+/// Parity: `unimplemented_mechanics` (the in-game warning) and the face
+/// support check flag exactly `Keyword::Unknown`, so this predicate flags the
+/// same set. Using `!keyword_supported` for every keyword would be stricter
+/// than the in-game warning and would also flip other cards (unsupported
+/// CumulativeUpkeep/Morph/Protection costs), which is a separate decision.
 pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
     ability_definitions_have_unimplemented_parts(&face.abilities)
         || face
@@ -8446,6 +8678,10 @@ pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
             .static_abilities
             .iter()
             .any(static_has_unimplemented_parts)
+        || face
+            .keywords
+            .iter()
+            .any(|kw| matches!(kw, Keyword::Unknown(_)))
 }
 
 fn static_has_unimplemented_parts(def: &StaticDefinition) -> bool {
@@ -8838,7 +9074,7 @@ fn clause_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String>
 /// the printed line holding the text in its handler's argument
 /// (`Static:Unrecognized(...)`) or its label (`Keyword:X`); and last the
 /// handler itself, so the text is never empty.
-fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String {
+fn blank_gap_text(gap: &GapDetail, lines: &[EffectiveOracleLine], dropped: &[&str]) -> String {
     // The report never emits these two deck-only labels, so nothing else here
     // has ever described them; say what the projection limit means.
     if gap.handler == ENTRY_PROJECTION_GAP {
@@ -8891,9 +9127,9 @@ fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String
         }
         if let Some(line) = lines
             .iter()
-            .find(|line| line.to_lowercase().contains(&needle))
+            .find(|line| line.text.to_lowercase().contains(&needle))
         {
-            return line.clone();
+            return line.text.clone();
         }
     }
     match argument {
@@ -8994,21 +9230,25 @@ enum AbilityNodeGap<'a> {
     UnboundControlRecipient,
 }
 
-/// The coverage label for a GiveControl whose player recipient ("target player", "target
-/// opponent", "an opponent") is never announced or chosen: `resolve_give` binds it only when
-/// exactly one player qualifies, so it fails with two or more qualifying players (every game for
-/// "target player").
+/// The coverage label for a GiveControl whose player recipient ("an opponent") is
+/// never announced or chosen: `resolve_give` binds it only when exactly one
+/// player qualifies, so it fails with two or more qualifying players.
+/// Declared recipients ("target player", "target opponent") announce via slots
+/// and retired from this gap; the label key stays stable.
 pub const GIVE_CONTROL_UNBOUND_RECIPIENT_GAP: &str = "Effect:give_control_unbound_recipient";
 
-/// CR 601.2c / CR 608.2d: a "target player/opponent" or "an opponent" recipient that no target
-/// slot or choice binds, so `unique_recipient_from_filter` resolves it only when one player
-/// qualifies.
+/// CR 601.2c / CR 608.2d: a still-unbound GiveControl recipient — bare
+/// `TargetFilter::Opponent` ("an opponent"), or a declared-target shape the
+/// announcement gate does not fire on — that no target slot or choice binds,
+/// so `unique_recipient_from_filter` resolves it only when one player
+/// qualifies. Reuses the gate as the single authority.
 fn give_control_recipient_is_unbound(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::GiveControl { recipient, .. }
-            if matches!(recipient, TargetFilter::Player)
-                || crate::types::ability::payer_is_declared_target(recipient)
+            if matches!(recipient, TargetFilter::Opponent)
+                || (crate::types::ability::payer_is_declared_target(recipient)
+                    && crate::types::ability::give_control_recipient_slot_filter(effect).is_none())
     )
 }
 
@@ -9783,10 +10023,12 @@ pub fn default_valid_subtypes() -> &'static HashSet<String> {
 /// The MTG Comprehensive Rules define valid subtypes (CR 205.3), but the
 /// printed corpus is the authoritative source for the engine — anything
 /// that has appeared on a real card's type line is valid.
+///
+/// Reads face headers, so it types no face on a lazily loaded database.
 pub fn collect_valid_subtypes(card_db: &CardDatabase) -> HashSet<String> {
     card_db
-        .face_iter()
-        .flat_map(|(_, face)| face.card_type.subtypes.iter().cloned())
+        .face_headers()
+        .flat_map(|(_, header)| header.card_type.subtypes.iter().cloned())
         .collect()
 }
 
@@ -10025,11 +10267,11 @@ fn check_silent_drops(
     let mut qualifier_drops = 0;
     let mut possibly_already_counted = 0;
     for line in &lines {
-        let lower = line.to_lowercase();
+        let lower = line.text.to_lowercase();
         let effective = strip_structural_prefix(&lower).unwrap_or(lower);
         if !pt_cost_qualifier_covered(&effective, &card_name_lower, statics) {
             qualifier_drops += 1;
-            if uncovered.contains(&line.as_str()) {
+            if uncovered.contains(&line.text.as_str()) {
                 possibly_already_counted += 1;
             }
         }
@@ -10052,7 +10294,8 @@ fn check_silent_drops(
 /// left two call sites free to drift apart — the same failure this check exists
 /// to catch.
 ///
-/// Two independent measures must agree before a printed line is called dropped:
+/// Pawprint rows are paired with parser provenance first. For the other
+/// lines, two independent measures must agree before a line is called dropped:
 ///
 /// * **Cardinality** — effective lines minus parse roots. A single root can
 ///   legitimately cover several printed lines: a `sub_ability` chain ("Scry 1." +
@@ -10063,33 +10306,97 @@ fn check_silent_drops(
 ///   tree, beyond what the tree's `source_text`-less items can account for.
 ///
 /// Taking the minimum means a flag always carries evidence that a specific printed
-/// line went unrepresented, and can never fire on cardinality alone. It also makes
-/// the check monotone: because the ceiling *is* the historical rule, this can only
-/// ever withdraw a flag, never raise a new one.
+/// line went unrepresented, and can never fire on cardinality alone. Pawprint
+/// rows lacking a matching root are counted independently of these measures.
 fn dropped_oracle_lines<'a>(
-    lines: &'a [String],
+    lines: &'a [EffectiveOracleLine],
     card_name: &str,
     parse_details: &[ParsedItem],
 ) -> (usize, Vec<&'a str>) {
-    let cardinality = lines
-        .len()
-        .saturating_sub(count_effective_parsed_items(parse_details));
+    let mut paired_lines = vec![None; lines.len()];
+    let mut paired_roots = vec![false; parse_details.len()];
+    pair_pawprint_blocks(lines, parse_details, &mut paired_lines, &mut paired_roots);
+
+    let mut uncovered: Vec<_> = lines
+        .iter()
+        .zip(&paired_lines)
+        .filter_map(|(line, paired)| (*paired == Some(false)).then_some(line.text.as_str()))
+        .collect();
+    let forced_drops = uncovered.len();
+    let remaining_lines = lines
+        .iter()
+        .zip(&paired_lines)
+        .filter_map(|(line, paired)| paired.is_none().then_some(&line.text));
+    let remaining_roots = parse_details
+        .iter()
+        .zip(&paired_roots)
+        .filter_map(|(root, paired)| {
+            (!paired && root.face_pawprint_block.is_none()).then_some(root)
+        });
+    let cardinality = remaining_lines
+        .clone()
+        .count()
+        .saturating_sub(remaining_roots.clone().count());
     if cardinality == 0 {
-        return (0, Vec::new());
+        return (forced_drops, uncovered);
     }
 
-    // Only reached for cards the cardinality ceiling already suspects, so the
-    // normalization inside stays off the hot path for the rest of the corpus.
-    let uncovered = uncovered_oracle_lines(lines, card_name, parse_details);
+    let text_uncovered = uncovered_oracle_lines(remaining_lines, card_name, parse_details);
+    let anonymous = count_anonymous_parse_items(remaining_roots);
+    let text_drops = cardinality.min(text_uncovered.len().saturating_sub(anonymous));
+    if forced_drops == 0 || text_drops > 0 {
+        uncovered.extend(text_uncovered);
+    }
+    (forced_drops + text_drops, uncovered)
+}
 
-    // A top-level item carrying no `source_text` — a bare keyword, an
-    // `AdditionalCost`, a `SpellCastingOption` — represents a printed line the
-    // parser never attached text to, so each can stand in for one uncovered
-    // line. Without this the check would flag every card with a keyword line.
-    let anonymous = count_anonymous_parse_items(parse_details);
+/// Credit only roots bearing the physical row identity assigned by the owning
+/// block. A missing row is a drop even when other roots supply matching prose.
+fn pair_pawprint_blocks(
+    lines: &[EffectiveOracleLine],
+    roots: &[ParsedItem],
+    paired_lines: &mut [Option<bool>],
+    paired_roots: &mut [bool],
+) {
+    fn visit(
+        item: &ParsedItem,
+        root_index: usize,
+        roots: &[ParsedItem],
+        lines: &[EffectiveOracleLine],
+        paired_lines: &mut [Option<bool>],
+        paired_roots: &mut [bool],
+    ) {
+        let (block, mode_roots) = if item.face_pawprint_block.is_some() {
+            (&item.face_pawprint_block, roots)
+        } else {
+            (&item.pawprint_block, item.children.as_slice())
+        };
+        if let Some(block) = block {
+            let mark_line = |line, covered, paired_lines: &mut [Option<bool>]| {
+                if let Ok(index) = lines.binary_search_by_key(&line, |line| line.index) {
+                    paired_lines[index] = Some(covered);
+                }
+            };
+            mark_line(block.id.0, true, paired_lines);
+            paired_roots[root_index] = true;
+            for row in &block.rows {
+                let emitted = mode_roots
+                    .iter()
+                    .position(|root| root.pawprint_row == Some(*row));
+                mark_line(row.line, emitted.is_some(), paired_lines);
+                if let Some(index) = emitted.filter(|_| item.face_pawprint_block.is_some()) {
+                    paired_roots[index] = true;
+                }
+            }
+        }
+        for child in &item.children {
+            visit(child, root_index, roots, lines, paired_lines, paired_roots);
+        }
+    }
 
-    let dropped = cardinality.min(uncovered.len().saturating_sub(anonymous));
-    (dropped, uncovered)
+    for (index, root) in roots.iter().enumerate() {
+        visit(root, index, roots, lines, paired_lines, paired_roots);
+    }
 }
 
 /// The effective Oracle lines with no representation anywhere in the parse tree.
@@ -10105,7 +10412,7 @@ fn dropped_oracle_lines<'a>(
 /// line spells the card's name ("Shower of Coals deals 2 damage…" against
 /// "~ deals 2 damage…"), and raw containment misses every such pair.
 fn uncovered_oracle_lines<'a>(
-    lines: &'a [String],
+    lines: impl Iterator<Item = &'a String>,
     card_name: &str,
     parse_details: &[ParsedItem],
 ) -> Vec<&'a str> {
@@ -10118,7 +10425,6 @@ fn uncovered_oracle_lines<'a>(
         .collect();
 
     lines
-        .iter()
         .filter(|line| {
             let norm = normalize_for_matching(&line.to_lowercase(), &card_name_lower);
             !sources
@@ -10129,20 +10435,10 @@ fn uncovered_oracle_lines<'a>(
         .collect()
 }
 
-/// Count TOP-LEVEL parse items that carry no `source_text`.
-///
-/// Deliberately not recursive, matching the granularity
-/// [`count_effective_parsed_items`] uses for the cardinality ceiling. A top-level
-/// anonymous item is anonymous *by design* — keywords, `AdditionalCost` and
-/// `SpellCastingOption` items never carry printed text — and stands for a real
-/// printed line. A descendant that merely happens to lack `source_text` (an
-/// undescribed `sub_ability` link, a modal branch, a nested static) is detail for
-/// a line its parent already covers; counting it would let an unrelated nested
-/// node absorb the offset owed to a by-design item and so mask a genuinely
-/// dropped line elsewhere on the card.
-fn count_anonymous_parse_items(items: &[ParsedItem]) -> usize {
+/// One anonymous credit per source-less root left after pairing.
+fn count_anonymous_parse_items<'a>(items: impl IntoIterator<Item = &'a ParsedItem>) -> usize {
     items
-        .iter()
+        .into_iter()
         .filter(|item| item.source_text.is_none())
         .count()
 }
@@ -10543,23 +10839,26 @@ pub fn audit_silent_drops(summary: &CoverageSummary) -> Vec<SilentDropResult> {
 #[cfg_attr(not(test), allow(dead_code))]
 fn effective_oracle_lines(oracle_text: &str) -> Vec<String> {
     effective_oracle_lines_for_card(oracle_text, "")
+        .into_iter()
+        .map(|line| line.text)
+        .collect()
+}
+
+#[derive(Debug)]
+struct EffectiveOracleLine {
+    index: usize,
+    text: String,
 }
 
 /// Card-name-aware [`effective_oracle_lines`]: the Class A/B maximum-size
 /// sentences are deck-construction metadata, not abilities.
-fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<String> {
-    let lines: Vec<&str> = oracle_text
-        .split('\n')
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect();
-
+fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<EffectiveOracleLine> {
     let mut effective = Vec::new();
     let mut in_modal = false;
 
-    for line in &lines {
+    for (index, line) in oracle_text.split('\n').enumerate() {
         // Strip reminder text (parenthesized text)
-        let stripped = strip_parenthesized_reminder(line);
+        let stripped = strip_parenthesized_reminder(line.trim());
         let stripped = stripped.trim();
         if stripped.is_empty() {
             continue;
@@ -10601,7 +10900,10 @@ fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<St
         // Handles standalone headers, triggered modals ("when enters, choose one —"),
         // activated modals ("{cost}: choose one —"), and period-terminated ("choose three.")
         if is_modal_header_line(&lower) {
-            effective.push(stripped.to_string());
+            effective.push(EffectiveOracleLine {
+                index,
+                text: stripped.to_owned(),
+            });
             in_modal = true;
             continue;
         }
@@ -10633,7 +10935,10 @@ fn effective_oracle_lines_for_card(oracle_text: &str, card_name: &str) -> Vec<St
             continue;
         }
 
-        effective.push(stripped.to_string());
+        effective.push(EffectiveOracleLine {
+            index,
+            text: stripped.to_owned(),
+        });
     }
 
     effective
@@ -10853,6 +11158,7 @@ fn strip_parenthesized_reminder(line: &str) -> String {
 /// The converse also holds — a child can carry its own printed line (a
 /// `sub_ability` chain, an ability-word branch) — so this count is only the
 /// ceiling in [`dropped_oracle_lines`], never a verdict on its own.
+#[cfg(test)]
 fn count_effective_parsed_items(items: &[ParsedItem]) -> usize {
     items.len()
 }
@@ -11406,14 +11712,6 @@ enum StructuralFeature {
     /// target cards from your graveyard into your library", Transcendent
     /// Dragon's ", then you may cast it without paying its mana cost".
     CounterExileRiderTailDropped,
-    /// CR 615.7: several sources of one simultaneous damage instruction can deal damage to one
-    /// recipient (Allies at Last: "each deal damage equal to their power to target creature";
-    /// Rakdos Charm: "Each creature deals 1 damage to its controller"). A limited shield there
-    /// ("Prevent the next 4 damage") may be split among those sources, as the recipient's
-    /// controller chooses; the engine offers which source's damage the shield meets first and
-    /// spends it on that damage in full. The card parses, and with no limited shield on a shared
-    /// recipient it works, so nothing else in coverage can see it.
-    SharedShieldSplitUnoffered,
     /// CR 614.6 + CR 615.5 + CR 616.1: a combat damage substitute can move a chosen or
     /// filtered permanent other than its own source off the battlefield during the modified
     /// damage event. Combat may run another recipient's prevention rider before that move,
@@ -11444,7 +11742,6 @@ impl StructuralFeature {
             }
             InertProtectionQualityGrant => "structural:inert_protection_quality_grant",
             CounterExileRiderTailDropped => "structural:counter_exile_rider_tail_dropped",
-            SharedShieldSplitUnoffered => "structural:shared_shield_split_unoffered",
             DamageSubstituteCrossRecipientOrder => {
                 "structural:damage_substitute_cross_recipient_order"
             }
@@ -11477,11 +11774,6 @@ impl StructuralFeature {
             // `event_source_lift_referent_stops::transcendent_dragon_does_not_run_the_cast_coverage_reports_as_a_gap`
             // (Transcendent Dragon's cast is never offered).
             CounterExileRiderTailDropped => FeatureSupport::Unhandled,
-            // MEASURED UNHANDLED: `damage_substitution_replacements`
-            // (`a_batch_keeps_a_shared_shield_for_the_players_choice`: Mending Hands meets the
-            // Hill Giant's or the Rumbling Baloth's damage in full, giving 3/20 or 0/23; the
-            // 2-and-2 split, 2/21, is never offered).
-            SharedShieldSplitUnoffered => FeatureSupport::Unhandled,
             DamageSubstituteCrossRecipientOrder => FeatureSupport::Unhandled,
         }
     }
@@ -11911,19 +12203,6 @@ fn extract_ability_features_with_token_statics(
     if counter_exile_rider_drops_its_tail(def) {
         emit_structural(features, StructuralFeature::CounterExileRiderTailDropped);
     }
-    // CR 615.7: several sources of one instruction can hit one shielded recipient.
-    if matches!(
-        &*def.effect,
-        Effect::EachDealsDamageEqualToPower { .. }
-            | Effect::EachSourceDealsDamage { .. }
-            | Effect::DealDamage {
-                damage_source: Some(crate::types::ability::DamageSource::EachTarget),
-                ..
-            }
-    ) {
-        emit_structural(features, StructuralFeature::SharedShieldSplitUnoffered);
-    }
-
     // Condition
     if let Some(ref cond) = def.condition {
         emit_structural(features, StructuralFeature::Condition);
@@ -12273,6 +12552,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue
@@ -12396,12 +12676,22 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr or a filtered last-turn spell attr fails closed in
-/// that reader and must remain `Unhandled`. Other attrs are unchanged.
+/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
+/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
+/// remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::CardsCycled { .. } => Unhandled,
+        QuantityRef::CardsCycled { .. }
+        | QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+        } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
             filter: _,
@@ -12427,6 +12717,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -12464,6 +12755,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
@@ -12481,7 +12773,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -12490,7 +12782,6 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TurnsTaken
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-        | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -12515,6 +12806,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -12529,7 +12821,9 @@ fn extract_effect_quantity_features(
         Effect::ApplyPostReplacementDamage { .. } | Effect::ResumeDamageBatch { .. } => {}
         Effect::Draw { count, .. } => extract_quantity_features(count, features),
         Effect::Mill { count, .. } => extract_quantity_features(count, features),
-        Effect::GainLife { amount, .. } => extract_quantity_features(amount, features),
+        Effect::GainLife { amount, .. } | Effect::ReduceNextSpellCost { amount, .. } => {
+            extract_quantity_features(amount, features);
+        }
         Effect::LoseLife { amount, .. } => extract_quantity_features(amount, features),
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
@@ -12595,6 +12889,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
             EffectOutcomeSignal::RevealUntilMatched => ("EffectOutcomeRevealUntilMatched", Handled),
             EffectOutcomeSignal::RepeatDirectiveReached => {
                 ("EffectOutcomeRepeatDirectiveReached", Handled)
+            }
+            EffectOutcomeSignal::PutAtLibraryPositionArrived => {
+                ("EffectOutcomePutAtLibraryPositionArrived", Handled)
             }
         },
         AbilityCondition::EventOutcomeWon => ("EventOutcomeWon", Handled),
@@ -13003,7 +13300,9 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         }
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
+        QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
+        QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
         QuantityRef::TrackedSetSize => ("TrackedSetSize", Handled),
         QuantityRef::FilteredTrackedSetSize { .. } => ("FilteredTrackedSetSize", Handled),
@@ -13017,6 +13316,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
         } => ("LifeLostLastTurn", Handled),
         QuantityRef::EventContextAmount => ("EventContextAmount", Handled),
+        QuantityRef::PreventionDamageAmount { basis: _ } => ("PreventionDamageAmount", Handled),
         QuantityRef::SpellsCast {
             window: TurnWindow::ThisTurn,
             ..
@@ -13044,7 +13344,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::RingTemptCount => ("RingTemptCount", Handled),
         QuantityRef::EnergyPaidOrLostThisTurn => ("EnergyPaidOrLostThisTurn", Handled),
         QuantityRef::BendTypesThisTurn => ("BendTypesThisTurn", Handled),
-        QuantityRef::LifeGainedThisTurn { .. } => ("LifeGainedThisTurn", Handled),
+        QuantityRef::LifeGained { .. } => ("LifeGained", Handled),
         QuantityRef::CardsDrawnThisTurn { .. } => ("CardsDrawnThisTurn", Handled),
         QuantityRef::CardsDrawnLastTurn { .. } => ("CardsDrawnLastTurn", Handled),
         QuantityRef::OpponentSpellsCastSinceLastTurn { .. } => {
@@ -13082,7 +13382,14 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::LandsPlayedThisTurn { .. } => ("LandsPlayedThisTurn", Handled),
         QuantityRef::ZoneChangeCountThisTurn { .. } => ("ZoneChangeCountThisTurn", Handled),
         QuantityRef::ZoneChangeAggregateThisTurn { .. } => ("ZoneChangeAggregateThisTurn", Handled),
-        QuantityRef::DamageDealtThisTurn { .. } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::ThisTurn,
+            ..
+        } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::LastTurn,
+            ..
+        } => ("DamageDealtLastTurn", Handled),
         // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -13230,6 +13537,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),
@@ -13282,8 +13590,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         // `combat.attackers` set. Every static-condition consumer (layers, combat's
         // `evaluate_condition_with_recipient` callers, `functioning_abilities`)
         // routes through that evaluator, and combat membership edits mark layers
-        // dirty. `OpponentPoisonAtLeast` / `CompletedADungeon` stay `Unhandled`:
-        // poison and dungeon-completion writes do not mark layers dirty.
+        // dirty.
         StaticCondition::SourceAttackingAlone => ("SourceAttackingAlone", Handled),
         // CR 508.1k / 509.1g / 509.1h: runtime-evaluated against the live combat
         // attacker/blocker sets (conditions.rs:81 / layers.rs:1118 / layers.rs:1123).
@@ -13300,11 +13607,17 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::IsMonarch { .. } => ("IsMonarch", Unhandled),
         // CR 122.1f: same subject rule as the monarch arm above — the layer
         // evaluator binds the source ("you") and recipient ("that creature's
-        // controller") subjects, and rejects any other scope at the entry
-        // gate. The unbound arm keeps a DISTINCT key so mixed scopes on one
+        // controller") subjects. The unbound arm keeps a DISTINCT key so mixed scopes on one
         // card resolve by restriction rather than HashMap insertion order.
         StaticCondition::PlayerIsPoisoned {
             player: PlayerScope::Controller | PlayerScope::RecipientController,
+        } => ("PlayerIsPoisoned", Handled),
+        // CR 122.1f: the layer evaluator reads "an opponent is poisoned" over every opponent.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
         } => ("PlayerIsPoisoned", Handled),
         StaticCondition::PlayerIsPoisoned { .. } => ("PlayerIsPoisonedUnboundScope", Unhandled),
         // CR 508.5: same scope rule as the monarch — the layers subject
@@ -13350,7 +13663,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::AnyPlayerAttackedYouLastTurn { .. } => {
             ("AnyPlayerAttackedYouLastTurn", Handled)
         }
-        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Unhandled),
+        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Handled),
         StaticCondition::UnlessPay { .. } => ("UnlessPay", Handled),
         // CR 903.3 / CR 903.3d: resolved by the `ControlsCommander` arm of
         // `layers::evaluate_condition_inner` (both ownership scopes).
@@ -14019,6 +14332,7 @@ fn pt_cost_qualifier_covered(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -14751,10 +15065,16 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("can't lose the game")
             }
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j: Mirror Gallery / Sakashima class — legend-rule exemption.
-            StaticMode::LegendRuleDoesntApply => {
-                effective_lower.contains("legend rule") && effective_lower.contains("doesn't apply")
-            }
+            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // covered textually by action so each unified action matches only its own
+            // printed predicate.
+            StaticMode::RuleModExemption { action } => match action {
+                RuleModExemptionAction::LegendRule => {
+                    effective_lower.contains("legend rule")
+                        && effective_lower.contains("doesn't apply")
+                }
+                RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+            },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
                     && effective_lower.contains("can't cause you to")
@@ -15052,7 +15372,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -17133,6 +17456,7 @@ mod tests {
         ];
         let mut paying = allowlisted();
         paying.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         });
@@ -17229,6 +17553,7 @@ mod tests {
             )
         };
         let rider = || UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         };
@@ -17442,7 +17767,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -17632,6 +17957,40 @@ mod tests {
         face.parse_warnings = parsed.parse_warnings;
         face.keywords = parsed.extracted_keywords;
         face
+    }
+
+    #[test]
+    fn everlasting_torment_is_fully_supported_after_census_stamping() {
+        use crate::types::statics::DamageResultKeyword;
+
+        let key = "everlasting torment";
+        let mut face = counter_rider_face(
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            &[],
+            &["Enchantment"],
+        );
+        ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        assert!(face.abilities.is_empty(), "{:?}", face.abilities);
+        for mode in [
+            StaticMode::CantGainLife,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+        ] {
+            assert!(
+                face.static_abilities.iter().any(|def| def.mode == mode),
+                "missing {mode:?}"
+            );
+        }
+
+        let coverage = card_face_coverage(&face);
+        assert!(
+            coverage.is_supported(),
+            "{:?}",
+            coverage.explained_gap_details(key, &face)
+        );
     }
 
     /// Whether `face` has a counter whose direct sub is the graveyard-exile
@@ -17868,48 +18227,45 @@ mod tests {
         }
     }
 
-    /// CR 615.7: a damage instruction whose several sources can hit one recipient (Allies at
-    /// Last, Coordinated Clobbering's "They each deal damage", Rakdos Charm's third mode) is fenced as `shared_shield_split_unoffered`; a fight,
-    /// whose two sources each hit the other (Pit Fight), is not.
+    /// CR 615.7: all three simultaneous damage forms reach the shared shield choice.
     #[test]
-    fn a_shared_recipient_damage_instruction_is_a_coverage_gap() {
-        const TAG: &str = "structural:shared_shield_split_unoffered";
-        type Case = (&'static str, &'static str, &'static [&'static str], bool);
-        let cards: [Case; 4] = [
+    fn a_shared_recipient_damage_instruction_has_no_coverage_gap() {
+        let cards = [
             (
                 "Coordinated Clobbering",
                 "Tap one or two target untapped creatures you control. They each deal damage equal to their power to target creature an opponent controls.",
                 &["Sorcery"],
-                true,
             ),
             (
                 "Allies at Last",
                 "Affinity for Allies (This spell costs {1} less to cast for each Ally you control.)\nUp to two target creatures you control each deal damage equal to their power to target creature an opponent controls.",
                 &["Instant"],
-                true,
             ),
             (
                 "Rakdos Charm",
                 "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
                 &["Instant"],
-                true,
-            ),
-            (
-                "Pit Fight",
-                "Target creature you control fights another target creature. (Each deals damage equal to its power to the other.)",
-                &["Instant"],
-                false,
             ),
         ];
-        for (name, oracle, types, fenced) in cards {
+        for (name, oracle, types) in cards {
             let face = counter_rider_face(name, oracle, &[], types);
-            let mut features = HashMap::new();
-            extract_card_features(&face, &mut features);
-            assert_eq!(
-                features.get(TAG),
-                fenced.then_some(&FeatureSupport::Unhandled),
-                "{name}"
+            assert!(
+                face.abilities
+                    .iter()
+                    .any(|def| ability_tree_any(def, &|node| matches!(
+                        &*node.effect,
+                        Effect::EachDealsDamageEqualToPower { .. }
+                            | Effect::EachSourceDealsDamage { .. }
+                            | Effect::DealDamage {
+                                damage_source: Some(
+                                    crate::types::ability::DamageSource::EachTarget
+                                ),
+                                ..
+                            }
+                    ))),
+                "{name}: missing simultaneous damage"
             );
+            assert_eq!(card_face_gaps(&face), Vec::<String>::new(), "{name}");
         }
     }
 
@@ -18006,7 +18362,6 @@ mod tests {
     #[test]
     fn a_combat_damage_rider_choice_is_not_a_coverage_gap() {
         use crate::types::ability::SubAbilityLink;
-        const STRUCTURAL: &str = "ResolverFeature:structural:";
         for (name, oracle, keywords, types) in COMBAT_DAMAGE_RIDER_CASES {
             let mut face = counter_rider_face(name, oracle, keywords, types);
             // Reach guard: the parse holds its damage shield: a damage replacement with an action
@@ -18050,19 +18405,6 @@ mod tests {
             }
             assert_eq!(card_face_gaps(&face), expected_gaps, "{name}");
         }
-        // Instrument control: the structural family is reported where it applies (Rakdos Charm's
-        // `shared_shield_split_unoffered`), so the negative above is not vacuous.
-        let rakdos_charm = counter_rider_face(
-            "Rakdos Charm",
-            "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
-            &[],
-            &["Instant"],
-        );
-        let gaps = card_face_gaps(&rakdos_charm);
-        assert!(
-            gaps.iter().any(|gap| gap.starts_with(STRUCTURAL)),
-            "Rakdos Charm: a structural resolver gap: {gaps:?}"
-        );
     }
 
     /// CR 608.2c + CR 614.1a: the card-level verdict. Transcendent Dragon's
@@ -18152,7 +18494,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -18484,6 +18826,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_history_scope_reaches_the_phase_trigger_receipt() {
+        use crate::types::ability::{HistoryWindow, PlayerFilter};
+
+        let db = crate::test_support::gollum_db();
+        let name = "Gollum, Obsessed Stalker";
+        let mut face = db.get_face_by_name(name).unwrap().clone();
+        let scope = |face: &CardFace| {
+            let items = build_parse_details_for_face(face);
+            let trigger = items
+                .iter()
+                .find(|item| item.category == ParseCategory::Trigger && item.label == "Phase")
+                .unwrap();
+            let loss = trigger
+                .children
+                .iter()
+                .find(|item| item.label == "LoseLife")
+                .unwrap();
+            let scopes: Vec<_> = loss
+                .details
+                .iter()
+                .filter(|(key, _)| key == "player_scope")
+                .collect();
+            assert_eq!(scopes.len(), 1);
+            scopes[0].1.clone()
+        };
+        let lifetime = scope(&face);
+        assert!(
+            lifetime.starts_with("each opponent who was dealt combat damage from "),
+            "{lifetime}"
+        );
+        assert!(
+            lifetime.contains("creature") && lifetime.contains(&format!("named \"{name}\"")),
+            "{lifetime}"
+        );
+        assert!(lifetime.ends_with(" this game"), "{lifetime}");
+
+        // Change only the window on the parsed instruction.
+        let Some(PlayerFilter::OpponentDealtDamage { window, .. }) =
+            &mut face.triggers[0].execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *window = HistoryWindow::ThisTurn;
+        assert_eq!(scope(&face), lifetime.replace("this game", "this turn"));
+    }
+
     /// The coverage receipt exists so a reviewer can see a parser/semantic
     /// change at card granularity. A formatter that drops a behavior-bearing
     /// field silently defeats that: two predicates the runtime treats
@@ -18514,6 +18903,7 @@ mod tests {
             min_sources: u32,
         ) -> PlayerFilter {
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind,
                 source: source.map(Box::new),
                 min_sources,
@@ -19092,6 +19482,56 @@ mod tests {
         );
     }
 
+    /// CR 603.7b: a filter-based delayed condition's stated "this turn"
+    /// duration reaches its coverage label (Virulent Wound's "When that
+    /// creature dies this turn"), and a condition with no stated duration keeps
+    /// its base label byte for byte.
+    #[test]
+    fn delayed_filter_condition_labels_render_stated_duration() {
+        let filter = TargetFilter::ParentTarget;
+        let target = super::fmt_target(&filter);
+        let labels = |lifetime| {
+            [
+                DelayedTriggerCondition::WhenDies {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenLeavesPlayFiltered {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenEntersBattlefield {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenDiesOrExiled {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+            ]
+            .map(|condition| super::fmt_delayed_condition(&condition))
+        };
+
+        assert_eq!(
+            labels(DelayedTriggerLifetime::ThisTurn),
+            [
+                "when dies this turn".to_string(),
+                format!("when {target} leaves play this turn"),
+                format!("when {target} enters this turn"),
+                "when dies or exiled this turn".to_string(),
+            ]
+        );
+        assert_eq!(
+            labels(DelayedTriggerLifetime::Persistent),
+            [
+                "when dies".to_string(),
+                format!("when {target} leaves play"),
+                format!("when {target} enters"),
+                "when dies or exiled".to_string(),
+            ]
+        );
+    }
+
     /// #7317 — an ability's `activation_zone` must reach the parse-diff
     /// signature, under a key that does NOT collide with the `from` that
     /// `effect_details` already emits for a `ChangeZone` origin.
@@ -19218,14 +19658,12 @@ mod tests {
 
     #[test]
     fn damage_received_grouping_reaches_parse_details() {
-        use crate::types::ability::DamageReceivedGrouping::{
-            PerEvent, PerPlayerRecipient, WholeBatch,
-        };
+        use crate::types::ability::DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let mut trig = TriggerDefinition::new(TriggerMode::DamageReceived);
         for (grouping, expected) in [
             (PerEvent, None),
-            (PerPlayerRecipient, Some("per player recipient")),
+            (PerRecipient, Some("per recipient")),
             (WholeBatch, Some("whole batch")),
         ] {
             trig.damage_received_grouping = grouping;
@@ -19421,6 +19859,7 @@ mod tests {
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -19442,6 +19881,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let details = |attack_request: TokenAttackRequest| {
             let mut repl = ReplacementDefinition::new(ReplacementEvent::CreateToken);
@@ -19886,6 +20326,72 @@ mod tests {
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
 
+    #[test]
+    fn debug_labels_keep_the_legacy_source_selector_text() {
+        let blocker = |chosen_by| {
+            let mut item = ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
+                category: ParseCategory::Static,
+                label: format!(
+                    "{}",
+                    StaticMode::CantBeBlockedBy {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .properties(vec![FilterProp::IsChosenColor { chosen_by }]),
+                        ),
+                    }
+                ),
+                source_text: None,
+                supported: true,
+                details: vec![],
+                children: vec![],
+                diagnoses: Vec::new(),
+                gap: None,
+            };
+            keep_legacy_chosen_quality_labels(&mut item);
+            item.label
+        };
+        let legacy = blocker(ChosenColorBy::Source);
+        assert!(legacy.contains("properties: [IsChosenColor] "), "{legacy}");
+        let controller = blocker(ChosenColorBy::ObjectController);
+        assert!(
+            controller.contains("IsChosenColor { chosen_by: ObjectController }"),
+            "{controller}"
+        );
+    }
+
+    #[test]
+    fn chosen_quality_signature_includes_choice_authority() {
+        let format =
+            |property| fmt_typed_filter(&TypedFilter::default().properties(vec![property]));
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::Source
+            }),
+            "chosen color"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::ObjectController
+            }),
+            "color chosen by object controller"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Source
+            }),
+            "chosen creature type"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::AnyPlayer
+            }),
+            "creature type chosen by any player"
+        );
+    }
+
     /// `QuantityQuality` is a handled feature that walks its quantity exactly
     /// once — the same quantity keys a `QuantityComparison` of that quantity
     /// against a constant emits — and formats with its quality word.
@@ -20286,6 +20792,33 @@ mod tests {
     }
 
     #[test]
+    fn counter_placement_signature_exposes_prevention_damage_repeat_basis() {
+        use crate::types::ability::PreventionDamageBasis;
+        use crate::types::counter::CounterType;
+
+        let mut rider = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+            },
+        );
+        for (basis, expected) in [
+            (
+                PreventionDamageBasis::Offered,
+                "damage offered to prevention",
+            ),
+            (PreventionDamageBasis::Prevented, "damage prevented"),
+        ] {
+            rider.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::PreventionDamageAmount { basis },
+            });
+            assert!(ability_details(&rider).contains(&("repeat_for".into(), expected.into())));
+        }
+    }
+
+    #[test]
     fn investigate_signature_exposes_repeat_for() {
         // ASK 2 + #6110 3rd review: a lifted "[once] for each ⟨set⟩" multiplier
         // (`def.repeat_for = Some(PlayerCount/ObjectCount)`) must be visible in the
@@ -20596,6 +21129,30 @@ mod tests {
     }
 
     #[test]
+    fn replacement_signature_exposes_prevention_application_scope() {
+        let mut face = make_face();
+        face.replacements = vec![ReplacementDefinition::new(ReplacementEvent::DealtDamage)
+            .prevention_shield(PreventionAmount::All)];
+        let default = build_parse_details_for_face(&face);
+        face.replacements[0].prevention_application_scope = PreventionApplicationScope::PerSource;
+        let source_scoped = build_parse_details_for_face(&face);
+
+        let replacement = |items: Vec<ParsedItem>| {
+            items
+                .into_iter()
+                .find(|item| item.category == ParseCategory::Replacement)
+                .expect("replacement item must be projected")
+                .details
+        };
+        let mut expected = replacement(default);
+        assert!(!expected
+            .iter()
+            .any(|(key, _)| key == "prevention application scope"));
+        expected.push(("prevention application scope".into(), "PerSource".into()));
+        assert_eq!(replacement(source_scoped), expected);
+    }
+
+    #[test]
     fn replacement_signature_exposes_enters_under_and_token_owner_scope() {
         // Review follow-up on #5673/#5800: the first projection pass covered
         // `valid_card` but still left other parse-time semantic axes
@@ -20751,6 +21308,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -20923,6 +21481,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: counters,
                 second_keep: None,
+                constraint: None,
             })
         };
         let rows = signature(shield());
@@ -21035,6 +21594,7 @@ mod tests {
                     QuantityExpr::Fixed { value: 1 },
                 )],
                 second_keep: second,
+                constraint: None,
             })
         };
         let rows = signature(Some(wakanda_second()));
@@ -21116,6 +21676,7 @@ mod tests {
             source: DigSource::PriorLook,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         });
         // Reach-guard: the arm fired (a gutted arm fails here, not
         // vacuously).
@@ -21181,6 +21742,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: Some(second),
+                constraint: None,
             })
         };
         // Choco-shaped second: battlefield / MAX / up-to / land / tapped.
@@ -21822,6 +22384,82 @@ mod tests {
         }
     }
 
+    /// CR 702.29e: Sojourner's Companion, built through the production
+    /// MTGJSON→face path, is audited by `audit_semantic` with no finding and reads
+    /// supported with no gap in the coverage report. The in-tree counterpart of
+    /// `cargo semantic-audit` and of the card's `cargo coverage` row.
+    #[test]
+    fn sojourners_companion_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Sojourner's Companion";
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-oracle".to_string()),
+                scryfall_id: Some("sojourners-companion-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // The audit is live for this face. The appended line is synthetic, not card
+        // text: Sojourner's Companion prints only the two lines above, so no printed
+        // line can show the audit reporting a drop. It is the only silent drop, so
+        // the card's own two lines are covered.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach-guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
+    }
+
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`
     /// head must not be labelled as an event read; an event trigger's must.
     #[test]
@@ -22216,6 +22854,65 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
+    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
+    /// action-specific — each action matches only its own printed predicate,
+    /// and each action's registry key stays supported.
+    #[test]
+    fn rule_mod_exemption_coverage_text_is_action_specific() {
+        use crate::parser::oracle_static::parse_static_line;
+
+        const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+        const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
+
+        let mut face = make_face();
+
+        // Zero-loyalty action: positive and wrong-action sibling.
+        let mut zero = parse_static_line(LURKER_LINE).expect("parsed Sanctum Lurker line");
+        assert_eq!(
+            zero.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
+        zero.description = None;
+        face.oracle_text = Some(LURKER_LINE.into());
+        face.static_abilities = vec![zero.clone()];
+        assert!(audit_card_lines(LURKER_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut zero_with_legend_action = zero;
+        zero_with_legend_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+        face.static_abilities = vec![zero_with_legend_action];
+        assert!(audit_card_lines(LURKER_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Legend-rule action: positive and wrong-action sibling.
+        let mut legend = parse_static_line(GALLERY_LINE).expect("parsed Mirror Gallery line");
+        assert_eq!(
+            legend.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+        legend.description = None;
+        face.oracle_text = Some(GALLERY_LINE.into());
+        face.static_abilities = vec![legend.clone()];
+        assert!(audit_card_lines(GALLERY_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut legend_with_zero_action = legend;
+        legend_with_zero_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        };
+        face.static_abilities = vec![legend_with_zero_action];
+        assert!(audit_card_lines(GALLERY_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+    }
+
     #[test]
     fn extra_turn_coverage_distinguishes_default_one_from_fixed_two() {
         fn parsed_card(name: &str, oracle: &str) -> CardCoverageResult {
@@ -22334,6 +23031,191 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             .into_iter()
             .find(|card| card.card_name == card_name)
             .expect("coverage should include test card")
+    }
+
+    const PAWPRINT_TEST_HEADER: &str =
+        "Choose up to five {P} worth of modes. You may choose the same mode more than once.";
+    const PAWPRINT_COVERAGE_CASES: &[(&str, &str)] = &[
+        ("Season of Gathering", "{P} — Put a +1/+1 counter on a creature you control. It gains vigilance and trample until end of turn.\n{P}{P} — Choose artifact or enchantment. Destroy all permanents of the chosen type.\n{P}{P}{P} — Draw cards equal to the greatest power among creatures you control."),
+        ("Season of Loss", "{P} — Each player sacrifices a creature of their choice.\n{P}{P} — Draw a card for each creature that died under your control this turn.\n{P}{P}{P} — Each opponent loses X life, where X is the number of creature cards in your graveyard."),
+        ("Season of Weaving", "{P} — Draw a card.\n{P}{P} — Choose an artifact or creature you control. Create a token that's a copy of it.\n{P}{P}{P} — Return each nonland, nontoken permanent to its owner's hand."),
+        ("Season of the Bold", "{P} — Create a tapped Treasure token.\n{P}{P} — Exile the top two cards of your library. Until the end of your next turn, you may play them.\n{P}{P}{P} — Until the end of your next turn, whenever you cast a spell, Season of the Bold deals 2 damage to up to one target creature."),
+        ("Season of the Burrow", "{P} — Create a 1/1 white Rabbit creature token.\n{P}{P} — Exile target nonland permanent. Its controller draws a card.\n{P}{P}{P} — Return target permanent card with mana value 3 or less from your graveyard to the battlefield with an indestructible counter on it."),
+    ];
+
+    fn parsed_pawprint_face(name: &str, text: &str) -> CardFace {
+        let mut face = make_face();
+        face.name = name.to_owned();
+        let oracle = format!("{PAWPRINT_TEST_HEADER}\n{text}");
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            &oracle,
+            name,
+            &[],
+            &[CoreType::Sorcery.to_string()],
+            &[],
+        );
+        face.card_type.core_types.push(CoreType::Sorcery);
+        face.oracle_text = Some(oracle);
+        face.abilities = parsed.abilities;
+        face.triggers = parsed.triggers;
+        face.static_abilities = parsed.statics;
+        face.replacements = parsed.replacements;
+        face.keywords = parsed.extracted_keywords;
+        face.modal = parsed.modal;
+        face.parse_warnings = parsed.parse_warnings;
+        face
+    }
+
+    fn exported_pawprint_face(file: &str) -> CardFace {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(file);
+        let reader = std::fs::File::open(&path).unwrap_or_else(|error| {
+            panic!("cannot open exported face {}: {error}", path.display())
+        });
+        serde_json::from_reader(reader)
+            .unwrap_or_else(|error| panic!("cannot read exported face {}: {error}", path.display()))
+    }
+
+    #[test]
+    fn pawprint_coverage_pairs_seasons_and_hela_rows() {
+        let hela = exported_pawprint_face("hela_arcanum_pawprint.json");
+        assert_eq!(hela.card_type.core_types, [CoreType::Instant]);
+        assert_eq!(hela.card_type.subtypes, ["Arcane"]);
+        let faces = PAWPRINT_COVERAGE_CASES
+            .iter()
+            .map(|&(name, oracle)| parsed_pawprint_face(name, oracle))
+            .chain(std::iter::once(hela));
+        for face in faces {
+            let name = face.name.clone();
+            assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
+            assert_eq!(face.abilities.len(), 3);
+            let report = coverage_result_for_face(face);
+            assert!(report.supported, "{name}: {:?}", report.gap_details);
+        }
+    }
+
+    #[test]
+    fn pawprint_coverage_reports_barnyard_header_and_mode_gaps_separately() {
+        const BUDGET_GAP: &str = "Swallow:ModalWeightedBudgetEquals";
+        const MANA_GAP: &str = "Swallow:DynamicQty";
+
+        let face = exported_pawprint_face("blustering_barnyard_pawprint.json");
+        let modal = face
+            .abilities
+            .iter()
+            .find_map(|ability| ability.modal.as_ref())
+            .expect("ability-owned modal");
+        assert_eq!(modal.mode_pawprints, [1, 2, 3]);
+
+        let mut budget_warnings = face
+            .parse_warnings
+            .iter()
+            .filter(|warning| parse_warning_gap_label(warning).as_deref() == Some(BUDGET_GAP));
+        let budget = budget_warnings.next().expect("budget warning");
+        assert!(budget_warnings.next().is_none());
+        assert_eq!(
+            budget.line_index(),
+            modal.pawprint_block.as_ref().unwrap().id.0
+        );
+        assert_eq!(budget.line_index(), 2);
+        assert!(face
+            .oracle_text
+            .as_deref()
+            .unwrap()
+            .lines()
+            .nth(budget.line_index())
+            .unwrap()
+            .starts_with("Channelstorm"));
+        assert!(face.parse_warnings.iter().any(|warning| {
+            warning.line_index() == 1
+                && parse_warning_gap_label(warning).as_deref() == Some(MANA_GAP)
+        }));
+
+        let report = coverage_result_for_face(face);
+        assert!(report.gap_details.iter().any(|gap| gap.handler == MANA_GAP));
+        assert!(report.gap_details.iter().any(|gap| {
+            gap.handler == BUDGET_GAP
+                && gap
+                    .source_text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("worth of modes equal to"))
+        }));
+        assert!(!report
+            .gap_details
+            .iter()
+            .any(|gap| gap.handler.starts_with("SilentDrop:")));
+        let modal = report
+            .parse_details
+            .iter()
+            .find(|item| item.pawprint_block.is_some())
+            .expect("ability-owned coverage block");
+        let block = modal.pawprint_block.as_ref().unwrap();
+        assert_eq!(block.rows.len(), 3);
+        for (id, (token, supported)) in
+            block
+                .rows
+                .iter()
+                .zip([("Bird", true), ("Horse", false), ("Ox", false)])
+        {
+            let row = modal
+                .children
+                .iter()
+                .find(|item| item.pawprint_row.as_ref() == Some(id))
+                .expect("emitted token mode");
+            assert_eq!(row.is_fully_supported(), supported, "{token} mode");
+        }
+    }
+
+    #[test]
+    fn pawprint_coverage_rejects_a_matching_root_from_outside_the_block() {
+        let mut face = exported_pawprint_face("hela_arcanum_pawprint.json");
+        let row = face.abilities[0].pawprint_row.as_deref().unwrap();
+        let text = face
+            .oracle_text
+            .as_ref()
+            .unwrap()
+            .lines()
+            .nth(row.line)
+            .unwrap();
+        face.abilities[0].description = Some(text.to_owned());
+        face.abilities[0].pawprint_row = None;
+
+        let report = coverage_result_for_face(face);
+        assert!(report
+            .gap_details
+            .iter()
+            .any(|gap| gap.handler == "SilentDrop:3_of_4"));
+    }
+
+    #[test]
+    fn pawprint_coverage_names_missing_root_in_report_and_audit() {
+        // The nested dies trigger in Hela's surviving second mode supplies
+        // source text that used to mask a missing sibling row.
+        let mut face = exported_pawprint_face("hela_arcanum_pawprint.json");
+        let name = face.name.clone();
+        let text = face.oracle_text.clone().unwrap();
+        let removed_row = text.lines().nth(1).unwrap();
+        face.abilities.remove(0);
+        assert_eq!(face.modal.as_ref().unwrap().mode_pawprints, [1, 2, 3]);
+
+        let export = serde_json::json!({ (name.to_lowercase()): face });
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+        let mut report = analyze_coverage(&db);
+        let card = &mut report.cards[0];
+        let gap = card
+            .gap_details
+            .iter()
+            .find(|gap| gap.handler == "SilentDrop:3_of_4")
+            .expect("the missing root must count even with the modal header and sibling modes");
+        assert_eq!(gap.source_text.as_deref(), Some(removed_row));
+
+        // The audit looks for silent drops missed by an otherwise-green report.
+        card.supported = true;
+        let audit = audit_silent_drops(&report);
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].delta, 1);
+        assert_eq!(audit[0].missing_lines, [removed_row]);
     }
 
     /// CR 313.2 + CR 313.4: a vanguard card's abilities function only from the
@@ -24195,7 +25077,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -24276,7 +25158,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 
@@ -24386,6 +25268,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: payload("separate_chosen"),
@@ -24451,6 +25336,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -24462,6 +25348,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),
@@ -25173,6 +26060,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_from_unsupported_ability() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: "unknown".to_string(),
             source_text: Some("exile target creature".to_string()),
@@ -25195,6 +26085,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn extract_gap_details_deduplicates_by_handler() {
         let items = vec![
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("first line".to_string()),
@@ -25205,6 +26098,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("second line".to_string()),
@@ -25223,12 +26119,18 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_recurses_into_replacement_children() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Replacement,
             label: "EntersBattlefield".to_string(),
             source_text: None,
             supported: true,
             details: vec![],
             children: vec![ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("do something".to_string()),
@@ -25249,12 +26151,18 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_does_not_blame_supported_trigger_for_child_gap() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Trigger,
             label: "ChangesZone".to_string(),
             source_text: Some("when this enters".to_string()),
             supported: true,
             details: vec![],
             children: vec![ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Ability,
                 label: "unknown".to_string(),
                 source_text: Some("do something".to_string()),
@@ -25275,6 +26183,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     #[test]
     fn extract_gap_details_skips_supported_items() {
         let items = vec![ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Keyword,
             label: "Flying".to_string(),
             source_text: None,
@@ -25292,6 +26203,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn extract_gap_details_categories() {
         let items = vec![
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Keyword,
                 label: "Bogus".to_string(),
                 source_text: None,
@@ -25302,6 +26216,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Trigger,
                 label: "ChangesZone".to_string(),
                 source_text: Some("when this enters".to_string()),
@@ -25312,6 +26229,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Static,
                 label: "Prevention".to_string(),
                 source_text: None,
@@ -25322,6 +26242,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 gap: None,
             },
             ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
                 category: ParseCategory::Cost,
                 label: "sacrifice a creature".to_string(),
                 source_text: Some("sacrifice a creature".to_string()),
@@ -25445,6 +26368,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(back.diagnoses.is_empty());
 
         let item = ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: "l".to_string(),
             source_text: None,
@@ -25669,6 +26595,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     source: &str,
                     diagnosis: GapDiagnosis,
                     children: Vec<ParsedItem>| ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: label.to_string(),
             source_text: Some(source.to_string()),
@@ -28165,7 +29094,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 counter_type: Some(CounterType::Generic("depletion".to_string())),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         );
         face.triggers.push(
@@ -28838,7 +29767,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
 
         let lines = effective_oracle_lines_for_card(COVERT_VERBATIM, "The Covert Blue Mage");
         assert!(
-            !lines.iter().any(|line| line.contains("maximum deck size")),
+            !lines
+                .iter()
+                .any(|line| line.text.contains("maximum deck size")),
             "the size sentence must not count as a runtime line: {lines:?}"
         );
         assert!(
@@ -29762,6 +30693,124 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 FeatureSupport::Unhandled,
             );
             assert!(!StaticMode::CantUntap.binds_designation_scope(&scope));
+        }
+    }
+
+    /// CR 503.1a + CR 611.3a: retain both the upkeep chain and the controlled toxic filter.
+    #[test]
+    fn corrupted_threshold_support_preserves_hive_and_nested_conditions() {
+        use crate::types::ability::{ControllerRef, FilterProp, TriggerConstraint, TypedFilter};
+        use crate::types::phase::Phase;
+        let hive = max_speed_matrix_face(
+            "Skrelv's Hive",
+            "At the beginning of your upkeep, you lose 1 life and create a 1/1 colorless Phyrexian Mite artifact creature token with toxic 1 and \"This token can't block.\"\nCorrupted — As long as an opponent has three or more poison counters, creatures you control with toxic have lifelink.",
+            &["Corrupted"], &["Enchantment"], &[]);
+        let [grant] = hive.static_abilities.as_slice() else {
+            panic!("expected one Hive static")
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(
+            grant.condition,
+            Some(StaticCondition::OpponentPoisonAtLeast { count: 3 })
+        );
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::WithKeyword {
+                        value: Keyword::Toxic(1)
+                    }])
+            ))
+        );
+        assert_eq!(
+            grant.modifications,
+            [ContinuousModification::AddKeyword {
+                keyword: Keyword::Lifelink
+            }]
+        );
+        let [upkeep] = hive.triggers.as_slice() else {
+            panic!("expected one Hive trigger")
+        };
+        assert_eq!(upkeep.mode, TriggerMode::Phase);
+        assert_eq!(upkeep.phase, Some(Phase::Upkeep));
+        assert_eq!(
+            upkeep.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let loss = upkeep.execute.as_deref().unwrap();
+        assert!(matches!(
+            loss.effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: Some(TargetFilter::Controller)
+            }
+        ));
+        let token = loss.sub_ability.as_deref().unwrap();
+        let Effect::Token {
+            keywords,
+            static_abilities,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            ..
+        } = token.effect.as_ref()
+        else {
+            panic!("expected one Mite for the controller")
+        };
+        assert!(keywords.contains(&Keyword::Toxic(1)));
+        assert!(static_abilities
+            .iter()
+            .any(|def| def.mode == StaticMode::CantBlock
+                && def.affected == Some(TargetFilter::SelfRef)));
+
+        let steed = max_speed_matrix_face(
+            "Incisor Steed",
+            "Vigilance\nCorrupted Metalcraft — As long as you control three or more artifacts and an opponent has three or more poison counters, Incisor Steed gets +3/+0.",
+            &["Corrupted Metalcraft", "Vigilance"], &["Artifact", "Creature"], &["Phyrexian", "Horse"]);
+        assert!(
+            matches!(&steed.static_abilities[0].condition, Some(StaticCondition::And { conditions }) if conditions.contains(&StaticCondition::OpponentPoisonAtLeast { count: 3 }))
+        );
+        for face in [&hive, &steed] {
+            let mut features = HashMap::new();
+            extract_card_features(face, &mut features);
+            assert_eq!(
+                features.get("static_condition:OpponentPoisonAtLeast"),
+                Some(&FeatureSupport::Handled),
+                "{features:?}"
+            );
+        }
+        let card = coverage_result_for_face(hive);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+    }
+
+    /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent
+    /// aggregates stay unhandled.
+    #[test]
+    fn viridian_betrayers_opponent_poison_condition_is_supported() {
+        let face = max_speed_matrix_face(
+            "Viridian Betrayers",
+            "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)",
+            &[],
+            &["Creature"],
+            &["Phyrexian", "Elf", "Warrior"],
+        );
+        let mut features = HashMap::new();
+        extract_card_features(&face, &mut features);
+        assert_eq!(
+            features.get("static_condition:PlayerIsPoisoned"),
+            Some(&FeatureSupport::Handled),
+            "{features:?}"
+        );
+        let card = coverage_result_for_face(face);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+
+        for aggregate in [AggregateFunction::Min, AggregateFunction::Sum] {
+            assert_eq!(
+                static_condition_feature(&StaticCondition::PlayerIsPoisoned {
+                    player: PlayerScope::Opponent { aggregate },
+                }),
+                ("PlayerIsPoisonedUnboundScope", FeatureSupport::Unhandled),
+            );
         }
     }
 
@@ -30978,10 +32027,13 @@ mod unpublished_event_source_tests {
         assert_eq!(audit_semantic(&db).total_supported_audited, 2);
     }
 
-    /// CR 601.2c / CR 608.2d: a `TargetFilter::Player` or declared-target player
-    /// recipient of GiveControl is a coverage gap; a context recipient is not.
+    /// CR 601.2c / CR 608.2d: announced GiveControl recipients ("target player",
+    /// "target opponent") claim slots and retired from the unbound-recipient
+    /// gap; bare-`Opponent` ("an opponent") recipients are still gapped; a
+    /// context recipient is not.
     #[test]
     fn give_control_player_recipient_is_an_unbound_recipient_gap() {
+        // Retired: declared recipients announce via slots (no gap).
         for (name, type_line, types, oracle) in [
             (
                 "Donate",
@@ -31000,6 +32052,38 @@ mod unpublished_event_source_tests {
                 "Artifact Creature — Bird",
                 &["Artifact", "Creature"][..],
                 "Flying\nWhenever this creature attacks, gain control of target permanent you own but don't control.\nDisguise {1}{U}\nWhen this creature is turned face up, target opponent gains control of any number of target permanents you control. Draw a card for each one they gained control of this way.",
+            ),
+            (
+                "Witch Hunt",
+                "Enchantment",
+                &["Enchantment"][..],
+                "Players can't gain life.\nAt the beginning of your upkeep, this enchantment deals 4 damage to you.\nAt the beginning of your end step, target opponent chosen at random gains control of this enchantment.",
+            ),
+        ] {
+            let face = parsed_face(name, type_line, types, oracle);
+            assert!(
+                !card_face_gaps(&face)
+                    .iter()
+                    .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
+                "{name}: {:?}",
+                card_face_gaps(&face)
+            );
+        }
+
+        // Retained: untargeted "an opponent" normalizes to bare `Opponent`,
+        // which no slot binds (still gapped).
+        for (name, type_line, types, oracle) in [
+            (
+                "Vislor Turlough",
+                "Legendary Creature — Rogue",
+                &["Creature"][..],
+                "Deal with the Black Guardian \u{2014} When Vislor Turlough enters, you may have an opponent gain control of it. If you do, it's goaded for as long as they control it.\nAt the beginning of your end step, draw a card, then you lose life equal to the number of cards in your hand.\nDoctor's companion (You can have two commanders if the other is the Doctor.)",
+            ),
+            (
+                "Khârn the Betrayer",
+                "Legendary Creature — Astartes Berserker",
+                &["Creature"][..],
+                "Berzerker \u{2014} Khârn the Betrayer attacks or blocks each combat if able.\nSigil of Corruption \u{2014} When you lose control of Khârn the Betrayer, draw two cards.\nThe Betrayer \u{2014} If damage would be dealt to Khârn the Betrayer, prevent that damage and an opponent of your choice gains control of it.",
             ),
         ] {
             let face = parsed_face(name, type_line, types, oracle);
@@ -31041,6 +32125,38 @@ mod unpublished_event_source_tests {
                 .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
             "{:?}",
             card_face_gaps(&kain)
+        );
+
+        // CR 115.1c + #8057/F2: Crown of Doom's "Target player other than
+        // this artifact's owner" subject fails closed to `Unimplemented`
+        // (honest) — no `GiveControl` node exists to retire, and the card
+        // stays unsupported.
+        let crown = parsed_face(
+            "Crown of Doom",
+            "Artifact",
+            &["Artifact"],
+            "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        );
+        let mut crown_give_control = false;
+        for def in crown
+            .abilities
+            .iter()
+            .chain(crown.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            for_each_ability_tree_node(def, TokenStaticTraversal::Include, &mut |node, _| {
+                crown_give_control |= matches!(&*node.effect, Effect::GiveControl { .. });
+            });
+        }
+        assert!(
+            !crown_give_control,
+            "Crown's exclusion subject fails closed: no GiveControl node: {:#?}",
+            crown.abilities
+        );
+        let trigger_registry = build_trigger_registry();
+        let static_registry = build_static_registry();
+        assert!(
+            !is_card_supported(&crown, &trigger_registry, &static_registry),
+            "Crown stays honestly unsupported"
         );
     }
 }
@@ -31329,7 +32445,7 @@ mod typed_protection_fence_tests {
                 ..creature()
             },
             TypedFilter {
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
                 ..creature()
             },
             TypedFilter {
@@ -31379,7 +32495,7 @@ mod typed_protection_fence_tests {
 #[cfg(test)]
 mod cycling_quantity_coverage_tests {
     use super::*;
-    use crate::types::ability::CyclingHistoryWindow;
+    use crate::types::ability::HistoryWindow;
 
     #[test]
     fn phase3_v3_v4_cycling_quantity_support_is_context_sensitive() {
@@ -31391,10 +32507,7 @@ mod cycling_quantity_coverage_tests {
             extract_quantity_features(&QuantityExpr::Ref { qty }, &mut features);
             features[&ResolverFeatureFamily::QuantityRef.key(key)]
         };
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             let cycle = |name| QuantityRef::CardsCycled {
                 scope: CountScope::ScopedPlayer,
                 window,
@@ -31543,13 +32656,11 @@ mod blank_gap_text_tests {
         }
     }
 
-    fn lines() -> Vec<String> {
-        vec![
-            "Flying".to_string(),
-            "Cumulative upkeep {1}".to_string(),
-            "As long as defending player controls two or more nonland permanents, draw a card."
-                .to_string(),
-        ]
+    fn lines() -> Vec<EffectiveOracleLine> {
+        effective_oracle_lines_for_card(
+            "Flying\nCumulative upkeep {1}\nAs long as defending player controls two or more nonland permanents, draw a card.",
+            "",
+        )
     }
 
     #[test]
@@ -31826,5 +32937,67 @@ mod swallow_provenance_tests {
             label.contains("card types ge 2"),
             "unexpected filter label: {label}"
         );
+    }
+
+    #[test]
+    fn damage_dealt_turn_window_coverage_and_formatting() {
+        use crate::types::ability::{Comparator, PlayerRelation};
+
+        let make = |window: TurnWindow| QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Player),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+            channel: crate::types::ability::DamageChannel::Total,
+            window,
+        };
+
+        let this_turn = make(TurnWindow::ThisTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&this_turn),
+            ("DamageDealtThisTurn", FeatureSupport::Handled)
+        );
+        let this_label = super::fmt_quantity_ref(&this_turn);
+        assert!(
+            this_label.contains("damage dealt this turn"),
+            "unexpected this-turn label: {this_label}"
+        );
+
+        let last_turn = make(TurnWindow::LastTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&last_turn),
+            ("DamageDealtLastTurn", FeatureSupport::Handled)
+        );
+        let last_label = super::fmt_quantity_ref(&last_turn);
+        assert!(
+            last_label.contains("damage dealt last turn"),
+            "unexpected last-turn label: {last_label}"
+        );
+
+        // Neither `effects::candidate_player_scalar` nor
+        // `effects::candidate_player_scalar_with_state` reads
+        // `DamageDealtThisTurn`, so `PlayerAttribute` / `PlayerCount` nesting
+        // must report `Unhandled` for both windows while top-level
+        // `DamageDealtThisTurn` remains `Handled`.
+        for attr in [this_turn, last_turn] {
+            let filter = PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::All,
+                attr: Box::new(attr),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+            };
+            assert_eq!(
+                super::player_filter_feature(&filter),
+                ("PlayerAttribute", FeatureSupport::Unhandled)
+            );
+            let outer = QuantityRef::PlayerCount { filter };
+            let mut features = HashMap::new();
+            super::extract_quantity_features(&QuantityExpr::Ref { qty: outer }, &mut features);
+            assert_eq!(
+                features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")],
+                FeatureSupport::Unhandled
+            );
+        }
     }
 }

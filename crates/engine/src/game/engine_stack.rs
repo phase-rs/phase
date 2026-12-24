@@ -219,7 +219,7 @@ fn place_trigger_targets(
 
 /// CR 706.2 + CR 603.12: Re-stamp the pending trigger's carried die-roll
 /// result into resolution scope before computing or validating targets, so a
-/// dynamic `TargetSelectionConstraint::TotalManaValue` cap whose value is
+/// dynamic `TargetSelectionConstraint::Total` cap whose value is
 /// `EventContextAmount` ("where X is the result") resolves against the rolled
 /// number during the legality check or the step-by-step choose walk. The next
 /// `apply()` clears `die_result_this_resolution`, so this cannot leak.
@@ -246,6 +246,7 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending.subject_match_count;
+    let damage_total = pending.damage_total;
     // CR 601.2c + CR 603.2c: A variable target count ("up to X target creatures,
     // where X is the number milled this way") is fixed when the ability is put on
     // the stack and does not change. Re-stamp the full firing event context into
@@ -260,6 +261,7 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     // The pristine check can depend on the die result too. Keep the restamp
     // inside the snapshot until the submission has passed all checks.
@@ -369,11 +371,13 @@ pub(super) fn complete_trigger_target_selection_inner(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending.subject_match_count;
+    let damage_total = pending.damage_total;
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     // CR 601.2c + CR 603.3d + CR 115.6: an empty declaration is legal only if
     // every link can be assigned without a target.
@@ -457,6 +461,7 @@ pub(super) fn handle_trigger_target_selection_choose_target(
         state.pending_trigger_event_batch.clone()
     };
     let pending_match_count = pending_trigger.subject_match_count;
+    let damage_total = pending_trigger.damage_total;
 
     // CR 601.2c + CR 603.2c: Re-stamp the firing batch's subject count into
     // resolution scope for the ENTIRE step-by-step walk, not only final assignment.
@@ -475,6 +480,7 @@ pub(super) fn handle_trigger_target_selection_choose_target(
         pending_trigger_event.as_ref(),
         &pending_trigger_events,
         pending_match_count,
+        damage_total,
     );
     let advance = choose_target_for_ability(
         state,
@@ -564,7 +570,7 @@ pub(super) fn handle_multi_target_selection(
     let mut ability = pending_ability;
     ability.set_unpinned_targets(selected.iter().map(|&id| TargetRef::Object(id)).collect());
 
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     let events_before = events.len();
     let _ = effects::resolve_ability_chain(state, &ability, events, 0);
@@ -576,9 +582,9 @@ pub(super) fn handle_multi_target_selection(
         && !effects::mandatory_parent_effect_performed(&ability.effect, &events[events_before..])
     {
         if let Some(acceptor) = ability.context.accepting_player {
-            state
-                .player_actions_this_way
-                .remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect));
+            crate::game::effects::edit_player_actions_this_way(state, |set| {
+                set.remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect))
+            });
             if let Some(frame) = state
                 .active_ability_continuation_frame_mut()
                 .filter(|frame| frame.pending.chain.context.accepting_player == Some(acceptor))

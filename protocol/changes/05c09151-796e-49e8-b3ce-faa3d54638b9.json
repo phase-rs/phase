@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "AbilityTag gains Modular and ReplacementCondition gains PlacementByTaggedAbility inside serialized ability/replacement definitions (an older peer cannot parse them); CounterPlacement::Object and PendingCounterAddition::Object gain an optional ability_tag (keyword origin) that an older peer would silently drop on a paused counter placement, losing an origin-gated replacement (Zabaz, the Glimmerwasp) on resume."
+}

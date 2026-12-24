@@ -158,7 +158,8 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
     }
 
     let face_index = FaceIndex::from(face_index);
-    let creature_type_vocabulary = collect_creature_type_vocabulary(face_index.card_types());
+    let creature_type_vocabulary =
+        collect_creature_type_vocabulary(face_index.headers().map(|(_, header)| header.card_type));
     let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
     CardDatabase {
         cards,
@@ -174,8 +175,11 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
         errors,
         bracket_lists: Default::default(),
         bracket_signals_by_name,
+        ignore_stamps: false,
         creature_type_vocabulary,
         valid_subtypes: Default::default(),
+        card_names: Default::default(),
+        damage_readers: Default::default(),
     }
 }
 

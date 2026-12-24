@@ -14,6 +14,7 @@
 //! creature entry. Rows: parse fidelity, hand cast (no), reanimation (yes),
 //! cast from graveyard (yes), batch (once), opponent's entrant (no), token (no).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TargetFilter, TriggerCondition};
@@ -34,7 +35,7 @@ const GRAVE_CASTER: &str = "You may cast this card from your graveyard.";
 
 fn counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

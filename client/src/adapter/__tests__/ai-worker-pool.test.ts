@@ -29,6 +29,28 @@ describe("AiWorkerPool", () => {
     workerHarness.nextWorker = 0;
   });
 
+  it("encodes a card-data subset once and transfers each worker its own copy", async () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    try {
+      const json = '{"bounded card":{}}';
+      const pool = new AiWorkerPool(2);
+
+      await pool.loadCardDbText(json);
+
+      expect(encode).toHaveBeenCalledOnce();
+      const sent = workers.map((worker) => {
+        expect(worker.loadCardDb).toHaveBeenCalledOnce();
+        return worker.loadCardDb.mock.calls[0]![0] as Uint8Array;
+      });
+      expect(sent.map((cardData) => new TextDecoder().decode(cardData))).toEqual([json, json]);
+      expect(sent[0]!.buffer).not.toBe(sent[1]!.buffer);
+      for (const cardData of sent) expect(cardData.byteLength).toBe(cardData.buffer.byteLength);
+      expect(pool.isCardDbLoaded).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it("merges score-only candidates without minting or dispatching an action", async () => {
     const pass = { type: "PassPriority" } as const;
     workers[0].getAiScoredCandidates.mockResolvedValue([[pass, 1]]);

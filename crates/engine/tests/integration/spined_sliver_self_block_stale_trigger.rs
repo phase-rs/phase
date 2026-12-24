@@ -14,6 +14,7 @@
 //! (4/4 instead of the legal 3/3).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -36,13 +37,13 @@ const FLASH_FOLIAGE_ORACLE: &str = "Cast this spell only during combat after blo
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("a creature has power")
 }
 
 fn toughness(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .toughness
+        .toughness(Reader::Outside)
         .expect("a creature has toughness")
 }
 

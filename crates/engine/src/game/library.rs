@@ -24,8 +24,112 @@ pub fn resolve_and_apply_library_shuffle(
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
-/// CR 701.24b: Shuffle only the unselected subsequence, leaving excluded
-/// cards at their original indices until the instruction places them.
+/// Identifies the shuffle reserved by the delivering member's own move.
+pub(super) fn capture_delivery_shuffle(
+    state: &GameState,
+    object: ObjectId,
+    from: crate::types::zones::Zone,
+    player: PlayerId,
+) -> bool {
+    let Some(Some(capture)) = state.staged_library_shuffle_captures.as_slice().last() else {
+        return false;
+    };
+    let member = capture.source.member;
+    capture.source.player == player
+        && member.object_id == object
+        && state.objects.get(&object).is_some_and(|card| {
+            Some(card.incarnation)
+                == member
+                    .incarnation
+                    .checked_add(u64::from(from != crate::types::zones::Zone::Library))
+        })
+}
+
+/// Identifies a direct shuffle reserved by a staged member's replacement rider.
+pub(super) fn capture_rider_shuffle(
+    state: &GameState,
+    ability: &crate::types::ability::ResolvedAbility,
+    player: PlayerId,
+) -> bool {
+    use crate::types::ability::{Effect, TargetFilter};
+    use crate::types::game_state::DrainStatus;
+    use crate::types::resolution::ResolutionFrame;
+
+    let Effect::Shuffle { target } = &ability.effect else {
+        return false;
+    };
+    if ability.condition.is_some()
+        || !matches!(
+            target,
+            TargetFilter::Controller | TargetFilter::Owner | TargetFilter::SpecificPlayer { .. }
+        )
+    {
+        return false;
+    }
+
+    match state.staged_library_shuffle_captures.as_slice().last() {
+        Some(Some(capture)) => {
+            capture.source.player == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || capture.source.member.object_id == ability.source_id)
+                && capture.rider_applied == ability.replacement_applied
+                && capture.rider_dispatch.is_some_and(|dispatch| {
+                    state
+                        .active_post_replacement_drains()
+                        .and_then(|drains| drains.frame_id())
+                        == Some(dispatch.frame())
+                        && state.post_replacement_dispatch_is_resident_top(dispatch)
+                })
+        }
+        Some(None) => false,
+        None => {
+            let Some(ResolutionFrame::PostReplacement(drains)) = state.resolution_stack.last()
+            else {
+                return false;
+            };
+            if !drains
+                .resident()
+                .is_some_and(|drain| drain.status == DrainStatus::Paused)
+            {
+                return false;
+            }
+            // The resumed continuation has taken its frame off the stack.
+            // Its paused replacement drain is directly above the batch
+            // member that delivered it.
+            let Some(owner) = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child()
+            else {
+                return false;
+            };
+            let Some(staged) = &owner.staged else {
+                return false;
+            };
+            let Some(member) = staged.members.get(staged.cursor) else {
+                return false;
+            };
+            member.owner == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || member.identity.object_id == ability.source_id)
+                && owner
+                    .paused_current
+                    .as_ref()
+                    .is_some_and(|paused| paused.member == member.identity)
+                && staged.library_shuffle_obligation(member).is_some()
+                && member
+                    .approved_post_replacement
+                    .as_ref()
+                    .is_some_and(|drains| {
+                        drains
+                            .drains()
+                            .any(|drain| drain.applied == ability.replacement_applied)
+                    })
+        }
+    }
+}
+
+/// CR 701.24b + CR 701.24g: Shuffle the unselected subsequence and leave
+/// excluded cards at their current indices.
 pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     state: &mut GameState,
     player: PlayerId,
@@ -55,7 +159,7 @@ pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     // own P2 authority is factored. Synchronize the persisted high-water through
     // its one monotonic primitive before capturing this receipt's predecessor.
     state.capture_rng_word_pos();
-    let pre_word_pos = state.rng_word_pos;
+    let pre_word_pos = state.rng.high_water();
     let mut receipt_rng = state.rng.clone();
     crate::util::im_ext::shuffle_vector(&mut shuffled, receipt_rng.draw(RandomDraw::Placement));
     let mut shuffled = shuffled.into_iter();
@@ -110,11 +214,11 @@ pub fn apply_resolved_library_shuffle(
     if current_order != command.precondition_order {
         return Err(ResolvedLibraryShuffleReplayInvariantError::LibraryOrderPreconditionMismatch);
     }
-    if state.rng_word_pos != command.pre_word_pos {
+    if state.rng.high_water() != command.pre_word_pos {
         return Err(
             ResolvedLibraryShuffleReplayInvariantError::RngWordPositionPreconditionMismatch {
                 expected: command.pre_word_pos,
-                found: state.rng_word_pos,
+                found: state.rng.high_water(),
             },
         );
     }
@@ -134,6 +238,8 @@ pub fn apply_resolved_library_shuffle(
     // allow-raw-zone: permutation install, not a zone event (CR 701.24a).
     *state.library_of_mut(command.player) = im::Vector::from(command.resulting_order.clone());
     state.advance_library_knowledge_epoch(command.player);
+    let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, command.player);
+    state.arranged_libraries_this_resolution.remove(&holder);
     state
         .advance_rng_high_water(command.post_word_pos)
         .expect("validated library entropy receipt cannot rewind the RNG");
@@ -241,14 +347,14 @@ mod tests {
         assert_eq!(receipt.excluded, vec![excluded]);
         assert_eq!(receipt.resulting_order[2], excluded);
         assert_eq!(live.library_of(player), &expected);
-        assert_eq!(receipt.pre_word_pos, before.rng_word_pos);
+        assert_eq!(receipt.pre_word_pos, before.rng.high_water());
         assert_eq!(receipt.post_word_pos, rng.get_word_pos());
 
         let mut replay = before;
         let mut replay_events = Vec::new();
         apply_resolved_library_shuffle(&mut replay, &receipt, &mut replay_events).unwrap();
         assert_eq!(replay.library_of(player), live.library_of(player));
-        assert_eq!(replay.rng_word_pos, live.rng_word_pos);
+        assert_eq!(replay.rng.high_water(), live.rng.high_water());
         assert_eq!(replay_events, live_events);
         assert_eq!(live_events.len(), 1);
     }
@@ -319,7 +425,7 @@ mod tests {
 
         assert_eq!(state.players[0].library, expected_order);
         assert_eq!(state.rng.get_word_pos(), expected_rng.get_word_pos());
-        assert_eq!(state.rng_word_pos, expected_rng.get_word_pos());
+        assert_eq!(state.rng.high_water(), expected_rng.get_word_pos());
         assert_eq!(
             events,
             vec![GameEvent::PlayerPerformedAction {
@@ -348,12 +454,12 @@ mod tests {
         // A different stream seed proves the applier cannot recreate the order
         // by shuffling. Its stream position still satisfies the receipt.
         replay.rng = crate::types::game_state::GameRng::seed_from_u64(0x0BAD_5EED);
-        replay.rng_word_pos = command.pre_word_pos;
+        replay.rng.set_word_pos(command.pre_word_pos);
         let mut replay_events = Vec::new();
         apply_resolved_library_shuffle(&mut replay, &command, &mut replay_events).unwrap();
 
         assert_eq!(replay.players[0].library, ordinary.players[0].library);
-        assert_eq!(replay.rng_word_pos, ordinary.rng_word_pos);
+        assert_eq!(replay.rng.high_water(), ordinary.rng.high_water());
         assert_eq!(replay.rng.get_word_pos(), ordinary.rng.get_word_pos());
         assert_eq!(replay_events, ordinary_events);
         assert_eq!(replay.revealed_cards, ordinary.revealed_cards);
@@ -370,7 +476,7 @@ mod tests {
         assert!(command.precondition_order.is_empty());
         assert!(command.resulting_order.is_empty());
         assert_eq!(command.pre_word_pos, command.post_word_pos);
-        assert_eq!(state.rng_word_pos, command.post_word_pos);
+        assert_eq!(state.rng.high_water(), command.post_word_pos);
         assert_eq!(events.len(), 1);
     }
 
@@ -395,7 +501,9 @@ mod tests {
         assert_eq!(wrong_order.players[0].library, order_before);
 
         let mut wrong_entropy = pre_state;
-        wrong_entropy.rng_word_pos = command.pre_word_pos.saturating_add(1);
+        wrong_entropy
+            .rng
+            .set_word_pos(command.pre_word_pos.saturating_add(1));
         assert!(matches!(
             apply_resolved_library_shuffle(&mut wrong_entropy, &command, &mut Vec::new()),
             Err(
@@ -412,14 +520,55 @@ mod tests {
         );
     }
 
+    /// CR 701.24a: the shuffle after `back` moves the stream back records from where it stands.
+    fn shuffle_after_moving_back(back: fn(&mut GameState)) {
+        let mut state = state_with_library(0x733);
+        crate::game::effects::change_zone::shuffle_library(
+            &mut state,
+            PlayerId(0),
+            &mut Vec::new(),
+        );
+        assert!(state.rng.high_water() > 0);
+        back(&mut state);
+        crate::game::effects::change_zone::shuffle_library(
+            &mut state,
+            PlayerId(0),
+            &mut Vec::new(),
+        );
+        let last = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LibraryShuffle(command)) => Some(command.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last.pre_word_pos, 0);
+        assert_eq!(state.rng.high_water(), last.post_word_pos);
+    }
+
+    #[test]
+    fn a_shuffle_after_a_reseed_records_from_the_new_stream() {
+        shuffle_after_moving_back(|state| {
+            state.rng = crate::types::game_state::GameRng::seed_from_u64(0x0BAD_5EED)
+        });
+    }
+
+    #[test]
+    fn a_shuffle_after_a_rewind_records_from_the_rewound_position() {
+        shuffle_after_moving_back(|state| state.rng.set_word_pos(0));
+    }
+
     #[test]
     fn two_shuffles_compose_before_a_scalar_edit() {
         let mut state = state_with_library(0x733);
         let mut events = Vec::new();
         crate::game::effects::change_zone::shuffle_library(&mut state, PlayerId(0), &mut events);
-        let after_first = state.rng_word_pos;
+        let after_first = state.rng.high_water();
         crate::game::effects::change_zone::shuffle_library(&mut state, PlayerId(0), &mut events);
-        let after_second = state.rng_word_pos;
+        let after_second = state.rng.high_water();
         state
             .resolve_and_apply_player_edit(PlayerId(0), ResolvedPlayerEdit::Life { delta: -2 })
             .unwrap();

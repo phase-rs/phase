@@ -11,6 +11,7 @@ use super::card_advantage::CardAdvantagePolicy;
 use super::chalice_avoidance::ChaliceAvoidancePolicy;
 use super::combat_withdrawal::CombatWithdrawalPolicy;
 use super::commander_zone_return::CommanderZoneReturnPolicy;
+pub use super::context::PolicySweep;
 use super::context::{PolicyContext, PriorsEnv};
 use super::copy_value::CopyValuePolicy;
 use super::creature_type_choice::CreatureTypeChoicePolicy;
@@ -360,6 +361,15 @@ pub trait TacticalPolicy: Send + Sync {
     ) -> Option<f32>;
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict;
+
+    /// Policies with board-local work can reuse it across candidate verdicts.
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        _sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
+        self.verdict(ctx)
+    }
 }
 
 pub struct PolicyRegistry {
@@ -458,7 +468,7 @@ impl Default for PolicyRegistry {
     }
 }
 
-/// A registry total split around one held-out policy ([`PolicyRegistry::score_holding_out`]).
+/// A registry total split around one held-out policy ([`PolicyRegistry::fold_scores`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PolicyScore {
     /// Every other policy's summed delta, or `NEG_INFINITY` when any policy rejects.
@@ -523,6 +533,14 @@ impl PolicyRegistry {
     /// for `ctx.candidate`, returning each policy's structured verdict.
     /// Used by `priors()` and (when tracing is enabled) for trace aggregation.
     pub fn verdicts(&self, ctx: &PolicyContext<'_>) -> Vec<(PolicyId, PolicyVerdict)> {
+        self.verdicts_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdicts_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> Vec<(PolicyId, PolicyVerdict)> {
         let kind = classify_decision(&ctx.decision.waiting_for, &ctx.candidate.action);
         let Some(indices) = self.by_kind.get(&kind) else {
             return Vec::new();
@@ -550,7 +568,7 @@ impl PolicyRegistry {
             else {
                 continue;
             };
-            let verdict = policy.verdict(ctx);
+            let verdict = policy.verdict_in_sweep(ctx, sweep);
             let scaled = match verdict {
                 PolicyVerdict::Reject { reason } => PolicyVerdict::Reject { reason },
                 PolicyVerdict::Score { delta, reason } => {
@@ -603,19 +621,30 @@ impl PolicyRegistry {
     /// `f64::NEG_INFINITY` so the candidate is excluded by downstream
     /// softmax/argmax.
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
-        self.fold_scores(ctx, None).rest
+        self.fold_scores(ctx, None, &mut PolicySweep::new(ctx.state, ctx.decision))
+            .rest
     }
 
     /// [`Self::score`] split in two: `held` is the `Score` delta policy `held` contributed
     /// (0.0 when it is absent or abstains), `rest` the sum of every other policy's, in the same
     /// order. A `Reject` from any policy, the held one included, gives
     /// `{ rest: NEG_INFINITY, held: 0.0 }`, so `rest + held` is always `score()`.
+    #[cfg(test)]
     pub(crate) fn score_holding_out(&self, ctx: &PolicyContext<'_>, held: PolicyId) -> PolicyScore {
-        self.fold_scores(ctx, Some(held))
+        self.fold_scores(
+            ctx,
+            Some(held),
+            &mut PolicySweep::new(ctx.state, ctx.decision),
+        )
     }
 
-    fn fold_scores(&self, ctx: &PolicyContext<'_>, held: Option<PolicyId>) -> PolicyScore {
-        let verdicts = self.verdicts(ctx);
+    pub(crate) fn fold_scores(
+        &self,
+        ctx: &PolicyContext<'_>,
+        held: Option<PolicyId>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyScore {
+        let verdicts = self.verdicts_in_sweep(ctx, sweep);
         let mut score = PolicyScore {
             rest: 0.0,
             held: 0.0,
@@ -646,20 +675,26 @@ impl PolicyRegistry {
             return Vec::new();
         }
 
+        let mut sweep = PolicySweep::new(env.state, env.decision);
         let raw_scores: Vec<f64> = candidates
             .iter()
             .map(|candidate| {
                 let cast_facts = cast_facts_for_action(env.state, &candidate.action, env.ai_player);
-                self.score(&PolicyContext {
-                    state: env.state,
-                    decision: env.decision,
-                    candidate,
-                    ai_player: env.ai_player,
-                    config: env.config,
-                    context: env.context,
-                    cast_facts,
-                    search_depth: env.search_depth,
-                })
+                self.fold_scores(
+                    &PolicyContext {
+                        state: env.state,
+                        decision: env.decision,
+                        candidate,
+                        ai_player: env.ai_player,
+                        config: env.config,
+                        context: env.context,
+                        cast_facts,
+                        search_depth: env.search_depth,
+                    },
+                    None,
+                    &mut sweep,
+                )
+                .rest
             })
             .collect();
         let min_score = raw_scores

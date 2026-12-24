@@ -694,10 +694,11 @@ impl DiscardProbeCost {
         AbilityCost::Composite { costs }
     }
 
-    /// Subtypes of the hand cards.
+    /// Subtypes of the hand cards. The disjoint control holds a second Island so
+    /// its Island leg is a real choice (CR 701.9b) and still prompts.
     fn hand(self) -> &'static [&'static str] {
         match self {
-            Self::DisjointForestsThenIsland => &["Forest", "Forest", "Island"],
+            Self::DisjointForestsThenIsland => &["Forest", "Forest", "Island", "Island"],
             Self::DynamicAnyThenIsland
             | Self::FixedTwoAnyThenIsland
             | Self::NestedIsland

@@ -302,6 +302,7 @@ fn resolve_all(
 mod tests {
     use super::*;
     use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{AbilityDefinition, AbilityKind, EffectScope, TargetFilter};
     use crate::types::card_type::{CardType, CoreType};
@@ -321,10 +322,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -503,7 +504,7 @@ mod tests {
         assert_eq!(state.objects[&source_id].name, "Phyrexian Token");
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&5)
         );
@@ -540,6 +541,7 @@ mod tests {
                     description: None,
                     source_name: "Front Face".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }
@@ -636,6 +638,7 @@ mod tests {
                     description: None,
                     source_name: "Front Face".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -709,6 +712,7 @@ mod tests {
                     description: None,
                     source_name: "Front Face".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -1089,6 +1093,7 @@ mod tests {
                         description: None,
                         source_name: "Front Face".to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }

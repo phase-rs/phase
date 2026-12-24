@@ -14,6 +14,7 @@
 
 use engine::game::combat::{can_block_pair, validate_blockers};
 use engine::game::layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
@@ -365,7 +366,7 @@ fn issue_7453_counter_moves_the_live_power_threshold() {
     layers::evaluate_layers(runner.state_mut());
     let state = runner.state();
     assert_eq!(
-        state.objects.get(&skulk).unwrap().power,
+        state.objects.get(&skulk).unwrap().power(Reader::Outside),
         Some(2),
         "the +1/+1 counter must be reflected in computed power before any block \
          assertion is meaningful (CR 613.4c)"

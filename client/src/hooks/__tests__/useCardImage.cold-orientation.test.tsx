@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { printingsShardKey } from "../../services/printingsShard.ts";
 import type { VisualRepositoryRequest } from "../../services/visualPacks/repository.ts";
 import { assetKey, catalogRoot, decodeCandidateKey, packId } from "../../services/visualPacks/types.ts";
 import type { CardImageSource } from "../../services/visualPacks/types.ts";
@@ -28,9 +29,14 @@ const retryPreferences = await import("../../stores/preferencesStore.ts");
 
 const FRONT = "Invasion of Alara";
 const BACK = "Awaken the Maelstrom";
-const PIN = "44444444-4444-4444-8444-444444444444";
-const OTHER_PIN = "55555555-5555-4555-8555-555555555555";
-const ORACLE = "33333333-3333-4333-8333-333333333333";
+// Invasion of Alara // Awaken the Maelstrom: mom 230 and pmom 230s.
+const PIN = "318c363b-61cc-4e2f-8f86-a4287539ea07";
+const OTHER_PIN = "4b717f04-4162-4d80-a739-5d848481d2bf";
+const ORACLE = "8faa4330-07bb-4b65-810a-bbce29d3cd42";
+const ORACLE_SHARD = coldService.printingsShardUrl(printingsShardKey(ORACLE)!);
+// The six ids below are cache-state probes that each carry the same card body
+// (Invasion of Alara's, the nearest printed card). No printed card has seven
+// oracle identities, so they are synthetic, and none is ever a printings key.
 const DURING = "66666666-6666-4666-8666-666666666666";
 const FILTERED = "77777777-7777-4777-8777-777777777777";
 const AFTER = "88888888-8888-4888-8888-888888888888";
@@ -55,7 +61,10 @@ function entry(oracleId: string) {
 }
 function printing(id: string) {
   return {
-    id, set: "mom", set_name: "March of the Machine", collector_number: id === PIN ? "230" : "231",
+    id,
+    set: id === PIN ? "mom" : "pmom",
+    set_name: id === PIN ? "March of the Machine" : "March of the Machine Promos",
+    collector_number: id === PIN ? "230" : "230s",
     released_at: "2023-04-21", border_color: "black", frame_effects: [], full_art: false,
     faces: [{ normal: `https://img.example/${id}-front.jpg` }, { normal: `https://img.example/${id}-back.jpg` }],
   };
@@ -77,7 +86,7 @@ describe("cold orientation with the real service and hook", () => {
     const printings = deferred<Response>();
     const fetchMock = vi.fn((url: string) => {
       if (url === "/scryfall-data.json") return main.promise;
-      if (url === "/scryfall-printings.json") return printings.promise;
+      if (url === ORACLE_SHARD) return printings.promise;
       throw new Error(`unexpected metadata URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -124,7 +133,8 @@ describe("cold orientation with the real service and hook", () => {
     const remoteNull = renderHook(() => coldHook.useCardImage(FRONT, { oracleId: REMOTE_NULL, faceName: FRONT }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith("/scryfall-data.json");
-      expect(fetchMock).toHaveBeenCalledWith("/scryfall-printings.json");
+      expect(fetchMock).toHaveBeenCalledWith(ORACLE_SHARD);
+      expect(fetchMock).not.toHaveBeenCalledWith("/scryfall-printings.json");
       expect(during.result.current.src).toBe("/during-first.jpg");
       expect(during.result.current.isLoading).toBe(false);
       expect(filtered.result.current.src).toBe("/filtered-first.jpg");
@@ -199,7 +209,7 @@ describe("cold orientation with the real service and hook", () => {
     let mainRequests = 0;
     const fetchMock = vi.fn((url: string) => {
       if (url === "/scryfall-data.json") return ++mainRequests === 1 ? firstMain.promise : nextMain.promise;
-      if (url === "/scryfall-printings.json") return Promise.resolve(response({ [ORACLE]: [printing(PIN), printing(OTHER_PIN)] }));
+      if (url === ORACLE_SHARD) return Promise.resolve(response({ [ORACLE]: [printing(PIN), printing(OTHER_PIN)] }));
       throw new Error(`unexpected metadata URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);

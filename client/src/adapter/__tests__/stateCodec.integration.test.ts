@@ -134,7 +134,8 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
     wasm = await import("@wasm/engine");
     const module = await WebAssembly.compile(await readFile(WASM_BINARY));
     await wasm.default({ module_or_path: module });
-    expect(wasm.load_card_database(await readIntegrationCardsJson())).toBeGreaterThan(0);
+    expect(wasm.load_card_database(new TextEncoder().encode(await readIntegrationCardsJson())))
+      .toBeGreaterThan(0);
   }, 300_000);
 
   it("independently replays accepted actions across every milestone and audience", () => {
@@ -739,6 +740,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
         player_token: "integration-draft-match",
         your_player: 0,
         opponent_name: "Opponent",
+        opponent_player: 1,
       },
     }));
     draftSocket.deliver(frameText(stream.started));
@@ -938,7 +940,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
       type: "DraftMatchStart",
       data: {
         match_id: "r1-t0", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent",
+        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent", opponent_player: 1,
       },
     }));
     socket.deliver(frameText(stream.started));

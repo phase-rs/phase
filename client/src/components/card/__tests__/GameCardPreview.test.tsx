@@ -53,9 +53,9 @@ function gameStateWithObject(object: GameObject) {
   });
 }
 
-function inspect(object: GameObject, faceIndex = 0): void {
+function inspect(object: GameObject, faceName: string | null = null): void {
   useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
-  useUiStore.setState({ inspectedObjectId: object.id, inspectedFaceIndex: faceIndex });
+  useUiStore.setState({ inspectedObjectId: object.id, inspectedFaceName: faceName });
 }
 
 afterEach(() => {
@@ -64,10 +64,12 @@ afterEach(() => {
   useUiStore.setState({
     inspectedObjectId: null,
     inspectedCardName: null,
-    inspectedFaceIndex: 0,
+    inspectedFaceName: null,
     previewPlacement: "cursor",
     previewSource: null,
     isDragging: false,
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
     mobileHandGesture: null,
     shiftHeld: false,
     altHeld: false,
@@ -99,9 +101,14 @@ describe("GameCardPreview", () => {
     expect(screen.getAllByAltText("Pithing Needle").length).toBeGreaterThan(0);
   });
 
-  it("docks a preview opened from a modal even when cursor-follow is preferred", async () => {
+  // Only the board shares the screen with the docked log; a dialog covers it.
+  it.each([
+    { from: "a modal even when cursor-follow is preferred", placement: "side", mode: "follow", log: "0px" },
+    { from: "the board in side mode", placement: "cursor", mode: "side", log: "var(--game-log-width, 0px)" },
+  ] as const)("docks a preview opened from $from", async ({ placement, mode, log }) => {
     inspect(battlefieldObject());
-    useUiStore.setState({ previewPlacement: "side" });
+    useUiStore.setState({ previewPlacement: placement });
+    usePreferencesStore.setState({ cardPreviewMode: mode });
 
     const { container } = render(<GameCardPreview />);
 
@@ -111,7 +118,7 @@ describe("GameCardPreview", () => {
     });
 
     expect(container.querySelector<HTMLElement>("[data-card-preview]")?.style.right).toBe(
-      "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
+      `calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(${log}, var(--right-drawer-width, 0px)))`,
     );
   });
 
@@ -161,7 +168,7 @@ describe("GameCardPreview", () => {
     );
 
     act(() => {
-      useUiStore.getState().inspectObjectSticky(handCard.id, 0, "side");
+      useUiStore.getState().inspectObjectSticky(handCard.id, undefined, "side");
     });
     rerender(
       <>
@@ -317,6 +324,20 @@ describe("GameCardPreview", () => {
     expect(screen.queryByAltText("Pithing Needle")).toBeNull();
   });
 
+  it("does not open another card's preview while a carry is still returning", () => {
+    inspect(battlefieldObject({ name: "Preview Test Object" }));
+    const owner = Symbol("returning card");
+    useUiStore.getState().setCardCarrySettling(owner, true);
+    try {
+      render(<GameCardPreview />);
+      expect(screen.queryByAltText("Preview Test Object")).toBeNull();
+      act(() => useUiStore.getState().setCardCarrySettling(owner, false));
+      expect(screen.getAllByAltText("Preview Test Object").length).toBeGreaterThan(0);
+    } finally {
+      useUiStore.getState().setCardCarrySettling(owner, false);
+    }
+  });
+
   it("suppresses the preview in shift mode when Shift is not held", () => {
     inspect(battlefieldObject());
     usePreferencesStore.setState({ cardPreviewMode: "shift" });
@@ -333,7 +354,7 @@ describe("GameCardPreview", () => {
     expect(screen.getAllByAltText("Pithing Needle").length).toBeGreaterThan(0);
   });
 
-  it("shows the back-face name when inspecting face index 1", () => {
+  it("shows the back face when the inspection names it", () => {
     const dfc = battlefieldObject({
       name: "Delver of Secrets",
       back_face: {
@@ -345,9 +366,11 @@ describe("GameCardPreview", () => {
         keywords: ["Flying"],
         abilities: [],
         color: ["Blue"],
+        printed_ref: { oracle_id: "delver", face_name: "Insectile Aberration" },
+        layout_kind: "Transform",
       },
     });
-    inspect(dfc, 1);
+    inspect(dfc, "Insectile Aberration");
 
     render(<GameCardPreview />);
 

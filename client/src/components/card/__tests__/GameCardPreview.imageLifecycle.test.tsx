@@ -132,7 +132,7 @@ afterEach(() => {
   usePreferencesStore.setState({ artChain: [], artOverrides: {}, cardPreviewMode: "follow" });
   useUiStore.setState({
     inspectedObjectId: null,
-    inspectedFaceIndex: 0,
+    inspectedFaceName: null,
     isDragging: false,
     previewSticky: false,
     previewPlacement: "cursor",
@@ -237,7 +237,7 @@ describe("GameCardPreview hand image lifecycle", () => {
     expect(lifecycle.remoteRepositoryCalls).toEqual([REMOTE_B]);
 
     act(() => {
-      useUiStore.setState({ inspectedObjectId: alpha.id, inspectedFaceIndex: 0 });
+      useUiStore.setState({ inspectedObjectId: alpha.id, inspectedFaceName: null, previewSource: "playerHand" });
       rerender(
         <>
           <HandMarkers activeObjectId={alpha.id} />
@@ -259,7 +259,7 @@ describe("GameCardPreview hand image lifecycle", () => {
     const previewBeforeSwitch = container.querySelector("[data-card-preview]");
     expect(previewBeforeSwitch).not.toBeNull();
     act(() => {
-      useUiStore.setState({ inspectedObjectId: beta.id, inspectedFaceIndex: 0 });
+      useUiStore.setState({ inspectedObjectId: beta.id, inspectedFaceName: null, previewSource: "playerHand" });
       rerender(
         <>
           <HandMarkers activeObjectId={beta.id} />

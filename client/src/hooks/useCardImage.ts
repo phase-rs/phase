@@ -4,7 +4,7 @@ import type { CardPrinting, PrintedRef } from "../adapter/types.ts";
 import { matchSourcePrinting } from "../services/artSelection.ts";
 import { automaticArtCatalogVersion } from "../services/cardImageLookup.ts";
 import { createOwnerArtCatalogReader, deriveImageUrl, imageUrlSize } from "../services/scryfall.ts";
-import type { ImageSize, OwnerArtCatalogReader, OwnerArtAuthority } from "../services/scryfall.ts";
+import type { ImageSize, OwnerArtCatalogReader, OwnerArtAuthority, PrintingEntry } from "../services/scryfall.ts";
 import { cardCandidateGroups } from "../services/visualPacks/candidateKeys.ts";
 import { VisualPackRepository } from "../services/visualPacks/repository.ts";
 import type { VisualCandidateGroup } from "../services/visualPacks/repository.ts";
@@ -20,7 +20,7 @@ import {
   useCardImage as useLegacyCardImage,
 } from "./useLegacyCardImage.ts";
 
-export { BoundedCache, useCardBackImage, useLocaleArt } from "./useLegacyCardImage.ts";
+export { BoundedCache, useCardBackImage } from "./useLegacyCardImage.ts";
 export type { SourcePrinting, UseCardBackImageResult } from "./useLegacyCardImage.ts";
 
 type LegacyOptions = NonNullable<Parameters<typeof useLegacyCardImage>[1]>;
@@ -106,6 +106,49 @@ function ownerExactGroups(id: string, faceIndex: number, language: string, size:
   }));
 }
 
+/** The admitted printing's remote image, built synchronously from catalog data already in memory. */
+function ownerRemoteImage(
+  reader: OwnerArtCatalogReader,
+  printing: PrintingEntry,
+  authority: OwnerArtAuthority,
+  oracleId: string,
+  input: OwnerInput,
+): { src: string; rungs?: ImageRungs } | null {
+  const src = reader.imageUrl(printing, authority.faceIndex, input.size, input.language, oracleId);
+  if (!src) return null;
+  const rungs = input.size !== "art_crop" && imageUrlSize(src) !== null
+    ? { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") }
+    : undefined;
+  return { src, rungs };
+}
+
+/**
+ * Whether the face shown is the one the owner named. The catalog can arrive before the name-to-face index; in that window `read()`
+ * falls back to the renderer's index, which can be the front when the projected reference is the back. The owner's image ladder
+ * still shows, but proof is withheld until the named face resolves.
+ */
+function ownerFaceVerified(
+  reader: OwnerArtCatalogReader,
+  input: OwnerInput,
+  authority: OwnerArtAuthority,
+  printing: PrintingEntry,
+): boolean {
+  return !input.faceName || printing.faces.length <= 1
+    || reader.read({ ...input, faceIndex: -1 }).faceIndex === authority.faceIndex;
+}
+
+/** Keep a source failure for the session of `key`, which takes it when it starts. */
+function holdFailure(held: Map<string, Set<string>>, key: string, src: string) {
+  const srcs = held.get(key);
+  if (srcs) srcs.add(src);
+  else held.set(key, new Set([src]));
+}
+
+/** The sources still worth showing: every failed one left out, so the ladder starts at the first that has not failed. */
+function withoutFailed<T extends { src: string | null }>(sources: readonly T[], failed: ReadonlySet<string>): T[] {
+  return sources.filter((source) => !source.src || !failed.has(source.src));
+}
+
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
   if (!authority.oracleId) return null;
   return matchSourcePrinting(authority.printings ?? [], input)
@@ -140,7 +183,10 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
   const latest = useRef(input);
   latest.current = input;
   const [presentation, setPresentation] = useState<OwnerPresentation | null>(null);
-  const advanceRef = useRef<(key: string, src: string) => void>(() => {});
+  // The provisional remote image shows from the first render, before its session can take a failure (or after the session
+  // it was handed to went stale): such a failure is held for the session of its key, so the ladder still moves past it.
+  const heldFailures = useRef(new Map<string, Set<string>>());
+  const advanceRef = useRef<(key: string, src: string) => void>((key, src) => holdFailure(heldFailures.current, key, src));
   const inputKey = input?.key ?? "";
 
   // Read current authority on every eligible render; no backend access before membership.
@@ -154,13 +200,31 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       const revision = ownerRepository?.currentRevision() ?? "0";
       currentKey = JSON.stringify([input.key, authority.key, printing.id, revision]);
       const cached = ownerPresentations.get(currentKey);
-      if (cached?.settled) warm = cached;
+      if (cached?.settled) {
+        warm = cached;
+      } else if (!input.offline && authority.oracleId) {
+        // A first sight of this printing at this size (a fresh hover preview of a basic land with varied art) shows
+        // its remote image at once, rather than the ordinary art until the visual-pack repository has answered
+        // twice. It carries the same face proof the effect gives it, so the foil surface keeps its image element when the effect
+        // settles; only an installed copy from a pack replaces it.
+        const remote = ownerRemoteImage(readerRef.current, printing, authority, authority.oracleId, input);
+        if (remote) {
+          warm = {
+            key: currentKey, oracleId: authority.oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
+            faceVerified: ownerFaceVerified(readerRef.current, input, authority, printing), hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
+            sources: [{ kind: "remote", ...remote }, { kind: "fallback", src: null }],
+            index: 0, failed: new Set(), remoteDone: false, settled: false,
+            isRotated: authority.isRotated, isFlip: authority.isFlip,
+          };
+        }
+      }
     }
   }
 
   useEffect(() => {
     if (!inputKey) return;
     const reader = readerRef.current!;
+    const heldByKey = heldFailures.current;
     let disposed = false;
     let generation = 0;
     let sessionKey = "";
@@ -179,7 +243,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         sessionKey = "";
         unlistenRepository?.();
         unlistenRepository = undefined;
-        advanceRef.current = () => {};
+        advanceRef.current = (failedKey, failedSrc) => holdFailure(heldByKey, failedKey, failedSrc);
         if (selected) {
           selected = false;
           setPresentation(null);
@@ -206,18 +270,18 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       if (!current()) return;
       unlistenRepository = repository.subscribe(reconcile);
       const cached = ownerPresentations.get(key);
-      // The catalog can arrive before the name-to-face index. In that window
-      // read() falls back to the renderer's index, which can be the front when
-      // the projected reference is the back. Keep showing the owner's image
-      // ladder while withholding proof until the named face resolves.
-      const faceVerified = !activeInput.faceName || printing.faces.length <= 1
-        || reader.read({ ...activeInput, faceIndex: -1 }).faceIndex === authority.faceIndex;
+      const faceVerified = ownerFaceVerified(reader, activeInput, authority, printing);
+      const held = heldByKey.get(key);
+      heldByKey.delete(key);
+      const failed = new Set([...(cached?.failed ?? []), ...(held ?? [])]);
       let state: OwnerPresentation = cached ? {
-        ...cached, failed: new Set(cached.failed),
+        ...cached, failed,
+        // A held failure can be the source the cache shows: it starts again from the first source that has not failed.
+        ...(held ? { sources: withoutFailed(cached.sources, failed), index: 0 } : {}),
       } : {
         key, oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
         faceVerified, hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
-        sources: [], index: 0, failed: new Set(), remoteDone: activeInput.offline, settled: false,
+        sources: [], index: 0, failed, remoteDone: activeInput.offline, settled: false,
         isRotated: authority.isRotated, isFlip: authority.isFlip,
       };
       let remoteStarted = false;
@@ -232,25 +296,29 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       const continueRemote = async () => {
         if (remoteStarted || state.remoteDone || !current()) return;
         remoteStarted = true;
-        const src = reader.imageUrl(printing, authority.faceIndex, activeInput.size, activeInput.language);
-        let rungs: ImageRungs | undefined;
-        if (src && activeInput.size !== "art_crop" && imageUrlSize(src) !== null) {
-          rungs = { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") };
-        }
+        const remote = ownerRemoteImage(reader, printing, authority, oracleId, activeInput);
         if (!current()) return;
         const result = await repository.resolve({
-          groups, rung: activeInput.size, allowRemote: true, remote: src ? { src, rungs } : null,
+          groups, rung: activeInput.size, allowRemote: true, remote,
         });
         if (!current()) return;
-        state.sources = result.sources.filter((source) => !source.src || !state.failed.has(source.src));
+        state.sources = withoutFailed(result.sources, state.failed);
         state.index = 0;
         state.remoteDone = true;
         publish(true);
       };
       advanceRef.current = (failedKey, failedSrc) => {
-        if (!current() || failedKey !== key) return;
+        if (!current() || failedKey !== key) {
+          holdFailure(heldByKey, failedKey, failedSrc);
+          return;
+        }
         const next = nextImageSourceIndex(state.sources, state.index, state.failed, failedSrc);
-        if (next === null) return;
+        if (next === null) {
+          // Not the source this session shows: the provisional remote image, failed while the repository answers. The remote
+          // result leaves it out.
+          state.failed.add(failedSrc);
+          return;
+        }
         state.index = next;
         if (state.sources[next]?.kind === "fallback" && !state.remoteDone) {
           publish(false);
@@ -260,8 +328,11 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         }
       };
       if (cached) {
-        publish(cached.settled);
-        if (!cached.settled) void continueRemote();
+        // Held failures can leave a settled cache on its fallback before any remote lookup: that waits for the remote
+        // answer, as a failure in the session does.
+        const awaitingRemote = state.sources[state.index]?.kind === "fallback" && !state.remoteDone;
+        publish(cached.settled && !awaitingRemote);
+        if (!cached.settled || awaitingRemote) void continueRemote();
       } else {
         if (selected) {
           selected = false;
@@ -271,7 +342,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
           if (!current()) return;
           const result = await repository.resolve({ groups, rung: activeInput.size, allowRemote: false });
           if (!current()) return;
-          state.sources = result.sources;
+          state.sources = withoutFailed(result.sources, state.failed);
           state.index = 0;
           if (state.sources[0]?.kind === "installed" || activeInput.offline) {
             publish(true);
@@ -281,7 +352,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         })();
       }
       // Locale preparation is isolated too, and starts only after membership.
-      if (current()) void reader.prepareLocale(activeInput.language, activeInput.offline);
+      if (current()) void reader.prepareLocale(activeInput.language, oracleId, activeInput.offline);
     };
 
     const unlistenReadiness = reader.subscribe(reconcile);
@@ -294,7 +365,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       unlistenReadiness();
       reader.release();
       unlistenRepository?.();
-      advanceRef.current = () => {};
+      advanceRef.current = (failedKey, failedSrc) => holdFailure(heldByKey, failedKey, failedSrc);
     };
   }, [inputKey]);
 

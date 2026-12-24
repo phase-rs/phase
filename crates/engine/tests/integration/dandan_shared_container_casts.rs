@@ -18,6 +18,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::CastPaymentMode;
 use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneChangeCommand};
@@ -64,6 +65,7 @@ const CARDS: &[&str] = &[
     "Reanimate",
     "Cloudshift",
     "Dregscape Zombie",
+    "Teferi, Mage of Zhalfir",
 ];
 
 const TOP_OF_LIBRARY_PRODUCERS: [&str; 3] =
@@ -777,6 +779,130 @@ fn resident_gravecrawler_both_seats() {
     }
 }
 
+/// Stages a creature card in `zone` and gives `caster` priority in the other seat's main phase,
+/// with Future Sight and a Zombie to cast it from the library or the graveyard. `teferi`, if
+/// any, controls Teferi, Mage of Zhalfir.
+fn other_turn_board(
+    db: &CardDatabase,
+    format: FormatConfig,
+    zone: Zone,
+    owner: PlayerId,
+    caster: PlayerId,
+    teferi: Option<PlayerId>,
+) -> (GameRunner, ObjectId) {
+    let creature = if zone == Zone::Graveyard {
+        "Gravecrawler"
+    } else {
+        "Grizzly Bears"
+    };
+    let mut scenario = scenario(format);
+    let card = stage(
+        &mut scenario,
+        db,
+        zone,
+        &[(owner, creature), (owner, "Island")],
+    )[0];
+    for name in ["Future Sight", "Diregraf Ghoul"] {
+        scenario.add_real_card(caster, name, Zone::Battlefield, db);
+    }
+    if let Some(seat) = teferi {
+        scenario.add_real_card(seat, "Teferi, Mage of Zhalfir", Zone::Battlefield, db);
+    }
+    scenario.with_mana_pool(caster, plenty_of_mana());
+    let mut runner = start(scenario, other(caster));
+    reveal_top(&mut runner);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the active player passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: caster },
+        "reach: the caster's window"
+    );
+    let object = &runner.state().objects[&card];
+    assert_eq!((object.owner, object.zone), (owner, zone), "reach: staged");
+    (runner, card)
+}
+
+/// Teferi's controller casts a creature card from the shared `zone` during the other seat's
+/// turn, whoever owns it; without Teferi the card waits for the caster's own turn.
+fn teferi_flash_from_the_shared(zone: Zone) {
+    let Some(db) = shared_card_db() else { return };
+    for owner in [P0, P1] {
+        for caster in [P0, P1] {
+            let row = format!("owner {owner:?}, caster {caster:?}");
+            let (mut runner, card) =
+                other_turn_board(db, dandan(), zone, owner, caster, Some(caster));
+            runner
+                .cast(card)
+                .try_resolve()
+                .unwrap_or_else(|error| panic!("{row}: {error:?}"));
+            let object = &runner.state().objects[&card];
+            assert_eq!(
+                (object.zone, object.owner),
+                (Zone::Battlefield, caster),
+                "{row}"
+            );
+            assert_eq!(runner.state().active_player, other(caster), "{row}: reach");
+
+            let (mut runner, card) = other_turn_board(db, dandan(), zone, owner, caster, None);
+            assert!(
+                runner.cast(card).try_resolve().is_err(),
+                "{row}: no Teferi, no flash"
+            );
+            assert_eq!(runner.state().objects[&card].zone, zone, "{row}");
+            give_priority(&mut runner, caster);
+            runner
+                .cast(card)
+                .try_resolve()
+                .expect("reach: castable on the caster's own turn");
+            assert_eq!(
+                runner.state().objects[&card].zone,
+                Zone::Battlefield,
+                "{row}: reach"
+            );
+        }
+    }
+}
+
+#[test]
+fn teferi_flash_from_the_shared_library_both_seats() {
+    teferi_flash_from_the_shared(Zone::Library);
+}
+
+#[test]
+fn teferi_flash_from_the_shared_graveyard_both_seats() {
+    teferi_flash_from_the_shared(Zone::Graveyard);
+}
+
+/// Where each seat keeps its own container, a card its owner casts at sorcery timing has flash
+/// only under that seat's Teferi.
+#[test]
+fn teferi_flash_outside_the_shared_pile_stays_with_one_seat() {
+    let Some(db) = shared_card_db() else { return };
+    for (format, zone) in [
+        (dandan(), Zone::Hand),
+        (FormatConfig::standard(), Zone::Library),
+        (FormatConfig::standard(), Zone::Graveyard),
+    ] {
+        for caster in [P0, P1] {
+            for teferi in [P0, P1] {
+                let (mut runner, card) =
+                    other_turn_board(db, format.clone(), zone, caster, caster, Some(teferi));
+                give_priority(&mut runner, caster);
+                let commit = runner.cast(card).commit();
+                let spell = &commit.state().objects[&card];
+                assert_eq!(spell.zone, Zone::Stack, "reach");
+                assert_eq!(
+                    spell.cast_spell_keywords.contains(&Keyword::Flash),
+                    teferi == caster,
+                    "{zone:?}: caster {caster:?}, Teferi {teferi:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn resident_life_gained_both_seats() {
     let Some(db) = shared_card_db() else { return };
@@ -1018,6 +1144,7 @@ fn resident_seatless_condition_both_seats() {
 
 fn impulse_grant(to: PlayerId) -> CastingPermission {
     CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: PlayFromExileProvenance::Impulse,
         duration: Duration::UntilEndOfTurn,
         granted_to: to,
@@ -1025,6 +1152,7 @@ fn impulse_grant(to: PlayerId) -> CastingPermission {
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
@@ -1034,6 +1162,7 @@ fn impulse_grant(to: PlayerId) -> CastingPermission {
         alt_ability_cost: None,
         without_paying_mana_cost: false,
         land_enter_tapped: EtbTapState::Unspecified,
+        play_window: None,
     }
 }
 

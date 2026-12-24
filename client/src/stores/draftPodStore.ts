@@ -15,9 +15,9 @@
  */
 
 import { create } from "zustand";
-import i18n from "i18next";
+import i18n, { type ParseKeys, type TFunction } from "i18next";
 
-import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
+import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type DraftSelectionPolicy, type MultiplayerDraftSettings, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
 import type { CreateDraftSettings } from "../adapter/server-draft-adapter";
 import { CUSTOM_CUBE_SET_CODE } from "../adapter/draftKinds";
 import type { DraftPackChoice } from "./draftStore";
@@ -28,8 +28,11 @@ import { openBrokerClient, type BrokerClient } from "../services/brokerClient";
 import {
   canonicalNativeDraftEndpoint,
   clearActiveDraftPodIfCurrent,
+  clearActiveDraftPodIfUnresumable,
   inspectActiveDraftPod,
   loadDraftHostSession,
+  resolveActiveDraftPod,
+  type ActiveDraftPodMeta,
   type ActiveDraftPodMetaCapture,
   type DraftHostSessionLoadResult,
   type PersistedDraftHostSession,
@@ -39,7 +42,9 @@ import {
   DRAFT_OFFLINE_ERROR,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
+  DRAFT_RECOVERY_SAVE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
+  isCurrentOwnerBlocked,
   useMultiplayerDraftStore,
   type DraftRole,
   type DraftSessionOpenOutcome,
@@ -71,7 +76,9 @@ export type HostedPodResumeOutcome =
   | "readFailure"
   | "initializationFailure"
   | "offline"
-  | "superseded";
+  | "superseded"
+  /** The entry was bound to a pod it does not open (the stored locator no longer leads to it, or this tab is installing another pod): nothing opened, no failure recorded. */
+  | "moved";
 
 export interface HostedPodRecoveryFailure {
   kind: "incompatible" | "unreadable" | "readFailure" | "initializationFailure";
@@ -84,36 +91,112 @@ export interface HostedPodRecoveryFailure {
 /** A server the pod setup creates and joins on, admitted for one navigation. */
 export interface NativeDraftSetup {
   readonly endpoint: string;
-  readonly generation: number;
+  /** A random value, so no navigation but this admission's can name it. */
+  readonly token: string;
 }
 
 /** What admitting a native setup answers: the route to open, or a refusal. */
 export type NativeDraftSetupAdmission =
-  | { readonly type: "admitted"; readonly to: string; readonly state: { readonly nativeDraftSetup: number } }
+  | { readonly type: "admitted"; readonly to: string; readonly state: { readonly nativeDraftSetup: string } }
   | { readonly type: "refused" };
 
-/** A native seat recovery's failure, bound to the page entry that started it. */
-export interface NativeRecoveryFailure {
-  /** An error key `usePodErrorMessage` maps, or the server's own text. */
+/** The step of a native route entry that failed: its seat recovery, or its setup's create or join. */
+export type NativeEntryStep = "recovery" | "create" | "join";
+
+/** A native route entry's failure, bound to the page entry that started it. */
+export interface NativeEntryFailure {
+  readonly step: NativeEntryStep;
+  /** An error key `storedDraftErrorMessage` maps, or the server's own text. */
   readonly error: string;
   readonly routeToken: number;
 }
 
+/** An admitted native setup, with the page entry its create or join starts from. */
+export interface NativeSetupEntry {
+  readonly setup: NativeDraftSetup;
+  readonly routeToken: number;
+}
+
 /**
- * The native setup generation a navigation's history state names, or `null`
- * when the state names none: the `nativeDraftSetup` field of an object, when
- * it is a positive safe integer.
+ * The native setup token a navigation's history state names, or `null` when
+ * the state names none: the `nativeDraftSetup` field of an object, when it is
+ * a non-empty string.
  */
-export function nativeDraftSetupRouteGeneration(state: unknown): number | null {
+export function nativeDraftSetupRouteToken(state: unknown): string | null {
   if (typeof state !== "object" || state === null) return null;
-  const generation: unknown = (state as { readonly nativeDraftSetup?: unknown }).nativeDraftSetup;
-  return typeof generation === "number" && Number.isSafeInteger(generation) && generation > 0 ? generation : null;
+  const token: unknown = (state as { readonly nativeDraftSetup?: unknown }).nativeDraftSetup;
+  return typeof token === "string" && token !== "" ? token : null;
+}
+
+/** A hosted pod's identity, as the saved-pod rule compares a record with a pod: its id and room code. */
+export type HostedPodIdentity = Pick<ActiveDraftPodMeta, "id" | "roomCode">;
+
+/** The history state of a navigation to the hosted entry from a surface that showed a pod. */
+export interface HostedPodRouteState {
+  readonly hostedPod: HostedPodIdentity;
+}
+
+/**
+ * The shown pod a navigation's history state names, or `null` when it names
+ * none: the `hostedPod` field of an object, when its id and room code are
+ * strings and its id is not empty.
+ */
+export function hostedPodRouteIdentity(state: unknown): HostedPodIdentity | null {
+  if (typeof state !== "object" || state === null) return null;
+  const pod: unknown = (state as { readonly hostedPod?: unknown }).hostedPod;
+  if (typeof pod !== "object" || pod === null) return null;
+  const { id, roomCode } = pod as { readonly id?: unknown; readonly roomCode?: unknown };
+  return typeof id === "string" && id !== "" && typeof roomCode === "string" ? { id, roomCode } : null;
+}
+
+/**
+ * The pod setup's refusals that both transports reach, stored as `draft` keys
+ * and read through `storedDraftErrorMessage`: no set chosen, no display name,
+ * no room code.
+ */
+export const POD_SETUP_SELECT_SET_ERROR = "podError.selectSetFirst";
+export const POD_SETUP_DISPLAY_NAME_ERROR = "podError.displayNameRequired";
+export const POD_SETUP_ROOM_CODE_ERROR = "podError.roomCodeRequired";
+
+/**
+ * Every error key a draft store stores for `storedDraftErrorMessage` to map.
+ * Built when called, not at module load, so importing this store reads no
+ * export of the lifecycle store. The lobby's refused-start key is not listed:
+ * it reads as the lobby's published seat count, which only the lobby holds.
+ */
+export function storedDraftErrorKeys() {
+  return [
+    DRAFT_OFFLINE_ERROR,
+    DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
+    DRAFT_RECOVERY_CONNECTION_ERROR,
+    DRAFT_RECOVERY_UNREADABLE_ERROR,
+    DRAFT_RECOVERY_SAVE_ERROR,
+    POD_SETUP_SELECT_SET_ERROR,
+    POD_SETUP_DISPLAY_NAME_ERROR,
+    POD_SETUP_ROOM_CODE_ERROR,
+  ] as const satisfies readonly ParseKeys<"draft">[];
+}
+
+type StoredDraftErrorKey = ReturnType<typeof storedDraftErrorKeys>[number];
+
+function isStoredDraftErrorKey(error: string): error is StoredDraftErrorKey {
+  return (storedDraftErrorKeys() as readonly string[]).includes(error);
+}
+
+/**
+ * The one mapping of stored error keys: a stored key reads in `t`'s language,
+ * and any other error (an adapter's or a server's own text) reads as written.
+ * The pod page's error hook delegates to it, and any other surface that shows
+ * a stored error calls it.
+ */
+export function storedDraftErrorMessage(t: TFunction<"draft">, error: string): string {
+  return isStoredDraftErrorKey(error) ? t(error) : error;
 }
 
 /**
  * What a failed native start or recovery stores: the incompatible key for a
- * compatibility refusal, else its own error (an error key `usePodErrorMessage`
- * maps, or the adapter's or the server's own text), else the connection key. `usePodErrorMessage` maps the keys.
+ * compatibility refusal, else its own error (an error key `storedDraftErrorMessage`
+ * maps, or the adapter's or the server's own text), else the connection key. `storedDraftErrorMessage` maps the keys.
  */
 function nativeFailureError(outcome: { readonly error: string | null; readonly code?: unknown }): string {
   if (outcome.code !== undefined) return DRAFT_RECOVERY_INCOMPATIBLE_ERROR;
@@ -258,6 +341,8 @@ export interface PodConfig {
   podSize: number;
   tournamentFormat: TournamentFormat;
   podPolicy: PodPolicy;
+  reviewSeconds?: number;
+  selectionPolicy?: DraftSelectionPolicy;
 }
 
 type ProcedureCacheKey = Pick<PodConfig, "kind" | "tournamentFormat">;
@@ -294,8 +379,8 @@ interface DraftPodState {
   hostRecoveryFailure: HostedPodRecoveryFailure | null;
   /** The server this tab's pod setup was admitted to create and join on; `null` for P2P setup. */
   nativeSetup: NativeDraftSetup | null;
-  /** The native route entry's own seat recovery failure, bound to that entry's route token. */
-  nativeRecoveryFailure: NativeRecoveryFailure | null;
+  /** A native route entry's failure: its seat recovery's, or its setup's create or join, bound to that entry's route token. */
+  nativeEntryFailure: NativeEntryFailure | null;
   /** Exact engine-allowed seat counts for the selected tournament format. */
   allowedPodSizes: number[] | null;
   /** Configuration for which the procedure cache was published. */
@@ -393,11 +478,12 @@ interface DraftPodActions {
   setCubeForm: (form: CubeForm | null) => void;
   /** Load the set pool data and create a new pod as host. With `native`, the
    *  pod is created on that admitted server instead, and only while the store
-   *  still holds that setup. */
-  createPod: (native?: NativeDraftSetup | null) => Promise<void>;
+   *  still holds that setup; its failure is kept for `native`'s route entry. */
+  createPod: (native?: NativeSetupEntry | null) => Promise<void>;
   /** Join an existing pod as guest. With `native`, the join is made on that
-   *  admitted server instead, and only while the store still holds that setup. */
-  joinPod: (native?: NativeDraftSetup | null) => Promise<void>;
+   *  admitted server instead, and only while the store still holds that setup;
+   *  its failure is kept for `native`'s route entry. */
+  joinPod: (native?: NativeSetupEntry | null) => Promise<void>;
   /**
    * Admit one server, through the one native endpoint canonicalizer, for the
    * native setup route, and answer the route to open. A refused endpoint
@@ -419,6 +505,8 @@ interface DraftPodActions {
     signal?: AbortSignal;
     /** A rendered failure may retry only the exact attempt that produced it. */
     expectedFailure?: HostedPodRecoveryFailure;
+    /** The pod the entry was opened from; when given, the entry opens no other pod. */
+    shownPod?: HostedPodIdentity;
   }) => Promise<HostedPodResumeOutcome>;
   /**
    * Retires a host error before an intentional guest/new-route transition.
@@ -456,7 +544,7 @@ const initialState: DraftPodState = {
   configError: null,
   hostRecoveryFailure: null,
   nativeSetup: null,
-  nativeRecoveryFailure: null,
+  nativeEntryFailure: null,
   allowedPodSizes: null,
   procedureCacheKey: null,
   pendingProcedureDefault: null,
@@ -493,12 +581,22 @@ type RecoveredPodSetup = Pick<
 >;
 
 function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSetup {
+  const savedSettings = persisted.draftSettings === undefined
+    ? undefined
+    : structuredClone(persisted.draftSettings);
+  const restoredSettings = savedSettings === undefined
+    ? {}
+    : {
+        ...(savedSettings.review_seconds === undefined ? {} : { reviewSeconds: savedSettings.review_seconds }),
+        ...(savedSettings.selection_policy === undefined ? {} : { selectionPolicy: savedSettings.selection_policy }),
+      };
   if (persisted.poolInput.type === "Cube") {
     return {
       config: {
         packs: [], setCode: CUSTOM_CUBE_SET_CODE, setName: persisted.poolInput.data.cube_name,
         kind: persisted.kind, podSize: persisted.podSize,
         tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+        ...restoredSettings,
       },
       hostDisplayName: persisted.hostDisplayName,
       poolMode: "cube",
@@ -519,6 +617,7 @@ function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSe
       setName: packs.length > 0 ? distinctJoined(packs.map((pack) => pack.name), " · ") : "Draft Pod",
       kind: persisted.kind, podSize: persisted.podSize,
       tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+      ...restoredSettings,
     },
     hostDisplayName: persisted.hostDisplayName,
     poolMode: "set",
@@ -543,9 +642,6 @@ let resumeHostedPodAttempt: HostedPodResumeAttempt | null = null;
 // same kind (for example, setup entry followed by a refresh). Keep one
 // monotonically increasing identity so only the newest read may publish.
 let podOrchestrationGeneration = 0;
-
-/** The generation the newest admitted native setup carries. */
-let nativeSetupGeneration = 0;
 
 /**
  * A recovery probe has its own ownership, but retiring it must not always
@@ -962,11 +1058,10 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
 
     adoptSavedDisplayName: () => {
       // `typeof` rather than a bare `.trim()`, even though the field is typed
-      // `string`: `multiplayerStore`'s persist `merge` normalizes five of its
-      // siblings under "Persisted state is external input" but spreads
-      // `displayName` through unvalidated, so a corrupt localStorage blob can
-      // hydrate a non-string. `PodSetup` calls this from a mount effect, where
-      // a throw takes the whole Draft Pod route down over a cosmetic prefill.
+      // `string`: `multiplayerStore`'s persist `merge` now validates
+      // `displayName`, but this read stays defensive because `PodSetup` calls
+      // it from a mount effect, where a throw takes the whole Draft Pod route
+      // down over a cosmetic prefill.
       const persisted: unknown = useMultiplayerStore.getState().displayName;
       const saved = typeof persisted === "string" ? persisted.trim() : "";
       if (!saved) return;
@@ -1006,6 +1101,8 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
     },
 
     createPod: async (native = null) => {
+      // An explicit native create supersedes the route entry's last failure.
+      if (native !== null) set({ nativeEntryFailure: null });
       if (getEffectiveOffline()) {
         beginPodOrchestration(set);
         set({ configError: DRAFT_OFFLINE_ERROR });
@@ -1013,9 +1110,16 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       }
       let { config, poolMode, setDraftMode } = get();
       const { hostDisplayName, cubeForm, listing } = get();
+      const draftSettings: MultiplayerDraftSettings | undefined =
+        config.selectionPolicy !== undefined || config.reviewSeconds !== undefined
+          ? structuredClone({
+              ...(config.selectionPolicy === undefined ? {} : { selection_policy: config.selectionPolicy }),
+              ...(config.reviewSeconds === undefined ? {} : { review_seconds: config.reviewSeconds }),
+            })
+          : undefined;
 
       if (!hostDisplayName.trim()) {
-        set({ configError: "Enter a display name" });
+        set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
         return;
       }
 
@@ -1033,7 +1137,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       };
       // A native create's outcome belongs only to the setup it was started for,
       // the one the store still holds.
-      const ownsSetup = () => native === null || get().nativeSetup === native;
+      const ownsSetup = () => native === null || get().nativeSetup === native.setup;
       try {
         const procedure = await loadProcedure(target.kind, target.tournamentFormat);
         if (
@@ -1074,9 +1178,9 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
 
       if (native !== null) {
         // Only the setup this route admitted, still the store's, creates on its server.
-        if (get().nativeSetup !== native) return;
+        if (get().nativeSetup !== native.setup) return;
         if (config.packs.length === 0) {
-          set({ configError: "Select a set first" });
+          set({ configError: POD_SETUP_SELECT_SET_ERROR });
           return;
         }
         const codes = config.packs.map((pack) => pack.code);
@@ -1093,20 +1197,29 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           podPolicy: config.podPolicy,
           podSize: config.podSize,
         };
-        // A later explicit action supersedes the entry recovery's failure.
-        set({ nativeRecoveryFailure: null });
         const outcome = await useMultiplayerDraftStore.getState().createNativeDraft({
-          endpoint: native.endpoint,
+          endpoint: native.setup.endpoint,
           settings,
         });
-        if (!isCurrentPodOrchestration(procedureRequest) || get().config !== config || !ownsSetup()) return;
-        if (outcome.status === "failed") set({ configError: nativeFailureError(outcome) });
+        // The outcome belongs to the setup and the route entry that started
+        // it, not to a procedure load: a setup refresh does not drop it, and
+        // an attempt a later owner overtook answers `superseded`.
+        if (!ownsSetup()) return;
+        if (outcome.status === "failed") {
+          set({
+            nativeEntryFailure: {
+              step: "create",
+              error: nativeFailureError(outcome),
+              routeToken: native.routeToken,
+            },
+          });
+        }
         return;
       }
 
       if (poolMode === "set") {
         if (config.packs.length === 0) {
-          set({ configError: "Select a set first" });
+          set({ configError: POD_SETUP_SELECT_SET_ERROR });
           return;
         }
 
@@ -1152,6 +1265,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
             hostDisplayName: hostDisplayName.trim(),
             tournamentFormat: config.tournamentFormat,
             podPolicy: config.podPolicy,
+            ...(draftSettings === undefined ? {} : { draftSettings }),
             persistenceId,
             backupEndpoint: configuredBackupEndpoint(),
           };
@@ -1209,6 +1323,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: hostDisplayName.trim(),
           tournamentFormat: config.tournamentFormat,
           podPolicy: config.podPolicy,
+          ...(draftSettings === undefined ? {} : { draftSettings }),
           persistenceId,
           backupEndpoint: configuredBackupEndpoint(),
         };
@@ -1319,6 +1434,10 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         routeToken,
         orchestrationGeneration,
       });
+      // An entry opened from a shown pod opens that pod or nothing.
+      const shown = options.shownPod ?? null;
+      const opensShown = (pod: HostedPodIdentity) =>
+        shown === null || (pod.id === shown.id && pod.roomCode === shown.roomCode);
 
       // An async IIFE executes through its first await immediately. Register
       // the attempt first so its initial ownership check sees this exact
@@ -1332,36 +1451,83 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         // then re-saves that record with a new update time, so after the
         // commit only its pod identity is compared: another pod's record, or
         // none, still supersedes. A later failure is recorded against the
-        // record this check last accepted.
+        // record this check last accepted. The committed host republishes the
+        // pod it resumed, which is the locator's recorded predecessor when the
+        // locator's own publication is unfinished.
         let committed = false;
+        let pod = meta;
         let validatedCapture = capture;
         const captureIsCurrent = () => {
           const current = inspectActiveDraftPod();
           if (current.type !== "present") return false;
           if (!committed) return sameActivePodCapture(current.capture, capture);
-          if (current.capture.id !== capture.id) return false;
+          if (current.capture.id !== pod.id) return false;
           validatedCapture = current.capture;
           return true;
         };
         const isCurrentCapture = () => isCurrentAttempt() && captureIsCurrent();
 
-        const activeDraft = useMultiplayerDraftStore.getState();
-        if (
-          activeDraft.role === "host"
-          && activeDraft.phase !== "idle"
-          && activeDraft.phase !== "error"
-          && activeDraft.hostPersistenceId === meta.id
-        ) {
-          return "resumed";
-        }
+        // A pod this tab already hosts is resumed in place, unless its
+        // installed owner is blocked.
+        const installedOwnerOutcome = (target: ActiveDraftPodMeta): HostedPodResumeOutcome | null => {
+          const activeDraft = useMultiplayerDraftStore.getState();
+          if (
+            activeDraft.role !== "host"
+            || activeDraft.phase === "idle"
+            || activeDraft.phase === "error"
+            || activeDraft.hostPersistenceId !== target.id
+          ) {
+            return null;
+          }
+          if (!opensShown(target)) return "moved";
+          if (!isCurrentOwnerBlocked()) return "resumed";
+          set({
+            hostRecoveryFailure: failure("initializationFailure", capture),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
+        };
+        const ownOutcome = installedOwnerOutcome(meta);
+        if (ownOutcome !== null) return ownOutcome;
 
-        let loaded: DraftHostSessionLoadResult;
-        try {
-          loaded = await loadDraftHostSession(meta.id);
-        } catch (error) {
-          loaded = { type: "readFailure", error };
+        const loadRecord = async (id: string): Promise<DraftHostSessionLoadResult> => {
+          try {
+            return await loadDraftHostSession(id);
+          } catch (error) {
+            return { type: "readFailure", error };
+          }
+        };
+        // A clear that keeps the locator, because it now leads to a pod or
+        // cannot tell, ends with a connection failure recorded against the
+        // locator it kept, so its retry resolves that locator again.
+        const keptLocatorFailure = (kept: ActiveDraftPodMetaCapture): HostedPodResumeOutcome => {
+          set({
+            hostRecoveryFailure: failure("initializationFailure", kept),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
+        };
+        // Where the stored locator leads now, for an entry opened from a shown
+        // pod whose capture moved or whose recovery was refused: "moved" when it
+        // leads nowhere or to another pod, "superseded" when this attempt ended
+        // while it was read, and null when it still leads to the shown pod or
+        // the entry was opened from none.
+        const leadsAwayFromShown = async (): Promise<"moved" | "superseded" | null> => {
+          if (shown === null || !isCurrentAttempt()) return null;
+          const now = inspectActiveDraftPod();
+          const lead = now.type === "present" ? (await resolveActiveDraftPod(now.meta, loadRecord)).pod : null;
+          if (!isCurrentAttempt()) return "superseded";
+          return lead === null || !opensShown(lead) ? "moved" : null;
+        };
+        const resolution = await resolveActiveDraftPod(meta, loadRecord);
+        pod = resolution.pod;
+        const loaded = resolution.loaded;
+        if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
+        if (!opensShown(pod)) return "moved";
+        if (resolution.via === "predecessor") {
+          const predecessorOutcome = installedOwnerOutcome(pod);
+          if (predecessorOutcome !== null) return predecessorOutcome;
         }
-        if (!isCurrentCapture()) return "superseded";
         if (getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";
@@ -1375,20 +1541,26 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           return "readFailure";
         }
         if (loaded.type === "absent") {
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod was not found" });
           return "absent";
         }
         if (loaded.type === "invalid" || loaded.type === "terminal") {
           const terminal = loaded.type === "terminal";
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: terminal ? "Saved draft pod is complete" : "Saved draft pod is invalid" });
           return terminal ? "terminal" : "invalid";
         }
 
         const persisted = loaded.session;
-        if (persisted.persistenceId !== meta.id || persisted.roomCode !== meta.roomCode) {
-          clearActiveDraftPodIfCurrent(capture);
+        if (persisted.persistenceId !== pod.id || persisted.roomCode !== pod.roomCode) {
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod is invalid" });
           return "invalid";
         }
@@ -1400,7 +1572,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         } catch {
           // A check that cannot answer admits nothing: the saved pod stays
           // the recovery source, reported as a connection failure.
-          if (!isCurrentCapture()) return "superseded";
+          if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
           set({
             hostRecoveryFailure: failure("initializationFailure", capture),
             configError: DRAFT_RECOVERY_CONNECTION_ERROR,
@@ -1411,7 +1583,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           case "admitted":
             break;
           case "incompatible":
-            if (!isCurrentCapture()) return "superseded";
+            if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
             set({
               hostRecoveryFailure: failure("incompatible", capture),
               configError: DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
@@ -1422,7 +1594,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           // handover; the saved pod stays its source and a held session runs
           // on. No retry can succeed while the save is unchanged.
           case "unreadable":
-            if (!isCurrentCapture()) return "superseded";
+            if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
             set({
               hostRecoveryFailure: failure("unreadable", capture),
               configError: DRAFT_RECOVERY_UNREADABLE_ERROR,
@@ -1443,7 +1615,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         try {
           procedure = await loadProcedure(target.kind, target.tournamentFormat);
         } catch (error) {
-          if (!isCurrentCapture()) return "superseded";
+          if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
           if (getEffectiveOffline()) {
             set({ configError: DRAFT_OFFLINE_ERROR });
             return "offline";
@@ -1454,12 +1626,15 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           });
           return "initializationFailure";
         }
-        if (!isCurrentCapture()) return "superseded";
+        if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
         if (getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";
         }
 
+        const savedSettings = persisted.draftSettings === undefined
+          ? undefined
+          : structuredClone(persisted.draftSettings);
         const hostConfig: DraftPodHostConfig = {
           poolInput: persisted.poolInput,
           kind: persisted.kind,
@@ -1467,6 +1642,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: persisted.hostDisplayName,
           tournamentFormat: persisted.tournamentFormat,
           podPolicy: persisted.podPolicy,
+          ...(savedSettings === undefined ? {} : { draftSettings: savedSettings }),
           persistenceId: persisted.persistenceId,
           preferredRoomCode: persisted.roomCode || undefined,
           backupEndpoint: configuredBackupEndpoint(),
@@ -1474,8 +1650,8 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         };
         const isCurrentRecovery = () =>
           isCurrentCapture()
-          && hostConfig.persistenceId === capture.id
-          && hostConfig.preferredRoomCode === capture.roomCode;
+          && hostConfig.persistenceId === pod.id
+          && hostConfig.preferredRoomCode === pod.roomCode;
         const hosted: HostedDraftRecoveryOutcome = await useMultiplayerDraftStore.getState().resumeHostedDraft({
           config: { ...hostConfig, signal: attempt.controller.signal },
           isCurrent: isCurrentRecovery,
@@ -1489,7 +1665,15 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         // Successful installation republishes this locator with its new update
         // time. The lifecycle validated the original capture at commit; only
         // non-installed outcomes still compare that pre-install timestamp.
-        if (!isCurrentAttempt() || (hosted !== "resumed" && !captureIsCurrent())) return "superseded";
+        if (!isCurrentAttempt()) return "superseded";
+        // The guarded publication refuses a recovery whose pod the locator no
+        // longer leads to. For a bound entry that refusal opened nothing and is
+        // no failure of the shown pod; where the locator leads is read again.
+        if (shown !== null && (hosted === "initializationFailure" || (hosted !== "resumed" && !captureIsCurrent()))) {
+          const away = await leadsAwayFromShown();
+          if (away !== null) return away;
+        }
+        if (hosted !== "resumed" && !captureIsCurrent()) return "superseded";
         if (hosted === "offline" || getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";
@@ -1553,6 +1737,8 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
     },
 
     joinPod: async (native = null) => {
+      // An explicit native join supersedes the route entry's last failure.
+      if (native !== null) set({ nativeEntryFailure: null });
       if (getEffectiveOffline()) {
         beginPodOrchestration(set);
         set({ configError: DRAFT_OFFLINE_ERROR });
@@ -1561,11 +1747,11 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       const { joinCode, guestDisplayName } = get();
 
       if (!joinCode.trim()) {
-        set({ configError: "Enter a room code" });
+        set({ configError: POD_SETUP_ROOM_CODE_ERROR });
         return;
       }
       if (!guestDisplayName.trim()) {
-        set({ configError: "Enter a display name" });
+        set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
         return;
       }
 
@@ -1573,16 +1759,24 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
 
       if (native !== null) {
         // Only the setup this route admitted, still the store's, joins on its server.
-        if (get().nativeSetup !== native) return;
-        const nativeRequest = beginPodOrchestration(set);
-        set({ nativeRecoveryFailure: null });
+        if (get().nativeSetup !== native.setup) return;
+        // Retires older pod operations; the join's outcome is not bound to it.
+        beginPodOrchestration(set);
         const joined = await useMultiplayerDraftStore.getState().joinNativeDraft({
-          endpoint: native.endpoint,
+          endpoint: native.setup.endpoint,
           draftCode: joinCode.trim(),
           displayName: guestDisplayName.trim(),
         });
-        if (!isCurrentPodOrchestration(nativeRequest) || get().nativeSetup !== native) return;
-        if (joined.status === "failed") set({ configError: nativeFailureError(joined) });
+        if (get().nativeSetup !== native.setup) return;
+        if (joined.status === "failed") {
+          set({
+            nativeEntryFailure: {
+              step: "join",
+              error: nativeFailureError(joined),
+              routeToken: native.routeToken,
+            },
+          });
+        }
         return;
       }
 
@@ -1618,24 +1812,27 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
     admitNativeDraftSetup: (endpoint) => {
       const canonical = canonicalNativeDraftEndpoint(endpoint);
       if (canonical === null) return { type: "refused" };
-      nativeSetupGeneration += 1;
-      const generation = nativeSetupGeneration;
-      set({ nativeSetup: { endpoint: canonical, generation } });
-      return { type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: generation } };
+      // A native setup offers no Commander Draft: a kind the P2P form left
+      // moves through the one authority for a kind change, which clears the
+      // procedure cached for it.
+      if (get().config.kind === "CommanderDraft") get().setConfig({ kind: initialState.config.kind });
+      const token = crypto.randomUUID();
+      set({ nativeSetup: { endpoint: canonical, token } });
+      return { type: "admitted", to: "/draft-pod?entry=native", state: { nativeDraftSetup: token } };
     },
 
     // Publishes no procedure, so it takes no pod orchestration: a setup
     // refresh neither supersedes it nor is superseded by it.
     resumeNativeDraftPod: async ({ routeToken, signal }) => {
-      set({ nativeRecoveryFailure: null });
+      set({ nativeEntryFailure: null });
       const outcome: NativeDraftResumeOutcome = await useMultiplayerDraftStore.getState().resumeNativeDraft({ signal });
       if (signal.aborted) return;
       switch (outcome.status) {
         case "failed":
-          set({ nativeRecoveryFailure: { error: nativeFailureError(outcome), routeToken } });
+          set({ nativeEntryFailure: { step: "recovery", error: nativeFailureError(outcome), routeToken } });
           return;
         case "offline":
-          set({ nativeRecoveryFailure: { error: DRAFT_OFFLINE_ERROR, routeToken } });
+          set({ nativeEntryFailure: { step: "recovery", error: DRAFT_OFFLINE_ERROR, routeToken } });
           return;
         case "resumed":
         case "absent":

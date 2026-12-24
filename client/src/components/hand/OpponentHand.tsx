@@ -15,10 +15,13 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import type { GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
 import { getOpponentIds, resolveFocusedOpponent } from "../../viewmodel/gameStateView.ts";
 import {
-  OPPONENT_CARD_SCALE,
+  OPPONENT_HAND_COUNT_BADGE_CLASS,
   OPPONENT_HAND_VERTICAL_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
+  opponentHandFanSizingStyle,
+  OPPONENT_CARD_TURN,
+  opponentHandShowsCount,
 } from "./handFanPresentation.ts";
 
 interface OpponentHandProps {
@@ -64,12 +67,12 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
 
   return (
     <div
+      data-opponent-hand={opponentId}
       className={`flex items-start justify-center overflow-visible ${isSplitLayout ? "px-1 pb-0" : "px-4 pb-1"} ${minHeightClass}`}
       style={
         {
           perspective: "800px",
-          "--opponent-hand-card-w": `calc(var(--card-w) * ${OPPONENT_CARD_SCALE})`,
-          "--opponent-hand-card-h": `calc(var(--card-h) * ${OPPONENT_CARD_SCALE})`,
+          ...opponentHandFanSizingStyle(),
         } as React.CSSProperties
       }
     >
@@ -95,8 +98,8 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
           );
         })}
       </AnimatePresence>
-      {cardCount > 5 && (
-        <span className="ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs font-medium text-gray-300">
+      {opponentHandShowsCount(cardCount) && (
+        <span className={OPPONENT_HAND_COUNT_BADGE_CLASS}>
           {cardCount}
         </span>
       )}
@@ -115,7 +118,7 @@ interface OpponentHandCardProps {
 }
 
 function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card }: OpponentHandCardProps) {
-  const flightHidden = useFlightVeil(id);
+  const flightHidden = useFlightVeil(id, "hand");
 
   return (
     <motion.div
@@ -137,7 +140,7 @@ function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card 
 const cardStyle = {
   width: "var(--opponent-hand-card-w)",
   height: "var(--opponent-hand-card-h)",
-  transform: "rotate(180deg)",
+  transform: OPPONENT_CARD_TURN,
 } as const;
 
 /** Renders a single opponent hand card — face or back, same sizing either way. */

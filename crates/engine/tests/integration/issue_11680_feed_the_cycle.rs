@@ -4,6 +4,7 @@
 //! creature-or-planeswalker target declaration.
 
 use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::{
@@ -162,7 +163,7 @@ fn board(graveyard_cards: usize, with_food: bool, black_mana: usize) -> Board {
 
 fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
     runner.state().objects[&object_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1057,7 +1058,7 @@ fn forage_exile_waits_for_crypt_of_agadeem_in_the_mana_window() {
         .values()
         .flatten()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == crypt && selection.ability_index == Some(1))
         })
         .cloned()
@@ -2047,8 +2048,14 @@ fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
     );
 
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&bears].power, Some(4));
-    assert_eq!(runner.state().objects[&bears].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&bears].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&bears].toughness(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 601.2g + CR 118.5 + CR 616.1: A manual Force of Will pitch cast at {0}
@@ -2943,7 +2950,10 @@ fn drive_sonic_seizure(
                 .into_iter()
                 .find(|selection| selection.source.object_id == mountain)
                 {
-                    Some(selection) => GameAction::TapLandForMana { selection },
+                    Some(selection) => GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: CastPaymentMode::Auto,
+                    },
                     None => GameAction::PassPriority,
                 }
             }

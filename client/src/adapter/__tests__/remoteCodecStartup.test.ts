@@ -5,6 +5,12 @@ import { getSharedAdapter } from "../wasm-adapter";
 import { PROTOCOL_VERSION, WebSocketAdapter, type WebSocketAdapterOptions } from "../ws-adapter";
 import type { GameState } from "../types";
 import type { StateCodecSessionProvider } from "../../services/stateCodecSocket";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -240,7 +246,7 @@ async function finishSnapshot(attachment: Attachment, socket: ControlledWebSocke
     await attachment.completion;
     socket.receive({ type: "DraftMatchStart", data: {
       match_id: "r1-t0", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-      player_token: "match-token", your_player: 0, opponent_name: "Bob",
+      player_token: "match-token", your_player: 0, opponent_name: "Bob", opponent_player: 1,
     } });
   }
   const started = { type: "GameStarted", data: {

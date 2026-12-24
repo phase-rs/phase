@@ -141,3 +141,72 @@ describe("applySpellPaymentPreference for ability activations", () => {
     expect(applySpellPaymentPreference(pass)).toBe(pass);
   });
 });
+
+type TapLandForManaAction = Extract<GameAction, { type: "TapLandForMana" }>;
+
+/** An engine-offered land tap (Overflowing Basin's "{1}, {T}: Add {G}{U}."). */
+const landTapAction: TapLandForManaAction = {
+  type: "TapLandForMana",
+  data: {
+    selection: {
+      source: { object_id: 9, incarnation: 0 },
+      ability_index: 0,
+      mana_type: "Green",
+      output: { type: "Concrete", data: "Green" },
+      atomic_combination: ["Green", "Blue"],
+      restrictions: [],
+      penalty: "None",
+      taps_for_mana: [],
+    },
+  },
+};
+
+describe("applySpellPaymentPreference for land mana taps", () => {
+  beforeEach(() => {
+    usePreferencesStore.setState({ spellPaymentMode: "auto" });
+    useUiStore.setState({ manualManaOverride: false });
+  });
+
+  it("returns the original land tap when the saved preference is auto", () => {
+    expect(applySpellPaymentPreference(landTapAction)).toBe(landTapAction);
+  });
+
+  it("stamps Manual onto a land tap under a saved manual preference, keeping its selection", () => {
+    usePreferencesStore.setState({ spellPaymentMode: "manual" });
+    const result = applySpellPaymentPreference(landTapAction) as TapLandForManaAction;
+    expect(result).not.toBe(landTapAction);
+    expect(result).toEqual({
+      type: "TapLandForMana",
+      data: { selection: landTapAction.data.selection, payment_mode: { type: "Manual" } },
+    });
+    // The engine-offered action is not mutated in place.
+    expect(landTapAction.data.payment_mode).toBeUndefined();
+  });
+
+  it("stamps Manual onto a land tap when only the per-game override is on", () => {
+    useUiStore.setState({ manualManaOverride: true });
+    const result = applySpellPaymentPreference(landTapAction) as TapLandForManaAction;
+    expect(result.data).toEqual({
+      selection: landTapAction.data.selection,
+      payment_mode: { type: "Manual" },
+    });
+  });
+
+  it("forwards the sacrificial-mana preference to a land tap unchanged", () => {
+    usePreferencesStore.setState({ spellPaymentMode: "autoExceptSacrificialMana" });
+    const result = applySpellPaymentPreference(landTapAction) as TapLandForManaAction;
+    expect(result.data.payment_mode).toEqual({ type: "AutoExceptSacrificialMana" });
+  });
+
+  it("keeps a Manual land tap Manual under every preference", () => {
+    const manualTap: TapLandForManaAction = {
+      type: "TapLandForMana",
+      data: { selection: landTapAction.data.selection, payment_mode: { type: "Manual" } },
+    };
+    for (const spellPaymentMode of ["auto", "autoExceptSacrificialMana", "manual"] as const) {
+      usePreferencesStore.setState({ spellPaymentMode });
+      const result = applySpellPaymentPreference(manualTap) as TapLandForManaAction;
+      expect(result.data.payment_mode).toEqual({ type: "Manual" });
+    }
+  });
+});

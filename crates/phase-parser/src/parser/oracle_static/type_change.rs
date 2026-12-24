@@ -1355,6 +1355,16 @@ pub(crate) fn parse_enchanted_is_type(
             }
         }
 
+        // CR 113.10 + CR 613.1f: "N/N ... creature with ..." grants the whole
+        // keyword list to the enchanted permanent. Decline an incomplete list.
+        let mut inline_grants = Vec::new();
+        if inline_pt.is_some() && granted_core_types.contains(&CoreType::Creature) {
+            if let Ok((tail, _)) = tag::<_, _, VE>("with ").parse(extra) {
+                inline_grants =
+                    super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)?;
+            }
+        }
+
         if let Some(retained) = retained_core_type {
             if !granted_core_types.contains(&retained) {
                 granted_core_types.push(retained);
@@ -1442,6 +1452,7 @@ pub(crate) fn parse_enchanted_is_type(
                 .iter()
                 .any(|m| matches!(m, LossMember::CardTypes));
         }
+        clause_mods.extend(inline_grants);
 
         // CR 205.1a + CR 613.1d (Layer 4): Two independent conditions each require
         // SetCardTypes (replacing) rather than AddType (additive):
@@ -1817,14 +1828,10 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
 /// `None` when neither claims the tail, so the caller declines the line instead
 /// of emitting the animation with its ability clause silently dropped.
 fn parse_animation_conjunct_modifications(tail: &str) -> Option<Vec<ContinuousModification>> {
-    if let Some(keywords) = super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
+    if let Some(modifications) =
+        super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
     {
-        return Some(
-            keywords
-                .into_iter()
-                .map(|keyword| ContinuousModification::AddKeyword { keyword })
-                .collect(),
-        );
+        return Some(modifications);
     }
     let granted = super::keyword_grant::parse_quoted_ability_modifications(tail);
     (!granted.is_empty()).then_some(granted)
@@ -2420,9 +2427,10 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
+/// leg). The owned-card phrase has its own encoding,
+/// `shared::owned_off_battlefield_card_properties`, which includes the stack: a
+/// spell you own is a card that isn't on the battlefield (CR 112.1), whoever
+/// controls it.
 fn off_battlefield_card_zones() -> Vec<Zone> {
     vec![
         Zone::Library,

@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 use engine::game::scenario::GameRunner;
 use engine::types::ability::ContinuousModification;
@@ -56,12 +57,12 @@ fn layer_order_set_before_modify() {
     let bear = &state.objects[&bear_id];
     // Layer 7b sets to 1/1, then Layer 7c adds +1/+1 = 2/2
     assert_eq!(
-        bear.power,
+        bear.power(Reader::Outside),
         Some(2),
         "Bear: set to 1/1 (7b) + 1/+1 (7c) = 2 power"
     );
     assert_eq!(
-        bear.toughness,
+        bear.toughness(Reader::Outside),
         Some(2),
         "Bear: set to 1/1 (7b) + 1/+1 (7c) = 2 toughness"
     );
@@ -97,12 +98,12 @@ fn multiple_lords_stack_modifications() {
     let bear = &state.objects[&bear_id];
     // Base 2/2 + 1/+1 + 2/+2 = 5/5
     assert_eq!(
-        bear.power,
+        bear.power(Reader::Outside),
         Some(5),
         "Bear: 2 base + 1 (lord A) + 2 (lord B) = 5 power"
     );
     assert_eq!(
-        bear.toughness,
+        bear.toughness(Reader::Outside),
         Some(5),
         "Bear: 2 base + 1 (lord A) + 2 (lord B) = 5 toughness"
     );
@@ -126,9 +127,13 @@ fn counters_modify_pt_in_counter_sublayer() {
     let state = runner.state();
     let obj = &state.objects[&creature_id];
     // Base 3/3 + 2 +1/+1 counters = 5/5
-    assert_eq!(obj.power, Some(5), "Hydra: 3 base + 2 counters = 5 power");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(5),
+        "Hydra: 3 base + 2 counters = 5 power"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(5),
         "Hydra: 3 base + 2 counters = 5 toughness"
     );
@@ -153,9 +158,13 @@ fn plus_and_minus_counters_interact() {
     let state = runner.state();
     let obj = &state.objects[&creature_id];
     // Base 4/4 + 3 plus counters - 1 minus counter = net +2 = 6/6
-    assert_eq!(obj.power, Some(6), "Beast: 4 base + 3 - 1 = 6 power");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(6),
+        "Beast: 4 base + 3 - 1 = 6 power"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(6),
         "Beast: 4 base + 3 - 1 = 6 toughness"
     );
@@ -186,12 +195,12 @@ fn lord_and_counters_stack_correctly() {
     let obj = &state.objects[&creature_id];
     // Base 2/2 + 1 from lord (7c) + 1 from counter (7e) = 4/4
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(4),
         "Soldier: 2 base + 1 lord + 1 counter = 4 power"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(4),
         "Soldier: 2 base + 1 lord + 1 counter = 4 toughness"
     );
@@ -223,12 +232,12 @@ fn timestamp_ordering_both_lords_apply() {
     let bear = &state.objects[&bear_id];
     // Both lords apply: 2 + 1 + 1 = 4
     assert_eq!(
-        bear.power,
+        bear.power(Reader::Outside),
         Some(4),
         "Bear: 2 base + 1 + 1 from two lords = 4 power"
     );
     assert_eq!(
-        bear.toughness,
+        bear.toughness(Reader::Outside),
         Some(4),
         "Bear: 2 base + 1 + 1 from two lords = 4 toughness"
     );
@@ -255,7 +264,7 @@ fn lord_effect_stops_when_lord_removed() {
 
     let state = runner.state();
     assert_eq!(
-        state.objects[&bear_id].power,
+        state.objects[&bear_id].power(Reader::Outside),
         Some(3),
         "Bear should be 3 with lord"
     );
@@ -286,7 +295,7 @@ fn layer_evaluation_resets_and_recomputes() {
     // First evaluation
     runner.act(GameAction::PassPriority).ok();
     assert_eq!(
-        runner.state().objects[&bear_id].power,
+        runner.state().objects[&bear_id].power(Reader::Outside),
         Some(4),
         "Bear: 2 + 2 = 4"
     );
@@ -294,7 +303,7 @@ fn layer_evaluation_resets_and_recomputes() {
     // Second pass -- layers should re-evaluate and produce the same result
     runner.act(GameAction::PassPriority).ok();
     assert_eq!(
-        runner.state().objects[&bear_id].power,
+        runner.state().objects[&bear_id].power(Reader::Outside),
         Some(4),
         "Bear still 4 after re-evaluation"
     );
@@ -340,12 +349,12 @@ fn type_change_before_pt_modification() {
     // Base was 0/0 (as_artifact removed Creature type but kept P/T), set back by base reset
     // After layers: artifact gains Creature type, then gets +1/+1 from lord = 1/1
     assert_eq!(
-        art.power,
+        art.power(Reader::Outside),
         Some(1),
         "Artifact->Creature: 0 base + 1 lord = 1 power"
     );
     assert_eq!(
-        art.toughness,
+        art.toughness(Reader::Outside),
         Some(1),
         "Artifact->Creature: 0 base + 1 lord = 1 toughness"
     );

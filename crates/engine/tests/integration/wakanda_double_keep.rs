@@ -33,6 +33,7 @@ use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::coverage::card_face_gaps;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
@@ -88,7 +89,9 @@ fn add_library_creature(runner: &mut GameRunner, name: &str) -> ObjectId {
 }
 
 fn counters_of(runner: &GameRunner, id: ObjectId) -> std::collections::HashMap<CounterType, u32> {
-    runner.state().objects[&id].counters.clone()
+    runner.state().objects[&id]
+        .counters(Reader::Outside)
+        .clone()
 }
 
 /// Put a textless sorcery card into P0's library. A nonpermanent in the pile

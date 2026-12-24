@@ -14,6 +14,7 @@
 use crate::support::shared_card_db;
 use engine::game::coverage::card_face_gaps;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, AbilityKind, Effect, TargetRef};
@@ -28,7 +29,7 @@ use engine::types::zones::Zone;
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -215,7 +216,10 @@ fn no_counters_adds_none() {
     let idx = activated_index(&runner, dathon);
     runner.activate(dathon, idx).target_object(ench).resolve();
     let obj = &runner.state().objects[&ench];
-    assert!(obj.counters.values().all(|n| *n == 0), "nothing to copy");
+    assert!(
+        obj.counters(Reader::Outside).values().all(|n| *n == 0),
+        "nothing to copy"
+    );
 }
 
 /// The object ids currently in `player`'s hand, in hand order.
