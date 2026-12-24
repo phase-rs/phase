@@ -1089,6 +1089,93 @@ fn check_land_reader(reader: &str, board: &str, enabling: &str, boosted: (i32, i
     }
 }
 
+fn armor_position(name: &str, zone: Zone) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new_n_player(2, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let creature = s.add_real_card(P1, name, zone, db);
+    use engine::types::mana::{ManaType, ManaUnit};
+    let armor = s.add_real_card(P0, "Blanchwood Armor", Zone::Hand, db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 3],
+    );
+    let forest = s.add_real_card(P0, "Forest", Zone::Hand, db);
+    let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
+    let mut runner = s.build();
+    let state = runner.state_mut();
+    if zone == Zone::Library {
+        // CR 701.40a: manifest gives either card the same face-down 2/2 body.
+        engine::game::morph::manifest(state, P1, &mut vec![]).unwrap();
+    }
+    // CR 303.4e: the Aura and the enchanted creature have different controllers.
+    runner.cast(armor).target_object(creature).resolve();
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.objects[&armor].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&armor].controller, P0);
+    assert!(state.objects[&creature].attachments.contains(&armor));
+    assert_eq!(state.objects[&creature].controller, P1);
+    assert_eq!(state.objects[&creature].face_down, zone == Zone::Library);
+    (runner, creature, forest, gate)
+}
+
+#[test]
+fn armor_changes_public_stats_face_up_and_face_down() {
+    use engine::game::object_reads::Reader;
+    for zone in [Zone::Battlefield, Zone::Library] {
+        let (root, creature, forest, gate) = armor_position("Grizzly Bears", zone);
+        let stats = |s: &GameState| {
+            let obj = &s.objects[&creature];
+            (
+                obj.power(Reader::Outside).unwrap(),
+                obj.toughness(Reader::Outside).unwrap(),
+            )
+        };
+        let facts = analyze(root.state());
+        for (land, expected) in [(gate, (2, 2)), (forest, (3, 3))] {
+            let mut fork = GameRunner::from_state(root.state().clone());
+            assert_eq!(stats(fork.state()), (2, 2));
+            play(&mut fork, land);
+            assert_eq!(fork.state().objects[&land].zone, Zone::Battlefield);
+            assert!(fork.state().stack.is_empty());
+            assert!(matches!(
+                fork.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            // CR 109.5 + CR 613.4c: Armor counts its controller's Forests in layer 7c.
+            assert_eq!(stats(fork.state()), expected);
+            assert_eq!(
+                fact(&facts, land).side_effects,
+                LandSideEffects {
+                    changed_objects: usize::from(land == forest),
+                    ..Default::default()
+                },
+                "{zone:?} {land:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn concealed_face_does_not_change_land_facts() {
+    let (bears, a, forest, gate) = armor_position("Grizzly Bears", Zone::Library);
+    let (wastes, b, _, _) = armor_position("Wastes", Zone::Library);
+    assert_eq!(a, b);
+    assert_ne!(
+        bears.state().objects[&a].back_face,
+        wastes.state().objects[&b].back_face
+    );
+    let facts = analyze(bears.state());
+    assert_eq!(facts.lands, analyze(wastes.state()).lands);
+    assert_eq!(fact(&facts, forest).side_effects.changed_objects, 1);
+    assert_eq!(fact(&facts, gate).side_effects.changed_objects, 0);
+}
+
 #[test]
 fn presence_kird_ape() {
     check_land_reader("Kird Ape", "Mountain", "Forest", (2, 3));

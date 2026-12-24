@@ -7320,7 +7320,9 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
     }
 }
 
-fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::GameObject) {
+pub(crate) fn redact_face_down_identity_from_observer(
+    obj: &mut crate::game::game_object::GameObject,
+) {
     obj.name = HIDDEN_CARD_NAME.to_string();
     redact_printed_identity(obj);
     obj.printed_ref = None;

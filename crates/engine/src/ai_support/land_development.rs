@@ -10,7 +10,9 @@ use crate::game::{
     replacement,
     restrictions::spell_confined_to_sorcery_timing,
     turn_control,
-    visibility::hidden_from,
+    visibility::{
+        identity_projection_for_viewer, redact_face_down_identity_from_observer, IdentityProjection,
+    },
 };
 use crate::types::{
     ability::{AbilityCost, ReplacementMode, ResolvedAbility, TargetFilter, TriggerDefinition},
@@ -24,7 +26,7 @@ use crate::types::{
     zones::{EtbTapState, Zone},
 };
 use crate::util::deadline::Deadline;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// CR 603.6a: a printed self-entry ability can exist even when no trigger
 /// remains on the stack (CR 603.3d: no legal target).
@@ -149,11 +151,11 @@ impl LandSideEffects {
         next: &GameState,
         land: ObjectId,
         root_statics: &BTreeSet<(ObjectId, usize)>,
-        root_hidden: &BTreeSet<ObjectId>,
+        root_projection: &BTreeMap<ObjectId, IdentityProjection>,
     ) -> Self {
         // CR 400.2 + CR 708.5: compare identities only when the actor may
         // see them in both states. Player records track zone membership and order.
-        let next_hidden = hidden_from(next, root.active_player);
+        let next_projection = identity_projection_for_viewer(next, root.active_player);
         // CR 613.1: continuous effects can change characteristics in place.
         let changed_or_gone = root
             .objects
@@ -165,10 +167,22 @@ impl LandSideEffects {
                 let Some(new) = next.objects.get(id) else {
                     return true;
                 };
-                match (root_hidden.contains(id), next_hidden.contains(id)) {
-                    (false, false) => old != new,
-                    (true, true) => old.zone != new.zone,
-                    (true, false) | (false, true) => true,
+                let projection = root_projection.get(id);
+                if projection != next_projection.get(id) {
+                    return true;
+                }
+                match projection {
+                    Some(IdentityProjection::Hidden) => old.zone != new.zone,
+                    // CR 708.2a + CR 708.5: face-down characteristics remain
+                    // public even when the actor cannot look underneath.
+                    Some(IdentityProjection::FaceDownRedacted) => {
+                        let mut before = old.clone();
+                        let mut after = new.clone();
+                        redact_face_down_identity_from_observer(&mut before);
+                        redact_face_down_identity_from_observer(&mut after);
+                        before != after
+                    }
+                    None | Some(IdentityProjection::FaceDownRevealed) => old != new,
                 }
             })
             .count();
@@ -344,7 +358,7 @@ pub fn analyze_land_plays_with_work(
         return None;
     }
     let root_statics = applying_statics(state);
-    let root_hidden = hidden_from(state, actor);
+    let root_projection = identity_projection_for_viewer(state, actor);
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
         // CR 712.12: both comparisons use the same elected land face.
@@ -404,7 +418,7 @@ pub fn analyze_land_plays_with_work(
             }
         }
         let side_effects =
-            LandSideEffects::between(state, &next, land, &root_statics, &root_hidden);
+            LandSideEffects::between(state, &next, land, &root_statics, &root_projection);
         // CR 305.1: the play itself never goes on the stack. Decline the slot
         // if a non-trigger object or inconsistent source would go unreported.
         let pending = next
@@ -594,6 +608,42 @@ mod tests {
     };
 
     #[test]
+    fn redacted_faces_compare_equal_across_concealed_cards() {
+        let db = crate::test_support::shared_card_db();
+        let position = |name| {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            let card = s.add_real_card(P1, name, Zone::Library, db);
+            let land = s.add_real_card(P0, "Forest", Zone::Hand, db);
+            let mut runner = s.build();
+            crate::game::morph::manifest(runner.state_mut(), P1, &mut vec![]).unwrap();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            (runner, card, land)
+        };
+        let (bears, card, land) = position("Grizzly Bears");
+        let (wastes, other, _) = position("Wastes");
+        assert_eq!(card, other);
+        let root = bears.state();
+        let next = wastes.state();
+        let projection = identity_projection_for_viewer(root, P0);
+        assert_eq!(projection[&card], IdentityProjection::FaceDownRedacted);
+        let mut a = root.objects[&card].clone();
+        let mut b = next.objects[&card].clone();
+        assert_ne!(a.back_face, b.back_face);
+        redact_face_down_identity_from_observer(&mut a);
+        redact_face_down_identity_from_observer(&mut b);
+        assert_eq!(a, b);
+        let compare = |state: &GameState| {
+            LandSideEffects::between(root, state, land, &applying_statics(root), &projection)
+                .changed_objects
+        };
+        assert_eq!(compare(next), 0);
+        let mut tapped = next.clone();
+        tapped.objects.get_mut(&card).unwrap().tapped = true;
+        assert_eq!(compare(&tapped), 1);
+    }
+
+    #[test]
     fn hidden_identities_do_not_change_land_facts() {
         let db = crate::test_support::shared_card_db();
         for (owner, zone) in [(P0, Zone::Library), (P1, Zone::Hand), (P1, Zone::Library)] {
@@ -655,7 +705,7 @@ mod tests {
                         after,
                         fact.land,
                         &applying_statics(before),
-                        &hidden_from(before, P0),
+                        &identity_projection_for_viewer(before, P0),
                     )
                 };
                 assert_eq!(compare(root, &next), fact.side_effects);

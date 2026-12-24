@@ -53,6 +53,8 @@ impl Row {
                 | "ginger_control"
                 | "ape"
                 | "ape_control"
+                | "armor"
+                | "armor_control"
         ) {
             2
         } else {
@@ -300,7 +302,7 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
                 (
                     _,
                     "kraken" | "bell" | "bell_control" | "living" | "living_control" | "crasher"
-                    | "crasher_control" | "raceway" | "raceway_control",
+                    | "crasher_control" | "raceway" | "raceway_control" | "armor" | "armor_control",
                 ) => 20,
                 (0, "ginger" | "ginger_control" | "ape" | "ape_control") => 20,
                 (1, "ginger" | "ginger_control" | "ape" | "ape_control") => 2,
@@ -331,7 +333,7 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         ));
     }
     match row.name {
-        "kraken" => {
+        "kraken" | "armor_control" => {
             s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
         }
         "r9" | "r9b" => {
@@ -362,7 +364,28 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         ids.reverse();
     }
     let spells = ids.split_off(row.lands.len());
+    let armor = (row.name == "armor").then(|| {
+        use engine::types::mana::{ManaType, ManaUnit};
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 3],
+        );
+        s.add_real_card(P0, "Blanchwood Armor", Zone::Hand, db)
+    });
     let mut r = s.build();
+    if let Some(armor) = armor {
+        let creature = r.state().library_of(P1)[0];
+        engine::game::morph::manifest(r.state_mut(), P1, &mut vec![]).unwrap();
+        r.cast(armor).target_object(creature).resolve();
+        let state = r.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(state.objects[&armor].zone, Zone::Battlefield);
+        assert!(state.objects[&creature].attachments.contains(&armor));
+    }
     if matches!(row.name, "damaged" | "undamaged") {
         engine::game::layers::evaluate_layers(r.state_mut());
     }
@@ -441,7 +464,7 @@ fn run(row: &Row, report: bool) {
         let mut scores = score_candidates(&s, P0, &config);
         let ordinary = matches!(
             row.name,
-            "bell" | "living" | "raceway" | "crasher" | "cathedral" | "arch" | "delver"
+            "bell" | "living" | "raceway" | "crasher" | "cathedral" | "arch" | "delver" | "armor"
         )
         .then(|| {
             let mut stable = scores.clone();
@@ -617,6 +640,28 @@ fn run(row: &Row, report: bool) {
             }
         }
     }
+}
+
+#[test]
+fn face_down_armor_and_vanilla_control() {
+    let witness = Row {
+        name: "armor",
+        board: &[],
+        lands: &["Forest", "Dimir Guildgate"],
+        spells: &[],
+        label: NotRanked,
+        best: &[],
+    };
+    run(&witness, false);
+    run(
+        &Row {
+            name: "armor_control",
+            label: Control,
+            best: &["Dimir Guildgate"],
+            ..witness
+        },
+        false,
+    );
 }
 
 #[test]

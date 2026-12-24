@@ -112,6 +112,7 @@ impl<'a> PolicySweep<'a> {
     /// (city's blessing, enduring story), or which battlefield statics apply.
     /// Compare whole objects only when the actor can see their identities
     /// in both states, counting visibility changes and observable moves.
+    /// Compare a face-down permanent another player controls without its hidden face.
     /// Pending triggers also rule out ranking.
     /// Only a unique best land may offer an action other than mana or passing.
     ///

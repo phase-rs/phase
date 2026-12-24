@@ -30310,6 +30310,8 @@ mod land_root_tests {
                         | "raceway_control"
                         | "ape"
                         | "ape_control"
+                        | "armor"
+                        | "armor_control"
                 );
             let seats = if duel { 2 } else { 4 };
             let mut scenario = GameScenario::new_n_player(seats, 42);
@@ -30324,7 +30326,7 @@ mod land_root_tests {
                 .iter()
                 .map(|card| scenario.add_real_card(P0, card, Zone::Battlefield, db()))
                 .collect::<Vec<_>>();
-            if name == "kraken" {
+            if matches!(name, "kraken" | "armor_control") {
                 scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db());
             }
             let mut hand = lands.iter().chain(spells).collect::<Vec<_>>();
@@ -30338,7 +30340,29 @@ mod land_root_tests {
             if reverse {
                 ids.reverse();
             }
+            let armor = (name == "armor").then(|| {
+                use engine::types::mana::{ManaType, ManaUnit};
+                scenario.with_mana_pool(
+                    P0,
+                    vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 3],
+                );
+                scenario.add_real_card(P0, "Blanchwood Armor", Zone::Hand, db())
+            });
             let mut runner = scenario.build();
+            if let Some(armor) = armor {
+                let creature = runner.state().library_of(PlayerId(1))[0];
+                engine::game::morph::manifest(runner.state_mut(), PlayerId(1), &mut vec![])
+                    .unwrap();
+                runner.cast(armor).target_object(creature).resolve();
+                let state = runner.state();
+                assert!(state.stack.is_empty());
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                assert_eq!(state.objects[&armor].zone, Zone::Battlefield);
+                assert!(state.objects[&creature].attachments.contains(&armor));
+            }
             let state = runner.state_mut();
             if name == "undamaged" {
                 engine::game::layers::evaluate_layers(state);
@@ -30358,7 +30382,8 @@ mod land_root_tests {
                     "kraken" => 6,
                     "bell" | "bell_control" => 1,
                     "crasher" | "crasher_control" => 5,
-                    "living" | "living_control" | "raceway" | "raceway_control" => 20,
+                    "living" | "living_control" | "raceway" | "raceway_control" | "armor"
+                    | "armor_control" => 20,
                     _ => 2,
                 };
             } else if rift {
@@ -30493,6 +30518,8 @@ mod land_root_tests {
         observed_crasher_control: "crasher_control", &["Island", "Island", "Island", "Island", "Island", "Island", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], &[LEFT,T];
         observed_raceway: "raceway", &["Mountain", "Mountain", "Grizzly Bears"], &["Amonkhet Raceway", "Dimir Guildgate"], &[], &[];
         observed_raceway_control: "raceway_control", &["Mountain", "Mountain", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], &[LEFT,T];
+        presence_armor: "armor", &[], &["Forest", "Dimir Guildgate"], &[], &[];
+        presence_armor_control: "armor_control", &[], &["Forest", "Dimir Guildgate"], &[], &[LEFT, T];
         presence_ape: "ape", &["Mountain", "Kird Ape"], &["Forest", "Dimir Guildgate"], &[], &[];
         presence_ape_control: "ape_control", &["Mountain", "Grizzly Bears"], &["Forest", "Dimir Guildgate"], &[], &[LEFT, T];
         presence_tower: "tower", &["Island"; 2], &["Reliquary Tower", "Dimir Guildgate"], &["Air Elemental"; 7], &[];
