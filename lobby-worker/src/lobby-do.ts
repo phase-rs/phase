@@ -942,6 +942,7 @@ export class LobbyDO {
           // clients built before the lobby owned a version still gate on that
           // field, so it must keep tracking the full-game constant.
           lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
+          queue_enabled: true,
         },
       }),
     );

@@ -2474,6 +2474,9 @@ impl SocketIdentity {
             reservations: self.lobby_reservations.clone(),
             organized_tournaments: self.lobby_organized_tournaments.clone(),
             joined_tournaments: self.lobby_joined_tournaments.clone(),
+            // Queue matchmaking is unavailable on the native server; the
+            // transient broker view never holds a queue entry.
+            queue_id: None,
         }
     }
 
@@ -6921,6 +6924,7 @@ fn to_server_message(m: lobby_broker::LobbyServerMessage) -> ServerMessage {
             protocol_version,
             mode,
             lobby_protocol_version,
+            ..
         } => ServerMessage::ServerHello {
             server_version,
             build_commit,
@@ -7065,6 +7069,15 @@ fn to_server_message(m: lobby_broker::LobbyServerMessage) -> ServerMessage {
             request_id,
             code,
             reason,
+        },
+        // The native server does not implement queue matchmaking; the queue
+        // UI is gated on the broker's `queue_enabled` capability flag.
+        L::QueueJoined { .. }
+        | L::QueueUpdate { .. }
+        | L::QueueMatched { .. }
+        | L::QueuePairCancelled { .. } => ServerMessage::Error {
+            message: "queue matchmaking is only available on the lobby broker".to_string(),
+            code: None,
         },
     }
 }
@@ -7369,7 +7382,11 @@ fn tournament_view_mut(
         | L::TournamentListUpdate { .. }
         | L::TournamentActionRejected { .. }
         | L::TournamentCredentialRenewed { .. }
-        | L::HostedSeatRefused { .. } => None,
+        | L::HostedSeatRefused { .. }
+        | L::QueueJoined { .. }
+        | L::QueueUpdate { .. }
+        | L::QueueMatched { .. }
+        | L::QueuePairCancelled { .. } => None,
     }
 }
 
