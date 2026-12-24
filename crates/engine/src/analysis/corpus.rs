@@ -97,9 +97,10 @@ pub(crate) enum RowSpec {
 pub enum Expect {
     /// CR 732.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
-    /// A mandatory drain whose win the loop detector declared from the opponent's recorded
-    /// falling life. CR 704.5a: a player with 0 or less life loses the game.
-    Drain,
+    /// CR 104.1: the game end the loop detector declares: `Some` the winner, from the opponent's
+    /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
+    /// (CR 104.4b).
+    DetectorDeclaredEnd { winner: Option<PlayerId> },
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
 }
@@ -192,9 +193,9 @@ fn refused(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -
     deferred(Deferral::Refused(refusal), driver)
 }
 
-fn drained(driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+fn declared_end(winner: Option<PlayerId>, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
     RowSpec::Driven {
-        expect: Expect::Drain,
+        expect: Expect::DetectorDeclaredEnd { winner },
         driver,
     }
 }
@@ -333,14 +334,14 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Sanguine Bond", "Exquisite Blood"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: drained(drive_sanguine_exquisite),
+            spec: declared_end(Some(P0), drive_sanguine_exquisite),
         },
         ComboRow {
             name: "Marauding Blight-Priest + Bloodthirsty Conqueror",
             cards: &["Marauding Blight-Priest", "Bloodthirsty Conqueror"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: drained(drive_blight_priest_conqueror),
+            spec: declared_end(Some(P0), drive_blight_priest_conqueror),
         },
         ComboRow {
             name: "Niv-Mizzet, the Firemind + Curiosity",
@@ -496,7 +497,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Worldgorger Dragon", "Animate Dead"],
             family: ResourceFamily::Engine,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_worldgorger_animate),
+            spec: offer(UNBOUNDED, drive_worldgorger_animate),
         },
         ComboRow {
             name: "Food Chain + Eternal Scourge",
@@ -805,6 +806,27 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             win_kind: WinKind::Advantage,
             spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane),
         },
+        ComboRow {
+            name: "Worldgorger Dragon + Animate Dead, no mana taken",
+            cards: &["Worldgorger Dragon", "Animate Dead"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: declared_end(None, drive_worldgorger_mandatory),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
+            cards: &["Shrieking Drake", "Earthcraft", "Torens, Fist of the Angels"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_drake_earthcraft_torens),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop declined",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(29, drive_drake_earthcraft_chulane_declined),
+        },
     ]
 });
 
@@ -865,7 +887,8 @@ pub(crate) fn family_matches_axis(
 /// Per-row classification result of [`drive_row`].
 #[derive(Debug)]
 pub enum RowStatus {
-    /// Driven to an offer or a game end whose cert/family/win_kind match the row.
+    /// Driven to an offer or a detector-declared win whose cert/family/win_kind match the row, or
+    /// to the detector's draw the row declares, whose `win_kind` is copied from the row.
     Confirmed {
         unbounded: Vec<ResourceAxis>,
         win_kind: WinKind,
@@ -884,9 +907,9 @@ pub enum RowStatus {
 pub enum Confirmation {
     /// The engine offered the loop (CR 732.2a).
     Offered,
-    /// The loop detector declared the win from the opponent's recorded falling life. CR 704.5a: a
-    /// player with 0 or less life loses the game.
-    DetectorDeclaredWin,
+    /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
+    /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
+    DetectorDeclaredEnd { winner: Option<PlayerId> },
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -957,28 +980,43 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
         // CR 704.5a: a detector-declared win for P0, whose loop takes P1's recorded falling life to
         // 0 or less.
         (
-            Expect::Drain,
+            Expect::DetectorDeclaredEnd { winner: declared },
             Driven::GameOver {
                 winner: Some(winner),
                 falling,
             },
-        ) if winner == P0
+        ) if *declared == Some(winner)
+            && winner == P0
             && row.win_kind == WinKind::LethalDamage
             && falling.contains(&ResourceAxis::Life(P1)) =>
         {
             RowStatus::Confirmed {
                 unbounded: falling,
                 win_kind: WinKind::LethalDamage,
-                by: Confirmation::DetectorDeclaredWin,
+                by: Confirmation::DetectorDeclaredEnd {
+                    winner: Some(winner),
+                },
             }
         }
+        // CR 104.4b + CR 732.4: the detector declared a loop of mandatory actions a draw.
+        (
+            Expect::DetectorDeclaredEnd { winner: None },
+            Driven::GameOver {
+                winner: None,
+                falling,
+            },
+        ) => RowStatus::Confirmed {
+            unbounded: falling,
+            win_kind: row.win_kind,
+            by: Confirmation::DetectorDeclaredEnd { winner: None },
+        },
         (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
             RowStatus::Deferred {
                 deferral: deferral.clone(),
             }
         }
         (
-            expect @ (Expect::Offer(_) | Expect::Drain | Expect::Deferred(_)),
+            expect @ (Expect::Offer(_) | Expect::DetectorDeclaredEnd { .. } | Expect::Deferred(_)),
             driven @ (Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
@@ -4747,14 +4785,15 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
 /// permanents you control. When this creature leaves the battlefield, return the exiled cards"
 /// returns Animate Dead to do it again; P0 taps each Swamp for mana while the enters trigger waits.
 fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
-    let mut sc = scenario(db, 30)?;
-    put(&mut sc, db, P0, "Worldgorger Dragon", Zone::Graveyard)?;
-    put(&mut sc, db, P0, "Animate Dead", Zone::Hand)?;
-    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    worldgorger_animate_board(db)?.played()
+}
+
+/// [`drive_worldgorger_animate`]'s board, built and not yet played.
+pub(crate) fn worldgorger_animate_board(db: &CardDatabase) -> Option<Board> {
+    Some(Board {
+        runner: finish(worldgorger_board(db)?),
+        stop: 40,
+        play: |s| {
             if !holds_priority(s) {
                 return None;
             }
@@ -4763,7 +4802,36 @@ fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
             }
             cast(s, Zone::Hand, "Animate Dead")
         },
-        |s, a| names_card(s, a, "Worldgorger Dragon") * 2 + accepts(a),
+        score: worldgorger_score,
+    })
+}
+
+/// Worldgorger Dragon in P0's graveyard, Animate Dead in hand and two Swamps.
+fn worldgorger_board(db: &CardDatabase) -> Option<GameScenario> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Worldgorger Dragon", Zone::Graveyard)?;
+    put(&mut sc, db, P0, "Animate Dead", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
+    Some(sc)
+}
+
+/// Animate Dead returns Worldgorger Dragon each time it enters.
+fn worldgorger_score(state: &GameState, action: &GameAction) -> i32 {
+    names_card(state, action, "Worldgorger Dragon") * 2 + accepts(action)
+}
+
+/// Animate Dead cast on Worldgorger Dragon and no play after: every action of the loop is
+/// mandatory.
+fn drive_worldgorger_mandatory(db: &CardDatabase) -> Option<Driven> {
+    played(
+        finish(worldgorger_board(db)?),
+        40,
+        |s| {
+            idle(s)
+                .then(|| cast(s, Zone::Hand, "Animate Dead"))
+                .flatten()
+        },
+        worldgorger_score,
     )
 }
 
@@ -5653,8 +5721,39 @@ fn targets_tapped(state: &GameState, action: &GameAction, name: &str) -> i32 {
 /// the Drake's "When this creature enters, return a creature you control to its owner's hand"
 /// returns itself: +1 mana, card and land a repetition.
 fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2
+            + accepts(a)
+            + targets_tapped(s, a, "Island") * 3
+            + names_card(s, a, "Island")
+    })
+}
+
+/// Shrieking Drake cast for {U}: Torens's "Whenever you cast a creature spell, create a 1/1 green
+/// and white Human Soldier creature token with training" resolves above it, and, holding priority
+/// over the Drake's enters trigger, Earthcraft taps the Drake to untap the Island before the
+/// trigger returns the Drake: +1 token a repetition.
+fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Torens, Fist of the Angels", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2
+            + targets_tapped(s, a, "Island") * 3
+            + names_card(s, a, "Island")
+    })
+}
+
+/// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
+/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
+fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
+        names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
+    })
+}
+
+/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake in hand, played
+/// round the Drake's cast and return under `score`.
+fn drive_drake_earthcraft(db: &CardDatabase, payoff: &str, score: Score) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
-    for card in ["Earthcraft", "Chulane, Teller of Tales", "Island"] {
+    for card in ["Earthcraft", payoff, "Island"] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
     put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
@@ -5685,11 +5784,6 @@ fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
             }
             tap_for_mana(s, "Island")
         },
-        |s, a| {
-            names_card(s, a, "Shrieking Drake") * 2
-                + accepts(a)
-                + targets_tapped(s, a, "Island") * 3
-                + names_card(s, a, "Island")
-        },
+        score,
     )
 }

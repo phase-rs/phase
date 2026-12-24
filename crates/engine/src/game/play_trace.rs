@@ -399,6 +399,8 @@ pub struct TraceEntry {
     /// since then from one that existed.
     pub next_object_id: u64,
     pub pile_disclosure: Option<Box<crate::types::events::LibraryPileDisclosure>>,
+    /// The entry on top of the stack when the entry was made.
+    pub(crate) top: Option<crate::game::period_confirm::TopOfStack>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1529,6 +1531,10 @@ pub(crate) fn begin_action(
         let prior = trace_mut(state).clone();
         let at = prior.entries.len();
         let depth = state.stack.len();
+        let top = state
+            .stack
+            .back()
+            .map(crate::game::period_confirm::entry_identity);
         let prompt = if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             PromptClass::Priority
         } else {
@@ -1559,6 +1565,7 @@ pub(crate) fn begin_action(
                     prompt,
                     next_object_id,
                     pile_disclosure: None,
+                    top,
                 };
                 // It will stand above every activation suspended at the prompt it begins at.
                 let begins = match locus {
@@ -1606,6 +1613,7 @@ pub(crate) fn begin_action(
                     prompt,
                     next_object_id,
                     pile_disclosure,
+                    top,
                 };
                 let continues = state
                     .waiting_for
@@ -1825,6 +1833,7 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         prompt: PromptClass::Other,
         next_object_id,
         pile_disclosure: None,
+        top: None,
     };
     if let Some(held) = trace.held.as_mut() {
         held.push((during, entry));
@@ -1888,6 +1897,7 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                         prompt: PromptClass::Priority,
                         next_object_id: before.next_object_id,
                         pile_disclosure: None,
+                        top: None,
                     },
                     None,
                 );
@@ -2627,6 +2637,7 @@ pub fn install_plays_for_tests(state: &mut GameState, plays: &[(PlayerId, PlayLo
             prompt: PromptClass::Priority,
             next_object_id: state.next_object_id,
             pile_disclosure: None,
+            top: None,
         });
     }
     state.play_trace = Some(Box::new(trace));
@@ -3188,6 +3199,7 @@ mod tests {
                     prompt: PromptClass::Priority,
                     next_object_id: 0,
                     pile_disclosure: None,
+                    top: None,
                 };
                 trace.record(&prior, entry, None);
                 let before = stack(&[beneath, top]);
@@ -3249,6 +3261,7 @@ mod tests {
                     prompt: PromptClass::Priority,
                     next_object_id: 0,
                     pile_disclosure: None,
+                    top: None,
                 };
                 trace.record(&prior, entry, None);
                 trace.beneath.insert(at, beneath_identity(&before, 0));
@@ -3296,6 +3309,7 @@ mod tests {
             prompt: PromptClass::Other,
             next_object_id: 0,
             pile_disclosure: None,
+            top: None,
         };
         let answer = |optional| EntryKind::Answer {
             action: GameAction::DeclareAttackers {
