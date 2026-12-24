@@ -160,6 +160,11 @@ function backend(status: VisualPackBackend["catalogStatus"] = vi.fn(async () => 
   return { value, emitProgress: (event: ProgressEvent) => progress?.(event), emitRevision: (event: RevisionEvent) => revision?.(event) };
 }
 
+// The panel's title shows while the support check is still running; the radios come after it.
+async function selectorReady(): Promise<void> {
+  await screen.findByRole("radiogroup");
+}
+
 describe("VisualPackManager initialization", () => {
   beforeEach(() => {
     platform.load.mockReset();
@@ -763,11 +768,6 @@ describe("VisualPackManager initialization", () => {
 
   function pastCuratedDebounce(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, 600));
-  }
-
-  // The panel's title shows while the support check is still running; the radios come after it.
-  async function selectorReady(): Promise<void> {
-    await screen.findByRole("radiogroup");
   }
 
   function chooseCurated(): void {
