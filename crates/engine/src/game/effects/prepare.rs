@@ -558,6 +558,8 @@ pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.layer1_name_origin = None;
     copy.copied_room_halves = None;
     copy.copied_prepare_face = None;
+    copy.copied_solve_condition = None;
+    copy.case_state = None;
     copy.double_faced_token_alternative = None;
     copy.base_name_origin = None;
 
@@ -1448,6 +1450,7 @@ mod tests {
         obj.flipped = true;
         obj.face_down = true;
         obj.face_down_cause = Some(FaceDownCause::Morph);
+        obj.face_down_marks_public = Some(true);
         obj.phase_status = PhaseStatus::PhasedOut {
             cause: PhaseOutCause::Directly,
         };
@@ -1517,6 +1520,7 @@ mod tests {
         assert!(!obj.flipped);
         assert!(!obj.face_down);
         assert_eq!(obj.face_down_cause, None);
+        assert_eq!(obj.face_down_marks_public, None);
         assert_eq!(obj.phase_status, PhaseStatus::PhasedIn);
         assert!(obj.chosen_attributes.is_empty());
         assert_eq!(obj.entered_battlefield_turn, None);

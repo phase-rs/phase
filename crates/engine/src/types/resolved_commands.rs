@@ -2658,9 +2658,10 @@ pub enum ResolvedRulesCommand {
 /// How long a journal entry is read after the action that recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalRetention {
-    /// Read only inside the recording action: by the cast-scoped `entries_since`
-    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1), and by a
-    /// take's repetition measurement and replay.
+    /// Read only inside the recording action or while the cast it belongs to is live: by the
+    /// cast-scoped `entries_since` classifications a live `SpellCastReversal` anchors
+    /// (CR 601.2 + CR 733.1), by the offer a cancelled cast returns to
+    /// (`originating_cast_offer`), and by a take's repetition measurement and replay.
     Action,
     /// Read after the recording action: by a keyed journal index, by the load validator's
     /// cross-checks, by a reader at the action boundary, or by a restore migration.
@@ -2685,7 +2686,7 @@ impl ResolvedRulesCommand {
             Self::LedgerEdit(command) => command.edit.retention(),
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
             Self::CombatMembership(_) => JournalRetention::Turn,
-            // Read only inside the recording action. A zone change a player's leave
+            // Read as `JournalRetention::Action` says. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
             Self::PlayerEdit(_)
             | Self::ObjectEdit(_)

@@ -1591,7 +1591,7 @@ pub(crate) fn apply_counter_addition(
         return;
     }
 
-    let (object, battlefield_incarnation, expected_old) = {
+    let (object, battlefield_incarnation, expected_old, zone) = {
         let Some(object) = state.objects.get(&object_id) else {
             return;
         };
@@ -1603,6 +1603,7 @@ pub(crate) fn apply_counter_addition(
                 .get(&counter_type)
                 .copied()
                 .unwrap_or(0),
+            object.zone,
         )
     };
     let command = ResolvedObjectCounterCommand {
@@ -1632,6 +1633,7 @@ pub(crate) fn apply_counter_addition(
         // "whenever you/an opponent put counters" triggers can match.
         actor,
         instruction_lead,
+        zone: Some(zone),
         battlefield_incarnation,
     });
 }
@@ -1863,7 +1865,7 @@ pub(crate) fn apply_counter_removal(
     if count == 0 {
         return 0;
     }
-    let (object, battlefield_incarnation, expected_old) = {
+    let (object, battlefield_incarnation, expected_old, zone) = {
         let Some(object) = state.objects.get(&object_id) else {
             return 0;
         };
@@ -1875,6 +1877,7 @@ pub(crate) fn apply_counter_removal(
                 .get(&counter_type)
                 .copied()
                 .unwrap_or(0),
+            object.zone,
         )
     };
     let removed = expected_old.min(count);
@@ -1904,6 +1907,7 @@ pub(crate) fn apply_counter_removal(
         counter_type,
         count: removed,
         instruction_lead,
+        zone: Some(zone),
         battlefield_incarnation,
     });
     removed
@@ -11384,6 +11388,7 @@ mod same_number_overflow_tests {
             count,
             actor: PlayerId(1),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         }
     }

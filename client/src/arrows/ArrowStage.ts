@@ -711,7 +711,7 @@ function readCard(card: Element): LabelledCard {
 
 function readLabels(seen: Seen): Label[] {
   const labels: Label[] = [];
-  for (const { shown } of surfacesOf("[data-pile-count], [data-pile-count-overhang]", seen).showing) {
+  for (const { shown } of surfacesOf("[data-pile-count], [data-permanent-count]", seen).showing) {
     const rect = rectOf(shown, seen);
     if (rect) labels.push({ ...boxOf(rect), ids: [] });
   }

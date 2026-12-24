@@ -8775,6 +8775,9 @@ pub(super) fn rebind_subject_only_body_recipient(effect: &mut Effect) {
 ///   of the object the ability is on). The carried `filter` is the BARE type
 ///   (no controller axis); the per-candidate control relationship is enforced at
 ///   runtime by `player_control_count_compares`.
+///   "controls/control fewer <type> than you" is the same shape with `LT`
+///   (CR 109.4 + CR 109.5). The type phrase must be read in full, or the clause
+///   declines.
 ///
 /// The object sub-phrase ("an Elf", "a creature with power 4 or greater")
 /// delegates to the shared `parse_type_phrase_folding_with_ctx` combinator — no bespoke
@@ -8786,23 +8789,31 @@ pub(crate) fn parse_controls_permanent_object<'a>(
     ctx: &mut ParseContext,
 ) -> Option<(Comparator, QuantityExpr, TargetFilter, &'a str)> {
     let lower = rest.to_lowercase();
-    // Comparative form tried FIRST: "who controls more <type> than you".
+    // CR 109.4 + CR 109.5: comparative form tried FIRST: "who controls
+    // <more|fewer> <type> than you".
     // Mirrors `oracle_nom::condition::parse_that_player_controls_more_comparison`:
     // consume the verb prefix, then split the original-case remainder on
     // " than you" so the isolated type text and the trailing remainder both stay
     // in original case. `split_once_on_lower` is a structural boundary lookup
     // (permitted), not parsing dispatch.
-    if let Some(((), after_verb)) = nom_on_lower(rest, &lower, |i| {
+    if let Some((comparator, after_verb)) = nom_on_lower(rest, &lower, |i| {
         let (i, _) = tag("who ").parse(i)?;
-        let (i, _) = alt((tag("controls more "), tag("control more "))).parse(i)?;
-        Ok((i, ()))
+        preceded(
+            alt((tag("controls "), tag("control "))),
+            alt((
+                value(Comparator::GT, tag("more ")),
+                value(Comparator::LT, tag("fewer ")),
+            )),
+        )
+        .parse(i)
     }) {
         let after_verb_lower = after_verb.to_lowercase();
         if let Some((type_text, comparative_remainder)) =
             split_once_on_lower(after_verb, &after_verb_lower, " than you")
         {
-            let (bare_filter, _) = parse_type_phrase_folding_with_ctx(type_text, ctx);
-            if matches!(bare_filter, TargetFilter::Any) {
+            let (bare_filter, type_rest) = parse_type_phrase_folding_with_ctx(type_text, ctx);
+            // A type phrase read only in part would compare the wrong permanents.
+            if !type_rest.trim().is_empty() || matches!(bare_filter, TargetFilter::Any) {
                 return None;
             }
             // CR 109.5: the controller's own count uses a `You`-controlled filter.
@@ -8816,12 +8827,7 @@ pub(crate) fn parse_controls_permanent_object<'a>(
                 // than silently mis-counting.
                 _ => return None,
             };
-            return Some((
-                Comparator::GT,
-                you_count,
-                bare_filter,
-                comparative_remainder,
-            ));
+            return Some((comparator, you_count, bare_filter, comparative_remainder));
         }
     }
 

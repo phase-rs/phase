@@ -1357,6 +1357,44 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// Digital-only (no CR entry for conjure): whether the instruction itself tells
+/// every player which card it conjures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConjuredCardName {
+    /// "Conjure a card named X", or a duplicate of a card everyone can see.
+    Announced,
+    /// Drafted, picked from a spellbook, taken at random, or a duplicate of a
+    /// card some player cannot see.
+    Secret,
+}
+
+/// Who may learn which object a conjure created, decided when it arrives: the
+/// card can move again before the event is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConjuredCardAudience {
+    /// An event saved before the audience was recorded. Shown to nobody.
+    #[default]
+    Unrecorded,
+    /// CR 400.2: the card arrived in a public zone.
+    Everyone,
+    /// CR 400.2: the card arrived in a hidden zone.
+    HiddenZone {
+        owner: PlayerId,
+        zone: Zone,
+        name: ConjuredCardName,
+    },
+}
+
+impl ConjuredCardAudience {
+    pub fn for_arrival(owner: PlayerId, zone: Zone, name: ConjuredCardName) -> Self {
+        if zone.is_public() {
+            Self::Everyone
+        } else {
+            Self::HiddenZone { owner, zone, name }
+        }
+    }
+}
+
 /// CR 705.2 + CR 705.3: What a settled flip reveals and whether anyone won or lost it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -2000,6 +2038,10 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         /// CR 400.7: the incarnation of the permanent that received the counters,
         /// read as they were put on it, so a display can tell it from a later
         /// object under the same id. Absent for a recipient off the battlefield
@@ -2107,6 +2149,10 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         /// CR 400.7: the incarnation of the permanent that lost the counters,
         /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
         /// a trigger's combined removal unless every member has the same number:
@@ -2128,6 +2174,8 @@ pub enum GameEvent {
     ObjectConjured {
         object_id: ObjectId,
         name: String,
+        #[serde(default)]
+        audience: ConjuredCardAudience,
     },
     /// CR 707.13: A copy of a card was created from its NAME rather than from an
     /// object in a zone (Garth One-Eye). Separate from `ObjectConjured` because
@@ -3332,6 +3380,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            zone: Some(Zone::Battlefield),
             battlefield_incarnation: Default::default(),
         };
         let mut json = serde_json::to_value(&event).unwrap();

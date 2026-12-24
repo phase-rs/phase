@@ -204,6 +204,8 @@
     "showMore": "Mostra altri {{count}}",
     "showLess": "Mostra meno",
     "fromSource": "(da {{source}})",
+    "fromCloak": "(perché celata)",
+    "fromDisguise": "(dal camuffamento)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Danno: {{amount}}",
     "activateCost": "Attiva — {{cost}}",
@@ -365,6 +367,34 @@
       "on": "Sempre attivo",
       "off": "Sempre disattivato"
     }
+  },
+  "markers": {
+    "keywords": "Parole chiave",
+    "statuses": "Stati",
+    "keywordsOf": "{{name}}: parole chiave",
+    "statusesOf": "{{name}}: stati",
+    "statusesWithAffected": "Stati di {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} su {{total}}",
+    "affectedMembers_many": "{{count}} su {{total}}",
+    "affectedMembers_one": "{{count}} su {{total}}",
+    "affectedMembers_other": "{{count}} su {{total}}",
+    "close": "Chiudi",
+    "printed": "Stampata",
+    "granted": "Conferita",
+    "goaded": "Spronata",
+    "goadedBy": "Spronata da {{players}}",
+    "playerAtSeat": "{{name}} (Posto {{seat}})",
+    "suspected": "Sospettata",
+    "solved": "Caso risolto",
+    "unsolved": "Caso irrisolto",
+    "phasedOut": "Fuori fase",
+    "ringBearer": "Portatore dell'Anello",
+    "unblockable": "Non può essere bloccata",
+    "paired": "Abbinata",
+    "fanMember": "{{name}} n. {{position}}",
+    "classLevels": "Livello di classe",
+    "classLevel": "Livello di classe {{level}}"
   },
   "permanent": {
     "expandGroup": "Espandi gruppo {{name}}",
@@ -2287,6 +2317,12 @@
       },
       "more": "Paga ancora una volta ({{total}} in totale)",
       "stop": "Fermati a {{declared}}"
+    },
+    "bargain": {
+      "question": "Contrattare questa magia?",
+      "pay": "Contratta questa magia",
+      "description": "Sacrifica un artefatto, un incantesimo o una pedina",
+      "without": "Continua senza contrattare"
     },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",
