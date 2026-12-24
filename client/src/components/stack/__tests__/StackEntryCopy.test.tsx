@@ -35,6 +35,13 @@ const copied = (object_id: number): GameEvent => ({
   data: { card_id: 1, controller: 0, object_id, original_id: 12 },
 });
 
+const motionQuery = Object.assign(new EventTarget(), { matches: false });
+/** The system's reduced motion setting turned on in mid-game. */
+const reduceMotion = () => {
+  motionQuery.matches = true;
+  motionQuery.dispatchEvent(new Event("change"));
+};
+
 const animate = vi.fn((_frames: Keyframe[], _options: KeyframeAnimationOptions) => ({ cancel: vi.fn() }) as unknown as Animation);
 /** How the copy came in: lifted off the original, or as any entry arrives. */
 const motions = () => animate.mock.calls.map(([frames]) => (frames.length === 3 ? "lifts off" : "arrives"));
@@ -56,6 +63,8 @@ beforeEach(() => {
   useGameStore.getState().reset();
   animate.mockClear();
   motionState.reduced = false;
+  motionQuery.matches = false;
+  vi.stubGlobal("matchMedia", () => motionQuery);
   HTMLElement.prototype.animate = animate as unknown as HTMLElement["animate"];
 });
 
@@ -132,6 +141,7 @@ describe("a copied spell lifts off the original", () => {
     ["an undo", () => useGameStore.setState({ pendingUndoId: 1 })],
     ["a rewind", () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }))],
     ["a new game session", () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }))],
+    ["reduced motion turned on", reduceMotion],
   ];
 
   it.each(cancellations)("shows itself at once and never flies on %s while it waits", async (_, cancel) => {
@@ -187,6 +197,7 @@ describe("a copied spell lifts off the original", () => {
     motion.onfinish?.({} as AnimationPlaybackEvent);
 
     act(() => useAnimationStore.getState().cancelPresentation());
+    act(reduceMotion);
 
     expect(motion.cancel).not.toHaveBeenCalled();
   });

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
+import { drawMotionPreference } from "../../animation/cardFlightTiming.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 
@@ -111,7 +112,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
   return flight !== null;
 }
 
-/** Calls `cancel` when the presentation is skipped or abandoned, or the game is undone, rewound or replaced. */
+/** Calls `cancel` when the presentation is skipped or abandoned, the game is undone, rewound or replaced, or reduced motion is turned on. */
 function watchCancel(cancel: () => void): () => void {
   const presentation = useAnimationStore.subscribe((next, previous) => {
     if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration) cancel();
@@ -121,9 +122,16 @@ function watchCancel(cancel: () => void): () => void {
         || next.rewindCount !== previous.rewindCount
         || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
   });
+  // Listened for here: `useReducedMotion` does not draw the entry again when the setting changes.
+  const motion = drawMotionPreference();
+  const onMotion = () => {
+    if (motion?.matches) cancel();
+  };
+  motion?.addEventListener?.("change", onMotion);
   return () => {
     presentation();
     game();
+    motion?.removeEventListener?.("change", onMotion);
   };
 }
 
