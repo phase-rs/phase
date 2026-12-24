@@ -86,6 +86,17 @@ describe("keyword quality drawings", () => {
     expect(demons.html).not.toBe(dragons.html);
   });
 
+  it("draws the centring moves of a plain icon and of a symbol in the hexagon", () => {
+    for (const [keyword, path, transform] of [
+      ["Flying", "[data-keyword-icon] svg > path", "translate(-0.5 1.05)"],
+      [{ HexproofFrom: { type: "Color", data: "Red" } }, "[data-keyword-icon] svg > g", "translate(0 0.7)"],
+    ] as const) {
+      const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond={false} />);
+      expect(container.querySelector(path)).toHaveAttribute("transform", transform);
+      unmount();
+    }
+  });
+
   it("lets the wide outline reach past the art box, which would cut it off", () => {
     for (const [keyword, overflow] of [[artifactProtection, "visible"], [redProtection, null], ["Flying", null]] as const) {
       const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond />);
