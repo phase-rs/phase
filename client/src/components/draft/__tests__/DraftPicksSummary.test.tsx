@@ -69,24 +69,29 @@ describe("DraftPicksSummary", () => {
     } satisfies DraftWorkspaceDeckRequest);
   });
 
-  it("asks once per pick and keeps the previous reading until the next arrives", async () => {
+  it("asks once per pick and never shows an earlier pick's reading beside the new colors", async () => {
     engine.analyze.mockResolvedValueOnce(answer(1, 0, [0, 1, 0, 0, 0, 0, 0]));
     const first = [pick("a", "Alpha")];
-    const { rerender } = render(<DraftPicksSummary pool={first} colorCounts={NO_COLORS} />);
+    const { rerender } = render(<DraftPicksSummary pool={first} colorCounts={{ ...NO_COLORS, white: 1 }} />);
     await screen.findAllByRole("meter");
     // A re-delivered view with the same picks asks nothing.
-    rerender(<DraftPicksSummary pool={[...first]} colorCounts={NO_COLORS} />);
+    rerender(<DraftPicksSummary pool={[...first]} colorCounts={{ ...NO_COLORS, white: 1 }} />);
     expect(engine.analyze).toHaveBeenCalledTimes(1);
+    expect(typeCount("creatures")).toBe("1");
 
     let resolve!: (next: DraftWorkspaceDeckAnalysis) => void;
     engine.analyze.mockReturnValueOnce(new Promise((settle) => { resolve = settle; }));
-    rerender(<DraftPicksSummary pool={[...first, pick("b", "Beta")]} colorCounts={NO_COLORS} />);
+    // The second pick changes a color and a type; its reading is still on the way.
+    rerender(<DraftPicksSummary pool={[...first, pick("b", "Beta")]} colorCounts={{ ...NO_COLORS, white: 1, blue: 1 }} />);
     expect(engine.analyze).toHaveBeenCalledTimes(2);
-    expect(typeCount("creatures")).toBe("1");
-    expect(curveCounts()).toEqual([0, 1, 0, 0, 0, 0, 0]);
+    expect(screen.getByRole("listitem", { name: "Blue: 1" })).toBeInTheDocument();
+    expect([typeCount("creatures"), typeCount("noncreature_spells"), typeCount("lands")])
+      .toEqual(["\u2014", "\u2014", "\u2014"]);
+    expect(curveCounts()).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent("Reading your picks…");
 
     await act(async () => resolve(answer(1, 1, [0, 1, 1, 0, 0, 0, 0])));
-    expect(typeCount("noncreature_spells")).toBe("1");
+    expect([typeCount("creatures"), typeCount("noncreature_spells"), typeCount("lands")]).toEqual(["1", "1", "0"]);
     expect(curveCounts()).toEqual([0, 1, 1, 0, 0, 0, 0]);
   });
 
@@ -98,8 +103,14 @@ describe("DraftPicksSummary", () => {
     expect(typeCount("creatures")).toBe("\u2014");
     expect(screen.getByRole("listitem", { name: "Green: 1" })).toBeInTheDocument();
 
-    engine.analyze.mockResolvedValueOnce(answer(2, 0, [0, 2, 0, 0, 0, 0, 0]));
+    let resolve!: (next: DraftWorkspaceDeckAnalysis) => void;
+    engine.analyze.mockReturnValueOnce(new Promise((settle) => { resolve = settle; }));
     rerender(<DraftPicksSummary pool={[pick("a", "Alpha"), pick("b", "Beta")]} colorCounts={NO_COLORS} />);
+    // The new request is pending, not failed.
+    expect(screen.getByRole("status")).toHaveTextContent("Reading your picks…");
+    expect(screen.queryByText("Pick statistics are unavailable.")).not.toBeInTheDocument();
+
+    await act(async () => resolve(answer(2, 0, [0, 2, 0, 0, 0, 0, 0])));
     expect(await screen.findAllByRole("meter")).toHaveLength(7);
     expect(typeCount("creatures")).toBe("2");
   });

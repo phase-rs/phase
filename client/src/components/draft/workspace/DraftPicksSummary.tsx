@@ -26,7 +26,9 @@ const COLOR_COUNTS = [
 /**
  * What the drafter has picked so far, while drafting: creature, noncreature
  * and land counts, the mana curve and the cards of each color. Every number is
- * the engine's; a failed card-data load is asked again with the next pick.
+ * the engine's; a failed card-data load is asked again with the next pick. The
+ * color counts follow the pool at once, so the type counts and curve are
+ * withheld until the answer for the same picks arrives.
  */
 export function DraftPicksSummary({
   pool,
@@ -37,10 +39,10 @@ export function DraftPicksSummary({
   colorCounts: DraftPoolColorCounts;
 }) {
   const { t } = useTranslation("draft");
-  const { display } = usePickedCardsAnalysis(pool);
+  const reading = usePickedCardsAnalysis(pool);
   // Without statistics the engine could not classify every pick, so no count is complete.
-  const analysis = display.status === "resolved" && display.analysis.statistics !== null
-    ? { statistics: display.analysis.statistics, sections: display.analysis.sections }
+  const analysis = reading.status === "resolved" && reading.analysis.statistics !== null
+    ? { statistics: reading.analysis.statistics, sections: reading.analysis.sections }
     : null;
   return (
     <section
@@ -73,10 +75,11 @@ export function DraftPicksSummary({
           ))}
         </ul>
       </div>
-      <div className="min-w-32 flex-1">
+      {/* As tall as the drawn curve, so the panel keeps its height while a reading is pending. */}
+      <div className="min-h-16 min-w-32 flex-1">
         <ManaCurve
           curve={analysis?.statistics.curve ?? null}
-          unavailableLabel={t(display.status === "pending" ? "workspace.picks.pending" : "workspace.picks.unavailable")}
+          unavailableLabel={t(reading.status === "pending" ? "workspace.picks.pending" : "workspace.picks.unavailable")}
           colorDistribution={[]}
           presentation="compact"
         />

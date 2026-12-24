@@ -503,6 +503,10 @@ export function DraftWorkspace({
   const draftPhoneLayout = responsiveContext === "draft" && phoneLayout;
   const phoneDraftTextLayout = draftPhoneLayout && renderedView === "compact";
   const tabletPortraitLayout = responsiveLayout === "tablet-portrait";
+  // The draft opens with its Pool shown, so its boards sit side by side and the
+  // Deck stays in reach of a drop or a keyboard move. The fixed-pool editor's
+  // Pool covers its Deck until closed.
+  const tabletPortraitDraft = tabletPortraitLayout && responsiveContext === "draft";
   const visualColumnCap = resolveDraftWorkspaceVisualColumnCap(
     responsiveLayout,
     responsiveContext,
@@ -542,6 +546,8 @@ export function DraftWorkspace({
     : tabletPortraitLayout
     ? sideboardCollapsed
       ? "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_48px] gap-2"
+      : tabletPortraitDraft
+      ? "grid h-full min-h-0 min-w-0 grid-cols-2 grid-rows-[minmax(0,1fr)] gap-2"
       : "relative h-full min-h-0 min-w-0"
     : draftPhoneLayout && responsiveLayout === "phone-portrait"
       ? sideboardCollapsed
@@ -1644,7 +1650,7 @@ export function DraftWorkspace({
               aria-label={t("workspace.zone.sideboard")}
               data-zone="sideboard"
               className={tabletPortraitLayout
-                ? sideboardCollapsed
+                ? sideboardCollapsed || tabletPortraitDraft
                   ? "h-full min-h-0 min-w-0"
                   : "absolute inset-0 z-20 min-h-0 min-w-0"
                 : builderPhoneLandscapeLayout || tabletLandscapeLayout || draftPhoneLayout

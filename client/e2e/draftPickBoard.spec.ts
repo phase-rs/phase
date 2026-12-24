@@ -4,7 +4,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  * The desktop drafting screen, in a browser on the built client and the real
  * draft engine: a 15-card booster shows whole in two rows with the workspace
  * still on screen beneath it, picks land on the Pool's card board, and the
- * summary beside it counts them as the engine classifies them.
+ * summary beside it counts them as the engine classifies them. On a tablet the
+ * Pool opens beside the Deck, and both stay in reach.
  */
 
 const SET_CODE = "TST";
@@ -115,6 +116,13 @@ const packCard = (page: Page, name: string) => (
   page.locator("[data-pack-card-activation]").and(page.getByRole("button", { name, exact: true }))
 );
 
+/** The pack's first card that is not `picked`: a passed pack may hold another copy of it. */
+const otherPackCard = (page: Page, picked: string) => (
+  page.locator("[data-pack-card-activation]")
+    .and(page.getByRole("button", { name: new RegExp(`^(?!${picked}$)`) }))
+    .first()
+);
+
 async function centerOf(locator: Locator): Promise<{ x: number; y: number }> {
   const box = await locator.boundingBox();
   if (box === null) throw new Error("Expected a rendered element");
@@ -156,7 +164,7 @@ test("confirmed picks land on the Pool board and the summary counts them", async
 
   // A pack card dragged from the top row reaches the Pool without scrolling.
   await expect(page.locator("[data-pack-toolbar]")).toContainText("Pack 1 Pick 2");
-  const dragged = page.locator("[data-pack-card-activation]").first();
+  const dragged = otherPackCard(page, "Serra Angel");
   const from = await centerOf(dragged);
   const to = await centerOf(pool.locator("[data-board-column] [data-card-area]").nth(1));
   expect(to.y).toBeLessThan(900);
@@ -182,4 +190,70 @@ test("confirmed picks land on the Pool board and the summary counts them", async
     const counts = await summary.locator("[data-picks-type] dd").allTextContents();
     return counts.reduce((total, count) => total + Number(count), 0);
   }).toBe(2);
+});
+
+/** Whether the element's visible center is what a tap there would reach. */
+const uncovered = (locator: Locator) => locator.evaluate((element) => {
+  const rect = element.getBoundingClientRect();
+  const [top, bottom] = [Math.max(0, rect.top), Math.min(window.innerHeight, rect.bottom)];
+  return bottom > top && element.contains(document.elementFromPoint(rect.left + rect.width / 2, (top + bottom) / 2));
+});
+
+test.describe("tablet drafting", () => {
+  test.use({ hasTouch: true });
+
+  for (const [name, width, height] of [
+    ["portrait", 768, 1024], ["large portrait", 820, 1180], ["landscape", 1024, 768],
+  ] as const) {
+    test(`shows the picks beside a reachable Deck in tablet ${name} with no saved choice`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await startDraft(page);
+      const layout = `tablet-${width > height ? "landscape" : "portrait"}`;
+      await expect(page.locator(`[data-responsive-draft-layout="${layout}"]`)).toBeVisible();
+      const pool = page.locator('[data-workspace-composition] > [data-zone="sideboard"]');
+      const deck = page.locator('[data-workspace-composition] > [data-zone="deck"]');
+      const inspect = (zone: Locator) => zone.locator("[data-instance-id]").getByRole("button", { name: /^Inspect / });
+      const pick = async (offered: Locator, count: number) => {
+        await offered.tap();
+        await page.getByRole("button", { name: "Confirm Pick", exact: true }).tap();
+        await expect(page.locator("[data-pack-toolbar]")).toContainText(`Pick ${count + 1}`);
+      };
+
+      await pick(packCard(page, "Serra Angel"), 1);
+      await expect(inspect(pool)).toHaveAccessibleName("Inspect Serra Angel");
+      await expect(inspect(pool)).toBeInViewport();
+      expect(await uncovered(inspect(pool))).toBe(true);
+
+      // A keyboard move to the Deck leaves focus on a card the player can see.
+      await inspect(pool).focus();
+      await page.keyboard.press("Control+Shift+ArrowUp");
+      const angel = deck.getByRole("button", { name: "Inspect Serra Angel", exact: true });
+      await expect(angel).toBeFocused();
+      await expect(angel).toBeInViewport({ ratio: 0.5 });
+      expect(await uncovered(angel)).toBe(true);
+
+      // A finger drags the next pick from the open Pool onto the Deck. The Pool's
+      // cards scroll with a vertical swipe, so the drag sets out sideways.
+      await pick(otherPackCard(page, "Serra Angel"), 2);
+      await expect(inspect(pool)).toHaveCount(1);
+      const slot = deck.locator("[data-card-area]").nth(1);
+      expect(await uncovered(slot)).toBe(true);
+      const from = await centerOf(inspect(pool));
+      const to = await centerOf(slot);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      const sideways = { x: from.x + Math.sign(to.x - from.x) * 40, y: from.y };
+      for (const [start, end] of [[from, sideways], [sideways, to]]) {
+        for (let step = 1; step <= 5; step += 1) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: start.x + (end.x - start.x) * step / 5, y: start.y + (end.y - start.y) * step / 5 }],
+          });
+        }
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(inspect(deck)).toHaveCount(2);
+      await expect(inspect(pool)).toHaveCount(0);
+    });
+  }
 });

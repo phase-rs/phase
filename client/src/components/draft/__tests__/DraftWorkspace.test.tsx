@@ -1969,7 +1969,7 @@ describe("draft workspace shell", () => {
 
   it("shows one filter panel above both of the desktop draft's boards", () => {
     const cards = [card("picked")];
-    render(
+    const { container } = render(
       <StatefulWorkspace
         cards={cards}
         initialWorkspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
@@ -1978,8 +1978,13 @@ describe("draft workspace shell", () => {
         responsiveContext="draft"
       />,
     );
-    fireEvent.click(screen.getAllByRole("button", { name: "Filters" })[0]);
-    expect(screen.getAllByRole("searchbox", { name: "Search card names" })).toHaveLength(1);
+    const composition = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"]')!;
+    const poolBoard = composition.querySelector<HTMLElement>(':scope > [data-zone="sideboard"]')!;
+    fireEvent.click(within(poolBoard).getByRole("button", { name: "Filters" }));
+    expect(within(poolBoard).getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "true");
+    const search = screen.getByRole("searchbox", { name: "Search card names" });
+    expect(composition).not.toContainElement(search);
+    expect(search.compareDocumentPosition(composition) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it.each(["tablet-portrait", "tablet-landscape"] as const)("opens a %s draft with the Pool's cards shown", (responsiveLayout) => {
@@ -1995,6 +2000,30 @@ describe("draft workspace shell", () => {
 
     render(<StatefulWorkspace {...props} initialPreferences={preferences({ sideboardCollapsed: true })} />);
     expect(screen.queryByRole("button", { name: "Inspect picked" })).not.toBeInTheDocument();
+  });
+
+  it("shows the tablet portrait draft's Pool beside its Deck, and a keyboard move focuses the Deck's card", () => {
+    const { container } = render(
+      <StatefulWorkspace
+        cards={[card("picked")]}
+        initialWorkspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
+        initialPreferences={preferences({ sideboardCollapsed: null })}
+        responsiveLayout="tablet-portrait"
+        responsiveContext="draft"
+      />,
+    );
+    const composition = container.querySelector<HTMLElement>("[data-workspace-composition]")!;
+    expect(composition).toHaveClass("grid", "grid-cols-2");
+    const [deck, pool] = [...composition.children] as HTMLElement[];
+    expect(deck).toHaveAttribute("data-zone", "deck");
+    expect(pool).toHaveAttribute("data-zone", "sideboard");
+    // In the grid's flow, not a layer over the Deck.
+    expect(pool).not.toHaveClass("absolute");
+
+    fireEvent.keyDown(within(pool).getByRole("button", { name: "Inspect picked" }), {
+      key: "ArrowUp", ctrlKey: true, shiftKey: true,
+    });
+    expect(within(deck).getByRole("button", { name: "Inspect picked" })).toHaveFocus();
   });
 
   it("opens the phone draft's text list on the Pool", () => {

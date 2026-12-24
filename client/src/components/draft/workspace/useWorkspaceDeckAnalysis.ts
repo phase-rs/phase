@@ -93,13 +93,14 @@ export function useWorkspaceDeckAnalysis(
 /**
  * The same engine reading over every card picked so far, whichever zone holds
  * it: a pick rests in the Pool until the player builds, so the Deck alone would
- * read as empty for most of a draft.
+ * read as empty for most of a draft. Only the answer for exactly these picks:
+ * its readers show it beside values that follow the pool at once.
  */
-export function usePickedCardsAnalysis(pool: readonly DraftCardInstance[]): WorkspaceDeckAnalysisReading {
+export function usePickedCardsAnalysis(pool: readonly DraftCardInstance[]): WorkspaceDeckAnalysisState {
   const candidate = useMemo<DraftWorkspaceDeckRequest>(() => ({
     physical_deck: [...pool],
     virtual_deck: [],
     authorized_addition_names: [],
   }), [pool]);
-  return useDeckRequestAnalysis(candidate);
+  return useDeckRequestAnalysis(candidate).current;
 }
