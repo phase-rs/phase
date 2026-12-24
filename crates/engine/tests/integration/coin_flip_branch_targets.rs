@@ -3082,12 +3082,13 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
                     RunEvent::Complete,
                 ]
             } else {
+                // The three flips of one instruction happen together, before any branch.
                 vec![
                     RunEvent::Flip(true),
+                    RunEvent::Flip(true),
+                    RunEvent::Flip(true),
                     RunEvent::Counter(2),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(4),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(8),
                     RunEvent::Complete,
                 ]

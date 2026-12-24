@@ -48493,6 +48493,163 @@ fn kashi_tribe_elite_keeps_untap_duration_in_damage_trigger_body() {
     ));
 }
 
+/// CR 603.2 + CR 603.4: Only the event carries the window.
+#[test]
+fn printed_player_and_untap_event_windows() {
+    const ZUKO: &str = "First strike\nFirebending X, where X is the number of experience counters you have. (Whenever this creature attacks, add X {R}. This mana lasts until end of combat.)\nWhenever you cast a spell during combat, you get an experience counter.";
+    const VAMPIRE_SCRIVENER: &str = "Flying\nWhenever you gain life during your turn, put a +1/+1 counter on this creature.\nWhenever you lose life during your turn, put a +1/+1 counter on this creature.";
+    const THE_WATCHER_IN_THE_WATER: &str = "The Watcher in the Water enters tapped with nine stun counters on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)\nWhenever you draw a card during an opponent's turn, create a 1/1 blue Tentacle creature token.\nWhenever a Tentacle you control dies, untap up to one target Kraken and put a stun counter on up to one target nonland permanent.";
+    const THE_NINTH_DOCTOR: &str = "Haste\nInto the TARDIS — Whenever The Ninth Doctor becomes untapped during your untap step, you get an additional upkeep step after this step.";
+    const SANDSWIRL_WANDERGLYPH: &str = "Flying\nWhenever an opponent casts a spell during their turn, they can't attack you or planeswalkers you control this turn.\nEach opponent who attacked you or a planeswalker you control this turn can't cast spells.";
+    const DOVINS_ACUITY: &str = "When this enchantment enters, you gain 2 life and draw a card.\nWhenever you cast an instant spell during your main phase, you may return this enchantment to its owner's hand.";
+    const BROTHERHOOD_SCRIBE: &str = "Metalcraft — {T}: You get {E} (an energy counter). Activate only if you control three or more artifacts.\nWhenever you get one or more {E} during your turn, creatures you control get +1/+1 until end of turn.";
+    let turn = |player| TriggerCondition::DuringPlayersTurn { player };
+    for (name, text, mode, subject, window) in [
+        (
+            "Zuko, Firebending Master",
+            ZUKO,
+            TriggerMode::SpellCast,
+            TargetFilter::Controller,
+            combat_window(),
+        ),
+        (
+            "Sandswirl Wanderglyph",
+            SANDSWIRL_WANDERGLYPH,
+            TriggerMode::SpellCast,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            turn(PlayerFilter::TriggeringPlayer),
+        ),
+        (
+            "The Watcher in the Water",
+            THE_WATCHER_IN_THE_WATER,
+            TriggerMode::Drawn,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Opponent),
+        ),
+        (
+            "Vampire Scrivener",
+            VAMPIRE_SCRIVENER,
+            TriggerMode::LifeGained,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Controller),
+        ),
+        (
+            "Brotherhood Scribe",
+            BROTHERHOOD_SCRIBE,
+            TriggerMode::CounterPlayerAddedAll,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Controller),
+        ),
+        (
+            "The Ninth Doctor",
+            THE_NINTH_DOCTOR,
+            TriggerMode::Untaps,
+            TargetFilter::SelfRef,
+            TriggerCondition::And {
+                conditions: vec![
+                    turn(PlayerFilter::Controller),
+                    TriggerCondition::CurrentPhaseIs {
+                        phases: vec![Phase::Untap],
+                    },
+                ],
+            },
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Creature".into()], &[]);
+        let mut matching = parsed.triggers.iter().filter(|t| t.mode == mode);
+        let trigger = matching
+            .next()
+            .unwrap_or_else(|| panic!("{name}: missing {mode:?}"));
+        assert!(matching.next().is_none(), "{name}");
+        let actual = if mode == TriggerMode::Untaps {
+            &trigger.valid_card
+        } else {
+            &trigger.valid_target
+        };
+        assert_eq!(actual, &Some(subject), "{name}");
+        assert_eq!(
+            trigger.batched,
+            mode == TriggerMode::CounterPlayerAddedAll,
+            "{name}"
+        );
+        assert_eq!(trigger.condition, Some(event_time(window)), "{name}");
+        assert!(
+            trigger
+                .execute
+                .as_ref()
+                .is_some_and(|body| !has_unimplemented(body)),
+            "{name}"
+        );
+    }
+
+    let acuity = parse_oracle_text(
+        DOVINS_ACUITY,
+        "Dovin's Acuity",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let cast = acuity
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .unwrap();
+    assert_eq!(
+        cast.constraint,
+        Some(TriggerConstraint::OnlyDuringYourMainPhase)
+    );
+    assert_eq!(cast.condition, None);
+    assert!(
+        matches!(&cast.valid_card, Some(TargetFilter::Typed(f)) if f.type_filters == [TypeFilter::Instant])
+    );
+}
+
+/// CR 603.2: each head declines a window it can't type instead of firing ungated.
+/// Synthetic heads: no printed card has an untyped window on them, and no printed
+/// shuffle trigger has any window. The nearest printed cards are Vampire Scrivener
+/// ("Whenever you gain life during your turn"), Brotherhood Scribe ("Whenever you
+/// get one or more {E} during your turn"), The Watcher in the Water ("Whenever you
+/// draw a card during an opponent's turn"), The Ninth Doctor ("becomes untapped
+/// during your untap step"), Wedding Ring ("gains life during their turn"), Troi,
+/// Winging It ("Whenever an opponent draws a card during your turn") and Cosi's
+/// Trickster ("Whenever an opponent shuffles their library").
+#[test]
+fn partial_event_heads_decline_untyped_windows() {
+    let mode = |head: &str| parse_trigger_condition(head, &mut ParseContext::default()).0;
+    for head in [
+        "you gain life",
+        "you get one or more {e}",
+        "you draw a card",
+        "~ becomes untapped",
+        "an opponent gains life",
+        "an opponent draws a card",
+        "an opponent shuffles their library",
+    ] {
+        assert!(
+            !matches!(
+                mode(&format!("{head} during your turn")),
+                TriggerMode::Unknown(_)
+            ),
+            "{head}"
+        );
+        assert!(
+            matches!(
+                mode(&format!("{head} during your upkeep")),
+                TriggerMode::Unknown(_)
+            ),
+            "{head}"
+        );
+    }
+    assert_eq!(
+        mode("~ becomes untapped during your untap step, ..."),
+        TriggerMode::Untaps
+    );
+    assert!(matches!(
+        mode("~ becomes untapped during your untap step or later"),
+        TriggerMode::Unknown(_)
+    ));
+}
+
 /// CR 603.2 + CR 603.4 (#9179 A): verbatim dies/enters heads carry the window
 /// as an event-time gate on `condition`; the constraint slot stays free and
 /// the zone-change shape is unchanged.
