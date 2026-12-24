@@ -33,7 +33,7 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
+    CounterSourceRider, CrewRelation, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
     DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
     EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
     LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
@@ -2445,6 +2445,10 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
+        QuantityRef::CrewHistoryCount { relation } => match relation {
+            CrewRelation::CrewedSource => "creatures that crewed it this turn".into(),
+            CrewRelation::CrewedBySource => "Vehicles it crewed this turn".into(),
+        },
         QuantityRef::TimesCostPaidThisResolution => {
             "times the repeated optional cost was paid this resolution".into()
         }
@@ -12800,6 +12804,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -13425,6 +13430,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ("AdditionalCostPaymentCountFor", Handled)
         }
         QuantityRef::ConvokedCreatureCount => ("ConvokedCreatureCount", Handled),
+        QuantityRef::CrewHistoryCount { .. } => ("CrewHistoryCount", Handled),
         QuantityRef::TimesCostPaidThisResolution => ("TimesCostPaidThisResolution", Handled),
         QuantityRef::ManaSpentToCast { .. } => ("ManaSpentToCast", Handled),
         QuantityRef::EventContextSourceCostX => ("EventContextSourceCostX", Handled),

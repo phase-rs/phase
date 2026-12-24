@@ -78,7 +78,24 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// in play, or when that equip may have been gained with another permanent's
 /// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
 /// replay as before.
-/// Version 17 asks for a copied "as this enters, choose a color" when a token
+/// Version 17 flips every coin of one instruction before a player keeps any
+/// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
+/// flips before choosing which to ignore"), so one action answers for all of them;
+/// publishes those results together, ahead of the branches; finishes the run after a
+/// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
+/// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
+/// the same time"). Earlier formats did all four one flip at a time. `ReplayPlayer` rejects
+/// such a recording at the first step with a keep choice over several flips, a paused
+/// branch above flips or rewards still owed, a run of several flips that followed a
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
+/// a concession that leaves the game going while a run is parked, or an action that made
+/// several flips, or finished a parked run, and also passed into a new turn. Version 17
+/// also finishes a surviving player's draws when another player leaves the game at a choice inside
+/// a substitute for one of them (Notion Thief, then Abundance; CR 800.4a), where earlier
+/// formats dropped them; an older recording is rejected at such a departure unless it ends
+/// the game. Every other recording replays: within a turn, a single flip, several flips
+/// with no branch to follow, and any other flip-until-you-lose run are unchanged.
+/// Version 18 asks for a copied "as this enters, choose a color" when a token
 /// copy enters with counters (Littjara Mirrorlake copying Diamond Mare; CR
 /// 614.12a + CR 707.6). Earlier versions created the token without asking, so
 /// `ReplayPlayer` rejects an older recording at the step that opens the prompt
@@ -87,7 +104,10 @@ pub const REPLAY_FORMAT_VERSION: u32 = PLACED_COPY_COLOR_FORMAT_VERSION;
 
 /// First format version in which a token copy that enters with counters asks for
 /// its copied color choice.
-pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 17;
+pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 18;
+
+/// First format version whose multi-coin instructions flip every coin at once.
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
 
 /// First format version whose equip abilities are numbered as this engine
 /// numbers them: a token's equip from its own text is one ability instance,

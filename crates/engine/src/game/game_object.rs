@@ -2103,11 +2103,15 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_saddled: bool,
 
-    /// CR 702.171c: The creatures that saddled this permanent (tapped to pay the
-    /// saddle cost). Cleared in lockstep with `is_saddled` at end of turn or when
-    /// the permanent leaves the battlefield.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    /// CR 702.171c + CR 400.7: Each creature that saddled this permanent, at its
+    /// incarnation when tapped to pay the saddle cost. Cleared in lockstep with
+    /// `is_saddled` at end of turn or when the permanent leaves the battlefield.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
 
     /// CR 510.1a + CR 101.1 + CR 613.11: Which characteristic this creature
     /// uses to assign combat damage in place of its power. `Some`
@@ -6009,6 +6013,26 @@ fn is_initial_trigger_base_set_instance(value: &TriggerBaseSetInstanceRef) -> bo
 
 fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
+}
+
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+
+/// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
+/// is refused.
+pub(crate) fn deserialize_saddle_riders<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ObjectIncarnationRef>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let riders = Vec::<ObjectIncarnationRef>::deserialize(deserializer)?;
+    if riders
+        .iter()
+        .any(|rider| rider.incarnation == crate::types::identifiers::LEGACY_INCARNATION)
+    {
+        return Err(serde::de::Error::custom(LEGACY_SADDLER_ERROR));
+    }
+    Ok(riders)
 }
 
 fn is_false(value: &bool) -> bool {
