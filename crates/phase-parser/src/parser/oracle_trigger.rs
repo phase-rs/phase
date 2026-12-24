@@ -9306,6 +9306,12 @@ fn parse_was_cast_intervening_if(input: &str) -> OracleResult<'_, TriggerConditi
     ))
 }
 
+/// CR 603.4: an intervening condition can end at the comma before the effect.
+/// Try the full grammar first because some conditions own internal commas.
+fn parse_intervening_condition_clause(input: &str) -> OracleResult<'_, StaticCondition> {
+    parse_inner_condition(input).or_else(|_| parse_there_are_battlefield_count_clause(input))
+}
+
 /// CR 109.5 + CR 603.4 + CR 601.2: Parse "if you cast it/him/her/them
 /// [from <zone>] and <game-state condition>" as a cast-provenance AND a second
 /// conjunct. The game-state side is delegated to `parse_inner_condition` and
@@ -9333,11 +9339,7 @@ fn parse_cast_and_condition_intervening_if(input: &str) -> OracleResult<'_, Trig
     ))
     .parse(rest)?;
     let (rest, _) = tag(" and ").parse(rest)?;
-    // First use the complete shared condition grammar: some conditions own
-    // commas themselves (for example, multi-zone lists). Only the strict
-    // battlefield-count noun phrase needs the clause-aware fallback below.
-    let (rest, sc) =
-        parse_inner_condition(rest).or_else(|_| parse_there_are_battlefield_count_clause(rest))?;
+    let (rest, sc) = parse_intervening_condition_clause(rest)?;
     let cond_b = static_condition_to_trigger_condition(&sc).ok_or_else(|| oracle_err(input))?;
     // CR 109.5 + CR 603.4 + CR 601.2: Active-voice "if you cast ..." always
     // scopes the caster axis to `ControllerRef::You`.
@@ -12131,7 +12133,12 @@ fn try_extract_intervening(
         } else {
             cond_fragment
         };
-    let Ok((rest, sc)) = parse_inner_condition(condition_input) else {
+    let parsed = if is_leading && matches!(policy, PostEffectPolicy::DeferIfRehomeable) {
+        parse_intervening_condition_clause(condition_input)
+    } else {
+        parse_inner_condition(condition_input)
+    };
+    let Ok((rest, sc)) = parsed else {
         return InterveningExtraction::Absent;
     };
     // CR 301.5a + CR 303.4 + CR 603.4: a compound attachment-state gate is not

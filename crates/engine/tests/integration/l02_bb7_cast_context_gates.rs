@@ -37,7 +37,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -465,72 +465,165 @@ fn sandman_hard_cast_shrinks_all_creatures_symmetrically() {
     );
 }
 
-/// Drive Planar Collapse's upkeep trigger through the production path with
-/// `n` creatures on the battlefield (the enchantment itself is NOT a creature),
-/// returning `(planar_collapse_still_on_battlefield, creatures_remaining)`.
-fn run_planar_collapse_upkeep(n: usize) -> (bool, usize) {
-    let mut scenario = GameScenario::new();
-    // Start at Untap so advancing into Upkeep fires the synthesized phase
-    // trigger (CR 503.1a + CR 603.2).
-    scenario.at_phase(Phase::Untap).with_life(P0, 20);
-    let pc = scenario
-        .add_creature(P0, "Planar Collapse", 0, 0)
-        .as_enchantment()
-        .from_oracle_text(PLANAR_COLLAPSE)
-        .id();
-    for _ in 0..n {
-        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+fn pass_both(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
     }
-    let mut runner = scenario.build();
-    runner.advance_to_upkeep();
-    runner.resolve_top();
-
-    let pc_on = runner.state().battlefield.contains(&pc);
-    let creatures = runner
-        .state()
-        .battlefield
-        .iter()
-        .filter_map(|id| runner.state().objects.get(id))
-        .filter(|o| o.card_types.core_types.contains(&CoreType::Creature))
-        .count();
-    (pc_on, creatures)
 }
 
-/// N1 — Planar Collapse's upkeep intervening-if is enforced at RESOLUTION
-/// (CR 603.4: the condition is re-checked as the ability resolves). The
-/// trigger-level `TriggerCondition` is null (same as shipping cards like Armored
-/// Kincaller); enforcement rides the ability's `AbilityCondition::QuantityCheck`
-/// (ObjectCount(Creature) >= 4) that BB7's `parse_type_count_on_battlefield` arm
-/// now produces — sufficient to kill the pre-BB7 unconditional-destroy bug.
-///
-/// Both poles run on near-identical boards (3 vs 4 vanilla creatures); the
-/// enchantment doesn't count itself, so 3 is below and 4 is at the threshold.
-/// Discriminating by construction: the pre-BB7 always-fire bug wipes at 3
-/// (fails FIZZLE); an inverted condition would not wipe at 4 (fails FIRE).
+fn assert_trigger_window(runner: &GameRunner, source: ObjectId, pending: bool) {
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.stack.len(), usize::from(pending));
+    if pending {
+        assert_eq!(state.stack[0].source_id, source);
+        assert!(matches!(
+            state.stack[0].kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Response {
+    None,
+    BounceCounted,
+    BounceSource,
+}
+
+/// CR 603.4: count all qualifying permanents when upkeep begins.
+/// CR 608.2a: recheck the live count before resolving the trigger.
+fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Untap);
+    let (name, text, threshold, survivor) = match kind {
+        CoreType::Land => {
+            scenario.add_land_to_graveyard(P0, "Forest");
+            ("Impending Disaster", "At the beginning of your upkeep, if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.", 7, scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        }
+        CoreType::Creature => (
+            "Planar Collapse",
+            PLANAR_COLLAPSE,
+            4,
+            scenario.add_land(P0, "Forest").id(),
+        ),
+        _ => unreachable!(),
+    };
+    let source = scenario
+        .add_creature(P0, name, 0, 0)
+        .as_enchantment()
+        .from_oracle_text(text)
+        .id();
+    let counted: Vec<_> = (0..count)
+        .map(|i| {
+            let owner = if i % 2 == 0 { P0 } else { P1 };
+            if kind == CoreType::Land {
+                scenario.add_land(owner, "Forest").id()
+            } else {
+                scenario.add_creature(owner, "Grizzly Bears", 2, 2).id()
+            }
+        })
+        .collect();
+    let bounce = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Boomerang",
+            true,
+            "Return target permanent to its owner's hand.",
+        )
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
+    let pending = count >= threshold;
+    assert_trigger_window(&runner, source, pending);
+
+    let bounced = match response {
+        Response::None => None,
+        Response::BounceCounted => Some(counted[1]),
+        Response::BounceSource => Some(source),
+    };
+    if let Some(target) = bounced {
+        runner.cast(bounce).target_object(target).commit();
+        pass_both(&mut runner);
+        assert_trigger_window(&runner, source, true);
+        assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
+        for id in &counted {
+            if *id != target {
+                assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
+            }
+        }
+    }
+    if pending {
+        pass_both(&mut runner);
+    }
+    assert_trigger_window(&runner, source, false);
+    let state = runner.state();
+    assert_eq!(state.objects[&survivor].zone, Zone::Battlefield);
+    // CR 609.3: an impossible sacrifice still leaves the sweep to perform.
+    let sweep = count - usize::from(matches!(response, Response::BounceCounted)) >= threshold;
+    for (id, owner) in std::iter::once((source, 0))
+        .chain(counted.into_iter().enumerate().map(|(i, id)| (id, i % 2)))
+    {
+        if bounced == Some(id) {
+            assert!(state.players[owner].hand.contains(&id));
+        } else if sweep {
+            assert!(state.players[owner].graveyard.contains(&id));
+        } else {
+            assert!(state.battlefield.contains(&id));
+        }
+    }
+}
+
+#[test]
+fn impending_disaster_upkeep_trigger_gates_on_land_count() {
+    for count in [6, 7, 8] {
+        run_upkeep_sweep(CoreType::Land, count, Response::None);
+    }
+    run_upkeep_sweep(CoreType::Land, 7, Response::BounceCounted);
+    run_upkeep_sweep(CoreType::Land, 7, Response::BounceSource);
+}
+
 #[test]
 fn planar_collapse_upkeep_trigger_gates_on_creature_count() {
-    // FIZZLE — 3 creatures (< 4): the resolution-time re-check is false, so the
-    // whole effect is skipped (CR 603.4: ability removed from the stack, does
-    // nothing).
-    let (pc_on, creatures) = run_planar_collapse_upkeep(3);
-    assert!(
-        pc_on,
-        "3 creatures: condition 3<4 false at resolution → Planar Collapse must survive"
-    );
-    assert_eq!(
-        creatures, 3,
-        "3 creatures: destroy-all must be skipped → all 3 creatures survive"
-    );
+    for count in [3, 4] {
+        run_upkeep_sweep(CoreType::Creature, count, Response::None);
+    }
+    run_upkeep_sweep(CoreType::Creature, 4, Response::BounceCounted);
+    run_upkeep_sweep(CoreType::Creature, 4, Response::BounceSource);
+}
 
-    // FIRE — 4 creatures (>= 4): the condition holds, so the enchantment is
-    // sacrificed and every creature is destroyed.
-    let (pc_on, creatures) = run_planar_collapse_upkeep(4);
-    assert!(
-        !pc_on,
-        "4 creatures: condition 4>=4 true → Planar Collapse must be sacrificed"
-    );
-    assert_eq!(
-        creatures, 0,
-        "4 creatures: destroy-all must wipe every creature on the battlefield"
-    );
+/// CR 603.4: exclude the entrant when checking the trigger. This does not
+/// exercise the separate delayed return when Portcullis leaves.
+#[test]
+fn portcullis_trigger_counts_only_other_creatures() {
+    for others in [1, 2] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_artifact_from_oracle(P0, "Portcullis", "Whenever a creature enters, if there are two or more other creatures on the battlefield, exile that creature. Return that card to the battlefield under its owner's control when this artifact leaves the battlefield.").id();
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        if others == 2 {
+            scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        }
+        let entrant = scenario
+            .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(entrant).commit();
+        pass_both(&mut runner);
+        assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
+        assert_trigger_window(&runner, source, others == 2);
+        if others == 2 {
+            pass_both(&mut runner);
+        } else {
+            assert!(runner.state().battlefield.contains(&entrant));
+        }
+        assert_trigger_window(&runner, source, false);
+    }
 }

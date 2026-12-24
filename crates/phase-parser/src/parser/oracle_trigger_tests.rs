@@ -5934,6 +5934,64 @@ fn parse_wave_of_rats_dies_dealt_combat_damage_intervening_if() {
     );
 }
 
+/// CR 603.4: the battlefield count belongs to the trigger itself.
+#[test]
+fn leading_battlefield_counts_bind_to_the_trigger() {
+    for (name, text, kind, threshold, other) in [
+        ("Impending Disaster", "At the beginning of your upkeep, if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.", TypeFilter::Land, 7, false),
+        ("Planar Collapse", "At the beginning of your upkeep, if there are four or more creatures on the battlefield, sacrifice this enchantment and destroy all creatures. They can't be regenerated.", TypeFilter::Creature, 4, false),
+        ("Portcullis", "Whenever a creature enters, if there are two or more other creatures on the battlefield, exile that creature. Return that card to the battlefield under its owner's control when this artifact leaves the battlefield.", TypeFilter::Creature, 2, true),
+    ] {
+        let def = parse_trigger_line(text, name);
+        let Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value },
+        }) = &def.condition else {
+            panic!("{name}: expected a battlefield count, got {:?}", def.condition);
+        };
+        assert_eq!(*value, threshold);
+        assert_eq!(filter.type_filters, vec![kind]);
+        assert_eq!(filter.controller, None);
+        assert!(filter.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }));
+        assert_eq!(filter.properties.contains(&FilterProp::OtherThanTriggerObject), other);
+        if !other {
+            let sacrifice = def.execute.as_deref().expect("sacrifice");
+            assert!(matches!(*sacrifice.effect, Effect::Sacrifice { .. }));
+            assert!(sacrifice.condition.is_none());
+            let sweep = sacrifice.sub_ability.as_deref().expect("sweep");
+            assert!(sweep.condition.is_none());
+            assert!(matches!(*sweep.effect, Effect::DestroyAll { cant_regenerate, .. } if cant_regenerate == (name == "Planar Collapse")));
+        }
+    }
+}
+
+/// CR 603.4: only a leading, complete clause can supply this intervening condition.
+#[test]
+fn leading_battlefield_count_respects_clause_boundaries() {
+    let (rest, condition) = parse_intervening_condition_clause(
+        "there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.",
+    ).unwrap();
+    assert_eq!(rest, ", sacrifice this enchantment and destroy all lands.");
+    assert!(matches!(
+        static_condition_to_trigger_condition(&condition),
+        Some(TriggerCondition::QuantityComparison {
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 7 },
+            ..
+        })
+    ));
+
+    // Synthetic boundary probes derived from Impending Disaster.
+    for text in [
+        "if there are seven or more lands on the battlefield extra, sacrifice this enchantment and destroy all lands.",
+        "draw a card. if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.",
+    ] {
+        assert!(matches!(try_extract_intervening(&TextPair::new(text, text), text, text,
+            "if ", PostEffectPolicy::DeferIfRehomeable, true, |c| c), InterveningExtraction::Absent));
+    }
+}
+
 /// CR 603.4 + CR 107.1: Shadowborn Demon — the hoisted intervening-"if"
 /// gate ("if there are fewer than six creature cards in your graveyard")
 /// must lift to a strict-inequality `QuantityComparison` on the controller's

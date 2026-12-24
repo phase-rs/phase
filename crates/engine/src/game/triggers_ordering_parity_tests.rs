@@ -183,14 +183,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // order with identical information in either order. Identical siblings
     // commute up to relabeling (planar-collapse-style monotone argument).
     "eye of jace",
-    // Impending Disaster: Phase upkeep trigger — Sacrifice(SelfRef) gated on
-    // ObjectCount(Lands) GE 7, then DestroyAll lands as a DEPENDENT sub
-    // (sub_link None, AST measured: suppressed with a false gate, never an
-    // independent sibling). The first resolution sees the pre-resolution
-    // count; on 7+ it sacs itself and wipes the lands, leaving the sibling's
-    // re-read at 0 so it stays. Either order: exactly one copy sacs (up to
-    // relabeling) and the wipe happens iff 7+ lands were present — monotone
-    // census fall + self-limiting, the planar collapse argument verbatim.
+    // Impending Disaster: like Planar Collapse, both copies trigger only at
+    // threshold (seven lands). The first sacrifice and sweep leave zero lands,
+    // so the sibling fails its CR 603.4 recheck and stays on the battlefield.
     "impending disaster",
     // Mill membership write × ZoneCardCount(gy, Creature) self-transform threshold —
     // monotone graveyard growth.
