@@ -527,6 +527,19 @@ export function ActionButton() {
   // What the main button showed last, for a window that passes itself: "idle" once it said Waiting, null when it was not there.
   const lastMain = useRef<MainFace | null>(null);
   const mainFace: MainFace = showIdle ? "idle" : selfPassing && lastMain.current !== null ? lastMain.current : { label: priorityLabel, tone: priorityTone };
+  // Such a window may be over within a few milliseconds: until STILL_MS after the button stopped acting it only stops acting.
+  const own = actionBlocked || sending;
+  const offSince = useRef<number | null>(null);
+  offSince.current = own || mainOff ? offSince.current ?? performance.now() : null;
+  const stillFor = selfPassing && lastMain.current !== null && lastMain.current !== "idle"
+    ? STILL_MS - (performance.now() - (offSince.current ?? 0)) : 0;
+  const [, dimMain] = useState(0);
+  useEffect(() => {
+    if (stillFor <= 0) return;
+    const timer = window.setTimeout(() => dimMain((n) => n + 1), stillFor);
+    return () => window.clearTimeout(timer);
+  }, [stillFor]);
+  const mainLooksOff = primaryBlocked && stillFor <= 0;
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
   // The request ends when the current turn does, whoever's turn it is; a turn that is not yours is not yours to end, so there it reads Pass All.
@@ -755,10 +768,10 @@ export function ActionButton() {
           <>
             {engineOffers.length > 0 && <div className="corner-action-offers">{engineOffers}</div>}
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
-            <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, primaryBlocked ? "dim" : priorityTone)}
+            <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, mainLooksOff ? "dim" : mainFace === "idle" ? "secondary" : mainFace.tone)}
               // `disabled` would take the focus off it (see disabledRows).
               disabled={primaryBlocked && !mainOff}
-              aria-disabled={mainOff || undefined}
+              aria-disabled={(mainOff && mainLooksOff) || undefined}
               onClick={mainOff ? undefined : () => passOnce(pressBegan.current)}
               aria-describedby={mainOff ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
@@ -794,7 +807,6 @@ export function ActionButton() {
   );
   // From a press until the next decision is there the panel keeps its buttons, switched off, instead of turning to Waiting
   // and back. Whatever there is to stop can be stopped, and so does every other button act that the window still offers.
-  const own = actionBlocked || sending;
   const pending = own || showIdle;
   const run = showCancelButton ? (isResolvingStack ? "cancelRun" : "stopPassing") : showAutoPassNote ? "note" : "";
   const standing = showPriorityPanel && !idle ? [

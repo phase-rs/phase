@@ -293,6 +293,25 @@ describe("one press makes one visible change", () => {
     expect(passes()).toBe(1);
   });
 
+  it("does not blink when a window that passes itself is over at once", async () => {
+    press();
+    act(() => setAutomaticPass(true));
+    commit(board(0, 1), true);
+    await settle();
+    later(100);
+    // It looks as it did, and takes nothing.
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(off()).toBe(false);
+    press();
+    expect(passes()).toBe(1);
+    later(60);
+    expect(off()).toBe(true);
+    act(() => setAutomaticPass(false));
+    commit(board(0, 2));
+    expect(off()).toBe(false);
+    expect(main()).toHaveTextContent("Resolve");
+  });
+
   it("gives the player a window the game gave up passing by itself", () => {
     commit(board(1));
     act(() => setAutomaticPass(true));
