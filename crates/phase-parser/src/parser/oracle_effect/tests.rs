@@ -21683,9 +21683,9 @@ fn printed_third_party_may_triggers_stay_optional() {
     }
 }
 
-/// CR 603.5 + CR 608.2d: made-up shapes, not printed text. No printed card puts
-/// "may" on these predicates; each row names the nearest printed card. The plain
-/// rows are controls that must stay mandatory.
+/// CR 603.5 + CR 608.2d: the "may" rows are made-up shapes no printed card prints,
+/// each naming its nearest printed card; the plain rows are mandatory controls, of
+/// which Polymorph's and Reality Shift's are printed sentences.
 #[test]
 fn made_up_third_party_may_shapes_stay_optional() {
     use crate::types::ability::AbilityKind;

@@ -50,7 +50,7 @@ fn highest_tracked_set(runner: &GameRunner) -> Vec<ObjectId> {
     members
 }
 
-// Kathril's eleven-instruction chain needs more than the default test stack.
+// Kathril's twelve-instruction chain needs more than the default test stack.
 #[test]
 fn kathril_with_every_gate_false_counts_no_earlier_set() {
     std::thread::Builder::new()
@@ -62,7 +62,7 @@ fn kathril_with_every_gate_false_counts_no_earlier_set() {
 }
 
 /// Expedited Inheritance first leaves a two-card set as the highest set; Kathril
-/// then enters with no creature card in P0's graveyard, so no counter is put on
+/// then enters with only a vanilla creature card in P0's graveyard, so no counter is put on
 /// a creature "this way" and Kathril gets no +1/+1 counter.
 fn kathril_with_every_gate_false_counts_no_earlier_set_body() {
     let mut scenario = GameScenario::new_n_player(2, 42);
