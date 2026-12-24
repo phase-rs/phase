@@ -1142,10 +1142,12 @@ describe("DamageDealt under reduced motion", () => {
   });
 });
 
-// Without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack.
+// Under the New style, without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack.
 describe.each([["without card effects", "none"], ["when the card effects decline", "decline"]] as const)(
   "a spell's hit %s",
   (_name, mode) => {
+    beforeEach(() => usePreferencesStore.setState({ cardAnimationStyle: "webgl" }));
+
     const onStack = () => {
       const card = document.createElement("div");
       card.setAttribute("data-stack-entry", String(X));
@@ -1168,6 +1170,17 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
 
       expect(applyCardSlam).not.toHaveBeenCalled();
+      expect(calls).toContain(landed);
+    });
+
+    it.each(targets)("still swings the stack card for a player who picked Classic, at %s", (_target, target, landed) => {
+      usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+      seed(gameState(damageSource, damageTarget, boardObject(TOKEN)), gameState(damageSource));
+      vi.mocked(applyCardSlam).mockClear();
+
+      const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
+
+      expect(applyCardSlam).toHaveBeenCalledTimes(1);
       expect(calls).toContain(landed);
     });
 
