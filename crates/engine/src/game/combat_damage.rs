@@ -4321,6 +4321,16 @@ fn push_prevented_events(
                 .iter()
                 .map(|row| (row.amount, &row.hits, &row.is_combat)),
         );
+        debug_assert!(
+            hits.is_empty()
+                || hits
+                    .get()
+                    .iter()
+                    .map(|hit| i64::from(hit.amount))
+                    .sum::<i64>()
+                    == i64::from(amount),
+            "the shares add up to the prevented amount"
+        );
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),

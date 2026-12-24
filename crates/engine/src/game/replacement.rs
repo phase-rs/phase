@@ -38152,9 +38152,10 @@ mod tests {
             other => panic!("Expected Modified Damage, got {other:?}"),
         }
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 2, .. })),
+            events.iter().any(|e| matches!(e,
+                GameEvent::DamagePrevented { amount: 2, hits, is_combat, .. }
+                    if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(ObjectId(50), 2)])
+                        && *is_combat.get() == Some(false))),
             "prevention provenance must emit DamagePrevented for the prevented 2"
         );
         assert_eq!(
@@ -38509,13 +38510,23 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
-                    hits: Default::default(),
-                    is_combat: Default::default(),
+                    hits: PreventedHit::alone(ObjectId(50), 2),
+                    is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
             "the prevented amount must accumulate into the batch tally keyed by \
              (shield, recipient), carrying the recipient the damage was headed at"
         );
+        // Display-only values always compare equal, so read them.
+        let shown = tally.values().next().unwrap();
+        assert_eq!(
+            shown.hits.get().iter().copied().collect::<Vec<_>>(),
+            vec![PreventedHit {
+                source_id: ObjectId(50),
+                amount: 2,
+            }]
+        );
+        assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
     /// T18: huge damage/prevention amounts must saturate — not wrap — when

@@ -274,6 +274,25 @@ fn each_combat_damage_step_reports_only_its_own_hits() {
     assert_eq!(prevented(&events), vec![step.clone(), step]);
 }
 
+/// CR 122.1c: the same counter outside combat, where nothing is batched.
+#[test]
+fn a_shield_counter_names_the_spell_it_stopped() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let creature = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    scenario.with_counter(creature, CounterType::Shield, 1);
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .id();
+    let mut runner = scenario.build();
+    let outcome = runner.cast(bolt).target_objects(&[creature]).resolve();
+
+    assert_eq!(
+        prevented(outcome.events()),
+        vec![(TargetRef::Object(creature), 3, vec![(bolt, 3)], Some(false))]
+    );
+}
+
 #[test]
 fn a_prevented_spell_reports_the_spell_and_no_combat() {
     let mut scenario = GameScenario::new();

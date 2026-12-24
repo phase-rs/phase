@@ -7925,7 +7925,7 @@ mod tests {
 
     /// CR 615.13 (Matt M5): qualifier-bearing `DamagePreventedOnce` defs never
     /// fire — the event names the shield host (or sentinel), not the damage
-    /// source, and carries no combat flag, so neither a kind qualifier nor a
+    /// source, and carries no rules-readable combat flag, so neither a kind qualifier nor a
     /// source filter can be honored. The source filter below deliberately
     /// MATCHES the aggregate id: pre-fix this fires on shield-host identity.
     #[test]
@@ -7956,8 +7956,8 @@ mod tests {
             "unqualified prevention trigger must fire"
         );
 
-        // Combat/noncombat kind qualifiers cannot be honored: no flag on the
-        // event. Both stay silent on the same prevention.
+        // Combat/noncombat kind qualifiers cannot be honored: the event's flag is
+        // display only. Both stay silent on the same prevention.
         for kind in [
             DamageKindFilter::CombatOnly,
             DamageKindFilter::NoncombatOnly,

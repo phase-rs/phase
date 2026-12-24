@@ -6939,7 +6939,16 @@ fn prevented_shares(events: &[GameEvent], recipient: &TargetRef) -> Vec<Vec<(Obj
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::DamagePrevented { target, hits, .. } if target == recipient => {
+            GameEvent::DamagePrevented {
+                target,
+                amount,
+                hits,
+                ..
+            } if target == recipient => {
+                assert_eq!(
+                    hits.get().iter().map(|hit| hit.amount).sum::<u32>(),
+                    *amount
+                );
                 let mut hits: Vec<_> = hits
                     .get()
                     .iter()

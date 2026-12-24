@@ -33264,6 +33264,19 @@ pub struct PreventedDamage {
     pub is_combat: DisplayOnly<Option<bool>>,
 }
 
+/// Adds one source's share to a breakdown, clamped like the tally's own `i32` amount.
+fn add_prevented_hit(hits: &mut im::Vector<PreventedHit>, hit: PreventedHit) {
+    match hits.iter().position(|h| h.source_id == hit.source_id) {
+        Some(at) => {
+            hits[at].amount = hits[at]
+                .amount
+                .saturating_add(hit.amount)
+                .min(i32::MAX as u32);
+        }
+        None => hits.push_back(hit),
+    }
+}
+
 /// The display breakdown of several prevention rows taken together. Rows that
 /// prevented nothing say nothing. One row without a breakdown (saved by an older
 /// build) leaves the whole unknown, so a partial list is never shown.
@@ -33293,16 +33306,7 @@ pub(crate) fn combine_prevented_display<'a>(
         });
         unknown |= row_hits.is_empty();
         for hit in row_hits.get() {
-            match hits.iter().position(|h| h.source_id == hit.source_id) {
-                // Clamped like the tally's own `i32` amount.
-                Some(at) => {
-                    hits[at].amount = hits[at]
-                        .amount
-                        .saturating_add(hit.amount)
-                        .min(i32::MAX as u32);
-                }
-                None => hits.push_back(*hit),
-            }
+            add_prevented_hit(&mut hits, *hit);
         }
     }
     if unknown {
@@ -33311,9 +33315,9 @@ pub(crate) fn combine_prevented_display<'a>(
     (DisplayOnly::new(hits), DisplayOnly::new(kind.flatten()))
 }
 
-/// The breakdown left once `paid`, the part whose rider an older build already
-/// paid for, is taken off the same shield and recipient's total. A `paid` with no
-/// breakdown is such a build's row, so what is left is unknown. It is never a
+/// The breakdown left once `paid`, the part whose rider was already paid for, is
+/// taken off the same shield and recipient's total. A `paid` with no breakdown is
+/// an older build's row, so what is left is unknown. It is never a
 /// zero, removal-only row: those belong to shield counters, whose rows hold no
 /// rider and so are never split.
 pub(crate) fn prevented_hits_less(
@@ -33340,18 +33344,21 @@ impl PreventedDamage {
         if self.amount == 0 {
             *self = other;
         } else if other.amount != 0 {
-            (self.hits, self.is_combat) = combine_prevented_display(
-                [
-                    (self.amount, &self.hits, &self.is_combat),
-                    (other.amount, &other.hits, &other.is_combat),
-                ]
-                .into_iter(),
-            );
-            self.amount = self.amount.checked_add(other.amount).unwrap_or_else(|| {
-                // The clamped total no longer equals the sum of the shares.
+            let total = self.amount.checked_add(other.amount);
+            // The same rule as `combine_prevented_display`, added in place: a Fog over a
+            // wide attack merges once per attacker. A clamped total no longer equals the
+            // sum of the shares.
+            if total.is_none() || self.hits.is_empty() || other.hits.is_empty() {
                 self.hits = DisplayOnly::default();
-                i32::MAX
-            });
+            } else {
+                for hit in other.hits.get() {
+                    add_prevented_hit(self.hits.get_mut(), *hit);
+                }
+            }
+            if self.is_combat.get() != other.is_combat.get() {
+                self.is_combat = DisplayOnly::default();
+            }
+            self.amount = total.unwrap_or(i32::MAX);
             self.runtime_execute = self.runtime_execute.or(other.runtime_execute);
             if self.damage_source != other.damage_source {
                 self.damage_source = None;
