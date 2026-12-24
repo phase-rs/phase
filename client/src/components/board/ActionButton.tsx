@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -16,6 +16,7 @@ import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { controlMotionMs } from "../../animation/controlMotion.ts";
@@ -120,6 +121,58 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
   return { rows: holding ? settled.current : rows, holding };
 }
 
+/**
+ * The line over the action rail while a blocker waits for its attacker. The
+ * player can move and scale the rail, so the line is placed from where the rail
+ * is drawn: above it, below it when there is no room above, and pushed sideways
+ * to stay on screen.
+ */
+function BlockPrompt({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Moving or resizing the rail re-renders this, and the line is placed again.
+  usePreferencesStore((s) => s.flexLayout);
+  const place = useCallback(() => {
+    const prompt = ref.current;
+    const rail = prompt?.offsetParent;
+    if (!prompt || !rail || !prompt.offsetWidth) return;
+    Object.assign(prompt.style, { top: "", bottom: "", marginTop: "", maxWidth: "", transform: "" });
+    // Screen pixels: the rail may be drawn scaled.
+    const scale = prompt.getBoundingClientRect().width / prompt.offsetWidth;
+    if (!scale) return;
+    prompt.style.maxWidth = `${(window.innerWidth - 32) / scale}px`;
+    // 12 is the `mb-3` gap to the rail.
+    if (rail.getBoundingClientRect().top < prompt.getBoundingClientRect().height + 12 * scale) {
+      Object.assign(prompt.style, { top: "100%", bottom: "auto", marginTop: "12px" });
+    }
+    const { left, right } = prompt.getBoundingClientRect();
+    const shift = left < 0 ? 8 - left : right > window.innerWidth ? window.innerWidth - 8 - right : 0;
+    if (shift) prompt.style.transform = `translateX(${shift / scale}px)`;
+  }, []);
+  // Every render, and once more a frame later: the rail settles its own offset after its children.
+  useLayoutEffect(() => {
+    place();
+    const frame = requestAnimationFrame(place);
+    return () => cancelAnimationFrame(frame);
+  });
+  useEffect(() => {
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [place]);
+  // DraggableWidget moves the rail by its inline transform while it is dragged, which renders nothing here.
+  useEffect(() => {
+    const widget = ref.current?.closest("[data-flex-zone]");
+    if (!widget) return;
+    const observer = new MutationObserver(place);
+    observer.observe(widget, { attributes: true, attributeFilter: ["style"] });
+    return () => observer.disconnect();
+  }, [place]);
+  return (
+    <div ref={ref} data-block-prompt="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
+      {text}
+    </div>
+  );
+}
+
 export function ActionButton() {
   const { t } = useTranslation("game");
   const panelRef = useRef<HTMLDivElement>(null);
@@ -214,6 +267,26 @@ export function ActionButton() {
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
+  // The window closes with the attack buttons: when the attack is over, is no longer this player's
+  // to declare, or belongs to another turn or game. Anything else that changes meanwhile (a new
+  // token, an untapped creature, a departed opponent) leaves it open; the window itself drops a
+  // target that is gone. The seat the prompt names is no sign of another attack: when it leaves,
+  // a teammate takes over the same declaration (CR 805.10b).
+  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
+  useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
+  // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
+  // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
+  // keep their targets.
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.valid_attacker_ids : null;
+  useLayoutEffect(() => {
+    if (!listedAttackers) return;
+    const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
+    const listed = selected.filter((id) => listedAttackers.includes(id));
+    if (listed.length === selected.length) return;
+    selectAllAttackers(listed);
+    if (listed.length === 0) setShowTargetPicker(false);
+  }, [listedAttackers]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -348,6 +421,8 @@ export function ActionButton() {
   }
 
   function handleClearAttackers() {
+    // Reachable with the window moved aside: it goes too, or its Cancel would bring back its tab.
+    setShowTargetPicker(false);
     clearCombatSelection();
     setCombatMode("attackers");
   }
@@ -398,13 +473,15 @@ export function ActionButton() {
     : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step";
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
-  // The request ends when the current turn does, whoever's turn it is, and reads End turn on every turn (Howard 2026-12-18).
-  const passTurnLabel = t("actionButton.endTurn");
+  // The request ends when the current turn does, whoever's turn it is; a turn that is not yours is not yours to end, so there it reads Pass All.
+  // The press guard tells the two apart: a press that began on End turn never passes the next player's turn.
+  const passTurnLabel = otherTurn ? t("actionButton.passAll") : t("actionButton.endTurn");
   const passWordList = passTurnLabel.split(" ");
   const passLast = passWordList.pop() ?? "";
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";
   const passTurnButton = (
-    <button {...corner("turn", "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+    <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+      data-corner-guard-keys=""
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => void dispatchPassTurn()}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}
@@ -542,6 +619,7 @@ export function ActionButton() {
               </button>
             ) : (
               <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary")}
+                data-corner-confirmation={skipArmed === "attackers" ? "" : undefined}
                 data-corner-guard-keys=""
                 disabled={actionBlocked}
                 onClick={() => handleSkipConfirm("attackers")}
@@ -600,6 +678,7 @@ export function ActionButton() {
             ) : (
               <>
                 <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary")}
+                  data-corner-confirmation={skipArmed === "blockers" ? "" : undefined}
                   data-corner-guard-keys=""
                   disabled={actionBlocked}
                   onClick={() => handleSkipConfirm("blockers")}
@@ -684,9 +763,7 @@ export function ActionButton() {
       </div>
 
       {mode === "combat-blockers" && pendingBlocker !== null && (
-        <div className="absolute bottom-full right-0 mb-3 whitespace-nowrap rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
-          {t("actionButton.selectAttackerForBlocker")}
-        </div>
+        <BlockPrompt text={t("actionButton.selectAttackerForBlocker")} />
       )}
 
       {showTargetPicker && (

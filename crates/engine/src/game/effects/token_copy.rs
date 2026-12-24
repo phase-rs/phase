@@ -22,7 +22,7 @@ use crate::types::card_type::CardType;
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext, ChainStep,
     CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
     PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
     PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
@@ -40,6 +40,7 @@ use crate::types::resolved_commands::{
     ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -141,9 +142,9 @@ pub(crate) fn resolve_copy_token_specs(
     // object refs and the resolver creates one copy per target.
     //
     // Zone-eligibility: unlike `Bounce` / `ChangeZone`, a copy source other
-    // than the ability's own source is read live through `copy_source`
-    // (`compute_current_copiable_values`, which is zone-agnostic) — so such
-    // a source in the graveyard is fine.
+    // than the ability's own source is read through `copy_source`: an
+    // incarnation the trigger event names by its last-known copiable values
+    // once it has left (CR 608.2h), any other referent live.
     //
     // CR 109.4 + CR 115.1: `CopyTokenOf` may carry a *player* target in
     // `ability.targets` — the `owner` slot for "target opponent creates a
@@ -152,37 +153,15 @@ pub(crate) fn resolve_copy_token_specs(
     // otherwise see the owner player as a non-empty `ability.targets` and
     // fail to fall back to the source object. Resolve against an
     // object-only view so the two axes never cross-contaminate.
-    let object_only_ability;
-    let resolution_ability = if ability
-        .targets
-        .iter()
-        .any(|t| matches!(t, TargetRef::Player(_)))
-    {
-        let mut narrowed = ability.clone();
-        // An occurrence projection: object occurrences keep their pins.
-        let objects: Vec<usize> = narrowed
-            .targets
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
-            .map(|(position, _)| position)
-            .collect();
-        narrowed.project_target_occurrences(&objects);
-        object_only_ability = narrowed;
-        &object_only_ability
-    } else {
-        ability
-    };
+    let resolution_ability = object_only_view(ability);
+    let resolution_ability = resolution_ability.as_ref();
 
-    // CR 608.2h + CR 707.2: "a copy of this creature" (`SelfRef`) reads its own
-    // source through `copy_source`, which supplies the source's last-known
-    // copiable values once it has left the zone the ability identified it in.
-    // An inferred own-source "copy of it" (`ParentTarget` / `None` with no
-    // propagated targets) reads the source the same way, so a departed source
-    // still supplies its last-known copiable values (Nacatl War-Pride ruling).
-    let reads_own_source = copies_own_source(&ability.effect)
-        || (source_filter.is_none()
-            && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let reads_own_source = reads_own_copy_source(
+        state,
+        resolution_ability,
+        state.current_trigger_event.as_ref(),
+        &state.current_trigger_events,
+    );
     let attached_sources = if copies_attachment_host(&ability.effect) {
         // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
         match targeting::source_attachment_host_provenance(state, ability) {
@@ -320,8 +299,17 @@ pub(crate) fn resolve_copy_token_specs(
         copy_source_ids
             .into_iter()
             .map(|id| {
-                copy_source(state, ability, CopySourceReferent::Object(id))
-                    .ok_or(EffectError::ObjectNotFound(id))
+                let referent = state
+                    .current_trigger_event
+                    .as_ref()
+                    .and_then(|event| {
+                        targeting::event_context_incarnation(target_filter, event, id)
+                    })
+                    .map_or(
+                        CopySourceReferent::Object(id),
+                        CopySourceReferent::Incarnation,
+                    );
+                copy_source(state, ability, referent).ok_or(EffectError::ObjectNotFound(id))
             })
             .collect::<Result<_, _>>()?
     };
@@ -548,6 +536,8 @@ pub(crate) enum CopySourceReferent {
     OwnSource,
     /// An object the effect's route identified at resolution.
     Object(ObjectId),
+    /// An exact incarnation a triggering event named.
+    Incarnation(ObjectIncarnationRef),
 }
 
 fn copies_attachment_host(effect: &Effect) -> bool {
@@ -708,30 +698,28 @@ fn can_supplement_graveyard_front(
             ))
 }
 
-/// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
-/// An older save can lack that observation in either orientation.
-pub(crate) fn lacks_departed_attachment_copy_observation(
+/// CR 707.8a: what a battlefield departure with no observed copy source still
+/// establishes about the departed permanent's other face.
+enum UnobservedFaces {
+    /// Face down, or a verified single-faced card: the last-known values are the whole copy.
+    ValuesOnly,
+    /// A front-up double-faced card in the public graveyard whose other face is proven as printed.
+    PrintedFront,
+    /// Nothing establishes the departed permanent's other face.
+    Unestablished,
+}
+
+fn unobserved_departure_faces(
     state: &GameState,
-    ability: &ResolvedAbility,
-) -> bool {
-    if !copies_attachment_host(&ability.effect) {
-        return false;
-    }
-    let HostProvenance::Departed {
-        host,
-        record: index,
-    } = targeting::source_attachment_host_provenance(state, ability)
-    else {
-        return false;
-    };
-    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
-        return false;
-    };
-    if record.departure_copy.is_some() || context.face_down {
-        return false;
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+) -> UnobservedFaces {
+    if context.face_down {
+        return UnobservedFaces::ValuesOnly;
     }
     if context.transformed_permanent {
-        return true;
+        return UnobservedFaces::Unestablished;
     }
 
     // Outside the public graveyard the arrival proves shape only. A stash
@@ -745,14 +733,133 @@ pub(crate) fn lacks_departed_attachment_copy_observation(
             && card.merged_components.is_empty()
             && card.layer1_copy_effect.is_none()
     }) else {
-        return true;
+        return UnobservedFaces::Unestablished;
     };
     if stored_copyable_other_face(card).is_none() {
+        return UnobservedFaces::ValuesOnly;
+    }
+    if record.to_zone == Zone::Graveyard
+        && last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+            can_supplement_graveyard_front(state, record, index, context, card, values)
+        })
+    {
+        UnobservedFaces::PrintedFront
+    } else {
+        UnobservedFaces::Unestablished
+    }
+}
+
+/// CR 608.2h + CR 707.8a: a pending token copy of a permanent that left the battlefield
+/// needs both of its faces, which an older save may not have recorded. `bound`
+/// is as in [`reads_unobserved_double_face`].
+pub(crate) fn lacks_departed_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    lacks_attachment_host_observation(state, ability)
+        || reads_unobserved_double_face(state, ability, bound, event, batch)
+}
+
+/// `CopySource::departed_attachment_host` supplements a printed front and
+/// reads an empty observation as no copy, so only an absent one is incomplete.
+fn lacks_attachment_host_observation(state: &GameState, ability: &ResolvedAbility) -> bool {
+    if !copies_attachment_host(&ability.effect) {
         return false;
     }
-    record.to_zone != Zone::Graveyard
-        || !last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
-            can_supplement_graveyard_front(state, record, index, context, card, values)
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    record.departure_copy.is_none()
+        && matches!(
+            unobserved_departure_faces(state, record, index, context),
+            UnobservedFaces::Unestablished
+        )
+}
+
+/// CR 707.8a + CR 707.8: the guard's face-read key: only an effect that creates a
+/// token copy reads a departed donor's other face; an object that becomes a copy
+/// takes the face that's up.
+fn creates_copy_token(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf { .. } | Effect::Myriad | Effect::Encore
+    )
+}
+
+/// `CopySource::last_known` reads a departed own-source or event-named donor
+/// without supplementing it, so only a verified single face is complete
+/// without an observed source.
+/// `bound` is `node` holding the targets it resolves with, `None` where an
+/// earlier instruction produces them during the resolution; the own-source
+/// donor is what the resolver binds for it.
+fn reads_unobserved_double_face(
+    state: &GameState,
+    node: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    let own = (creates_copy_token(&node.effect)
+        && match bound {
+            Some(bound) => reads_own_copy_source(state, bound, event, batch),
+            // CR 608.2c: "it" names what the earlier instruction produces, not the ability's source.
+            None => copies_own_source(&node.effect),
+        })
+    .then(|| captured_own_source(node))
+    .flatten();
+    let named = match (&node.effect, event) {
+        (Effect::CopyTokenOf { target, .. }, Some(event))
+            if !copies_attachment_host(&node.effect) =>
+        {
+            Some((target, event))
+        }
+        _ => None,
+    };
+    let reads_donor = |donor: ObjectIncarnationRef| {
+        own == Some(donor)
+            || named.is_some_and(|(target, event)| {
+                targeting::event_context_incarnation(target, event, donor.object_id) == Some(donor)
+            })
+    };
+    let unobserved = (own.is_some() || named.is_some())
+        && state
+            .zone_changes_this_turn
+            .iter()
+            .enumerate()
+            .any(|(index, record)| {
+                record.from_zone == Some(Zone::Battlefield)
+                    && record
+                        .departure_copy
+                        .as_ref()
+                        .is_none_or(|observation| observation.source.is_none())
+                    && record.trigger_source_context().is_some_and(|context| {
+                        reads_donor(context.identity.reference)
+                            && !matches!(
+                                unobserved_departure_faces(state, record, index, context),
+                                UnobservedFaces::ValuesOnly
+                            )
+                    })
+            });
+    let parent = bound.unwrap_or(node);
+    unobserved
+        || node.child_links().any(|(step, child)| {
+            let handed = match step {
+                ChainStep::SubAbility => super::stack_reach::handed_child(parent, child),
+                ChainStep::ElseAbility | ChainStep::CoinFlipBranch { .. } => {
+                    Some(Cow::Borrowed(child))
+                }
+            };
+            reads_unobserved_double_face(state, child, handed.as_deref(), event, batch)
         })
 }
 
@@ -794,12 +901,39 @@ impl CopySource {
         })
     }
 
-    /// CR 608.2h + CR 707.2: the last-known copiable values of the exact
-    /// incarnation `incarnation`, recorded as it left a public zone. The
-    /// display routing is derived as the departed-source reader in
+    /// CR 608.2h + CR 707.2 + CR 707.8a: the exact incarnation `incarnation`
+    /// as it left a public zone. A battlefield departure reads its departure
+    /// observation whole; a stack departure reads its last-known copiable
+    /// values with the faces and display of its last stack object. Otherwise
+    /// the copy has only the last-known values, and the display routing is
+    /// derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
+        if let Some(donor) = state
+            .incarnation_departure_record(incarnation)
+            .and_then(|record| record.departure_copy.as_ref())
+            .and_then(|observation| observation.source.as_deref())
+        {
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
         let values = last_known_copiable_values(state, incarnation)?.clone();
+        if let Some(spell) = state
+            .departed_stack_spells
+            .get(&incarnation.object_id)
+            .and_then(|history| history.get(&incarnation.incarnation))
+        {
+            return Some(Self {
+                incarnation,
+                departure_faces: double_faces_of(&spell.object, &values),
+                display: spell.object.display_identity(),
+                values,
+            });
+        }
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -891,6 +1025,12 @@ pub(crate) fn copy_source(
 ) -> Option<CopySource> {
     match referent {
         CopySourceReferent::Object(id) => CopySource::live(state, id),
+        // CR 400.7 + CR 608.2h: once the named incarnation has left, the copy
+        // reads its last-known copiable values, never its new object.
+        CopySourceReferent::Incarnation(pin) if pin.is_current(state) => {
+            CopySource::live(state, pin.object_id)
+        }
+        CopySourceReferent::Incarnation(pin) => CopySource::last_known(state, pin),
         CopySourceReferent::OwnSource if ability.source_is_current(state) => {
             CopySource::live(state, ability.source_id)
         }
@@ -903,8 +1043,8 @@ pub(crate) fn copy_source(
 /// CR 707.8a: the faces a token copy of `source` gets. `None` unless the copy
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
-/// the face that's up (CR 707.8). A departed attachment donor carries the faces
-/// from its exact departure observation.
+/// the face that's up (CR 707.8). A departed donor carries the faces
+/// it had as it left.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
 /// answers whether the donor is double-faced. The checks here are the copy's own:
@@ -1020,6 +1160,46 @@ fn scratch_face_object() -> GameObject {
         String::new(),
         Zone::Battlefield,
     )
+}
+
+/// CR 115.1 + CR 707.2: `ability` without its player targets, the view the copy
+/// source axis reads. The original ability keeps them for the token's recipient.
+fn object_only_view(ability: &ResolvedAbility) -> Cow<'_, ResolvedAbility> {
+    if !ability
+        .targets
+        .iter()
+        .any(|t| matches!(t, TargetRef::Player(_)))
+    {
+        return Cow::Borrowed(ability);
+    }
+    let mut narrowed = ability.clone();
+    // An occurrence projection: object occurrences keep their pins.
+    let objects: Vec<usize> = narrowed
+        .targets
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
+        .map(|(position, _)| position)
+        .collect();
+    narrowed.project_target_occurrences(&objects);
+    Cow::Owned(narrowed)
+}
+
+/// CR 608.2h + CR 707.2: whether the copy instruction `ability`, holding the
+/// targets it resolves with under trigger `event` and `batch`, reads its
+/// ability's own source (Nacatl War-Pride ruling).
+fn reads_own_copy_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    copies_own_source(&ability.effect)
+        || matches!(
+            &ability.effect,
+            Effect::CopyTokenOf { target, source_filter: None, .. }
+                if targeting::infers_own_source(state, &object_only_view(ability), target, event, batch)
+        )
 }
 
 /// CR 707.2: whether `effect` copies its ability's own source: "a copy of
@@ -1533,10 +1713,9 @@ fn is_cast_payment_gated_trigger(trig: &TriggerDefinition) -> bool {
 fn strip_spell_casting_copiable_characteristics(obj: &mut GameObject) {
     obj.keywords.retain(|kw| !kw.is_spell_casting_only());
     obj.base_keywords.retain(|kw| !kw.is_spell_casting_only());
-    obj.trigger_definitions
-        .retain(|entry| !is_cast_payment_gated_trigger(entry.definition()));
-    Arc::make_mut(&mut obj.base_trigger_definitions)
-        .retain(|trig| !is_cast_payment_gated_trigger(trig));
+    // Only the token's own slots need this. A granted offspring (Zinnia, Valley's Voice) installs its
+    // paid trigger among the resolving permanent's own base slots, so a copy carries it there too.
+    obj.retain_trigger_base_definitions(|trig| !is_cast_payment_gated_trigger(trig));
 }
 
 /// CR 111.10 + CR 702.175a: When a card-related token preset exists (Offspring,
@@ -3442,7 +3621,7 @@ fn apply_token_modifications(
             // as their source.
             ContinuousModification::GrantTrigger { trigger } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.push_printed_trigger((**trigger).clone());
+                    token.push_copy_exception_trigger((**trigger).clone());
                 }
             }
             // CR 707.9a: "except it has \"<activated/static ability>\"" — the
@@ -3808,7 +3987,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }
             ContinuousModification::GrantTrigger { trigger } => {
-                token.push_printed_trigger((**trigger).clone());
+                token.push_copy_exception_trigger((**trigger).clone());
             }
             ContinuousModification::GrantAbility { definition } => {
                 Arc::make_mut(&mut token.abilities).push((**definition).clone());
@@ -8233,9 +8412,7 @@ mod tests {
     /// CR 400.7: the faces are read only from the object the copy read its values
     /// from. The live object under the donor's id is a later object (its
     /// incarnation moved on) with a different stored face, and the capture never
-    /// reads that face. This asserts the guard only: whether a departed donor's
-    /// token is single-faced is a known gap, not the CR 707.8a answer, and is not
-    /// asserted here. Nearest printed board: Saw in Half ("Destroy target
+    /// reads that face. This asserts the guard only. Nearest printed board: Saw in Half ("Destroy target
     /// creature. If that creature dies this way, its controller creates two tokens
     /// that are copies of that creature, …") destroying Kessig Prowler.
     #[test]

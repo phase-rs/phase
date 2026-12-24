@@ -25,6 +25,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
     super::engine::refresh_equip_target_offer(state);
+    super::engine::withdraw_prohibited_tap_payment_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -1312,6 +1313,8 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.

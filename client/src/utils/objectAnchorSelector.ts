@@ -36,7 +36,7 @@ export function playerAnchorSelectors(playerId: PlayerId): AnchorSelectors {
 
 /** Where a swing or damage effect on a seat lands: the life total on its
  *  plate, then the plate itself, then the same on its rail tab. Attack arrows
- *  stop at the plate edge instead; see `useAttackerArrowPositions`. */
+ *  stop at the plate edge instead; see `plateTipPoint`. */
 export function playerStruckSelectors(playerId: PlayerId): AnchorSelectors {
   return playerAnchorSelectors(playerId).flatMap((plate) => [`${plate} [data-life-total="${playerId}"]`, plate]);
 }

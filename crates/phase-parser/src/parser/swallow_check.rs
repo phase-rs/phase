@@ -2986,6 +2986,7 @@ fn copy_cast_exile_quantifier<'a>(cleaned: &'a str, parsed: &ParsedAbilities) ->
         },
         cost,
         count: None,
+        constraint: None,
     } = &*consumer.effect
     else {
         return None;
@@ -14207,6 +14208,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             },
         )
         .unless_pay(UnlessPayModifier {
+            kind: Default::default(),
             cost,
             payer: TargetFilter::Controller,
         })
@@ -15645,6 +15647,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             },
             cost: ManaCost::zero(),
             count: None,
+            constraint: None,
         };
         assert!(super::effect_has_internal_optionality(&effect));
     }
@@ -19814,6 +19817,7 @@ mod detect_condition_if_replacement_exemption_tests {
                 },
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
         ))
     }
@@ -20895,6 +20899,7 @@ mod typed_carrier_tests {
             .as_deref_mut()
             .expect("copy consumer");
         consumer.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },

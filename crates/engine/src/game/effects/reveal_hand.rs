@@ -18,6 +18,45 @@ use crate::types::resolved_commands::{
     ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
 };
 
+/// CR 608.2c + CR 701.20b: a public whole hand is its own disclosure,
+/// including when empty.
+fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Vec<ObjectId>) {
+    let Some(target) = crate::types::ability::whole_hand_reveal_target(&ability.effect) else {
+        return;
+    };
+    // CR 608.2f: a seat of "each player reveals their hand" leaves any combined
+    // publication to its clause. `scoped_player` alone does not mark a seat: a
+    // damage trigger also binds its damaged player.
+    if ability.scoped_player.is_some()
+        && matches!(
+            target,
+            TargetFilter::Controller | TargetFilter::ScopedPlayer
+        )
+    {
+        return;
+    }
+
+    // CR 400.7: the disclosed cards are still the live objects. An older
+    // departure under the same storage id can describe a different object.
+    let mut origins: Vec<_> = hand
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                super::TrackedMemberOrigin {
+                    departed_from: None,
+                    departure_incarnation: state.objects[&id].incarnation,
+                },
+            )
+        })
+        .collect();
+    let set = super::publish_reveal_result(state, hand);
+    if !origins.is_empty() {
+        origins.sort_unstable_by_key(|(id, _)| *id);
+        crate::game::ledger::rewrite_tracked_set(state, set, |row| row.origins = Some(origins));
+    }
+}
+
 /// CR 701.20a / CR 701.20e: RevealHand — reveal or privately look at a target
 /// player's hand, then optionally let the caster choose a card.
 ///
@@ -256,6 +295,7 @@ pub fn resolve(
     let chooser = ability.original_controller.unwrap_or(ability.controller);
 
     if hand.is_empty() {
+        publish_whole_hand(state, ability, hand);
         if needs_reveal_choice {
             // CR 608.2c + issue #4950: an empty hand is the degenerate
             // empty-eligible case — a choice was required and there is nothing
@@ -325,6 +365,7 @@ pub fn resolve(
     }
 
     if !needs_reveal_choice {
+        publish_whole_hand(state, ability, hand);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
             source_id: ability.source_id,

@@ -316,7 +316,11 @@ fn run_counter_chain(
         ObjectId(9000),
         P1,
     );
-    ability.unless_pay = Some(UnlessPayModifier { cost, payer });
+    ability.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
+        cost,
+        payer,
+    });
     let mut events = Vec::new();
     resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0)
         .expect("the counter chain resolves");
@@ -1037,6 +1041,7 @@ fn payment_outcome_independent_sibling_follows_counter_or_paid_suppression() {
             P1,
         );
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_cost(),
             payer: TargetFilter::ParentTargetController,
         });
@@ -1096,6 +1101,7 @@ fn paid_suppression_skips_a_dependent_step_to_the_next_independent_instruction()
             P1,
         );
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_cost(),
             payer: TargetFilter::ParentTargetController,
         });

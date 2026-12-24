@@ -61,7 +61,7 @@ use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
-    ChoiceType, ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator,
+    ChoiceType, ChooseOneOfKind, CoinFlipCall, CoinFlipRun, CombatDamageScope, Comparator,
     ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
     CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
@@ -1596,6 +1596,7 @@ fn parse_krark_coin_flip_replacement(text: &str, lower: &str) -> Option<Replacem
             // replacement applier sees, then ignore all but one (CR 705.1).
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: CoinFlipCall::Called,
                     count: QuantityExpr::Multiply {
                         factor: 2,
                         inner: Box::new(QuantityExpr::Ref {
@@ -7878,7 +7879,7 @@ pub(crate) fn triggering_spell_entry_rider(
         AbilityKind::Spell,
         Effect::AddTargetReplacement {
             replacement: Box::new(replacement),
-            target: TargetFilter::None,
+            target: TargetFilter::None.into(),
         },
     )
 }
@@ -8793,7 +8794,7 @@ pub(crate) fn parse_windowed_enter_wasnt_cast_exile_install(
     let def = parse_creature_enter_wasnt_cast_exile_replacement(norm_lower, original_text)?;
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -9257,7 +9258,7 @@ fn parse_graveyard_exile_replacement(
 /// same family — the mirror image of [`parse_graveyard_exile_replacement`].
 ///
 /// Accepts exactly the definitions that one declines (a stated window) and wraps
-/// them in `Effect::AddTargetReplacement { target: TargetFilter::None }`, the
+/// them in `Effect::AddTargetReplacement` with a `TargetFilter::None` operand, the
 /// engine's existing "install this self-contained definition globally" slot
 /// (`game/effects/add_target_replacement.rs`). The resolver anchors
 /// `source_controller` to the resolving ability's controller, so a
@@ -9280,7 +9281,7 @@ pub(crate) fn parse_windowed_graveyard_redirect_install(text: &str) -> Option<Ef
     def.expiry.as_ref()?;
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -10911,7 +10912,7 @@ pub(crate) fn parse_oneshot_enter_as_copy_replacement(norm_lower: &str) -> Optio
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -14821,6 +14822,7 @@ fn token_description_to_spec(
         // Replacement-created tokens carry no blocking rider either.
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
         blocking_choice: Default::default(),
     })
 }
@@ -17689,6 +17691,27 @@ pub(crate) fn rewrite_triggering_source_to_post_replacement_damage_source(
     }
 }
 
+/// CR 614.10 + CR 500.7: The whole sentence "if <subject> would begin an extra
+/// turn, that player skips that turn instead", returning the players the subject
+/// names. The match consumes the line, so another subject, consequent or outer
+/// condition is not claimed.
+fn parse_extra_turn_skip(input: &str) -> OracleResult<'_, ReplacementPlayerScope> {
+    all_consuming(delimited(
+        tag("if "),
+        alt((
+            value(ReplacementPlayerScope::Opponent, tag("an opponent")),
+            value(ReplacementPlayerScope::AnyPlayer, tag("a player")),
+        )),
+        (
+            tag(" would "),
+            alt((tag("begin"), tag("take"))),
+            tag(" an extra turn, that player skips that turn instead"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// CR 614.1a: Parse event substitution replacement effects.
 /// Handles patterns where an event is completely skipped or replaced with a different outcome:
 /// - "if [player] would begin an extra turn, that player skips that turn instead"
@@ -17698,17 +17721,16 @@ fn parse_event_substitution_replacement(
     norm_lower: &str,
     original_text: &str,
 ) -> Option<ReplacementDefinition> {
-    // CR 500.7 + CR 614.10: "would begin an extra turn" / "would take an extra turn"
-    // — Stranglehold ("that player skips that turn instead") and similar.
-    // `OnlyExtraTurn` gates the replacement to fire only for extra turns.
-    if nom_primitives::scan_contains(norm_lower, "would begin an extra turn")
-        || nom_primitives::scan_contains(norm_lower, "would take an extra turn")
-    {
-        return Some(
-            ReplacementDefinition::new(ReplacementEvent::BeginTurn)
-                .condition(ReplacementCondition::OnlyExtraTurn)
-                .description(original_text.to_string()),
-        );
+    // CR 500.7 + CR 614.10: an extra-turn skip. "an opponent" (Stranglehold,
+    // Trouble in Pairs) spares the controller's side; "a player" (Ugin's Nexus,
+    // Gerrard's Hourglass Pendant) does not. `OnlyExtraTurn` gates the
+    // replacement to fire only for extra turns.
+    if let Ok((_, scope)) = parse_extra_turn_skip(norm_lower) {
+        let mut def = ReplacementDefinition::new(ReplacementEvent::BeginTurn)
+            .condition(ReplacementCondition::OnlyExtraTurn)
+            .description(original_text.to_string());
+        def.valid_player = Some(scope);
+        return Some(def);
     }
 
     // "would lose the game" — Platinum Angel, Lich's Mastery
@@ -31696,13 +31718,39 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
     #[test]
     fn event_substitution_extra_turn_skip() {
-        // CR 614.1a: "If a player would begin an extra turn, that player skips that turn instead."
-        let def = parse_replacement_line(
-            "If a player would begin an extra turn, that player skips that turn instead.",
-            "Stranglehold",
-        )
-        .unwrap();
-        assert_eq!(def.event, ReplacementEvent::BeginTurn);
+        // CR 614.10: the printed lines of Ugin's Nexus ("a player") and
+        // Stranglehold ("an opponent").
+        for (line, card, scope) in [
+            (
+                "If a player would begin an extra turn, that player skips that turn instead.",
+                "Ugin's Nexus",
+                ReplacementPlayerScope::AnyPlayer,
+            ),
+            (
+                "If an opponent would begin an extra turn, that player skips that turn instead.",
+                "Stranglehold",
+                ReplacementPlayerScope::Opponent,
+            ),
+        ] {
+            let def = parse_replacement_line(line, card).unwrap();
+            assert_eq!(def.event, ReplacementEvent::BeginTurn);
+            assert_eq!(def.condition, Some(ReplacementCondition::OnlyExtraTurn));
+            assert_eq!(def.valid_player, Some(scope));
+        }
+
+        // No printed card has these shapes; each varies one part of the
+        // sentence above, which this arm must then leave unclaimed.
+        for line in [
+            "If you would begin an extra turn, that player skips that turn instead.",
+            "If an opponent would begin an extra turn, that player loses 2 life instead.",
+            "If an opponent would begin an extra turn, that player skips that turn instead. Scry 1.",
+        ] {
+            assert_ne!(
+                parse_replacement_line(line, "Stranglehold").map(|def| def.event),
+                Some(ReplacementEvent::BeginTurn),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -32611,7 +32659,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", exec.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         assert!(
             replacement.consume_on_apply,
             "floating install must be one-shot (CR 614.1c: one qualifying entry, then gone)"
@@ -32696,7 +32744,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", exec.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         assert!(
             replacement.consume_on_apply,
             "floating install must be one-shot, or it would apply to a later, \
@@ -33028,7 +33076,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", execute.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         replacement
     }
 
@@ -38871,7 +38919,11 @@ mod snapshot_tests {
         else {
             panic!("expected AddTargetReplacement");
         };
-        assert_eq!(target, TargetFilter::None, "shield is a global install");
+        assert_eq!(
+            target.filter(),
+            Some(&TargetFilter::None),
+            "shield is a global install"
+        );
         assert_eq!(replacement.event, ReplacementEvent::ChangeZone);
         assert_eq!(replacement.destination_zone, Some(Zone::Battlefield));
         assert_eq!(
@@ -38940,8 +38992,8 @@ mod snapshot_tests {
             );
         };
         assert_eq!(
-            target,
-            &TargetFilter::None,
+            target.filter(),
+            Some(&TargetFilter::None),
             "Mystic installs a global entry shield"
         );
         let execute = replacement.execute.as_ref().expect("copy execute");

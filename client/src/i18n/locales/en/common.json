@@ -74,7 +74,10 @@
     "label": "Combo Detector (experimental)",
     "title": "Detect infinite loops: end mandatory loops automatically, offer shortcuts for loops a player controls, and show ∞ resources (off by default)",
     "off": "Off",
-    "interactive": "Interactive"
+    "interactive": "Interactive",
+    "tournament": "Tournament",
+    "interactiveTitle": "Mandatory loops end automatically; loops a player controls are offered as shortcuts.",
+    "tournamentTitle": "Hold Ctrl (⌘ on Mac) from your loop's first play until its last step resolves; only loops you play while holding it are offered to you. Mandatory loops end automatically only while a player is holding the key. An AI player holds it through each of its own turns."
   },
   "gameMenu": {
     "sections": {
@@ -230,8 +233,8 @@
         "body": "Resolve means you pass priority so the top spell or ability on the stack can resolve if everyone else also passes."
       },
       "passToEnd": {
-        "title": "End turn",
-        "body": "End turn keeps passing priority until the current turn ends, on any player's turn, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it."
+        "title": "End turn / Pass All",
+        "body": "End turn on your turn, or Pass All on another player's turn, keeps passing priority until the current turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it."
       },
       "manaPayment": {
         "title": "Mana payment",

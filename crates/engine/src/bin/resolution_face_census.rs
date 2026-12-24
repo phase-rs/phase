@@ -679,7 +679,7 @@ fn place_candidate(
     object.zone = origin.zone();
     if alt_hand {
         let keyword = Keyword::Suspend {
-            count: 1,
+            count: engine::types::keywords::SuspendCount::Fixed(1),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 2,
