@@ -4735,7 +4735,7 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
     }
 }
 
-/// CR 120.1 + CR 109.4 + CR 608.2c: On an ACTIVE-voice damage trigger whose
+/// CR 120.1 + CR 109.4 + CR 608.2c: On a damage trigger whose
 /// recipient is an object ("Whenever ~ deals damage to a creature, that
 /// creature's controller …"), rebind the possessive anaphor's player reference
 /// from the dealer-derived `ParentTargetController` / `TriggeringSpellController`
