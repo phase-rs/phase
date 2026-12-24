@@ -1874,7 +1874,7 @@ fn legacy_payment_checkpoint_refuses_missing_departed_copy_observation() {
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated);
     assert!(
         matches!(result, Err(PersistedRestoreError::UnsupportedStackObject(reason))
-        if reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:")),
+        if reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_COPY:")),
         "{result:?}"
     );
 
