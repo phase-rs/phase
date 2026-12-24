@@ -931,8 +931,9 @@ fn viewer_copy_projection(
 /// Loop-shortcut detection reads it as is, through [`proposer_hidden_view`], which applies the
 /// two leaves that HIDE to build a detection-drive clone. A copy sent to a viewer starts from it
 /// and hides more ([`viewer_copy_projection`]): the hands of every seat outside the viewer's
-/// side, alive or not, and cards that left the game from a hidden zone.
-/// [`filter_state_for_viewer`] applies all three leaves of that.
+/// side, alive or not (except the last hand of a finished match, `final_hand_stays_open`), and
+/// cards that left the game from a hidden zone. [`filter_state_for_viewer`] applies every leaf
+/// of that.
 ///
 /// Behaviour-preserving as a hoist because the collections are DISJOINT — a battlefield
 /// or stack object is in no hand, library, supplementary deck or exile list — and all
