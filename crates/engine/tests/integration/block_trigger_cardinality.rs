@@ -349,16 +349,18 @@ fn bare_becomes_blocked_preserves_single_trigger_for_two_blockers() {
     );
 }
 
+const BEBOP: &str = "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
+
 #[test]
 fn bebop_attack_sibling_preserves_single_printed_trigger() {
-    const BEBOP: &str = "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let source = scenario
-        .add_creature_from_oracle(P0, "Bebop & Rocksteady", 6, 6, BEBOP)
+        .add_creature_from_oracle(P0, "Bebop & Rocksteady", 7, 5, BEBOP)
         .id();
     let mut runner = scenario.build();
     let object = &runner.state().objects[&source];
+    assert_eq!(object.trigger_definitions.len(), 2);
     assert!(object
         .trigger_definitions
         .as_slice()
@@ -368,7 +370,7 @@ fn bebop_attack_sibling_preserves_single_printed_trigger() {
         .trigger_definitions
         .as_slice()
         .iter()
-        .any(|entry| matches!(entry.definition.mode, TriggerMode::Unknown(_))));
+        .any(|entry| entry.definition.mode == TriggerMode::Blocks));
     priority_to(&mut runner, false);
     runner
         .act(GameAction::DeclareAttackers {
@@ -377,11 +379,23 @@ fn bebop_attack_sibling_preserves_single_printed_trigger() {
         })
         .unwrap();
     let observed = count(&runner, source);
-    eprintln!(
-        "MEASURED Bebop & Rocksteady attack sibling triggers={observed}; block remains Unknown"
-    );
     // CR 603.2c: the single declared attacking source triggers its attack ability once.
     assert_eq!(observed, 1);
+}
+
+#[test]
+fn bebop_block_sibling_triggers_once_for_two_assignments() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = scenario.add_creature(P0, "First attacker", 1, 1).id();
+    let second = scenario.add_creature(P0, "Second attacker", 1, 1).id();
+    let source = scenario
+        .add_creature_from_oracle(P1, "Bebop & Rocksteady", 7, 5, BEBOP)
+        .id();
+    scenario.add_enchantment_from_oracle(P1, "High Ground", HIGH_GROUND);
+    let mut runner = scenario.build();
+    declare(&mut runner, &[first, second], &[source]);
+    assert_eq!(count(&runner, source), 1);
 }
 
 #[test]

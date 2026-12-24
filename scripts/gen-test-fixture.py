@@ -67,6 +67,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "alaborn grenadier",
     "ash barrens",
     "bake into a pie",
+    "bebop & rocksteady",
     "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
