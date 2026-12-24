@@ -19469,19 +19469,18 @@ pub(super) fn payment_planner_accepts(
 /// free cast out while `held` pays its other costs. The planner can miss mana
 /// (Simian Spirit Guide in hand). It decides only if the cast asks it too and
 /// would be reversed, or if the mana sources say that nothing is left out.
-/// `paying` is the cost of the prompt the cast stands at, if it pays one.
+/// `prompt` is where the cast stands once its costs are being paid.
 pub(super) fn mana_refusal_is_final(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
-    paying: Option<&PayCostKind>,
+    prompt: Option<&WaitingFor>,
     cost: &ManaCost,
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> bool {
     // The cast asks the planner without regard to what is held. With nothing
     // held, that is the "no" the caller has.
-    (paying.is_none_or(prompt_cost_is_paid_before_the_mana)
-        && payment_asks_planner(state, player, pending)
+    (payment_asks_planner(state, player, pending, prompt)
         && (held.is_empty() || !payment_planner_accepts(state, player, pending, cost, None)))
         || (mana_sources::reserved_offer_coverage(state, player, pending.object_id, cost, held)
             == mana_sources::ManaCoverage::Complete
@@ -19499,8 +19498,6 @@ pub(super) fn mana_refusal_is_final(
 
 /// CR 601.2g: whether an automatic cast of `pending` is known to ask the payment
 /// planner before its mana payment can open, so that a "no" reverses the cast.
-/// It sees only the costs `pending` lists, not one that a prompt is paying
-/// ([`prompt_cost_is_paid_before_the_mana`]).
 /// Only these two ways count. Any other cast may let its player pay by hand, so
 /// [`mana_refusal_is_final`] refuses it only if the mana count is complete.
 ///
@@ -19510,7 +19507,12 @@ pub(super) fn mana_refusal_is_final(
 /// - [`required_declaration_offerable`] asks after the targets about the spell's
 ///   required cost, with the costs of its modes and imposed ones, or about each
 ///   cost it can choose from. It doesn't if X or a keyword's cost comes first.
-fn payment_asks_planner(state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
+fn payment_asks_planner(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    prompt: Option<&WaitingFor>,
+) -> bool {
     let object_id = pending.object_id;
     let spell = &state.objects[&object_id];
     let keywords = super::casting::effective_spell_keywords_for(
@@ -19519,7 +19521,18 @@ fn payment_asks_planner(state: &GameState, player: PlayerId, pending: &PendingCa
         object_id,
         pending.casting_variant == CastingVariant::Fuse,
     );
-    if available_tap_payment(state, player, object_id, pending.casting_variant).is_some()
+    let opens_unasked = match prompt {
+        // The prompt has taken the cost it pays off the cast.
+        Some(WaitingFor::PayCost {
+            kind, count: 1.., ..
+        }) => !prompt_cost_is_paid_before_the_mana(kind),
+        // Water Whip's waterbend has already opened this payment.
+        Some(WaitingFor::ManaPayment { convoke_mode, .. }) => convoke_mode.is_some(),
+        _ => false,
+    };
+    if opens_unasked
+        || pending.additional_cost_payment_mode.is_some()
+        || available_tap_payment(state, player, object_id, pending.casting_variant).is_some()
         || keywords.contains(&Keyword::Assist)
         || pending_announces_x(pending)
         || has_tapped_replicate_reservation(state, pending)
@@ -19530,10 +19543,29 @@ fn payment_asks_planner(state: &GameState, player: PlayerId, pending: &PendingCa
         return false;
     }
 
+    // Costs already parked on the cast are paid without another question.
+    let parked_costs_known = pending
+        .additional_cost_queue
+        .iter()
+        .map(|instance| &instance.cost)
+        .chain(&pending.additional_cost_flow)
+        .flat_map(mandatory_costs)
+        .chain(&pending.deferred_required_additional_cost)
+        .all(cost_is_paid_before_the_mana);
+    // Once costs are being paid, those are all that is left. A cost paid before
+    // the targets (casualty) or the modes (kicker) comes before the others are
+    // parked.
+    let all_costs_parked = prompt.is_some()
+        && !pending.deferred_target_selection
+        && pending.deferred_modal_choice.is_none();
+    if all_costs_parked || !parked_costs_known {
+        return parked_costs_known;
+    }
+
     // Eliminate the Competition announces X first, and conspire comes before
     // Fling's sacrifice.
-    let declared_after_targets = (pending.ability.chosen_x.is_some()
-        || required_additional_cost_can_declare_x(state, player, object_id).is_none())
+    let declared_after_targets = required_additional_cost_can_declare_x(state, player, object_id)
+        .is_none()
         && (pending.keyword_queue_before_targets
             || build_effective_additional_cost_queue(state, player, object_id).is_empty());
     let own_costs_known = declared_after_targets
@@ -19578,17 +19610,7 @@ fn payment_asks_planner(state: &GameState, player: PlayerId, pending: &PendingCa
                 }))
     };
 
-    // Costs already parked on the cast are paid without another question.
-    own_costs_known
-        && other_costs_known
-        && pending
-            .additional_cost_queue
-            .iter()
-            .map(|instance| &instance.cost)
-            .chain(&pending.additional_cost_flow)
-            .flat_map(mandatory_costs)
-            .chain(&pending.deferred_required_additional_cost)
-            .all(cost_is_paid_before_the_mana)
+    own_costs_known && other_costs_known
 }
 
 /// The costs of `cost` that the caster has to pay, or to choose from. An optional

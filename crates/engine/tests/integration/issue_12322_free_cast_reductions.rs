@@ -640,9 +640,9 @@ fn etali_offers_fling_with_conspire_if_simian_spirit_guide_pays_the_tax() {
 }
 
 // CR 702.78a + CR 601.2h: conspire comes before the spell's own cost (a discard,
-// a tapping or a reveal), so nothing has asked about Thalia's {1} when that cost
-// comes up. All three spells ask the planner once it is paid, and the planner
-// doesn't find the Guide in hand.
+// a tapping, a reveal or a counter), so nothing has asked about Thalia's {1} when
+// that cost comes up. All four spells ask the planner once it is settled, and the
+// planner doesn't find the Guide in hand.
 #[test]
 fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
     let db = shared_card_db().unwrap();
@@ -650,6 +650,7 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
         ("Tormenting Voice", "Wort, the Raidmother", 2),
         ("Shared Discovery", "Raiding Schemes", 3),
         ("Calamity of the Titans", "Raiding Schemes", 0),
+        ("Scarscale Ritual", "Raiding Schemes", 2),
     ] {
         for funding in [
             None,
@@ -670,18 +671,21 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
                 continue;
             };
             cast.accept();
-            let cards = if name == "Shared Discovery" {
-                bears.to_vec()
-            } else {
-                vec![hand[0]]
-            };
-            let prompt = &cast.r.state().waiting_for;
-            assert!(
-                matches!(prompt, WaitingFor::PayCost { player: P0, choices, .. }
-                    if cards.iter().all(|id| choices.contains(id))),
-                "expected the cost of {name}, got {prompt:?}"
-            );
-            cast.act(GameAction::SelectCards { cards });
+            // The engine doesn't ask for Scarscale Ritual's counter yet.
+            if name != "Scarscale Ritual" {
+                let cards = if name == "Shared Discovery" {
+                    bears.to_vec()
+                } else {
+                    vec![hand[0]]
+                };
+                let prompt = &cast.r.state().waiting_for;
+                assert!(
+                    matches!(prompt, WaitingFor::PayCost { player: P0, choices, .. }
+                        if cards.iter().all(|id| choices.contains(id))),
+                    "expected the cost of {name}, got {prompt:?}"
+                );
+                cast.act(GameAction::SelectCards { cards });
+            }
             let state = cast.r.state();
             assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
             assert!(state.objects[&island].tapped);
@@ -691,6 +695,74 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
             cast.assert_finished();
             assert_eq!(cast.zone(cast.spell), Zone::Graveyard);
             assert_eq!(cast.forests_in_hand(), drawn);
+        }
+    }
+}
+
+// CR 702.78a + CR 601.2h: conspire comes before Bone Shards' "sacrifice a creature
+// or discard a card". Without a creature only the discard is left. The cast asks
+// the planner after it, and the planner doesn't find the Guide in hand.
+#[test]
+fn dragonstorm_refuses_bone_shards_with_conspire_if_only_the_discard_can_be_paid() {
+    let db = shared_card_db().unwrap();
+    for with_island in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        s.add_real_card(P0, "Raiding Schemes", Zone::Battlefield, db);
+        s.add_real_card(P0, GUIDE, Zone::Hand, db);
+        let bears = s.add_real_card(P0, BEARS, Zone::Hand, db);
+        let storm = s.add_real_card(P0, "Breaching Dragonstorm", Zone::Hand, db);
+        let shards = s.add_real_card(P0, "Bone Shards", Zone::Library, db);
+        let island = with_island.then(|| s.add_real_card(P0, "Island", Zone::Battlefield, db));
+        // Thalia makes the Dragonstorm cost {5}{R}.
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 6],
+        );
+        let mut r = s.build();
+        engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        r.cast(storm).commit();
+        r.advance_until_stack_empty();
+        assert_eq!(r.state().objects[&storm].zone, Zone::Battlefield);
+        assert!(r.state().players[0].mana_pool.is_empty());
+        let Some(island) = island else {
+            assert_complete(r.state());
+            assert!(r.state().pending_cast.is_none());
+            assert_eq!(r.state().objects[&shards].zone, Zone::Hand);
+            continue;
+        };
+        assert!(!r.state().objects[&island].tapped);
+        let prompt = &r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::OptionalEffectChoice { .. }),
+            "expected the Dragonstorm's offer, got {prompt:?}"
+        );
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        // Thalia is the only target and can be chosen automatically.
+        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+            r.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(thalia)),
+            })
+            .unwrap();
+        }
+        let prompt = &r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::OptionalCostChoice { player: P0, .. }),
+            "expected the choice of costs, got {prompt:?}"
+        );
+        r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
+        r.act(GameAction::SelectCards { cards: vec![bears] })
+            .unwrap();
+        assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(r.state().objects[&island].tapped);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].id, shards);
+        r.resolve_top();
+        assert_complete(r.state());
+        for id in [bears, thalia, shards] {
+            assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
         }
     }
 }

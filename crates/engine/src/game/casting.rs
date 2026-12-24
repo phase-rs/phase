@@ -19635,14 +19635,8 @@ fn trial_resolution_mana_beside_held(
         .map(|id| (id, ReservedUse::Present))
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
-    // The cost that this prompt pays is no longer listed on `pending`.
-    let paying = match prompt {
-        WaitingFor::PayCost {
-            kind, count: 1.., ..
-        } => Some(kind),
-        _ => None,
-    };
-    !casting_costs::mana_refusal_is_final(state, player, pending, paying, &pending.cost, &held)
+    let prompt = Some(prompt);
+    !casting_costs::mana_refusal_is_final(state, player, pending, prompt, &pending.cost, &held)
 }
 
 /// CR 601.2g + CR 601.2h: whether `chosen` can pay a cost that `pay` pays at
