@@ -17414,7 +17414,9 @@ pub enum PlayerFilter {
     /// `GameState::player_attacked_player_this_combat`. It is kind-preserving
     /// (CR 506.3: a creature attacking that player's planeswalker or battle is
     /// not attacking that player), and an attacker removed from combat drops out
-    /// (CR 506.4).
+    /// (CR 506.4). A resolving `player_scope` rider takes the anchor from the
+    /// exact source incarnation the ability came from (CR 400.7), in
+    /// `player_scope_members` via `targeting::source_enchanted_player`.
     OpponentAttackingEnchantedPlayer,
     /// All players.
     All,

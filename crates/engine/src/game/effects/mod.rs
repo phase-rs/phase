@@ -880,10 +880,13 @@ pub(crate) fn matches_player_scope_in_trigger_context(
 /// when the source isn't attached to a player (defensive — the parser only
 /// stamps `OpponentAttackingEnchantedPlayer` on the curse cycle's aura riders).
 ///
-/// This answers for callers that carry no `ResolvedAbility`, from the source's
-/// object id alone. A resolving `player_scope` rider goes through
-/// [`player_scope_members`], which reads the exact source the ability came from
-/// (`targeting::source_enchanted_player`, CR 400.7).
+/// This answers from the source's object id alone, so for a source that left and
+/// returned it reads what the new object enchants (CR 400.7). Every caller of
+/// `matches_player_scope` gets this reading, including the damage and speed
+/// recipient collectors, which no printed card reaches with this scope. A
+/// resolving `player_scope` rider goes through [`player_scope_members`] instead,
+/// which reads the exact source the ability came from
+/// (`targeting::source_enchanted_player`).
 pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
     match crate::game::targeting::resolve_event_context_target_for_event_or_state(
         state,
