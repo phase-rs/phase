@@ -6777,8 +6777,9 @@ fn parse_scoped_player_subject(input: &str) -> OracleResult<'_, TargetFilter> {
 fn infer_pronoun_unless_payer(effect_before_unless: &str) -> Option<TargetFilter> {
     // CR 603.2 + CR 118.12: "that player/that opponent ... unless they pay"
     // refers to the player from the triggering event.
-    // CR 603.2b + CR 102.1: for "at the beginning of each player's upkeep" the
-    // event is the phase beginning, and its player is the active player.
+    // CR 603.2b + CR 805.4d: "that player" is the player identified by this
+    // upkeep firing. A shared team upkeep can produce a separate firing for each
+    // appropriate player.
     if effect_references_that_player(effect_before_unless) {
         return Some(TargetFilter::TriggeringPlayer);
     }

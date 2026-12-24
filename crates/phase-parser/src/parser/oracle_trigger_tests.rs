@@ -19888,8 +19888,9 @@ fn trigger_unless_you_pay_n_life() {
 
 #[test]
 fn trigger_unless_they_pay_life_binds_phase_that_player_to_triggering_player() {
-    // Blood Clock, CR 603.2b + CR 102.1: the triggering event is the upkeep
-    // beginning, so "that player" is that event's player, the active player.
+    // Blood Clock, CR 603.2b + CR 805.4d: "that player" is the player identified
+    // by this upkeep firing. A shared team upkeep can produce a separate firing for
+    // each appropriate player.
     let def = parse_trigger_line(
             "At the beginning of each player's upkeep, that player returns a permanent they control to its owner's hand unless they pay 2 life.",
             "Blood Clock",
