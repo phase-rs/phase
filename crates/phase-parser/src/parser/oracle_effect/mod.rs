@@ -57329,10 +57329,11 @@ fn parse_effect_chain_ir_body(
         // the acting controller to each iterated player (see `resolve_ability_chain`
         // in game/effects/mod.rs) — so cloning the antecedent effect and
         // stamping the recognized scope reuses the SAME machinery as the
-        // explicit-verb riders of this exact cycle ("each opponent attacking
-        // that player gains 2 life"), requiring no new engine variant, resolver,
-        // or scope. Placed before the targeted-opponent form so the scoped
-        // fan-out wins (the two subjects are disjoint: "each …" vs "target …").
+        // cycle's explicit-verb rider (Curse of Bounty: "Each opponent attacking
+        // that player untaps all nonland permanents they control."), requiring no
+        // new engine variant, resolver, or scope. Placed before the
+        // targeted-opponent form so the scoped fan-out wins (the two subjects are
+        // disjoint: "each …" vs "target …").
         if let Some(prev_effect) = builder
             .clauses()
             .iter()
@@ -59662,7 +59663,12 @@ fn parse_effect_chain_ir_body(
                 _,
             ) => None,
             (true, Some(_), _) => Some(ControllerRef::Opponent),
-            (_, _, Some(PlayerFilter::Opponent)) => Some(ControllerRef::You),
+            // CR 109.5: the `player_scope` driver rebinds the controller to each
+            // iterated player, so the body's actor is "you". Narrowing the opponents
+            // to the attacking ones does not change how the body reads.
+            (_, _, Some(PlayerFilter::Opponent | PlayerFilter::OpponentAttackingEnchantedPlayer)) => {
+                Some(ControllerRef::You)
+            }
             (_, _, Some(PlayerFilter::Controller)) => Some(ControllerRef::You),
             _ => None,
         }
@@ -73356,10 +73362,11 @@ mod token_population_walk_tests {
     }
 
     /// CR 608.2k: the put clause of Shadowfax, Lord of Horses reads "lesser
-    /// power" against the trigger's object, so it needs an enclosing trigger and
-    /// no nearer declared object target. No printed put card follows a declared
-    /// object target; the nearest printed card is Kamiz, Obscura Oculus, whose
-    /// "choose another attacking creature with lesser power" follows one.
+    /// power" against the trigger's object, so it needs an enclosing trigger.
+    /// The case with an earlier declared object target is made up: it checks
+    /// that the parser declines the comparison there. The nearest printed card
+    /// is Kamiz, Obscura Oculus, whose "choose another attacking creature with
+    /// lesser power" follows a declared target.
     #[test]
     fn put_relative_power_limit_needs_the_trigger_object() {
         let text = "put a creature card with lesser power from your hand onto the battlefield tapped and attacking";
@@ -73403,7 +73410,7 @@ mod token_population_walk_tests {
         };
         assert!(
             !has_power_limit(&after_declared_target),
-            "a declared object target is the nearer referent"
+            "an earlier declared object target suppresses the comparison"
         );
     }
 }

@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import i18n from "../../i18n";
-import { manaRestrictionLabel, projectedManaChoices } from "../GamePage";
+import { manaRestrictionLabel, projectedManaChoiceLabel, projectedManaChoices } from "../GamePage";
 import type {
   InteractionActionId,
   InteractionChoice,
   InteractionChoiceId,
   InteractionId,
+  InteractionManaRestriction,
   InteractionPresentationSurface,
   ViewerInteraction,
 } from "../../adapter/generated/interaction";
@@ -111,6 +112,60 @@ describe("projectedManaChoices", () => {
       "Spend only on spells or abilities of a specific type",
       prohibition,
     ]);
+  });
+
+  it("labels activation-only mana of a source type as one sentence, and each restriction alone as before", () => {
+    const t = i18n.getFixedT("en", "game");
+    const tooltip = (restrictions: ManaUnit["restrictions"]) =>
+      manaGroupTooltip((key, options) => t(key, options), { restrictions, grants: [], special: true });
+    const description = (restrictions: InteractionManaRestriction[]) =>
+      projectedManaChoiceLabel(
+        t,
+        [0, 1].map((): InteractionPresentationSurface => ({
+          type: "mana",
+          data: { role: "producedMana", index: null, symbols: ["B"], restrictions },
+        })),
+      ).description;
+    const citadelSentence = "Only for activating abilities of Land sources.";
+
+    // Sunken Citadel.
+    expect(tooltip([
+      "OnlyForActivation",
+      { OnlyForTypeSpellsOrAbilities: { spell_type: "Land", ability: "OfSpellType" } },
+    ])).toBe(citadelSentence);
+    expect(description([
+      { type: "onlyForActivation" },
+      { type: "onlyForTypeSpellsOrAbilities", data: { spellType: "Land", ability: "ofSpellType" } },
+    ])).toBe(citadelSentence);
+
+    // Grand Architect.
+    expect(tooltip([{ OnlyForTypeSpellsOrAbilities: { spell_type: "Artifact", ability: "OfSpellType" } }]))
+      .toBe("Spend only on spells or abilities of a specific type");
+    expect(description([
+      { type: "onlyForTypeSpellsOrAbilities", data: { spellType: "Artifact", ability: "ofSpellType" } },
+    ])).toBe("Only for Artifact spells or abilities of Artifacts.");
+
+    // Pit Automaton.
+    expect(tooltip(["OnlyForActivation"])).toBe("Spend only to activate abilities");
+    expect(description([{ type: "onlyForActivation" }])).toBe("Only for activating abilities.");
+  });
+
+  it("names the restricted mana when an option also carries unrestricted mana", () => {
+    const t = i18n.getFixedT("en", "game");
+    const citadel: InteractionManaRestriction[] = [
+      { type: "onlyForActivation" },
+      { type: "onlyForTypeSpellsOrAbilities", data: { spellType: "Land", ability: "ofSpellType" } },
+    ];
+    const unit = (symbol: string, restrictions: InteractionManaRestriction[]): InteractionPresentationSurface => ({
+      type: "mana",
+      data: { role: "producedMana", index: null, symbols: [symbol], restrictions },
+    });
+
+    // Sunken Citadel's two black mana plus Wild Growth's additional {G}.
+    expect(projectedManaChoiceLabel(t, [unit("B", citadel), unit("B", citadel), unit("G", [])])).toEqual({
+      label: "Tap for {B} × 2 + {G}",
+      description: "{B} × 2: Only for activating abilities of Land sources.",
+    });
   });
 
   it("keys each tapLandForMana choice by its action id", () => {

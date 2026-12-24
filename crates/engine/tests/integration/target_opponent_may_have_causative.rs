@@ -2469,6 +2469,11 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         let face = db
             .get_face_by_name(name)
             .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+        assert_eq!(
+            registry.class_of(&name.to_lowercase()),
+            None,
+            "registry row {name}"
+        );
         assert_eq!(face.metadata.confirmed_misparse, None, "{name}");
         assert!(
             !card_face_gaps(face)
