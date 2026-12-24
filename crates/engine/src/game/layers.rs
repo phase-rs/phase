@@ -3800,8 +3800,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
-    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_layer_base_pt();
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
@@ -3968,8 +3967,7 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         object.color = object.base_color.clone();
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
-        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
-        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.reset_layer_base_pt();
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);

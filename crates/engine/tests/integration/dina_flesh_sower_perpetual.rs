@@ -348,6 +348,17 @@ fn by_elspeths_command_mode_two_edits_the_chosen_soldier_card() {
     assert!(records(&runner, bears).is_empty());
 }
 
+/// CR 208.4b: base power and toughness ignore an effect that modifies without
+/// setting.
+fn base_power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    use engine::game::object_reads::Reader;
+    let object = &runner.state().objects[&id];
+    (
+        object.effective_base_power(Reader::Outside),
+        object.effective_base_toughness(Reader::Outside),
+    )
+}
+
 /// Murders a 1/1 Dina and gives the +1/+1 and trample to `add_card`'s creature.
 /// Also returns the id of the spell held beside it.
 fn boost_holding(
@@ -371,7 +382,6 @@ fn boost_holding(
 /// creature's own ability defines, and it follows that ability as the count changes.
 #[test]
 fn dina_bonus_stays_on_urborg_lhurgoyf() {
-    use engine::game::object_reads::Reader;
     let (mut runner, lhurgoyf, harvest) = boost_holding(
         |scenario| {
             scenario
@@ -396,11 +406,7 @@ fn dina_bonus_stays_on_urborg_lhurgoyf() {
     // Dina is the only creature card in the graveyard: 1/2, plus 1/1.
     assert_eq!(power_toughness(&runner, lhurgoyf), (Some(2), Some(3)));
     assert!(has_trample(&runner, lhurgoyf));
-    // CR 208.4b: base power ignores an effect that modifies without setting.
-    assert_eq!(
-        runner.state().objects[&lhurgoyf].effective_base_power(Reader::Outside),
-        Some(1)
-    );
+    assert_eq!(base_power_toughness(&runner, lhurgoyf), (Some(1), Some(2)));
 
     runner.cast(harvest).target_object(dina).resolve();
     assert_settled(&runner);
@@ -535,6 +541,7 @@ fn dina_bonus_stays_on_a_perpetual_base_power_setter() {
     runner.pass_both_players();
     assert_settled(&runner);
     assert_eq!(power_toughness(&runner, prankster), (Some(5), Some(2)));
+    assert_eq!(base_power_toughness(&runner, prankster), (Some(4), Some(1)));
 
     runner.cast(diminish).target_object(prankster).resolve();
     assert_settled(&runner);
@@ -568,6 +575,7 @@ fn dina_bonus_stays_on_a_perpetual_become() {
     let object = &runner.state().objects[&pig];
     assert!(object.has_keyword(&Keyword::Flying), "the ability resolved");
     assert_eq!(power_toughness(&runner, pig), (Some(5), Some(5)));
+    assert_eq!(base_power_toughness(&runner, pig), (Some(4), Some(4)));
     assert!(has_trample(&runner, pig));
 }
 

@@ -3323,8 +3323,37 @@ impl GameObject {
         let (power_bonus, toughness_bonus) = self.perpetual_pt_bonus();
         self.base_power = Some(saturating_pt_add(power, power_bonus));
         self.base_toughness = Some(saturating_pt_add(toughness, toughness_bonus));
-        self.layer_base_power = self.base_power;
-        self.layer_base_toughness = self.base_toughness;
+    }
+
+    /// CR 208.4b: start current base power and toughness from the persistent base.
+    /// Under a perpetual setter that is the value it set, without the baked bonus.
+    pub(crate) fn reset_layer_base_pt(&mut self) {
+        use crate::types::ability::PerpetualModification;
+        let (power_bonus, toughness_bonus) = self.perpetual_pt_bonus();
+        let set = self
+            .perpetual_mods
+            .iter()
+            .rev()
+            .find_map(|modification| match modification {
+                PerpetualModification::SetBasePowerToughness { power, toughness }
+                | PerpetualModification::Become {
+                    power, toughness, ..
+                } => Some((*power, *toughness)),
+                PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::GrantKeywords { .. }
+                | PerpetualModification::ModifyCost { .. }
+                | PerpetualModification::GrantAbility { .. } => None,
+            })
+            // Turning face down or transforming replaces the persistent base but
+            // keeps the record, so the setter counts only while it is still baked in.
+            .filter(|(power, toughness)| {
+                self.base_power == Some(saturating_pt_add(*power, power_bonus))
+                    && self.base_toughness == Some(saturating_pt_add(*toughness, toughness_bonus))
+            });
+        (self.layer_base_power, self.layer_base_toughness) = match set {
+            Some((power, toughness)) => (Some(power), Some(toughness)),
+            None => (self.base_power, self.base_toughness),
+        };
     }
 
     /// Apply an Alchemy "perpetually" modification to this card: record it on the
@@ -3387,8 +3416,6 @@ impl GameObject {
                     .saturating_add(*toughness_delta);
                 self.base_power = Some(base_power);
                 self.base_toughness = Some(base_toughness);
-                self.layer_base_power = Some(base_power);
-                self.layer_base_toughness = Some(base_toughness);
                 // Mixed "perpetually gets +N/+M and gains [keywords]" (Jaheira):
                 // same live+base grant as the standalone GrantKeywords arm.
                 for keyword in keywords {
@@ -3627,6 +3654,14 @@ impl GameObject {
             }
         }
         self.perpetual_mods.push(modification.clone());
+        if matches!(
+            modification,
+            PerpetualModification::SetBasePowerToughness { .. }
+                | PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::Become { .. }
+        ) {
+            self.reset_layer_base_pt();
+        }
         // Every arm above rewrites printed-base inputs: restore the derived
         // art baseline so the layer reseed can reuse live state.
         self.restore_token_art_baseline();
@@ -5045,8 +5080,7 @@ impl GameObject {
         self.name = self.base_name.clone();
         self.power = self.base_power;
         self.toughness = self.base_toughness;
-        self.layer_base_power = self.base_power;
-        self.layer_base_toughness = self.base_toughness;
+        self.reset_layer_base_pt();
         self.loyalty = self.base_loyalty;
         self.printed_loyalty = self.base_printed_loyalty;
         // CR 310.4a + CR 400.7: Battle defense reverts to printed baseline off the battlefield.
