@@ -31,6 +31,7 @@ import {
   previewInteractionResponse,
   subscribeDispatchIdle,
 } from "../../game/dispatch.ts";
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -966,16 +967,19 @@ function RespondToShortcutWatch({ data }: { data: RespondData }) {
   const { t } = useTranslation("game");
   const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
   const { proposal } = data;
+  // No backdrop: a seat that cannot answer keeps the board and the game menu.
   return (
-    <DialogShell
-      title={t("comboShortcut.respondTitle")}
-      subtitle={t("comboShortcut.watchSubtitle", {
-        proposer: seatLabel(t, proposal.proposer),
-        responder: seatLabel(t, data.player),
-      })}
-      size="md"
-    >
-      <div className="flex flex-col gap-3 px-3 py-3 lg:px-5 lg:py-5">
+    <div className={`pointer-events-none game-board-x fixed inset-y-0 ${GAME_Z_LAYER.modal} flex items-start justify-center`}>
+      <section className="pointer-events-auto mt-24 flex w-[min(28rem,calc(100%-2rem))] flex-col gap-3 rounded-lg border border-cyan-300/20 bg-black/80 px-4 py-3 text-cyan-100 shadow-2xl backdrop-blur-sm">
+        <div>
+          <h2 className="text-sm font-semibold">{t("comboShortcut.respondTitle")}</h2>
+          <p className="mt-1 text-xs text-cyan-100/80">
+            {t("comboShortcut.watchSubtitle", {
+              proposer: seatLabel(t, proposal.proposer),
+              responder: seatLabel(t, data.player),
+            })}
+          </p>
+        </div>
         <CountLine count={proposal.count} />
         <FamilyBadges axes={proposal.unbounded} />
         {proposal.shortened_by !== undefined && (
@@ -984,8 +988,8 @@ function RespondToShortcutWatch({ data }: { data: RespondData }) {
           </p>
         )}
         <DispatchStatus idle={idle} />
-      </div>
-    </DialogShell>
+      </section>
+    </div>
   );
 }
 
@@ -1152,14 +1156,14 @@ function RespondToShortcut({ data }: { data: RespondData }) {
             {mayRows}
           </div>
         )}
-        {/* CR 732.2b: the place the responder names, over the engine's published range. The three
-            aria labels are the count picker's own: the named place becomes the proposal's new
-            count, so the number in this box IS a number of iterations. No `setMaximum` label, so
-            that optional control stays off. */}
         {/* CR 732.2b + CR 732.2c: what naming a place commits the responder to. */}
         {offersShorten && (
           <p className="text-xs text-slate-400">{t("comboShortcut.shortenExplain")}</p>
         )}
+        {/* CR 732.2b: the place the responder names, over the engine's published range. The three
+            aria labels are the count picker's own: the named place becomes the proposal's new
+            count, so the number in this box IS a number of iterations. No `setMaximum` label, so
+            that optional control stays off. */}
         {offersShorten && (
           <AmountInput
             raw={raw}

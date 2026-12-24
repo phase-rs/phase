@@ -33,6 +33,7 @@ import {
   buildRespondToShortcutWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { DialogHost } from "../DialogHost.tsx";
 import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutModal.tsx";
 
 // The pin route leaves through `dispatchInteraction`; the count-only route leaves through
@@ -3200,5 +3201,29 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
     expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P2 to accept it or shorten it.")).toBeInTheDocument();
     expect(screen.queryByText(/^Shortened by/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  it("leaves the board reachable under the dialog host for a seat that cannot answer", () => {
+    // A viewport-wide fixed layer that still captures pointer events.
+    const blockingLayers = () =>
+      [...document.querySelectorAll<HTMLElement>(".fixed")].filter(
+        (el) =>
+          (el.classList.contains("inset-0") || el.classList.contains("inset-y-0")) &&
+          !el.classList.contains("pointer-events-none") &&
+          el.style.pointerEvents !== "none",
+      );
+    seed(buildRespondToShortcutWaitingFor({ player: 2, proposal: { proposer: 0 } }), {
+      turn_decision_controller: null,
+      active_player: 0,
+    });
+    render(<DialogHost><RespondToShortcutModal /></DialogHost>);
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(blockingLayers()).toEqual([]);
+    cleanup();
+
+    respondWindow();
+    render(<DialogHost><RespondToShortcutModal /></DialogHost>);
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(blockingLayers()).not.toEqual([]);
   });
 });

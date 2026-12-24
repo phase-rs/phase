@@ -508,7 +508,7 @@ export function abandonPendingDispatches({
     if (discarded.kind === "remote") discarded.resolve();
     else discarded.settle({ status: "superseded", cause });
   }
-  // The queue was still non-empty when `setAnimating(false)` notified, so notify again once it is drained.
+  // `setAnimating(false)` notified before the drain, so notify again now that the queue is empty.
   notifyDispatchIdle();
   // Queued callers settled above, in order, ahead of the active one.
   clearAutomaticPassHolds();
