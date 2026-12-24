@@ -73475,8 +73475,10 @@ mod your_hand_or_graveyard_origin_tests {
         }
     }
 
-    /// The put cards that already read both zones keep their exact filter. Whole
-    /// filter equality proves that no single-zone `InZone` is left behind.
+    /// Put cards read both zones on every type leg. Vault 101 and Danitha are the
+    /// unions this fixes; the others already read both zones and keep their exact
+    /// filter. Whole filter equality proves that no single-zone `InZone` is left
+    /// behind.
     #[test]
     fn put_cards_keep_your_two_zones() {
         let aura_or_equipment = || TargetFilter::Or {
