@@ -5793,7 +5793,12 @@ fn scan_trigger_definition(
     if let Some(c) = constraint {
         acc = acc.or(scan_trigger_constraint(c, mode));
     }
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(scan_ability_cost(cost, mode));
         // CR 118.12: `payer` names WHO PAYS — a player selector, not a board
         // census; nothing here counts objects. Same field class as
@@ -8316,7 +8321,12 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     // Conservative fail-closed for cost/filter payloads:
     // an `unless pay {1} for each artifact` or a divide/distribute filter can each
     // express a board-scoped read.
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(Axes::CONSERVATIVE
             .or(scan_ability_cost(cost, mode))
             .or(scan_target_filter(
@@ -12730,6 +12740,7 @@ mod tests {
                 "unless_pay",
                 edited_pridemate(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
@@ -17762,6 +17773,7 @@ mod tests {
         nondegenerate!(&f);
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 // Read-free cost, so this row isolates the `payer` sub-surface.
                 cost: AbilityCost::Tap,
                 payer: f,
@@ -17781,6 +17793,7 @@ mod tests {
     fn b1b_p7b_unless_pay_cost_is_scanned() {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::ManaDynamic {
                     printed: None,
                     quantity: object_count(),
@@ -19017,6 +19030,7 @@ mod comparator_query_tests {
             // Unless-pay cost and payer.
             let mut unless_pay_cost = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_cost.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: ltd_expr(window),
                 },
@@ -19028,6 +19042,7 @@ mod comparator_query_tests {
             );
             let mut unless_pay_payer = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_payer.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: ltd_filter(window),
             });

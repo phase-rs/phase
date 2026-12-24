@@ -11774,6 +11774,7 @@ fn energy_vortex_per_counter_keeps_chosen_player_payer() {
     assert_eq!(
         damage.unless_pay,
         Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PerCounter {
                 counter: CounterType::Generic("vortex".to_string()),
                 target: TargetFilter::SelfRef,
@@ -11845,6 +11846,7 @@ fn cyclone_paid_continuation_fails_closed() {
     assert_eq!(
         defs[1].unless_pay,
         Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PerCounter {
                 counter: CounterType::Generic("wind".to_string()),
                 target: TargetFilter::SelfRef,
@@ -99802,6 +99804,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
         matches!(
             champions_trigger.unless_pay,
             Some(UnlessPayModifier {
+                kind: _,
                 cost: AbilityCost::ManaDynamic {
                     printed: None,
                     quantity: QuantityExpr::Ref {
@@ -116294,6 +116297,7 @@ fn def_chain_is_zone_ledger_invisible_walks_the_nested_compound_chain() {
     );
     assert!(
         !def_chain_is_zone_ledger_invisible(&tap().unless_pay(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
@@ -123049,6 +123053,97 @@ fn only_cast_from_zone(parsed: &crate::parser::oracle::ParsedAbilities) -> &Effe
         .expect("expected a CastFromZone in the parsed card");
     assert!(casts.next().is_none(), "expected just one CastFromZone");
     cast
+}
+
+/// SHAPE — CR 608.2c + CR 608.2g: check the counters after the discard
+/// and cast that card during the same resolution.
+#[test]
+fn malcolm_cast_binds_the_discarded_card_during_resolution() {
+    let parsed = parse_named_face(
+        "Flash\nFlying\nWhenever Malcolm deals combat damage to a player, put a chorus counter on it. Draw a card, then discard a card. If there are four or more chorus counters on Malcolm, you may cast the discarded card without paying its mana cost.",
+        "Malcolm, Alluring Scoundrel",
+        &["Creature"],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected Malcolm's combat damage trigger: {:?}",
+            parsed.triggers
+        );
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    let body = trigger.execute.as_deref().expect("combat trigger body");
+    crate::parser::test_support::assert_no_unimplemented(body);
+    let chain = sub_ability_chain(body);
+    let [put, draw, discard, cast] = chain.as_slice() else {
+        panic!("expected counter, draw, discard, cast: {chain:?}");
+    };
+    let chorus = CounterType::Generic("chorus".into());
+    assert!(matches!(&*put.effect, Effect::PutCounter {
+        counter_type, count: QuantityExpr::Fixed { value: 1 }, target: TargetFilter::SelfRef, ..
+    } if *counter_type == chorus));
+    assert!(matches!(
+        *draw.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller
+        }
+    ));
+    assert!(matches!(
+        *discard.effect,
+        Effect::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+            ..
+        }
+    ));
+    assert!(cast.optional);
+    assert_eq!(
+        cast.target_choice_timing,
+        crate::types::ability::TargetChoiceTiming::Resolution
+    );
+    assert_eq!(
+        cast.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(chorus),
+                }
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 4 },
+        })
+    );
+    let effect = only_cast_from_zone(&parsed);
+    assert!(
+        matches!(effect, Effect::CastFromZone {
+        target: TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0), filter, caused_by: Some(ThisWayCause::Discarded),
+        },
+        driver: DuringResolution, mode: Cast, without_paying_mana_cost: true, ..
+    } if **filter == TargetFilter::Any),
+        "{effect:?}"
+    );
+}
+
+/// SHAPE — CR 400.7j follows the same instruction's exile. CR 607.2a
+/// links a separate hideaway ability to its own exiled card.
+#[test]
+fn malcolm_cast_preserves_immediate_and_linked_exile_references() {
+    for (name, text, target) in [
+        ("The Key to the Vault",
+         "Whenever equipped creature deals combat damage to a player, look at that many cards from the top of your library. You may exile a nonland card from among them. Put the rest on the bottom of your library in a random order. You may cast the exiled card without paying its mana cost.\nEquip {2}{U}",
+         TargetFilter::ParentTarget),
+        ("Smuggler's Buggy",
+         "Hideaway 4 (When this artifact enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom in a random order.)\nWhenever this Vehicle deals combat damage to a player, you may cast the exiled card without paying its mana cost. If you do, return this Vehicle to its owner's hand.\nCrew 2",
+         TargetFilter::ExiledBySource),
+    ] {
+        let parsed = parse_named_face(text, name, &["Artifact"]);
+        let effect = only_cast_from_zone(&parsed);
+        assert!(matches!(effect, Effect::CastFromZone {
+            target: actual, driver: DuringResolution, mode: Cast, without_paying_mana_cost: true, ..
+        } if *actual == target), "{name}: {effect:?}");
+    }
 }
 
 #[test]

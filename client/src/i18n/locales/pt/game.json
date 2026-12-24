@@ -1978,9 +1978,11 @@
       "titleExact_one": "Descarte uma carta",
       "titleExact_other": "Descarte {{count}} cartas",
       "titleWard": "Vigilância — Descarte uma carta",
+      "titleUnless": "A menos que — Descarte uma carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Vigilância",
+        "unless": "A menos que",
         "connive": "Conluiar",
         "additionalCost": "Custo adicional",
         "manaAbility": "Habilidade de mana"
@@ -2318,6 +2320,12 @@
       },
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
+    },
+    "casualty": {
+      "question": "Pagar baixa {{power}}?",
+      "pay": "Pagar baixa {{power}}",
+      "description": "Sacrifique uma criatura com poder igual ou superior a {{power}}",
+      "without": "Continuar sem baixa"
     },
     "bargain": {
       "question": "Negociar esta mágica?",

@@ -1355,6 +1355,16 @@ pub(crate) fn parse_enchanted_is_type(
             }
         }
 
+        // CR 113.10 + CR 613.1f: "N/N ... creature with ..." grants the whole
+        // keyword list to the enchanted permanent. Decline an incomplete list.
+        let mut inline_grants = Vec::new();
+        if inline_pt.is_some() && granted_core_types.contains(&CoreType::Creature) {
+            if let Ok((tail, _)) = tag::<_, _, VE>("with ").parse(extra) {
+                inline_grants =
+                    super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)?;
+            }
+        }
+
         if let Some(retained) = retained_core_type {
             if !granted_core_types.contains(&retained) {
                 granted_core_types.push(retained);
@@ -1442,6 +1452,7 @@ pub(crate) fn parse_enchanted_is_type(
                 .iter()
                 .any(|m| matches!(m, LossMember::CardTypes));
         }
+        clause_mods.extend(inline_grants);
 
         // CR 205.1a + CR 613.1d (Layer 4): Two independent conditions each require
         // SetCardTypes (replacing) rather than AddType (additive):

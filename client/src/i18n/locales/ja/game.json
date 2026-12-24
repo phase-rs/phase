@@ -2019,9 +2019,11 @@
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
+      "titleUnless": "条件付きの支払い — カード1枚を捨てる",
       "instructionWithReason": "{{reason}}：{{instruction}}",
       "reason": {
         "ward": "護法",
+        "unless": "条件付きの支払い",
         "connive": "謀議",
         "additionalCost": "追加コスト",
         "manaAbility": "マナ能力"
@@ -2359,6 +2361,12 @@
       },
       "more": "もう1回支払う（合計{{total}}回）",
       "stop": "{{declared}}回で止める"
+    },
+    "casualty": {
+      "question": "犠牲{{power}}を支払う？",
+      "pay": "犠牲{{power}}を支払う",
+      "description": "パワーが{{power}}以上であるクリーチャー1体を生け贄に捧げる",
+      "without": "犠牲なしで続ける"
     },
     "bargain": {
       "question": "この呪文を協約する？",

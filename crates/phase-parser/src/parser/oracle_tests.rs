@@ -33602,14 +33602,15 @@ fn target_pt_threshold_reflexive_modal_guard_fails_closed() {
 }
 
 /// CR 508.6 + CR 608.2c: The Commander 2017 "whenever enchanted player is
-/// attacked" curse cycle carries the rider "Each opponent attacking that player
-/// does the same." — a player-scoped replication of the antecedent effect.
-/// Before the fix the rider was an `Effect::unimplemented("attacking", …)`
-/// residual; it must now lower to a `SequentialSibling` sub_ability that CLONES
-/// the antecedent effect and iterates it over `player_scope: Opponent` (the same
-/// AST the explicit-verb riders of the cycle already produce). Fail-on-revert:
-/// walks the parsed trigger and asserts the cloned effect + scope, and that the
-/// rider residual is gone.
+/// attacked" curse cycle carries a rider for "Each opponent attacking that
+/// player". Four of the five cards print "does the same", which lowers to a
+/// `SequentialSibling` sub_ability that CLONES the antecedent effect; Curse of
+/// Bounty prints its own verb phrase ("untaps all nonland permanents they
+/// control"). Both forms iterate over
+/// `player_scope: OpponentAttackingEnchantedPlayer`.
+///
+/// Parses `oracle` as a Curse Aura and returns the execute body of its "is
+/// attacked" trigger.
 fn parse_curse(name: &str, oracle: &str) -> AbilityDefinition {
     let parsed = parse_oracle_text(
         oracle,
@@ -33711,6 +33712,101 @@ fn curse_of_vitality_rider_clones_gain_life_across_attacking_opponents() {
         !has_unimplemented(&execute),
         "no Unimplemented residual may survive: {execute:#?}"
     );
+}
+
+/// CR 508.6 + CR 701.26b: Curse of Bounty's rider prints its own verb phrase.
+/// "they" is each attacking opponent, so the untap filter is controlled by the
+/// scoped player, and the scope is the opponents attacking the enchanted player.
+#[test]
+fn curse_of_bounty_rider_scopes_untap_to_attacking_opponents() {
+    let execute = parse_curse(
+        "Curse of Bounty",
+        "Enchant player\n\
+         Whenever enchanted player is attacked, untap all nonland permanents you \
+         control. Each opponent attacking that player untaps all nonland permanents \
+         they control.",
+    );
+    let untap_all_nonland = |controller: ControllerRef| Effect::SetTapState {
+        target: TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Permanent)
+                .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                .controller(controller),
+        ),
+        scope: EffectScope::All,
+        state: TapStateChange::Untap,
+    };
+
+    assert_eq!(*execute.effect, untap_all_nonland(ControllerRef::You));
+    assert_eq!(execute.player_scope, None);
+
+    let rider = execute
+        .sub_ability
+        .as_deref()
+        .expect("the rider must lower to a sub_ability");
+    assert_eq!(
+        *rider.effect,
+        untap_all_nonland(ControllerRef::ScopedPlayer)
+    );
+    assert_eq!(
+        rider.player_scope,
+        Some(PlayerFilter::OpponentAttackingEnchantedPlayer)
+    );
+    assert_eq!(rider.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(
+        !has_unimplemented(&execute),
+        "no Unimplemented residual may survive: {execute:#?}"
+    );
+}
+
+/// CR 508.6 + CR 109.5: "attacking that player" selects players only, so the
+/// rider's body is the one the same sentence gives without the qualifier.
+///
+/// The riders are synthetic. Nearest printed texts: Curse of Vitality ("you gain
+/// 2 life. Each opponent attacking that player does the same."), Curse of
+/// Verbosity ("you draw a card. Each opponent attacking that player does the
+/// same.") and Liliana's Triumph ("Each opponent sacrifices a creature of their
+/// choice.").
+#[test]
+fn curse_attacking_qualifier_narrows_scope_for_any_verb() {
+    for predicate in [
+        "gains 2 life",
+        "draws a card",
+        "sacrifices a creature of their choice",
+    ] {
+        let rider = |subject: &str| {
+            let execute = parse_curse(
+                "Synthetic Curse",
+                &format!(
+                    "Enchant player\nWhenever enchanted player is attacked, untap all \
+                     nonland permanents you control. {subject} {predicate}."
+                ),
+            );
+            assert!(
+                !has_unimplemented(&execute),
+                "{subject} {predicate}: {execute:#?}"
+            );
+            *execute
+                .sub_ability
+                .unwrap_or_else(|| panic!("{subject} {predicate}: no rider"))
+        };
+
+        let unqualified = rider("Each opponent");
+        assert_eq!(
+            unqualified.player_scope,
+            Some(PlayerFilter::Opponent),
+            "{predicate}"
+        );
+        let qualified = rider("Each opponent attacking that player");
+        assert_eq!(
+            qualified.player_scope,
+            Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+            "{predicate}"
+        );
+
+        let mut expected = unqualified;
+        expected.player_scope = qualified.player_scope.clone();
+        assert_eq!(qualified, expected, "{predicate}");
+    }
 }
 
 /// CR 122.1 + CR 614.1c: "enters with N additional +1/+1 counters on it" must
@@ -36278,6 +36374,7 @@ fn demote_net_reaches_every_ability_carrier() {
     }
     fn refused_unless_pay() -> crate::types::ability::UnlessPayModifier {
         crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: refused_cost(),
             payer: TargetFilter::Controller,
         }
