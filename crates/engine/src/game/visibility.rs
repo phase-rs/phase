@@ -845,8 +845,8 @@ pub(crate) fn departing_card_audiences(
         .iter()
         .map(|seat| (seat.id, hidden_from(state, seat.id)))
         .collect();
-    // CR 601.2a + CR 708.9: an announced spell is on the stack for everybody to see, and one cast
-    // face down is revealed. Its object keeps its old zone until the cast is finished.
+    // CR 601.2a: an announced spell is on the stack for everybody to see. Its object keeps its old
+    // zone until the cast is finished.
     let announced: HashSet<ObjectId> = state
         .stack
         .iter()
