@@ -24251,15 +24251,12 @@ pub enum CopyRecipient {
     /// CR 707.2 + CR 707.2b: the ability's own source and the copied object
     /// each become a copy of the other (Kallist Rhoka: "Kallist Rhoka becomes a
     /// copy of that creature or planeswalker, and that creature or planeswalker
-    /// becomes a copy of Kallist Rhoka"). Both sets of copiable values are read
-    /// before either copy effect applies.
+    /// becomes a copy of Kallist Rhoka").
     ///
-    /// The card has no ruling, and this is the documented reading. Applied one
-    /// after the other, the second copy would read values the first had already
-    /// replaced (CR 707.3) and turn the chosen permanent into a copy of itself,
-    /// so the second half of the sentence would never do anything. CR 608.2c
-    /// says to read the whole text rather than "just apply effects step by
-    /// step", and the sentence describes a swap.
+    /// Both sets of copiable values are read before either copy applies. Under a
+    /// sequential reading, the chosen permanent would copy the values Kallist
+    /// Rhoka just acquired from it (CR 707.3). This implementation reads the
+    /// whole sentence as a swap (CR 608.2c).
     Exchange,
 }
 
