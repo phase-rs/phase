@@ -19486,8 +19486,8 @@ pub(super) fn mana_refusal_is_final(
 
 /// CR 601.2g: whether an automatic cast of `pending` is known to ask the payment
 /// planner before its mana payment can open, so that a "no" reverses the cast.
-/// Only these two ways count. Any other cast may let its player pay by hand and
-/// keeps the offer.
+/// Only these two ways count. Any other cast may let its player pay by hand, so
+/// [`mana_refusal_is_final`] refuses it only if the mana count is complete.
 ///
 /// - [`classify_payment_route`] asks once all other costs are paid. Convoke,
 ///   improvise, waterbend, delve, assist, an announced {X} and a cost paid
