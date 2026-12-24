@@ -38,8 +38,8 @@
 //! It plays public actions only from v0.148.0's `reconstruct_initial_state`
 //! with that tag's integration card database, writes every applied action with
 //! `ReplayLog::push_action`, and serializes the log with `serde_json::to_string`.
-//! Each recording holds exactly one `ActivateAbility`; these tests locate it in
-//! the log and check it against the board the prefix reconstructs.
+//! The tested activation is the last `ActivateAbility` in each recording. Where
+//! a Sol Ring tap comes before it, the loader checks that tap separately.
 //!
 //! The fixtures are plain JSON, so they are not gzipped. Never regenerate them
 //! with a newer engine: their value is that the released writer wrote them.

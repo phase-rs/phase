@@ -1111,8 +1111,9 @@ fn recorded_ability_slot(action: &GameAction) -> Option<(ObjectId, usize)> {
     }
 }
 
-/// CR 702.6a: an equip ability, by its keyword tag or by its self-attaching
-/// effect. The union only moves an equip boundary earlier, so it fails safe.
+/// Identifies equip slots by the Equip tag or a self-attaching effect, which is
+/// the shape of equip (CR 702.6a). Other abilities can match too (Stasis Cell);
+/// that only moves an equip boundary earlier, so it fails safe.
 fn is_equip_slot(definition: &AbilityDefinition) -> bool {
     definition.ability_tag == Some(AbilityTag::Equip) || is_intrinsic_equip_grant(definition)
 }
