@@ -1355,6 +1355,7 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Nur für {{spellType}}-Zaubersprüche oder Fähigkeiten von {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Nur für {{spellType}}-Zaubersprüche oder -Fähigkeiten.",
       "onlyForActivation": "Nur zum Aktivieren von Fähigkeiten.",
+      "onlyForActivationOfTypeSources": "Nur zum Aktivieren von Fähigkeiten von {{spellType}}-Quellen.",
       "onlyForTaggedActivation": "Nur zum Aktivieren von {{tag}}-Fähigkeiten.",
       "onlyForXCosts": "Nur für Kosten, die X enthalten.",
       "onlyForSpellWithKeywordKind": "Nur für Zaubersprüche mit {{keyword}}.",

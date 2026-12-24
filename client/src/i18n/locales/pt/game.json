@@ -1355,6 +1355,7 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Apenas para mágicas de tipo {{spellType}} ou habilidades de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Apenas para mágicas ou habilidades de tipo {{spellType}}.",
       "onlyForActivation": "Apenas para ativar habilidades.",
+      "onlyForActivationOfTypeSources": "Apenas para ativar habilidades de fontes de tipo {{spellType}}.",
       "onlyForTaggedActivation": "Apenas para ativar habilidades {{tag}}.",
       "onlyForXCosts": "Apenas para custos que contenham X.",
       "onlyForSpellWithKeywordKind": "Apenas para mágicas com {{keyword}}.",

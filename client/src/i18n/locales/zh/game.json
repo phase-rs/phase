@@ -1715,6 +1715,7 @@
       "impossible": "此法术力无法被使用。",
       "manaValueCriterion": "总法术力费用{{comparator}} {{value}}",
       "onlyForActivation": "仅可用于起动式异能。",
+      "onlyForActivationOfTypeSources": "仅可用于起动{{spellType}}来源的异能。",
       "onlyForAny": "仅可用于以下用途之一：{{restrictions}}",
       "onlyForCreatureType": "仅可用于{{creatureType}}咒语。",
       "onlyForFaceDownSpell": "仅可用于面朝下的咒语。",

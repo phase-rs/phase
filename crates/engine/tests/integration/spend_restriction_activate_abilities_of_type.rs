@@ -8,15 +8,18 @@
 //! Sunken Citadel — "This land enters tapped. As it enters, choose a color.\n{T}:
 //! Add one mana of the chosen color.\n{T}: Add two mana of the chosen color.
 //! Spend this mana only to activate abilities of land sources."
+//! Shang-Chi, Master of Kung Fu — "You may activate abilities of creatures you
+//! control as though those creatures had haste.\n{T}: Add two mana of any one
+//! color. Spend this mana only to activate abilities of creature sources."
 
 use engine::game::casting::activated_ability_definitions;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::ChosenAttribute;
+use engine::types::ability::{AbilityTag, ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, ManaChoicePrompt, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -27,6 +30,8 @@ const CARRION_ANTS: &str = "{1}: This creature gets +1/+1 until end of turn.";
 const MISHRAS_FACTORY: &str = "{T}: Add {C}.\n{1}: This land becomes a 2/2 Assembly-Worker artifact creature until end of turn. It's still a land.\n{T}: Target Assembly-Worker creature gets +1/+1 until end of turn.";
 const ASH_BARRENS: &str = "{T}: Add {C}.\nBasic landcycling {1} ({1}, Discard this card: Search your library for a basic land card, reveal it, put it into your hand, then shuffle.)";
 const MILLSTONE: &str = "{2}, {T}: Target player mills two cards.";
+const SHANG_CHI: &str = "You may activate abilities of creatures you control as though those creatures had haste.\n{T}: Add two mana of any one color. Spend this mana only to activate abilities of creature sources.";
+const LLANOWAR_ELVES: &str = "{T}: Add {G}.";
 
 fn ability_index(runner: &GameRunner, source: ObjectId, fragment: &str) -> usize {
     activated_ability_definitions(runner.state(), source)
@@ -79,7 +84,7 @@ fn float(runner: &mut GameRunner, source: ObjectId, fragment: &str) {
     assert_eq!(pool_total(runner), 2, "reach: two restricted units float");
 }
 
-fn activate_carrion_ants(runner: &mut GameRunner, ants: ObjectId) -> String {
+fn activate_carrion_ants(runner: &mut GameRunner, ants: ObjectId) -> Result<(), String> {
     let index = ability_index(runner, ants, "+1/+1");
     runner
         .act(GameAction::ActivateAbility {
@@ -88,8 +93,36 @@ fn activate_carrion_ants(runner: &mut GameRunner, ants: ObjectId) -> String {
             payment_mode: CastPaymentMode::Auto,
         })
         .map(|_| ())
-        .expect_err("the restricted mana cannot pay Carrion Ants' {1}")
-        .to_string()
+        .map_err(|error| error.to_string())
+}
+
+fn float_shang_chi(runner: &mut GameRunner, shang_chi: ObjectId) {
+    let index = ability_index(runner, shang_chi, "Add two mana");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: shang_chi,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Shang-Chi's mana ability activates");
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::SingleColor { options },
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Shang-Chi's mana ability asks for a color, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(options.len(), 5);
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("choosing green completes Shang-Chi's mana ability");
+    assert_eq!(pool_total(runner), 2, "reach: two restricted units float");
 }
 
 fn activate_icy_on(runner: &mut GameRunner, icy: ObjectId, target: ObjectId) {
@@ -135,7 +168,8 @@ fn steelswarm_operator_mana_refuses_a_nonartifact_ability() {
     let mut runner = scenario.build();
 
     float(&mut runner, operator, "Add {U}{U}");
-    let error = activate_carrion_ants(&mut runner, ants);
+    let error = activate_carrion_ants(&mut runner, ants)
+        .expect_err("the restricted mana cannot pay Carrion Ants' {1}");
     assert!(error.contains("Cannot pay mana cost"), "{error}");
     assert_eq!(pool_total(&runner), 2);
 }
@@ -204,7 +238,8 @@ fn sunken_citadel_mana_refuses_a_nonland_ability() {
     ready_sunken_citadel(&mut runner, citadel);
 
     float(&mut runner, citadel, "Add two mana");
-    let error = activate_carrion_ants(&mut runner, ants);
+    let error = activate_carrion_ants(&mut runner, ants)
+        .expect_err("the restricted mana cannot pay Carrion Ants' {1}");
     assert!(error.contains("Cannot pay mana cost"), "{error}");
     assert_eq!(pool_total(&runner), 2);
 }
@@ -230,26 +265,32 @@ fn sunken_citadel_mana_pays_a_land_card_ability_from_hand() {
     float(&mut runner, citadel, "Add two mana");
     let index = activated_ability_definitions(runner.state(), ash)
         .into_iter()
-        .find(|(_, definition)| format!("{:?}", definition.cost).contains("Discard"))
+        .find(|(_, definition)| definition.ability_tag == Some(AbilityTag::Cycling))
         .map(|(index, _)| index)
-        .expect("Ash Barrens has a discard-cost (landcycling) ability");
+        .expect("Ash Barrens has a cycling-tagged (landcycling) ability");
     runner.activate(ash, index).resolve();
     assert_eq!(runner.state().objects[&ash].zone, Zone::Graveyard);
     assert_eq!(pool_total(&runner), 1);
 }
 
-/// Auto-tap never taps Steelswarm Operator for a nonartifact ability.
+/// Auto-tap pays a nonartifact ability from another source and leaves Steelswarm Operator untapped.
 #[test]
 fn auto_tap_leaves_steelswarm_operator_untapped_for_a_nonartifact_ability() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let operator = add_steelswarm_operator(&mut scenario);
+    // A creature mana source added after the Operator, so the Operator is the first source auto-tap could wrongly tap.
+    let elves = scenario
+        .add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES)
+        .id();
     let ants = scenario
         .add_creature_from_oracle(P0, "Carrion Ants", 0, 1, CARRION_ANTS)
         .id();
     let mut runner = scenario.build();
 
-    activate_carrion_ants(&mut runner, ants);
+    activate_carrion_ants(&mut runner, ants).expect("Llanowar Elves pays Carrion Ants' {1}");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(runner.state().objects[&elves].tapped);
     assert!(!runner.state().objects[&operator].tapped);
 }
 
@@ -267,4 +308,65 @@ fn auto_tap_taps_steelswarm_operator_for_an_artifact_ability() {
 
     activate_icy_on(&mut runner, icy, bears);
     assert!(runner.state().objects[&operator].tapped);
+}
+
+/// CR 106.6 + CR 608.2d: Shang-Chi's mana keeps its restriction through the color choice, so it does not pay a noncreature source's ability.
+#[test]
+fn shang_chi_mana_refuses_a_noncreature_ability_after_its_color_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shang_chi = scenario
+        .add_creature_from_oracle(P0, "Shang-Chi, Master of Kung Fu", 2, 2, SHANG_CHI)
+        .id();
+    let icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    float_shang_chi(&mut runner, shang_chi);
+    let index = ability_index(&runner, icy, "Tap target");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: icy,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Icy Manipulator's ability is announced");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("Grizzly Bears is a legal target");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: the activation waits on its {{1}}, got {:?}",
+        runner.state().waiting_for
+    );
+    let error = runner
+        .act(GameAction::PassPriority)
+        .map(|_| ())
+        .expect_err("Shang-Chi's mana cannot pay Icy Manipulator's {1}")
+        .to_string();
+    assert!(error.contains("Cannot pay mana cost"), "{error}");
+    assert_eq!(pool_total(&runner), 2);
+}
+
+/// The same mana pays a creature source's ability.
+#[test]
+fn shang_chi_mana_pays_a_creature_ability_after_its_color_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shang_chi = scenario
+        .add_creature_from_oracle(P0, "Shang-Chi, Master of Kung Fu", 2, 2, SHANG_CHI)
+        .id();
+    let ants = scenario
+        .add_creature_from_oracle(P0, "Carrion Ants", 0, 1, CARRION_ANTS)
+        .id();
+    let mut runner = scenario.build();
+
+    float_shang_chi(&mut runner, shang_chi);
+    activate_carrion_ants(&mut runner, ants).expect("Shang-Chi's mana pays Carrion Ants' {1}");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(pool_total(&runner), 1);
 }

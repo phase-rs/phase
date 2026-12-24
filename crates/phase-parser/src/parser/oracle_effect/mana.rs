@@ -5608,19 +5608,20 @@ mod tests {
 
         // CR 109.2: the bare "<type plural>" / "a <type>" forms mean permanents,
         // which the any-zone `OfSpellType` leaf would misread.
-        for bare in [
-            "spend this mana only to activate abilities of artifacts.",
-            "spend this mana only to activate an ability of a creature.",
+        for (bare, expected) in [
+            (
+                "spend this mana only to activate abilities of artifacts.",
+                Some(vec![ManaSpendRestriction::ActivateOnly]),
+            ),
+            (
+                "spend this mana only to activate an ability of a creature.",
+                None,
+            ),
         ] {
-            let restrictions = parse_mana_spend_restriction(bare)
-                .map(|(restrictions, _)| restrictions)
-                .unwrap_or_default();
-            assert!(
-                !restrictions.iter().any(|r| matches!(
-                    r,
-                    ManaSpendRestriction::SpellTypeOrAbilityActivation { .. }
-                )),
-                "{bare} -> {restrictions:?}"
+            assert_eq!(
+                parse_mana_spend_restriction(bare).map(|(restrictions, _)| restrictions),
+                expected,
+                "{bare}"
             );
         }
 

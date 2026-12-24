@@ -1355,6 +1355,7 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Tylko na czary {{spellType}} lub zdolności {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Tylko na czary lub zdolności {{spellType}}.",
       "onlyForActivation": "Tylko do aktywowania zdolności.",
+      "onlyForActivationOfTypeSources": "Tylko do aktywowania zdolności źródeł typu {{spellType}}.",
       "onlyForTaggedActivation": "Tylko do aktywowania zdolności {{tag}}.",
       "onlyForXCosts": "Tylko na koszty zawierające X.",
       "onlyForSpellWithKeywordKind": "Tylko na czary z {{keyword}}.",
