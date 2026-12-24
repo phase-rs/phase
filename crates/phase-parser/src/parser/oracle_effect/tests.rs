@@ -120988,8 +120988,8 @@ mod targeted_opponent_causative_tests {
     }
 
     /// Q2 — Bane, Lord of Darkness: the decline body's put is the controller's,
-    /// from the controller's hand (CR 109.5 + CR 400.1). The toughness property
-    /// is a different seam and is not asserted.
+    /// from the controller's hand (CR 109.5 + CR 400.1). The toughness limit is
+    /// asserted by `relative_pt_trigger_filters_bind_trigger_event_source`.
     #[test]
     fn bane_decline_put_is_from_the_controllers_hand() {
         let parsed = parse(

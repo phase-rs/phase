@@ -64170,7 +64170,7 @@ fn parse_put_attached_to_iterated_member_tail(after_lower: &str) -> bool {
 /// CR 109.5 + CR 400.1: a possessive origin phrase inside a put target span
 /// ("a creature card with … from your hand") names the owner of the origin
 /// zone. When the type phrase stopped before that phrase (an interior property
-/// suffix — Bane, Lord of Darkness; Arni Metalbrow), bind the zone and its
+/// suffix — Arni Metalbrow), bind the zone and its
 /// possessor from the same span `infer_origin_zone` already read, exactly as a
 /// contiguous "creature card from your hand" would have (Elvish Piper).
 ///
@@ -64338,6 +64338,16 @@ fn try_parse_put_zone_change_parts(
                     if matches!(ctx.object_pronoun_ref, Some(TargetFilter::SelfRef)) {
                         target_ctx.object_pronoun_ref = Some(TargetFilter::SelfRef);
                     }
+                    // CR 608.2k + CR 608.2h: "a creature card with lesser power" names no
+                    // comparand; it is the object the trigger condition named (Shadowfax,
+                    // Lord of Horses; Bane, Lord of Darkness). Hand over the facts
+                    // `parse_power_suffix` decides that on, including an earlier declared
+                    // object target, which makes it decline.
+                    target_ctx.in_trigger = ctx.in_trigger;
+                    target_ctx.trigger_condition_objects = ctx.trigger_condition_objects;
+                    target_ctx
+                        .chain_declared_object_target
+                        .clone_from(&ctx.chain_declared_object_target);
                     let parsed = parse_target_with_ctx(target_text, &mut target_ctx).0;
                     // CR 608.2c: a definite plural subject ("the nonland cards
                     // revealed this way") restricts the anaphor's set to its named
@@ -73343,5 +73353,57 @@ mod token_population_walk_tests {
         let self_host =
             try_parse_put_zone_change_parts(&self_lower, self_text, &ctx).expect("the put parses");
         assert_eq!(self_host.attach_host, None);
+    }
+
+    /// CR 608.2k: the put clause of Shadowfax, Lord of Horses reads "lesser
+    /// power" against the trigger's object, so it needs an enclosing trigger and
+    /// no nearer declared object target. No printed put card follows a declared
+    /// object target; the nearest printed card is Kamiz, Obscura Oculus, whose
+    /// "choose another attacking creature with lesser power" follows one.
+    #[test]
+    fn put_relative_power_limit_needs_the_trigger_object() {
+        let text = "put a creature card with lesser power from your hand onto the battlefield tapped and attacking";
+        let lower = text.to_lowercase();
+        let has_power_limit = |ctx: &ParseContext| {
+            let parts = try_parse_put_zone_change_parts(&lower, text, ctx).expect("the put parses");
+            let Effect::ChangeZone {
+                target: TargetFilter::Typed(typed),
+                ..
+            } = &parts.effect
+            else {
+                panic!("expected a typed ChangeZone, got {:?}", parts.effect);
+            };
+            typed.properties.iter().any(|property| {
+                matches!(
+                    property,
+                    FilterProp::PtComparison {
+                        stat: crate::types::ability::PtStat::Power,
+                        comparator: Comparator::LT,
+                        ..
+                    }
+                )
+            })
+        };
+        let in_trigger = ParseContext {
+            in_trigger: true,
+            ..ParseContext::default()
+        };
+        assert!(
+            has_power_limit(&in_trigger),
+            "the trigger's object is the comparand"
+        );
+        assert!(
+            !has_power_limit(&ParseContext::default()),
+            "no trigger, no comparand"
+        );
+        let after_declared_target = ParseContext {
+            in_trigger: true,
+            chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+            ..ParseContext::default()
+        };
+        assert!(
+            !has_power_limit(&after_declared_target),
+            "a declared object target is the nearer referent"
+        );
     }
 }
