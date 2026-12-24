@@ -1537,8 +1537,12 @@ pub(crate) fn departed_choice_sits_in_surviving_work(
         .active_multi_draw_frame()
         .is_some_and(|frame| frame.draw_sequences.has_sequence_outside(leaving));
     match &state.resolving_stack_entry {
-        // CR 109.4: a stolen spell is its new controller's.
-        Some(entry) if leaving.contains(&super::stack::stack_object_controller(state, entry)) => {
+        // CR 109.4 + CR 112.2: a stolen spell is its new controller's, and its caster's
+        // again once the thief has left.
+        Some(entry)
+            if leaving.contains(&super::stack::stack_object_controller(state, entry))
+                && leaving.contains(&entry.controller) =>
+        {
             false
         }
         Some(_) => surviving_draw || state.active_replacement_tail_belongs_to(leaving),

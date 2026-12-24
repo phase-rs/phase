@@ -561,6 +561,12 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
+                reject_pre_surviving_work_departure(
+                    self.log.format_version,
+                    loses_inside_a_substitute(&state, &fast_forward.events),
+                    &state,
+                    recorded.seq,
+                )?;
             }
         }
         Ok(state)
@@ -757,8 +763,9 @@ fn concedes_inside_surviving_work(state: &GameState, action: &GameAction) -> boo
 /// substitute was still being carried out. A player whose loss is due is removed as soon as
 /// a resolution asks them something, in the step that asks, so no earlier state shows the
 /// choice. The events do: a replacement applied, no object finished resolving after it, the
-/// player left, and only then did that object finish (or it is still resolving). This also
-/// finds a loss at another player's or an ordinary choice that followed a replacement.
+/// player left, and only then, before anyone passed priority, did that object finish (or it
+/// is still resolving). This also finds a loss at an ordinary choice that followed a
+/// replacement.
 fn loses_inside_a_substitute(state: &GameState, events: &[GameEvent]) -> bool {
     events
         .iter()
@@ -774,7 +781,12 @@ fn loses_inside_a_substitute(state: &GameState, events: &[GameEvent]) -> bool {
                 })
                 .is_some_and(|event| !resolved(event));
             substitute_underway
-                && (state.resolving_stack_entry.is_some() || events[at..].iter().any(resolved))
+                && match events[at..].iter().find(|event| {
+                    resolved(event) || matches!(event, GameEvent::PriorityPassed { .. })
+                }) {
+                    Some(event) => resolved(event),
+                    None => state.resolving_stack_entry.is_some(),
+                }
         })
 }
 
@@ -3974,6 +3986,100 @@ mod tests {
                 if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
             "{error:?}"
         );
+
+        // The same resolution inside a Resolve All batch.
+        let mut asking = game(true);
+        let mut last_grant = None;
+        for player in 0..3 {
+            asking.auto_pass.insert(
+                PlayerId(player),
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        asking.priority_passes.clear();
+        asking.priority_pass_count = 0;
+        asking.priority_player = p0;
+        asking.waiting_for = WaitingFor::Priority { player: p0 };
+        apply(
+            &mut asking,
+            p0,
+            GameAction::BeginResolveAll {
+                max_resolutions: 0,
+                scope: ResolveAllScope::Shared,
+            },
+        )
+        .expect("begin Resolve All consent");
+        // Construct the legacy Ready-latch path used by recorded atomic batches.
+        asking
+            .resolve_all_consent_run
+            .as_mut()
+            .expect("a consent run")
+            .auto_pass_baseline = None;
+        asking.auto_pass.remove(&p0);
+        let mut live = asking.clone();
+        while let WaitingFor::ResolveAllConsent { epoch, .. } = live.waiting_for {
+            let player = live.waiting_for.acting_player().expect("a consenting seat");
+            let grant = GameAction::RespondResolveAllConsent {
+                epoch,
+                decision: ResolveAllConsentDecision::Grant,
+            };
+            asking = live.clone();
+            apply(&mut live, player, grant.clone()).expect("grant Resolve All consent");
+            last_grant = Some((player, grant));
+        }
+        assert!(
+            matches!(live.waiting_for, WaitingFor::ResolveAllReady { .. }),
+            "reach guard: {:?}",
+            live.waiting_for
+        );
+        let (player, grant) = last_grant.expect("reach guard: consent was asked");
+        let batch = |version| {
+            let mut log = ReplayLog::new(ReplayHeader {
+                player_count: 3,
+                ..two_player_header(asking.rng_seed)
+            });
+            log.format_version = Some(version);
+            log.push_action(player, grant.clone());
+            log.push_resolve_all_boundary(p0);
+            player_from(&asking, log).seek(1).cloned()
+        };
+        let after = batch(REPLAY_FORMAT_VERSION).expect("a current batch replays");
+        assert!(after.players[1].is_eliminated && after.game_end.is_none());
+        assert_eq!(after.players[p0.0 as usize].hand.len(), 1);
+        let error = batch(before).expect_err("an older batch is refused");
+        assert!(
+            matches!(&error, ReplayError::Desync { index: 0, message }
+                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+            "{error:?}"
+        );
+
+        // A later object that resolves after a pass says nothing about the loss: doubled
+        // combat damage, a loss, then a combat trigger.
+        let replaced = GameEvent::ReplacementApplied {
+            source_id: ObjectId(1),
+            event_type: "DamageDone".to_owned(),
+        };
+        let lost = GameEvent::PlayerEliminated { player_id: p1 };
+        let passed = GameEvent::PriorityPassed { player_id: p0 };
+        let resolved = GameEvent::StackResolved {
+            object_id: ObjectId(2),
+            outcome: crate::types::events::StackResolutionOutcome::Resolved,
+        };
+        let board = GameState::new_two_player(1);
+        for (events, inside) in [
+            (vec![&replaced, &lost, &resolved], true),
+            (vec![&replaced, &lost, &passed, &resolved], false),
+            (vec![&replaced, &resolved, &lost, &passed, &resolved], false),
+        ] {
+            let events: Vec<_> = events.into_iter().cloned().collect();
+            assert_eq!(
+                loses_inside_a_substitute(&board, &events),
+                inside,
+                "{events:?}"
+            );
+        }
 
         // Without Notion Thief nothing is replaced: P1 loses after the spell, in any format.
         let after = replay(&game(false), before).expect("an ordinary loss replays");

@@ -1382,6 +1382,24 @@ fn a_spell_goes_on_when_a_player_leaves_inside_their_own_replaced_draw() {
     }
 }
 
+const COMMANDEER: &str =
+    "Gain control of target noncreature spell. You may choose new targets for it.";
+
+/// Pass, keeping every stolen spell's targets, until another prompt opens.
+fn pass_declining_to_prompt(runner: &mut GameRunner) {
+    for _ in 0..12 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            _ => return,
+        };
+        runner.act(action).expect("a legal answer");
+    }
+    panic!("no prompt opened");
+}
+
 /// CR 800.4a + CR 109.4 + CR 608.2m: P1's "Draw two cards. You gain 3 life." resolves under P2,
 /// who took it with Commandeer. Notion Thief takes the first draw back for P1, who leaves
 /// while Abundance asks. P1's card leaves the game with them, but the spell is P2's: they
@@ -1399,12 +1417,7 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
             .with_mana_cost(ManaCost::zero())
             .id();
         let commandeer = scenario
-            .add_spell_to_hand_from_oracle(
-                p2,
-                "Commandeer",
-                true,
-                "Gain control of target noncreature spell. You may choose new targets for it.",
-            )
+            .add_spell_to_hand_from_oracle(p2, "Commandeer", true, COMMANDEER)
             .with_mana_cost(ManaCost::zero())
             .id();
         let mut runner = scenario.build();
@@ -1412,16 +1425,7 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
         drop(runner.cast(spell).commit());
         runner.act(GameAction::PassPriority).expect("P1 passes");
         drop(runner.cast(commandeer).target_object(spell).commit());
-        for _ in 0..12 {
-            let action = match runner.state().waiting_for {
-                WaitingFor::Priority { .. } => GameAction::PassPriority,
-                WaitingFor::OptionalEffectChoice { .. } => {
-                    GameAction::DecideOptionalEffect { accept: false }
-                }
-                _ => break,
-            };
-            runner.act(action).expect("a legal answer");
-        }
+        pass_declining_to_prompt(&mut runner);
         assert_eq!(
             runner.state().objects[&spell].controller,
             p2,
@@ -1437,5 +1441,49 @@ fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
             "{prompt:?}: the second draw"
         );
         assert_eq!(runner.state().players[2].life, life + 3, "{prompt:?}");
+    }
+}
+
+/// CR 800.4a: P0's "Target player draws two cards." targets P0, and P1 takes it with
+/// Commandeer. P1's Notion Thief makes P0's first draw theirs, and P1 leaves while Abundance asks. Their control of the spell ends, so it is P0's
+/// again, and P0 draws the second card.
+#[test]
+fn a_stolen_spell_goes_on_when_its_thief_leaves_inside_the_draw_they_replaced() {
+    let db = shared_card_db().expect("printed integration card database");
+    for prompt in [AbundancePrompt::UseIt, AbundancePrompt::LandOrNonland] {
+        let mut scenario = three_players();
+        scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Counsel", true, "Target player draws two cards.")
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let commandeer = scenario
+            .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        drop(runner.cast(spell).target_player(P0).commit());
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        drop(runner.cast(commandeer).target_object(spell).commit());
+        pass_declining_to_prompt(&mut runner);
+        assert_eq!(
+            runner.state().objects[&spell].controller,
+            P1,
+            "reach guard: P1 controls the spell"
+        );
+
+        let events = p1_leaves_at_abundance(&mut runner, prompt);
+
+        assert_eq!(
+            cards_drawn_by(&events, P0),
+            1,
+            "{prompt:?}: the second draw"
+        );
+        assert_eq!(
+            runner.state().objects[&spell].zone,
+            Zone::Graveyard,
+            "{prompt:?}"
+        );
     }
 }
