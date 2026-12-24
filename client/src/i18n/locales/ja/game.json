@@ -2018,11 +2018,11 @@
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
-      "titleUnless": "除外 — カード1枚を捨てる",
+      "titleUnless": "条件付きの支払い — カード1枚を捨てる",
       "instructionWithReason": "{{reason}}：{{instruction}}",
       "reason": {
         "ward": "護法",
-        "unless": "除外",
+        "unless": "条件付きの支払い",
         "connive": "謀議",
         "additionalCost": "追加コスト",
         "manaAbility": "マナ能力"

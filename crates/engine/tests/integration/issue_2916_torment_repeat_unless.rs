@@ -346,7 +346,7 @@ fn torment_unless_discard_prompt_carries_kind_unless() {
 }
 
 /// CR 118.12a: Rottenmouth Viper's unless-sacrifice prompt must carry kind=Unless
-/// so the client shows the correct title for sacrifice choices.
+/// so the engine preserves the origin of the sacrifice payment.
 #[test]
 fn viper_unless_sacrifice_prompt_carries_kind_unless() {
     let mut scenario = board(2);
@@ -389,7 +389,7 @@ fn viper_unless_sacrifice_prompt_carries_kind_unless() {
 }
 
 /// CR 118.12a: Torment of Hailfire's unless-sacrifice prompt must carry kind=Unless
-/// so the client shows the correct title for sacrifice choices.
+/// so the engine preserves the origin of the sacrifice payment.
 #[test]
 fn torment_unless_sacrifice_prompt_carries_kind_unless() {
     let mut scenario = board(2);
