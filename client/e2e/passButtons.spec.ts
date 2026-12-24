@@ -172,7 +172,8 @@ async function observeEngine(page: Page) {
         });
       }
       const command = request.type === "mutateLocal" ? request.request?.command : undefined;
-      if (command?.kind === "action" && command.action?.type === "PassPriority") seen.passAsked++;
+      // The viewer's pass goes as the submission the engine offered, or as the plain action.
+      if (command?.kind === "interaction" || (command?.kind === "action" && command.action?.type === "PassPriority")) seen.passAsked++;
       if (!pending.has(request.id)) {
         pending.set(request.id, command?.kind === "action" ? (command.action?.type ?? null) : null);
         seen.passPending++;
