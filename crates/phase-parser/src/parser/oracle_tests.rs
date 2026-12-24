@@ -18,7 +18,9 @@ use crate::types::ability::{
 use crate::types::ability::{ManaSpendPermission, PlayWindow};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::{CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy};
+use crate::types::keywords::{
+    CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy, SuspendCount,
+};
 use crate::types::phase::{PhaseGroup, TurnSegment};
 use crate::types::triggers::AttackTargetFilter;
 use crate::types::un_actions::PhrasePace;
@@ -4174,14 +4176,14 @@ fn compound_target_player_continuations_share_one_target() {
 }
 
 use crate::types::ability::{
-    AbilityCondition, AbilityDefinition, AggregateFunction, BasicLandType, Comparator,
-    ContinuousModification, ControllerRef, DamageAssignmentBasis, DelayedTriggerCondition,
-    DevotionColors, Duration, Effect, EffectScope, FilterProp, ManaProduction,
-    ManaSpendRestriction, ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
-    ParsedCondition, PlayerFilter, PlayerScope, PreventionAmount, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, ReplacementCondition, RoundingMode, SacrificeCost,
-    SacrificeRequirement, SharedQuality, SharedQualityRelation, ShieldKind, StaticCondition,
-    TapStateChange, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
+    mass_all_target_filter, AbilityCondition, AbilityDefinition, AggregateFunction, BasicLandType,
+    Comparator, ContinuousModification, ControllerRef, DamageAssignmentBasis,
+    DelayedTriggerCondition, DevotionColors, Duration, Effect, EffectScope, FilterProp,
+    ManaProduction, ManaSpendRestriction, ModalSelectionConstraint, MultiTargetSpec,
+    ObjectProperty, ObjectScope, ParsedCondition, PlayerFilter, PlayerScope, PreventionAmount,
+    PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, RoundingMode,
+    SacrificeCost, SacrificeRequirement, SharedQuality, SharedQualityRelation, ShieldKind,
+    StaticCondition, TapStateChange, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
@@ -4651,6 +4653,96 @@ fn echoing_courage_plus_variant_same_name_pump_covers_class() {
         "expected PumpAll sub_ability, got {:?}",
         sub.effect
     );
+}
+
+/// SHAPE — CR 207.2c: Radiance adds no condition to the printed instruction.
+#[test]
+fn wojek_siren_pumps_one_target_and_a_color_relative_population() {
+    let parsed = parse_oracle_text(
+        "Radiance — Target creature and each other creature that shares a color with it get +1/+1 until end of turn.",
+        "Wojek Siren",
+        &["Radiance".into()],
+        &["Instant".into()],
+        &[],
+    );
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("expected one spell, got {:?}", parsed.abilities);
+    };
+    assert_eq!(spell.kind, AbilityKind::Spell);
+    assert!(spell.condition.is_none());
+    // CR 115.1a + CR 611.2a: the one target gets the printed bonus for the stated duration.
+    assert!(matches!(
+        spell.effect.as_ref(),
+        Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            ..
+        }
+    ));
+    assert_eq!(
+        spell.effect.target_filter(),
+        Some(&TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert!(spell.multi_target.is_none());
+    assert_eq!(spell.duration, Some(Duration::UntilEndOfTurn));
+
+    // CR 608.2c + CR 115.10a: "each other" shares the predicate, not the target slot.
+    let others = spell
+        .sub_ability
+        .as_deref()
+        .expect("missing color-sharing creatures");
+    assert!(matches!(
+        others.effect.as_ref(),
+        Effect::PumpAll {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            ..
+        }
+    ));
+    assert!(others.effect.target_filter().is_none());
+    assert!(others.multi_target.is_none());
+    let Some(TargetFilter::Typed(filter)) = mass_all_target_filter(&others.effect) else {
+        panic!("expected a typed population, got {:?}", others.effect);
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+    assert_eq!(filter.controller, None);
+    assert!(filter.properties.iter().any(|prop| matches!(
+        prop,
+        FilterProp::SharesQuality {
+            quality: SharedQuality::Color,
+            relation: SharedQualityRelation::Shares,
+            reference: Some(reference),
+        } if **reference == TargetFilter::ParentTarget
+    )));
+    assert!(filter.properties.iter().any(|prop| matches!(
+        prop,
+        FilterProp::DistinctFrom { reference } if **reference == TargetFilter::ParentTarget
+    )));
+    assert!(!filter.properties.contains(&FilterProp::Another));
+    assert!(others.sub_ability.is_none());
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// SHAPE — CR 608.2c: Giant Growth gives the bonus only to its single subject.
+#[test]
+fn giant_growth_has_no_relative_population() {
+    let spell = parse_effect_chain(
+        "Target creature gets +3/+3 until end of turn.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        spell.effect.as_ref(),
+        Effect::Pump {
+            power: PtValue::Fixed(3),
+            toughness: PtValue::Fixed(3),
+            ..
+        }
+    ));
+    assert!(spell.sub_ability.is_none());
 }
 
 /// Negative (reach-guard for the paired positive above): a plain single-target
@@ -7995,9 +8087,13 @@ fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
     );
     assert_eq!(r.additional_cost, None);
     assert!(
-        r.extracted_keywords
-            .iter()
-            .any(|k| matches!(k, Keyword::Suspend { count: 4, .. })),
+        r.extracted_keywords.iter().any(|k| matches!(
+            k,
+            Keyword::Suspend {
+                count: SuspendCount::Fixed(4),
+                ..
+            }
+        )),
         "the line stays on the suspend keyword route, got keywords: {:?}",
         r.extracted_keywords
     );
@@ -14697,7 +14793,7 @@ fn end_to_end_suspend_sorcery_no_unimplemented() {
         .find(|k| matches!(k, Keyword::Suspend { .. }));
     assert!(suspend_kw.is_some(), "Should extract Suspend keyword");
     if let Some(Keyword::Suspend { count, .. }) = suspend_kw {
-        assert_eq!(*count, 4);
+        assert_eq!(*count, SuspendCount::Fixed(4));
     }
 }
 
@@ -19875,7 +19971,7 @@ fn suspend_x_annotation_is_not_a_cast_floor() {
         DETRITIVORE,
         "Detritivore",
         &[Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::zero(),
         }],
         &["Creature"],
@@ -19888,6 +19984,80 @@ fn suspend_x_annotation_is_not_a_cast_floor() {
         "a Suspend X annotation is not a cast floor: {:?}",
         r.casting_restrictions
     );
+    // The floor bounds the suspend special action's X instead.
+    assert_eq!(
+        r.extracted_keywords,
+        vec![Keyword::Suspend {
+            count: SuspendCount::X { min: 1 },
+            cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}"),
+        }]
+    );
+    assert!(r.abilities.is_empty(), "{:?}", r.abilities);
+}
+
+/// CR 107.3d: Benalish Commander's suspend X and its floor read the same whether or not
+/// MTGJSON names the keyword.
+#[test]
+fn suspend_x_floor_is_read_on_every_keyword_route() {
+    const BENALISH_COMMANDER: &str = "Benalish Commander's power and toughness are each equal to the number of Soldiers you control.\nSuspend X—{X}{W}{W}. X can't be 0.\nWhenever a time counter is removed from this card while it's exiled, create a 1/1 white Soldier creature token.";
+    for names in suspend_keyword_name_routes() {
+        let r = parse(
+            BENALISH_COMMANDER,
+            "Benalish Commander",
+            &names,
+            &["Creature"],
+            &["Human", "Soldier"],
+        );
+        assert_eq!(
+            r.extracted_keywords,
+            vec![suspend_x_ww(1)],
+            "MTGJSON keywords {names:?}"
+        );
+        assert!(r.abilities.is_empty(), "{:?}", r.abilities);
+    }
+}
+
+/// Made-up lines, to check the router alone; the nearest printed card is Benalish
+/// Commander. No sorcery has suspend X, and no suspend X lacks "X can't be 0.": the first
+/// checks that a spell's line isn't read as its effect, the second that the floor comes
+/// only from that sentence.
+#[test]
+fn synthetic_suspend_x_lines_take_a_floor_only_from_its_sentence() {
+    for types in [["Creature"], ["Sorcery"]] {
+        for names in suspend_keyword_name_routes() {
+            for (line, min) in [
+                ("Suspend X—{X}{W}{W}. X can't be 0.", 1),
+                ("Suspend X—{X}{W}{W}", 0),
+            ] {
+                let r = parse(line, "Synthetic Suspend X", &names, &types, &[]);
+                assert_eq!(
+                    r.extracted_keywords,
+                    vec![suspend_x_ww(min)],
+                    "{types:?} {names:?} {line}"
+                );
+                assert!(r.abilities.is_empty(), "{line}: {:?}", r.abilities);
+            }
+        }
+    }
+}
+
+/// The MTGJSON keyword names a suspend card can come with: none, or a bare "Suspend".
+fn suspend_keyword_name_routes() -> [Vec<Keyword>; 2] {
+    [
+        vec![],
+        vec![Keyword::Suspend {
+            count: SuspendCount::Fixed(0),
+            cost: ManaCost::zero(),
+        }],
+    ]
+}
+
+/// "Suspend X—{X}{W}{W}", Benalish Commander's cost, with `min` as the lowest X.
+fn suspend_x_ww(min: u32) -> Keyword {
+    Keyword::Suspend {
+        count: SuspendCount::X { min },
+        cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{W}{W}"),
+    }
 }
 
 #[test]

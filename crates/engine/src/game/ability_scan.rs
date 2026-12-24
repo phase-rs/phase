@@ -6029,6 +6029,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::AttackersDeclaredCount {
             subject: AttackersDeclaredCountSubject::CurrentCombat { exclude_source: _ },
             comparator: _,
@@ -10249,6 +10250,7 @@ pub(crate) fn transient_effect_history(
         end_permission: _,
         granting_object: _,
         source_name: _,
+        public_source_name: _, // Display only; no rules reads.
     } = effect;
     let mode = ScanMode::LoopFirewall;
     let mut acc = scan_duration(duration, mode).or(scan_target_filter(
@@ -12170,6 +12172,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue

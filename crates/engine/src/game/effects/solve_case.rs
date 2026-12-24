@@ -3,7 +3,7 @@ use crate::types::ability::{EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CopiedCardData, GameState};
 
-/// CR 719.3b: mark the permanent solved independently of its copy effects.
+/// CR 719.3a + CR 719.3b: mark the permanent solved independently of its copy effects.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -30,6 +30,8 @@ pub fn resolve(
         });
         if !case.is_solved {
             case.is_solved = true;
+            // As for a Class level: everyone saw the trigger.
+            obj.case_solved_public |= ability.source_incarnation.is_some() || !obj.face_down;
             events.push(GameEvent::CaseSolved {
                 object_id: source_id,
             });

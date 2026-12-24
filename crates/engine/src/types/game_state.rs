@@ -26452,6 +26452,24 @@ impl TrustedGameStateEnvelope {
 }
 
 impl GameState {
+    /// A game that goes on from a save is played by today's rules, also from a replayed state that
+    /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
+    fn settle_older_card_identity(&mut self) {
+        self.card_identity_rules = CardIdentityRules::default();
+        self.settle_marks_of_an_older_save();
+    }
+
+    /// For both places where a saved object comes into the game: loading, and cancelling a cast
+    /// that was saved halfway.
+    pub(crate) fn settle_marks_of_an_older_save(&mut self) {
+        let ids: Vec<ObjectId> = self.battlefield.iter().copied().collect();
+        for id in ids {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.settle_marks_of_an_older_save();
+            }
+        }
+    }
+
     /// CR 616.1 load migration: re-derive `ReplacementChoice::kind` from the
     /// live pending replacement.
     ///
@@ -29345,6 +29363,7 @@ impl PersistedGameState {
             }
             Self::Trusted(envelope) => (*envelope).into_game_state(),
         };
+        state.settle_older_card_identity();
         // CR 616.1: re-derive a parked replacement prompt's `kind` (see
         // `migrate_restored_replacement_choice_kind`). Placed at this shared
         // chokepoint so BOTH the untrusted `Raw` and trusted envelope paths get
@@ -29362,6 +29381,7 @@ impl PersistedGameState {
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
             crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
                 &mut checkpoint.state,
@@ -37755,14 +37775,14 @@ pub fn record_captured_onsets_json(json: &str) -> String {
     serde_json::to_string(&document).expect("a committed capture re-serializes")
 }
 
-/// CR 608.2h + CR 400.7: the producing transition a tracked-set member is
-/// bound to — the zone it departed and the pre-move incarnation that
-/// departure recorded under in `lki_by_incarnation`. Reads key on the
-/// incarnation; the zone documents the expected origin and selects the
-/// no-record fallback (live is authoritative for zones that record no LKI).
+/// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
+/// snapshot is read. A reveal observation reads the live object by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
-    pub departed_from: Zone,
+    /// CR 701.20b: None observes the live object without moving it.
+    #[serde(default)]
+    pub departed_from: Option<Zone>,
+    /// Key under which a departure of this incarnation records its snapshot.
     pub departure_incarnation: u64,
 }
 
@@ -37985,6 +38005,20 @@ macro_rules! declare_game_state {
     };
 }
 
+/// What a level ability finds of a permanent that left and came back, and what is kept of a card that
+/// lies face down in a merged permanent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CardIdentityRules {
+    /// CR 400.7: a permanent that came back is a new object, so an old level ability does
+    /// nothing to it. CR 708.9 + CR 730.2f: a face-down component keeps its own face when its
+    /// permanent is turned over, and is that card again when it leaves the battlefield.
+    #[default]
+    Kept,
+    /// As games were played before replay format version 15: such an ability marks whatever has the
+    /// id by then, and a face-down component is left with the blank face of the merged permanent.
+    Lost,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38173,6 +38207,11 @@ declare_game_state! {
     /// inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
+    /// CR 601.2f + CR 106.6: whether the cost priced for this spell contains {X}, during
+    /// mana probes of a cost other than the printed one and while finalization owns the
+    /// `PendingCast` by value (`casting::cast_total_cost_x`). Never serialized.
+    #[serde(skip)]
+    pub(crate) active_cast_cost_x: Option<(ObjectId, crate::types::mana::CostXSymbol)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
     /// the replacement-choice handler resuming a `Reject` record). A
@@ -38789,18 +38828,10 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_causes: im::HashMap<TrackedSetId, im::HashMap<ObjectId, ThisWayCause>>,
 
-    /// CR 608.2h + CR 400.7: the producing transition each tracked-set member
-    /// was stamped with at publication — the zone it departed and the
-    /// pre-move incarnation that departure recorded under. Characteristic
-    /// and member-filter reads bind to THIS record (via
-    /// `lki_by_incarnation`), never to "the latest older departure by ID":
-    /// a storage id reused by a genuinely new hand/graveyard-origin object
-    /// must not inherit an earlier departure's characteristics (an old pump
-    /// on a discarded card). Origins whose zone records no LKI departure
-    /// (hand/library/graveyard) read live, which is authoritative there.
-    /// Stamped only for zone-transition producer actions, alongside the
-    /// cause stamp; selection sets and legacy saves carry no entry and keep
-    /// the live-or-cache read. Pruned with membership at the same sites.
+    /// CR 608.2h + CR 400.7: a producing departure binds characteristic reads
+    /// to that incarnation's snapshot. A live observation reads the object by
+    /// id, until a later producing departure replaces it and its cause.
+    /// Unstamped selections and legacy saves keep the live-or-cache fallback.
     #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_origins:
@@ -40383,6 +40414,9 @@ declare_game_state! {
     #[serde(skip)]
     pub card_db: Option<CardDbHandle>,
 
+    /// Fixed when the game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub card_identity_rules: CardIdentityRules,
     /// Whose spellbook and "To solve" condition a copied or granted ability uses. Fixed when the
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
@@ -44650,6 +44684,11 @@ pub struct TransientContinuousEffect {
     /// Giant Growth") survives the source's zone change.
     #[serde(default)]
     pub source_name: String,
+    /// Face-up public name at installation, if the source's identity was proven.
+    /// Display only. An older save lacks it, and `source_name` is no such evidence: the view
+    /// then names only a source that is still in plain sight.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub public_source_name: DisplayOnly<Option<String>>,
     /// CR 109.5 + CR 701.21a: the installer-resolved actor this effect's
     /// prohibition binds (`StaticDefinition::bound_actor` lowered through
     /// install). `Some(player)` = installer-bound player bar (Call for Aid):
@@ -51948,6 +51987,7 @@ impl GameState {
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
             active_spend_only_on_x_count: None,
+            active_cast_cost_x: None,
             ingress_life_window: None,
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
@@ -52230,6 +52270,7 @@ impl GameState {
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
             card_db: None,
+            card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
@@ -53186,6 +53227,81 @@ impl GameState {
         )
     }
 
+    fn exact_transient_source_read<'a>(
+        &'a self,
+        source: ObjectIncarnationRef,
+        context: Option<&'a TriggerSourceContext>,
+    ) -> Option<TriggerSourceRead<'a, 'a>> {
+        self.objects
+            .get(&source.object_id)
+            .filter(|object| object.incarnation == source.incarnation)
+            .map(TriggerSourceRead::ExactLive)
+            .or_else(|| {
+                self.incarnation_departure_record(source)
+                    .and_then(ZoneChangeRecord::trigger_source_context)
+                    .map(TriggerSourceRead::Latched)
+            })
+            .or_else(|| {
+                context
+                    .filter(|context| context.identity.reference == source)
+                    .map(TriggerSourceRead::Latched)
+            })
+    }
+
+    fn unbound_transient_source_read(
+        &self,
+        source_id: ObjectId,
+    ) -> Option<TriggerSourceRead<'_, '_>> {
+        self.objects
+            .get(&source_id)
+            .map(TriggerSourceRead::ExactLive)
+            .or_else(|| {
+                let record = terminal_battlefield_departure_row(self, source_id)?;
+                match battlefield_departure_source_context_from_record(record) {
+                    BattlefieldDepartureSourceContext::Present(context) => {
+                        Some(TriggerSourceRead::Latched(context))
+                    }
+                    BattlefieldDepartureSourceContext::Absent
+                    | BattlefieldDepartureSourceContext::Malformed => None,
+                }
+            })
+    }
+
+    fn transient_display_source<'a>(
+        &'a self,
+        source_id: ObjectId,
+        creating_ability: Option<&'a ResolvedAbility>,
+    ) -> Option<TriggerSourceRead<'a, 'a>> {
+        if let Some(source) = self
+            .resolving_stack_object
+            .filter(|source| source.object_id == source_id)
+        {
+            return self.exact_transient_source_read(source, None);
+        }
+
+        // Choice answers can replace the executing node's source context.
+        // The resolution carrier still names the source that made the ability,
+        // including for handlers that register effects without an ability argument.
+        let ability = self
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(StackEntry::ability)
+            .filter(|ability| ability.source_id == source_id)
+            .or(creating_ability);
+        let Some(ability) = ability else {
+            return self.unbound_transient_source_read(source_id);
+        };
+        let context = ability
+            .trigger_source
+            .as_ref()
+            .filter(|context| context.identity.reference.object_id == source_id);
+        let incarnation = ability
+            .announced_source_incarnation
+            .or_else(|| context.map(|context| context.identity.reference.incarnation))
+            .or(ability.source_incarnation)?;
+        self.exact_transient_source_read(ObjectIncarnationRef::of(source_id, incarnation), context)
+    }
+
     /// Installs and journals an effect whose duration has already been found to
     /// start; reached only through the checked registration entry points above.
     #[allow(clippy::too_many_arguments)]
@@ -53243,45 +53359,46 @@ impl GameState {
         // departure record is the authority for it (CR 608.2h).
         //
         // With a creating ability — passed only by `effect.rs::install_transient`, the GenericEffect installer — the deadline binds that ability's own source (`ResolvedAbility::effect_source_ref`): the exact object while it is live, else its last known information — its departure record this turn (CR 113.7a + CR 608.2h), else the source context the ability carries across turns (CR 603.7d / CR 603.7e) — and `None` when none exists: a newer object reusing the storage id never stands in for it (CR 400.7). Every other install (the public wrappers and `add_simultaneous_transient_continuous_effects`, and through them the other ability-driven handlers) passes none: the live object at the id, else its terminal battlefield departure.
-        let duration_event_source = match (&duration, creating_ability) {
-            (Duration::UntilEvent { .. }, Some(ability)) => ability
-                .effect_source_ref(self)
-                .and_then(|source| {
-                    self.objects
-                        .get(&source.object_id)
-                        .filter(|object| object.incarnation == source.incarnation)
-                        .map(|object| trigger_source_context_for_latch(self, object))
-                        .or_else(|| {
-                            self.incarnation_departure_record(source)
-                                .and_then(ZoneChangeRecord::trigger_source_context)
-                                .cloned()
-                        })
-                        .or_else(|| {
-                            ability
-                                .trigger_source
-                                .as_ref()
-                                .filter(|context| context.identity.reference == source)
-                                .cloned()
-                        })
+        let duration_event_source = if matches!(duration, Duration::UntilEvent { .. }) {
+            let source = if let Some(ability) = creating_ability {
+                ability.effect_source_ref(self).and_then(|source| {
+                    self.exact_transient_source_read(source, ability.trigger_source.as_ref())
                 })
-                .map(Box::new),
-            (Duration::UntilEvent { .. }, None) => self
-                .objects
-                .get(&source_id)
-                .map(|source| trigger_source_context_for_latch(self, source))
-                .or_else(|| {
-                    let record = terminal_battlefield_departure_row(self, source_id)?;
-                    match battlefield_departure_source_context_from_record(record) {
-                        BattlefieldDepartureSourceContext::Present(context) => {
-                            Some(context.clone())
-                        }
-                        BattlefieldDepartureSourceContext::Absent
-                        | BattlefieldDepartureSourceContext::Malformed => None,
+            } else {
+                self.unbound_transient_source_read(source_id)
+            };
+            source.map(|source| {
+                Box::new(match source {
+                    TriggerSourceRead::ExactLive(object) => {
+                        trigger_source_context_for_latch(self, object)
                     }
+                    TriggerSourceRead::Latched(context) => context.clone(),
                 })
-                .map(Box::new),
-            _ => None,
+            })
+        } else {
+            None
         };
+        let display_source = self.transient_display_source(source_id, creating_ability);
+        let public_source_name = DisplayOnly::new(display_source.and_then(|source| {
+            // CR 400.2: a public zone proves a name only for a face-up object.
+            match source {
+                TriggerSourceRead::ExactLive(object)
+                    if !object.face_down
+                        && object.zone.is_public()
+                        && !object.is_outside_game() =>
+                {
+                    Some(object.name.clone())
+                }
+                TriggerSourceRead::Latched(context)
+                    if !context.face_down
+                        && context.identity.expected_zone.is_public()
+                        && !context.created_outside_game =>
+                {
+                    Some(context.lki.name.clone())
+                }
+                TriggerSourceRead::ExactLive(_) | TriggerSourceRead::Latched(_) => None,
+            }
+        }));
         let command = ResolvedContinuousEffectCommand {
             effect: TransientContinuousEffect {
                 id,
@@ -53299,6 +53416,7 @@ impl GameState {
                 end_permission,
                 granting_object: bindings.granting_object,
                 source_name,
+                public_source_name,
                 bound_actor,
             },
             expected_installed_count: self.transient_continuous_effects.len(),
@@ -56258,7 +56376,9 @@ impl GameState {
         // origin reads what the resolved set reads for its member.
         let live_anchored = |member: ObjectId, origin: &TrackedMemberOrigin| {
             let incarnation = origin.departure_incarnation;
-            (crate::game::quantity::zone_departure_records_lki(origin.departed_from)
+            (origin
+                .departed_from
+                .is_some_and(crate::game::quantity::zone_departure_records_lki)
                 && self
                     .objects
                     .get(&member)
@@ -56747,6 +56867,7 @@ impl GameState {
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
             active_spend_only_on_x_count: _,
+            active_cast_cost_x: _,
             ingress_life_window: _,
             released_entry_rows: _,
             replacement_quantity_overflow: _,
@@ -56987,6 +57108,7 @@ impl GameState {
             card_face_registry: _,
             meld_pair_registry: _,
             card_db: _,
+            card_identity_rules: _,
             copied_card_data: _,
             booster_shelf: _,
             booster_pack_pool: _,
@@ -58034,6 +58156,8 @@ pub(crate) fn objects_content_eq(a: &ObjectMap, b: &ObjectMap) -> bool {
 /// `fodder_content_eq`, `loop_states_equal`) to their enclosing `fn` and reading that call's
 /// frames; a feed list written here would be falsified by the next call site added.
 pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
+    // Keyword-origin records are presentation only; the comparison below uses
+    // the rules-bearing keyword lists and perpetual edits, not their labels.
     x.controller == y.controller
         && x.zone == y.zone
         && x.tapped == y.tapped
@@ -58153,6 +58277,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,
         active_spend_only_on_x_count: _,
+        active_cast_cost_x: _,
         ingress_life_window: _,
         released_entry_rows: _,
         replacement_quantity_overflow: _,
@@ -58456,6 +58581,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_face_registry: _,
         meld_pair_registry: _,
         card_db: _,
+        card_identity_rules: _,
         copied_card_data: _,
         booster_shelf: _,
         booster_pack_pool: _,
@@ -63784,6 +63910,7 @@ mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: String::new(),
+            public_source_name: DisplayOnly::default(),
             bound_actor: None,
         };
         let mut legacy = serde_json::to_value(effect).expect("effect serializes");
@@ -87196,6 +87323,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modifications: Default::default(),
         }));
         state.active_spend_only_on_x_count = Some((ObjectId(123), 5));
+        state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
 
@@ -87215,6 +87343,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !serialized.contains("active_spend_only_on_x_count"),
             "active_spend_only_on_x_count must be skipped by serde: {serialized}"
+        );
+        assert!(
+            !serialized.contains("active_cast_cost_x"),
+            "active_cast_cost_x must be skipped by serde: {serialized}"
         );
 
         let deserialized: GameState =
