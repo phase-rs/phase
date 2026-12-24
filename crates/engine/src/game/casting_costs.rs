@@ -1094,8 +1094,9 @@ fn declaration_offerable_with_payment_root(
     let cost_x_state = super::casting::pending_cost_x_terms_state(state, &pending);
     let state = cost_x_state.as_ref().unwrap_or(state);
     // CR 601.2h + CR 107.3a: an unannounced X can be announced only at or above
-    // its lowest legal value, and the total is non-decreasing in X (CR 601.2f), so
-    // the declaration is payable for some legal X iff it is payable at that value.
+    // its lowest legal value, and the total, as priced here, is non-decreasing in X
+    // (CR 601.2f), so the declaration is payable for some legal X iff it is payable
+    // at that value.
     // A symbolic {X} would skip the cost floor (Trinisphere).
     // `pending` is this preview's own clone; the live cast is untouched.
     if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
@@ -5161,10 +5162,12 @@ pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
 /// cast's unannounced X priced at 0; the live declaration preview prices it at
 /// the announced floor (`casting::announced_x_floor`), which needs the printed
 /// floor the host rehydrates (`CastingRestriction::MinimumX`). Only a prompt
-/// whose X is unannounced and has a floor is re-read: on any other the two
-/// previews agree. The prompt raised for the same board is judged in the same
-/// context the live raise uses; a preview error means the live path could not
-/// have raised the prompt either.
+/// whose X is unannounced and can't be 0 is re-read. On any other the two
+/// previews differ only under a cost floor (Trinisphere), which an earlier
+/// writer left out while X was unannounced; that prompt is kept, and payment
+/// refuses a total that can't be paid. The prompt raised for the same board is
+/// judged in the same context the live raise uses; a preview error means the
+/// live path could not have raised the prompt either.
 pub(crate) fn restored_kicker_offer_stands(state: &mut GameState) -> bool {
     let WaitingFor::OptionalCostChoice {
         player,

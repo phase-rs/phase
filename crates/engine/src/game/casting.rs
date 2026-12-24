@@ -15517,9 +15517,9 @@ impl CastTotals {
 /// including a Defiler's, joins the ordered set (saturating at {0}) and the
 /// floor (Trinisphere) applies last. CR 601.2b + CR 107.3a: an {X} in the base
 /// is priced at the lowest value the object lets its caster announce, which
-/// gives the cheapest total. `with_defiler` is priced when `pricing.defiler`
-/// is `Offerable` and a matching Defiler's life is payable.
-/// Callers apply their own payability check.
+/// gives the cheapest total this pricing can reach. `with_defiler` is priced
+/// when `pricing.defiler` is `Offerable` and a matching Defiler's life is
+/// payable. Callers apply their own payability check.
 pub(super) fn cast_mana_totals(
     state: &GameState,
     player: PlayerId,
@@ -27668,8 +27668,9 @@ fn granted_alternative_cost(
 
 /// CR 601.2b + CR 601.2f + CR 107.3a: `prepared` with X at the lowest value its caster
 /// may announce, reductions and then floors (Trinisphere) applied after X as they are when
-/// it's paid. The total is non-decreasing in X, so no announcement is cheaper. `None` when
-/// its cost has no {X}.
+/// it's paid. As priced here (cost modifiers read the spell's mana value with X as 0), the
+/// total is non-decreasing in X, so no announcement is cheaper. `None` when its cost has no
+/// {X}.
 fn prepared_at_lowest_x(
     state: &GameState,
     player: PlayerId,
