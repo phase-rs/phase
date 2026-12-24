@@ -6427,7 +6427,7 @@ fn hoist_unless_pay_modifier(text: &str) -> (String, Option<UnlessPayModifier>) 
             Some(UnlessPayModifier {
                 kind: Default::default(),
                 cost,
-                payer: TargetFilter::Controller,
+                payer: TargetFilter::OriginalController,
             }),
         );
     }
@@ -6442,7 +6442,7 @@ fn hoist_unless_pay_modifier(text: &str) -> (String, Option<UnlessPayModifier>) 
     // Parse payer + payment verb as a single combinator: "(payer) pay(s) " → (TargetFilter, &str).
     let payer_result: Result<(&str, TargetFilter), _> = alt((
         value(
-            TargetFilter::Controller,
+            TargetFilter::OriginalController,
             tag::<_, _, OracleError<'_>>("you pay "),
         ),
         value(
@@ -6789,8 +6789,8 @@ fn infer_pronoun_unless_payer(effect_before_unless: &str) -> Option<TargetFilter
     // `ability.scoped_player` to each scoped player per iteration. The payer
     // must read that per-iteration binding via `ScopedPlayer` —
     // `resolve_effect_player_ref` maps `ScopedPlayer -> ability.scoped_player`
-    // (targeting.rs). `Controller` is the ability's controller, not the scoped
-    // player.
+    // (targeting.rs). `OriginalController` is the ability's controller, not the
+    // scoped player.
     if let Some(payer) =
         nom_primitives::scan_at_word_boundaries(effect_before_unless, parse_scoped_player_subject)
     {

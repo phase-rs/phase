@@ -35848,7 +35848,7 @@ mod tests {
         };
         assert_eq!(
             unless.payer,
-            crate::types::ability::TargetFilter::Controller,
+            crate::types::ability::TargetFilter::OriginalController,
             "you-rider payer must be the controller, got {:?}",
             unless.payer
         );

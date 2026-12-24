@@ -19651,7 +19651,7 @@ fn trigger_unless_you_pay_mana() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Fixed mana, got {:?}",
@@ -19673,7 +19673,7 @@ fn trigger_unless_you_pay_energy() {
         "Lathnu Hellion",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19699,7 +19699,7 @@ fn trigger_unless_you_pay_dynamic_energy() {
             "Volatile Stormdrake",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19773,7 +19773,7 @@ fn trigger_unless_you_discard_a_card_at_random_lowers_as_random_cost() {
         .unless_pay
         .as_ref()
         .expect("the random discard must lower to a real unless cost");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -19804,7 +19804,7 @@ fn trigger_unless_you_sacrifice_filter() {
         "Bog Elemental",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => {
             assert_eq!(cost.requirement, SacrificeRequirement::count(1));
@@ -19833,7 +19833,7 @@ fn trigger_unless_you_sacrifice_power_threshold() {
             "Phyrexian Dreadnought",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => match &cost.requirement {
             SacrificeRequirement::Aggregate {
@@ -19873,7 +19873,7 @@ fn trigger_unless_you_pay_n_life() {
         "Carnophage",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -20736,7 +20736,7 @@ fn trigger_unless_you_return_artifact_to_hand() {
             "Glint Hawk",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21044,7 +21044,7 @@ fn trigger_unless_you_return_any_enchantment_to_hand() {
         "Drake Familiar",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21117,8 +21117,8 @@ fn trigger_unless_you_tap_untapped_creature() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21139,8 +21139,8 @@ fn trigger_unless_you_tap_untapped_permanent() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21198,8 +21198,8 @@ fn trigger_unless_you_exile_card_from_graveyard() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21377,7 +21377,7 @@ fn trigger_unless_you_disjunction_builds_controller_one_of() {
         "Fear My Authority",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     let AbilityCost::OneOf { costs } = &unless_pay.cost else {
         panic!("cost should be OneOf, got {:?}", unless_pay.cost);
     };
@@ -21483,7 +21483,7 @@ fn trigger_unless_they_pay_binds_each_opponent_to_scoped_player() {
         );
 
     // CR 608.2f: the per-iteration scoped opponent pays, resolved via
-    // `ability.scoped_player` (not `Controller`, which is the ability's
+    // `ability.scoped_player` (not `OriginalController`, which is the ability's
     // controller rather than the scoped opponent). Because that identity is
     // bound by the fan-out, the payer travels with the scoped clause instead of
     // being hoisted onto the trigger definition, where nothing rebinds it.
@@ -22075,7 +22075,7 @@ fn trigger_unless_you_pay_mana_still_routes_to_mana_block() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Mana, got {:?}",
@@ -22575,7 +22575,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
