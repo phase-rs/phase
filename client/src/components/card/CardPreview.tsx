@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { ownPermanentSurface } from "../animation/cardVfx/cardAnchors.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
@@ -888,6 +889,32 @@ function CardPreviewInner({
     preview.style.top = dockTop;
   }, [docksAtTop, dockRight, dockTop]);
 
+  // A docked preview can lie over the card it shows, and its counter, keyword and
+  // scrolling rows would then take a click meant for that card. While they overlap,
+  // a hover's preview leaves the pointer to the card. A pinned one keeps it.
+  const hoverDocked = dockSide && !position && !usesOverlay && !handOrigin
+    && !touchHoldCard && !previewSticky && !altHeld;
+  const [coversCard, setCoversCard] = useState(false);
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    const card = hoverDocked && previewObjectId != null ? ownPermanentSurface(previewObjectId) : null;
+    if (!preview || !card) {
+      setCoversCard(false);
+      return;
+    }
+    const measure = () => {
+      const shown = preview.getBoundingClientRect();
+      const source = card.getBoundingClientRect();
+      setCoversCard(shown.left < source.right && source.left < shown.right
+        && shown.top < source.bottom && source.top < shown.bottom);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(preview);
+    observer?.observe(card);
+    return () => observer?.disconnect();
+  }, [hoverDocked, previewObjectId, dockRight, dockTop]);
+
   useEffect(() => {
     // `dockSide` keeps the preview pinned to `defaultDesktopStyle` (the
     // top-right rail) by skipping the cursor-follow positioning entirely.
@@ -1407,7 +1434,7 @@ function CardPreviewInner({
   return (
     <motion.div
       ref={previewRef}
-      className="fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)]"
+      className={`fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)] ${coversCard ? "[&_*]:pointer-events-none!" : ""}`}
       style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
         animatePreview

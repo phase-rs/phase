@@ -3063,7 +3063,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Zachowaj jedną z monet i zignoruj pozostałe.",
+      "subtitle_few": "Wszystkie {{count}} rzuty leżą na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_many": "Wszystkie {{count}} rzutów leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_other": "Wszystkie {{count}} rzutu leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "flipLabel": "Rzut {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
