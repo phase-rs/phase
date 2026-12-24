@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCornerPressGuard } from "../useCornerPressGuard";
 
 const act = vi.fn();
-function Panel({ press, keys = false }: { press: string; keys?: boolean }) {
+function Panel({ press, keys = false, confirmation = false }: { press: string; keys?: boolean; confirmation?: boolean }) {
   return (
     <div {...useCornerPressGuard()}>
-      <button data-corner-slot="main" data-corner-press={press} {...(keys ? { "data-corner-guard-keys": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
+      <button data-corner-slot="main" data-corner-press={press} {...(keys ? { "data-corner-guard-keys": "" } : {})} {...(confirmation ? { "data-corner-confirmation": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
     </div>
   );
 }
@@ -125,6 +125,94 @@ describe("useCornerPressGuard", () => {
     down();
     click(2);
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
+  it("drops every later click of a fast run on another action that is no confirmation", () => {
+    const view = render(<Panel press="endTurn" />);
+    down();
+    click(1);
+    view.rerender(<Panel press="stopPassing" />);
+    for (const detail of [2, 3, 4]) {
+      down();
+      click(detail);
+    }
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
+  it("keeps dropping a fast run after one of its clicks lands beside the buttons", () => {
+    // A disabled corner button takes no pointer events, so a click on it lands on the panel.
+    const view = render(<Panel press="endTurn" />);
+    const panel = view.container.firstElementChild!;
+    down();
+    click(1);
+    view.rerender(<Panel press="stopPassing" />);
+    fireEvent.pointerDown(panel);
+    fireEvent.click(panel, { detail: 2 });
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
+  it("spends one click of a fast run on a confirmation, and takes the next one only once its words show", () => {
+    const view = render(<Panel press="attackNone" />);
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    fading(0.1);
+    for (const detail of [2, 3]) {
+      down();
+      click(detail);
+    }
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+    fading(0.5);
+    down();
+    click(4);
+    expect(act.mock.calls).toEqual([["attackNone"], ["attackNoneConfirm"]]);
+  });
+
+  it("does not carry the click spent on a confirmation over to the action that follows it", () => {
+    const view = render(<Panel press="attackNone" />);
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    down();
+    click(2);
+    view.rerender(<Panel press="pass" />);
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+  });
+
+  it("does not count a click beside the buttons as the one spent on a confirmation", () => {
+    const view = render(<Panel press="attackNone" />);
+    const panel = view.container.firstElementChild!;
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    fireEvent.pointerDown(panel);
+    fireEvent.click(panel, { detail: 2 });
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+  });
+
+  it("spends a click again each time the confirmation is armed anew within one fast run", () => {
+    const view = render(<Panel press="attackNone" />);
+    const press = (detail: number) => {
+      down();
+      click(detail);
+    };
+    press(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    press(2);
+    // It timed out: the next click arms it again.
+    view.rerender(<Panel press="attackNone" />);
+    press(3);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    press(4);
+    expect(act.mock.calls).toEqual([["attackNone"], ["attackNone"]]);
+    press(5);
+    expect(act).toHaveBeenLastCalledWith("attackNoneConfirm");
   });
 
   it("leaves keyboard clicks alone", () => {

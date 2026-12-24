@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GameEvent, GameState, StackEntry } from "../../../adapter/types.ts";
 import { type GameStore, useGameStore } from "../../../stores/gameStore.ts";
 import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import { carryOwnTouch, trackSeatActivations } from "../seatActivation.ts";
+import { carryOwnTouch, carryPictures, touchOrigin, trackSeatActivations } from "../seatActivation.ts";
 
 function makeSeat(id: string) {
   const seat = document.createElement("div");
@@ -279,6 +279,71 @@ describe("seatActivation own touch", () => {
     expect(pointer(control, "pointerup", 21)).toBe(true);
     expect(clickControl(control)).toBe(true);
     expect(clicks).toBe(1);
+  });
+
+  it.each([
+    { kind: "pile", anchor: "pile", carried: true },
+    // A fan's count belongs to no one card, so no card's touch carries its press.
+    { kind: "fan", anchor: "fan", carried: false },
+  ])("a press on a $kind count beside the touched card is carried: $carried", ({ kind, anchor, carried }) => {
+    installDecision();
+    const { control: inside } = cardSeat("counted");
+    const card = inside.closest<HTMLElement>("[data-permanent-card]")!;
+    card.dataset.permanentCountAnchor = anchor;
+    const slot = document.createElement("div");
+    slot.className = "permanent-count-slot";
+    card.replaceWith(slot);
+    const count = document.createElement("button");
+    count.dataset.permanentCount = kind;
+    slot.append(card, count);
+    let clicks = 0;
+    count.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(count, "pointerdown", 22)).toBe(true);
+    changeDecision();
+    carryOwnTouch(22, TOUCH_TARGET);
+    expect(pointer(count, "pointerup", 22)).toBe(carried);
+    expect(clickControl(count)).toBe(carried);
+    expect(clicks).toBe(carried ? 1 : 0);
+  });
+
+  it.each([
+    ["directly after", 11, true],
+    ["after another change", 12, false],
+  ] as const)("judges a press whose touch is applied %s the player's touch of another card", (_name, from, carried) => {
+    installDecision();
+    const { control } = cardSeat("a");
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(control, "pointerdown", 21)).toBe(true);
+    const origin = touchOrigin();
+    const other = { object_id: 7, incarnation: 0 };
+    changeDecision({ ownTouch: { target: other, from_revision: 10 } });
+    carryPictures(other, origin);
+    changeDecision({ window: from, revision: from + 1, ownTouch: { target: TOUCH_TARGET, from_revision: from } });
+    carryOwnTouch(21, TOUCH_TARGET);
+    pointer(control, "pointerup", 21);
+    clickControl(control);
+    expect(clicks).toBe(carried ? 1 : 0);
+  });
+
+  it("does not take another game's touch for the one before its own", () => {
+    installDecision();
+    const origin = touchOrigin();
+    const other = { object_id: 7, incarnation: 0 };
+    changeDecision({ ownTouch: { target: other, from_revision: 10 } });
+    carryPictures(other, origin);
+    // A new game comes to the same board numbers.
+    installDecision();
+    useGameStore.setState({ gameSessionGeneration: 2 });
+    const { control } = cardSeat("a");
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    pointer(control, "pointerdown", 21);
+    changeDecision({ window: 2, revision: 12, ownTouch: { target: TOUCH_TARGET, from_revision: 11 } });
+    carryOwnTouch(21, TOUCH_TARGET);
+    pointer(control, "pointerup", 21);
+    clickControl(control);
+    expect(clicks).toBe(0);
   });
 
   it("refuses a press when another change alone replaced its decision", () => {

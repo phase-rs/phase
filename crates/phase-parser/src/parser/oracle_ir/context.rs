@@ -1151,6 +1151,10 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// The number an earlier instruction of this chain had the ability's controller choose, as
+    /// the reference that reads it. `None` when there was no such choice or somebody else made
+    /// it. Set for each chunk by `chain_chosen_number_antecedent`; parse-time only.
+    pub chosen_number_antecedent: Option<QuantityRef>,
     /// CR 101.4b + CR 608.2c: domain of the immediately preceding table-wide choice.
     pub preceding_table_choice: Option<crate::types::ability::ChoiceType>,
     /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
@@ -1430,6 +1434,10 @@ pub struct ParseContext {
     /// (measured at zero corpus cards — no divergent-noun demonstrative is
     /// lowered through them). `None` on the first chunk of every chain and on
     /// every standalone parse. Never serialized.
+    ///
+    /// One exception to the above: when the coin fold seeded
+    /// [`Self::outcome_declared_object_target`], the lost outcome's first chunk
+    /// reads that object here instead.
     pub chain_declared_object_target: Option<TargetFilter>,
     /// CR 608.2c: the reference to the player slot an ENCLOSING effect chain
     /// already declared, for a nested `parse_effect_chain_ir` whose own builder
@@ -1438,6 +1446,19 @@ pub struct ParseContext {
     /// immediately before that one call; the callee `take`s it on entry, so it is
     /// `None` everywhere else. Never serialized.
     pub enclosing_declared_player: Option<TargetFilter>,
+    /// CR 601.2c + CR 608.2c + CR 705.2: the object the won outcome of a coin flip
+    /// declares, for the nested parse of the lost outcome. Set by the coin fold
+    /// immediately before that one call; the callee `take`s it on entry and
+    /// publishes it as `chain_declared_object_target` to its first chunk only.
+    /// Never serialized.
+    pub outcome_declared_object_target: Option<TargetFilter>,
+    /// The chunk being parsed reads `outcome_declared_object_target`. Same
+    /// lifecycle as `chain_declared_object_target`. Never serialized.
+    pub seeded_outcome_target: bool,
+    /// The subject parser bound a bare "it" to the seeded outcome target. The
+    /// callee reports it from its committed first clause; the coin fold `take`s
+    /// it. Never serialized.
+    pub bound_outcome_target: bool,
     /// Ordinal of the next player-declaring clause's `ChosenGroupId`
     /// (`ChosenGroupId::declared_player`). `parse_effect_chain_ir_body` owns the
     /// running count in a chain-level local and hands it across a nested chain
@@ -1786,9 +1807,10 @@ impl ParseContext {
         })
     }
 
-    /// CR 608.2c: carry the caller's player antecedents and the proven singular
-    /// event subject for characteristic comparisons. Do not carry the
-    /// caller's general object anaphors or other mutable clause state.
+    /// CR 608.2c: carry the caller's player antecedents, the number its controller
+    /// chose, and the proven singular event subject for characteristic
+    /// comparisons. Do not carry the caller's general object anaphors or other
+    /// mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             life_gain_player: self.life_gain_player.clone(),
@@ -1799,6 +1821,7 @@ impl ParseContext {
             trigger_condition_scope: self.trigger_condition_scope,
             departure_subject_noun: self.departure_subject_noun(),
             demonstrative_object_ref: self.event_mana_value_pin().map(|pin| Box::new(pin.clone())),
+            chosen_number_antecedent: self.chosen_number_antecedent.clone(),
             ..Self::default()
         }
     }

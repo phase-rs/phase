@@ -4089,7 +4089,25 @@ fn starts_they_continuous_clause_lower(input: &str) -> OracleResult<'_, ()> {
         ),
         value((), preceded(tag("have "), parse_keyword_name)),
         value((), preceded(tag("lose "), parse_keyword_name)),
+        parse_complete_pump_predicate,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 611.2c: "[each ]get [an additional ]+N/+M[ <duration>]" that
+/// ends its sentence. A trailing rider (unless/if/for each/where X) is refused,
+/// so the conjunct stays unsplit and reports unsupported.
+fn parse_complete_pump_predicate(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            opt(tag("each ")),
+            tag("get "),
+            super::lower::parse_pump_modifier_phrase,
+            opt(preceded(tag(" "), parse_duration)),
+            peek(alt((value((), eof), value((), tag("."))))),
+        ),
+    )
     .parse(input)
 }
 
@@ -10741,6 +10759,7 @@ fn is_anaphoric_entry_counters_clause(sentence: &str) -> bool {
         sentence,
         &mut ParseContext::default(),
         super::conditions::GatedInstructionPosition::AfterInstruction,
+        &[],
     ) {
         (Some((cond, _)), body) => represented(&cond, &body),
         (None, _) => false,
@@ -12767,60 +12786,34 @@ pub(super) fn does_the_same_unimplemented_name(subject: DoesTheSameSubject) -> S
 /// draw a card) is performed by each such player for themselves — no new engine
 /// variant, resolver, or scope is required.
 ///
-/// CR 508.6 defines a player as "attacking [a player]" iff it controls a
-/// creature attacking that player. When the rider carries the "attacking that
-/// player" combat qualifier, the affected set is therefore NARROWER than plain
-/// `Opponent` (all opponents): it is only those opponents who control a creature
-/// attacking the enchanted player when the effect is applied (CR 102.2).
-/// The qualifier is folded into a dedicated `OpponentAttackingEnchantedPlayer`
-/// scope so a non-attacking opponent — and, crucially, the enchanted defending
-/// player in a two-player game — never receives the copied effect. A plain
-/// "each opponent does the same" (no qualifier) keeps the raw `Opponent` scope.
+/// The combat qualifier "attacking that player" (CR 508.6) belongs to the
+/// subject, so `strip_each_player_subject` reads it and returns the narrowed
+/// `OpponentAttackingEnchantedPlayer` scope; a plain "each opponent does the
+/// same" (no qualifier) keeps the raw `Opponent` scope.
 /// Combinators only; the clause must be fully consumed (modulo a trailing
 /// period) or the rider stays an honest `Unimplemented` residual.
 pub(super) fn try_parse_scoped_does_the_same(text: &str) -> Option<PlayerFilter> {
     // Single-authority scope recognition: reuse the canonical "each <scope>"
-    // subject stripper. It returns the residual predicate with only its leading
-    // verb deconjugated ("attacking" is unaffected), so the combat qualifier and
-    // replication verb below parse against the untouched tail.
+    // subject stripper. It consumes the whole subject, including the "attacking
+    // that player" qualifier, and returns the predicate with its leading verb
+    // deconjugated.
     // No chain context here (pure-text rider recognition); the target-anchored
     // "each of your other opponents" arm stays gated off. Curse riders never
     // carry that partitive, so behavior is unchanged.
     let (scope, rest) = super::lower::strip_each_player_subject(text, false);
     let scope = scope?;
     let rest_lower = rest.to_lowercase();
-    let (has_attacking_qualifier, remainder) = nom_on_lower(&rest, &rest_lower, |i| {
-        // CR 508.6: optional combat-relation qualifier "attacking that
-        // player / that opponent / you". Its PRESENCE narrows the scope below.
-        let (i, qualifier) = opt((
-            tag("attacking "),
-            alt((tag("that player"), tag("that opponent"), tag("you"))),
-            multispace1,
-        ))
-        .parse(i)?;
+    let ((), remainder) = nom_on_lower(&rest, &rest_lower, |i| {
         // Prefix nesting (sum, not product): "do" + optional "es" +
         // (" the same" | " so") covers does/do × the-same/so.
         let (i, _) = tag("do").parse(i)?;
         let (i, _) = opt(tag("es")).parse(i)?;
-        let (i, _) = alt((tag(" the same"), tag(" so"))).parse(i)?;
-        Ok((i, qualifier.is_some()))
+        value((), alt((tag(" the same"), tag(" so")))).parse(i)
     })?;
     if !remainder.trim().trim_end_matches('.').trim().is_empty() {
         return None;
     }
-    if has_attacking_qualifier {
-        // CR 508.6 + CR 102.2: "each opponent attacking that player"
-        // = opponents of the controller who control a creature attacking the
-        // enchanted player when the effect is applied. Only composes with the opponent subject; any other
-        // subject + combat qualifier stays an honest residual (no matching CR
-        // scope, and no card exercises it).
-        match scope {
-            PlayerFilter::Opponent => Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
-            _ => None,
-        }
-    } else {
-        Some(scope)
-    }
+    Some(scope)
 }
 
 #[cfg(test)]
@@ -13634,6 +13627,11 @@ mod tests {
             "target opponent does the same",
             "each opponent attacking that player does the same for enchantment cards",
             "each opponent draws a card",
+            // Synthetic. The nearest printed rider is Curse of Vitality's "Each
+            // opponent attacking that player does the same.": the qualifier
+            // narrows only "each opponent", and "you" is not the enchanted player.
+            "each player attacking that player does the same",
+            "each opponent attacking you does the same",
         ] {
             assert_eq!(
                 try_parse_scoped_does_the_same(phrasing),
@@ -20178,9 +20176,18 @@ mod tests {
     /// Formation / Overseer of Vault 76 ("put a +1/+1 counter on each [of
     /// those] creature[s] and they gain vigilance until end of turn") and the
     /// multi-keyword list form must all split so the conjunct reaches the
-    /// subject-predicate parser. The bare pronoun stays scoped to keyword
-    /// predicates; P/T `they get ...` forms can carry conditional riders that
-    /// need a separate condition-capable parser path.
+    /// subject-predicate parser. A P/T `they [each] get ...` conjunct splits only
+    /// as a complete predicate (Motivated Pony: "... and they get an additional
+    /// +2/+2 until end of turn"); one that carries a rider (unless / for each /
+    /// where X) stays unsplit, because the split would drop the rider. No printed card
+    /// joins "they each get" or a pump with a rider by "and"; the nearest are the separate
+    /// sentences of Synchronized Strike ("They each get +2/+2 until end of turn.") and
+    /// Rhystic Shield ("They get an additional +0/+2 until end of turn unless any player
+    /// pays {2}."). Nor does a printed card join the plain "they get +1/+1", "they get
+    /// two poison counters" or "they get an emblem" by "and": the first is worded as in
+    /// Savage Offensive's own sentence ("they get +1/+1 until end of turn"), the second
+    /// as in That Which Was Compleated ("If you do, they get two poison counters."), and
+    /// the emblem string is invented.
     #[test]
     fn bare_and_clause_starts_on_they_anaphoric_continuous_subject() {
         assert!(starts_bare_and_clause(
@@ -20195,8 +20202,27 @@ mod tests {
         // must NOT split — e.g. "destroy target creature and they ..." never
         // occurs, but a non-continuous tail must stay un-split here.
         assert!(!starts_bare_and_clause("they attack this turn"));
-        assert!(!starts_bare_and_clause("they get +1/+1 until end of turn"));
         assert!(!starts_bare_and_clause("they lose 6 life"));
+
+        // Complete P/T predicates split.
+        assert!(starts_bare_and_clause("they get +1/+1 until end of turn"));
+        assert!(starts_bare_and_clause(
+            "they get an additional +2/+2 until end of turn"
+        ));
+        assert!(starts_bare_and_clause("they each get +2/+2"));
+        // Guard: a rider after the P/T change keeps the conjunct whole.
+        assert!(!starts_bare_and_clause(
+            "they get +1/+1 until end of turn unless any player pays {2}"
+        ));
+        assert!(!starts_bare_and_clause(
+            "they get +1/+1 for each creature you control"
+        ));
+        assert!(!starts_bare_and_clause(
+            "they get +x/+x until end of turn, where x is the number of creatures you control"
+        ));
+        // Guard: "get" with a non-P/T object is not a pump predicate.
+        assert!(!starts_bare_and_clause("they get two poison counters"));
+        assert!(!starts_bare_and_clause("they get an emblem"));
     }
 
     /// CR 109.3 + CR 201.4b + CR 608.2k: a bare gendered pronoun ("he"/"she"),
@@ -20207,8 +20233,8 @@ mod tests {
     /// the split the conjunct falls to the imperative-only path and fails closed
     /// to an unimplemented effect named for the pronoun. The verb set mirrors the
     /// singular "it" arms (continuous gains/gets/has/loses + restriction
-    /// doesn't/can't/cannot), NOT the plural "they" arm (which excludes P/T
-    /// "get" for its conditional-rider path).
+    /// doesn't/can't/cannot), NOT the plural "they" arm (which admits P/T
+    /// "get" only as a complete predicate with no rider).
     #[test]
     fn bare_and_clause_starts_on_gendered_pronoun_subjects() {
         assert!(starts_bare_and_clause("he gains flying until end of turn"));

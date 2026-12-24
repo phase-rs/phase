@@ -31,6 +31,11 @@ import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
 import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
+import {
+  getTargetsIllegalCuesSnapshot,
+  resetTargetsIllegalCues,
+  showTargetsIllegalCue,
+} from "../../animation/targetsIllegalCues";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
@@ -528,6 +533,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetTargetsIllegalCues();
 });
 
 describe("GamePage — cEDH bracket-violation blocking modal", () => {
@@ -616,6 +622,31 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
 
     act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
     expect(grid().className).not.toContain("tap-through-events");
+  });
+
+  it("clears targets-illegal cues when reconnecting and on unmount", () => {
+    const view = renderGamePage();
+    showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
+    expect(getTargetsIllegalCuesSnapshot()).toHaveLength(1);
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
+
+    showTargetsIllegalCue({ key: "slot-b", objectId: 2, mode: "slot" });
+    expect(getTargetsIllegalCuesSnapshot()).toHaveLength(1);
+    view.unmount();
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
+  });
+
+  it.each([
+    { type: "opponentDisconnected" },
+    { type: "gamePaused", reason: "A player lost their connection" },
+  ] as P2PAdapterEvent[])("clears targets-illegal cues on a peer's $type", (event) => {
+    renderGamePage("/game/test-game-123?mode=p2p-host");
+    showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
+    expect(capturedOnP2PEvent).toBeDefined();
+    act(() => capturedOnP2PEvent?.(event));
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {

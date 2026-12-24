@@ -20,6 +20,7 @@ import { clearCardLandings } from "../../animation/cardLanding.ts";
 import { clearReleaseOrigins } from "../../animation/releaseOrigin.ts";
 import { boardFlightTimingAtLaunch, stackSlideWaitMs } from "../../animation/boardMotion.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
+import { cancelTargetsIllegalHolds, clearTargetsIllegalCues, cutTargetsIllegalAnnouncements, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
@@ -255,11 +256,16 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     const lifetime = new AbortController();
     let launchedTiming = board.timing;
     let release: (() => void) | undefined;
+    let cancelHoldWait: (() => void) | undefined;
+    let waitingHold: TargetsIllegalHold | undefined;
     const subscriptions: Array<() => void> = [];
     let settled = false;
     const complete = () => {
       if (settled) return;
       settled = true;
+      cancelHoldWait?.();
+      cancelHoldWait = undefined;
+      waitingHold = undefined;
       lifetime.abort();
       boardCancels.current.delete(complete);
       for (const unsubscribe of subscriptions) unsubscribe();
@@ -300,7 +306,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         complete();
       } else if (release) {
         // Travelling: later commits only end it once the card has moved on.
-        if (!board.stillThere(game.gameState)) complete();
+        if (!board.stillThere(game.gameState)) {
+          const hold = waitingHold;
+          complete();
+          hold?.cancel();
+        }
       } else if (game.lastCommittedSeq > board.snapshotSeq) {
         complete();
       } else if (game.lastCommittedSeq === board.snapshotSeq) {
@@ -317,29 +327,43 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           release = holdFlightVeil(board.objectId, returnsToOwnHand
             ? { kind: "cancelled-cast-return", complete }
             : "all");
-          const currentBoard = boardAtLaunch();
-          const layer = cardVfxRef.current;
-          if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {
-            classic();
+          const launch = () => {
+            const currentBoard = boardAtLaunch();
+            const layer = cardVfxRef.current;
+            if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {
+              classic();
+              return;
+            }
+            setActiveCastArcs((previous) => [...previous, {
+              ...arc, board: { ...currentBoard, timing: launchedTiming }, complete, renderer: "webgl",
+            }]);
+            layer.present({
+              ...board.flight,
+              board: {
+                from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
+                signal: lifetime.signal, complete,
+                onFirstFrame: () => {
+                  flushSync(() => {
+                    setActiveCastArcs((previous) => previous.map((item) => (
+                      item.id === arc.id ? { ...item, painted: true } : item
+                    )));
+                  });
+                },
+              },
+            }, classic);
+          };
+          const hold = targetsIllegalHoldFor(board.objectId);
+          if (!hold) {
+            launch();
             return;
           }
-          setActiveCastArcs((previous) => [...previous, {
-            ...arc, board: { ...currentBoard, timing: launchedTiming }, complete, renderer: "webgl",
-          }]);
-          layer.present({
-            ...board.flight,
-            board: {
-              from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
-              signal: lifetime.signal, complete,
-              onFirstFrame: () => {
-                flushSync(() => {
-                  setActiveCastArcs((previous) => previous.map((item) => (
-                    item.id === arc.id ? { ...item, painted: true } : item
-                  )));
-                });
-              },
-            },
-          }, classic);
+          waitingHold = hold;
+          cancelHoldWait = hold.whenEnded((how) => {
+            cancelHoldWait = undefined;
+            waitingHold = undefined;
+            if (how === "left") launch();
+            else complete();
+          });
         }
       }
     };
@@ -483,7 +507,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, [context, classicPresenter]);
 
   useLayoutEffect(() => {
-    if (!motionEnabled) cancelPresentationTails();
+    if (motionEnabled) return;
+    // A hold must not come back to life if motion is turned on again.
+    cancelTargetsIllegalHolds();
+    cancelPresentationTails();
   }, [motionEnabled]);
 
   // Explicit invalidation is independent of natural step promotion/drain. It
@@ -498,6 +525,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
+      clearTargetsIllegalCues();
       cancelCardSlams();
       clearCardLandings();
       clearReleaseOrigins();
@@ -507,6 +535,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           || next.abandonedSnapshotSeq !== previous.abandonedSnapshotSeq) cancel();
     });
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
+      if ((next.pendingUndoId !== null && next.pendingUndoId !== previous.pendingUndoId)
+          || next.rewindCount !== previous.rewindCount) cutTargetsIllegalAnnouncements();
       if (next.pendingUndoId !== previous.pendingUndoId
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
@@ -519,6 +549,30 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, []);
 
   useEffect(() => director.attachPresenter(), []);
+
+  // A batch made only of all-targets-illegal reports has no timed step, so it
+  // is presented synchronously before its snapshot commits instead of waiting
+  // for a step render and clock. The cue starts against the still-committed
+  // board; StackDisplay's remembered previous commit keeps the held card when
+  // the snapshot lands in the same turn.
+  useEffect(() => director.attachImmediatePresenter((steps, snapshotSeq, pace) => {
+    if (!presentationLifetimeRef.current || presentationLifetimeRef.current.signal.aborted) {
+      presentationLifetimeRef.current = new AbortController();
+    }
+    const lifetime = presentationLifetimeRef.current;
+    const base = latestPresentation.current.context;
+    for (const step of steps) {
+      const context: ChoreographyContext = {
+        ...base,
+        stepEffects: step.effects,
+        owningStepMs: step.duration * pace,
+        snapshotSeq,
+        pace,
+        presentationLifetime: lifetime.signal,
+      };
+      for (const effect of step.effects) presentEffect(effect, context);
+    }
+  }), []);
 
   // Present the active step's effects, then start the Director's clock for it.
   // The cleanup only drops this step's own sub-step timers (impacts, flashes)
@@ -573,7 +627,17 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       },
     };
 
-    for (const effect of activeStep.effects) {
+    // Board flights subscribe to the commit before an all-targets-illegal hold
+    // does, so a late commit takes the flight's own veil before the hold's
+    // release can uncover the card. The report cue itself paints from the same
+    // step render either way.
+    const presentOrder = activeStep.effects.some((effect) => effect.event.type === "StackResolved")
+      ? [
+          ...activeStep.effects.filter((effect) => effect.event.type !== "StackResolved"),
+          ...activeStep.effects.filter((effect) => effect.event.type === "StackResolved"),
+        ]
+      : activeStep.effects;
+    for (const effect of presentOrder) {
       const shown = presentEffect(effect, capturedContext);
       if (isDrawEffect(effect)) {
         offered++;

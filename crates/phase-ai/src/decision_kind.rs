@@ -105,6 +105,7 @@ pub fn classify(waiting_for: &WaitingFor, action: &GameAction) -> DecisionKind {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::OrderTriggers { .. }
         | WaitingFor::OrderCostReductions { .. }
         | WaitingFor::CopyTargetChoice { .. }

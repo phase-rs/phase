@@ -8,7 +8,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress.ts";
-import { useLiveElementRects } from "../../hooks/useLiveElementRects.ts";
+import { useLiveElementRects, visiblePart } from "../../hooks/useLiveElementRects.ts";
 
 /** What a touch tap on a tooltip's trigger does; see `GameplayTooltipProps.touch`. */
 export type TooltipTouch = "ignore" | "toggle";
@@ -32,6 +32,13 @@ interface GameplayTooltipProps {
    * the tooltip from its first move on the trigger until it lifts.
    */
   touch?: TooltipTouch;
+}
+
+// Before the first animation frame there may be no layout box yet. Once
+// there is one, apply the same clipping as the live measurements.
+function initialAnchor(trigger: Element) {
+  const box = trigger.getBoundingClientRect();
+  return box.width || box.height ? visiblePart(trigger, box) : box;
 }
 
 /**
@@ -176,7 +183,11 @@ export function GameplayTooltip({
     const trigger = triggerRef.current;
     const tip = tipRef.current;
     if (!trigger || !tip) return;
-    const r = liveAnchor ?? trigger.getBoundingClientRect();
+    const r = liveAnchor ?? initialAnchor(trigger);
+    if (!r) {
+      setPos(null);
+      return;
+    }
     const m = 8;
     const w = tip.offsetWidth;
     const h = tip.offsetHeight;

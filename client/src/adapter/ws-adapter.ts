@@ -34,6 +34,7 @@ import type {
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "./generated/interaction";
+import { noteAdapterEvent } from "../animation/announcedEvents";
 import { SubmissionSlot } from "./submissionSlot";
 import { AdapterError, AdapterErrorCode, EMPTY_LEGAL_ACTIONS, actionRejectionError, isActionRejection, isCustomGameFormat, nextSnapshotSeq } from "./types";
 import {
@@ -1500,6 +1501,16 @@ export function lobbyProtocolRequiredForFormat(format: GameFormat): number | nul
 export const MIN_LOBBY_PROTOCOL_FOR_COMMANDER_CONFIG_RULES = 23;
 
 /**
+ * Lowest broker `LOBBY_PROTOCOL_VERSION` whose `LoopDetectionMode` deserializer knows
+ * `Tournament`; below it a lobby frame naming it is rejected as malformed.
+ *
+ * Frozen at 30 and written as a bare literal, never derived from
+ * LOBBY_PROTOCOL_VERSION. `scripts/check-protocol-version.mjs` refuses a derived
+ * right-hand side for it.
+ */
+export const MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION = 30;
+
+/**
  * The lowest broker `LOBBY_PROTOCOL_VERSION` that accepts `config` in a lobby
  * frame, or `null` when every broker this client connects to accepts it.
  * Custom is gated as a whole: which Custom configs an older broker rejects is
@@ -2230,6 +2241,7 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   private emit(event: WsAdapterEvent): void {
+    noteAdapterEvent(event);
     if (event.type === "sessionChanged") {
       this.setSessionLifecycleListeners(event.session !== null && !this.disposed);
     }

@@ -6,7 +6,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
     DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
+    QuantityRef, ReplacementCondition, ResolvedAbility, TargetFilter, TargetRef,
+    TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -182,6 +183,26 @@ pub(crate) fn object_has_devour_replacement(state: &GameState, id: ObjectId) -> 
     })
 }
 
+/// CR 614.13a + CR 702.82a/c: true iff `ability` is the Devour-shape as-enters
+/// sacrifice of `ability.source_id` itself. Unrelated sacrifices that resolve
+/// during a simultaneous entry (e.g. Land Equilibrium's "puts that land onto
+/// the battlefield then sacrifices a land", CR 701.21a) return false so they
+/// are never narrowed by a pre-entry Devour snapshot.
+pub(crate) fn is_devour_sacrifice_for_ability(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    state.objects.get(&ability.source_id).is_some_and(|obj| {
+        obj.replacement_definitions.iter_all().any(|def| {
+            def.valid_card == Some(TargetFilter::SelfRef)
+                && def.execute.as_ref().is_some_and(|e| {
+                    is_as_enters_sacrifice_scope_replacement(Some(&def.event), &e.effect)
+                        && *e.effect == ability.effect
+                })
+        })
+    })
+}
+
 /// CR 614.12 + CR 614.1c: whether `id`'s own as-enters replacement reads the
 /// battlefield population as it was before the entry — a self-scoped
 /// "enters with N counters" whose count is a dynamic quantity ("for each
@@ -191,21 +212,217 @@ pub(crate) fn object_has_devour_replacement(state: &GameState, id: ObjectId) -> 
 pub(crate) fn object_has_pre_entry_population_replacement(state: &GameState, id: ObjectId) -> bool {
     state.objects.get(&id).is_some_and(|obj| {
         obj.replacement_definitions.iter_all().any(|def| {
-            def.valid_card == Some(TargetFilter::SelfRef) && {
-                let mut current = def.execute.as_deref();
-                let mut dynamic = false;
-                while let Some(exec) = current {
-                    dynamic |= matches!(
-                        &*exec.effect,
-                        Effect::PutCounter { count, .. }
-                            if !matches!(count, crate::types::ability::QuantityExpr::Fixed { .. })
-                    );
-                    current = exec.sub_ability.as_deref();
-                }
-                dynamic
-            }
+            def.valid_card == Some(TargetFilter::SelfRef) && replacement_puts_dynamic_counters(def)
         })
     })
+}
+
+/// CR 614.1c: whether `def` makes an object enter with a number of counters
+/// read from the game state rather than a printed constant.
+pub(crate) fn replacement_puts_dynamic_counters(
+    def: &crate::types::ability::ReplacementDefinition,
+) -> bool {
+    std::iter::successors(def.execute.as_deref(), |exec| exec.sub_ability.as_deref()).any(|exec| {
+        matches!(
+            &*exec.effect,
+            Effect::PutCounter { count, .. }
+                if !matches!(count, crate::types::ability::QuantityExpr::Fixed { .. })
+        )
+    })
+}
+
+/// CR 614.12 + CR 110.1: whether evaluating `qty` reads permanents on the
+/// battlefield (counts, counters, characteristics, devotion, party). Non-board
+/// refs (turns taken on Starting Town, mana spent on Steel Exemplar, life
+/// totals, turn histories) return false so they never build a pre-entry view.
+/// Exhaustive, no `_` arm.
+pub(crate) fn quantity_ref_reads_battlefield(qty: &QuantityRef) -> bool {
+    match qty {
+        QuantityRef::ObjectCount { .. }
+        | QuantityRef::ObjectCountDistinct { .. }
+        | QuantityRef::ObjectCountBySharedQuality { .. }
+        | QuantityRef::CountersOn { .. }
+        | QuantityRef::CountersOnObjects { .. }
+        | QuantityRef::Power { .. }
+        | QuantityRef::BasePower { .. }
+        | QuantityRef::Intensity { .. }
+        | QuantityRef::Toughness { .. }
+        | QuantityRef::ObjectManaValue { .. }
+        | QuantityRef::TargetObjectManaValue { .. }
+        | QuantityRef::ObjectColorCount { .. }
+        | QuantityRef::ObjectNameWordCount { .. }
+        | QuantityRef::NameStickerLetterCount { .. }
+        | QuantityRef::ObjectTypelineComponentCount { .. }
+        | QuantityRef::ManaSymbolsInManaCost { .. }
+        | QuantityRef::SelfManaValue
+        | QuantityRef::PropertyAggregate { .. }
+        | QuantityRef::ControlledByEachPlayer { .. }
+        | QuantityRef::TargetZoneCardCount { .. }
+        | QuantityRef::Devotion { .. }
+        | QuantityRef::DistinctCardTypes { .. }
+        | QuantityRef::SharedCardTypes { .. }
+        | QuantityRef::DistinctSubtypes { .. }
+        | QuantityRef::DeployedBossCount
+        | QuantityRef::ZoneCardCount { .. }
+        | QuantityRef::BasicLandTypeCount { .. }
+        | QuantityRef::PartySize { .. }
+        | QuantityRef::AttachmentsOnLeavingObject { .. }
+        | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DistinctColorsAmong { .. }
+        | QuantityRef::DistinctCounterKindsAmong { .. } => true,
+        QuantityRef::InstructionResultAmount { .. }
+        | QuantityRef::HandSize { .. }
+        | QuantityRef::LifeTotal { .. }
+        | QuantityRef::GraveyardSize { .. }
+        | QuantityRef::LifeAboveStarting
+        | QuantityRef::StartingLifeTotal { .. }
+        | QuantityRef::StartingDeckSize { .. }
+        | QuantityRef::TriggeringDiscoverValue
+        | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::TriggeringScryBottomCount
+        | QuantityRef::PlayerCount { .. }
+        | QuantityRef::PlayerCounter { .. }
+        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::Variable { .. }
+        | QuantityRef::CardsExiledBySource { .. }
+        | QuantityRef::ExiledCardPower { .. }
+        | QuantityRef::TrackedSetSize
+        | QuantityRef::FilteredTrackedSetSize { .. }
+        | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::PreviousEffectAmount { .. }
+        | QuantityRef::PreviousEffectCount
+        | QuantityRef::LifeLost { .. }
+        | QuantityRef::UnspentMana { .. }
+        | QuantityRef::Speed { .. }
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { .. }
+        | QuantityRef::EventContextPlayerCount { .. }
+        | QuantityRef::EventContextSourceCostX
+        | QuantityRef::EventContextSourceModesChosen
+        | QuantityRef::SpellsCast { .. }
+        | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
+        | QuantityRef::EnteredThisTurn { .. }
+        | QuantityRef::SacrificedThisTurn { .. }
+        | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
+        | QuantityRef::EnergyPaidOrLostThisTurn
+        | QuantityRef::BendTypesThisTurn
+        | QuantityRef::LifeGained { .. }
+        | QuantityRef::CardsDrawnThisTurn { .. }
+        | QuantityRef::CardsDrawnLastTurn { .. }
+        | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
+        | QuantityRef::BattlefieldEntriesThisTurn { .. }
+        | QuantityRef::LandsPlayedThisTurn { .. }
+        | QuantityRef::TurnsTaken
+        | QuantityRef::ZoneChangeCountThisTurn { .. }
+        | QuantityRef::ZoneChangeAggregateThisTurn { .. }
+        | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::NotedNumber
+        | QuantityRef::ChosenNumber
+        | QuantityRef::PlayerChosenNumber { .. }
+        | QuantityRef::AttackedThisTurn { .. }
+        | QuantityRef::DescendedThisTurn
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
+        | QuantityRef::SpellsCastThisGame { .. }
+        | QuantityRef::CardsCycled { .. }
+        | QuantityRef::CounterAddedThisTurn { .. }
+        | QuantityRef::CardsDiscardedThisTurn { .. }
+        | QuantityRef::TokensCreatedThisTurn { .. }
+        | QuantityRef::PlayerActionsThisTurn { .. }
+        | QuantityRef::DungeonsCompleted
+        | QuantityRef::CostXPaid
+        | QuantityRef::KickerCount
+        | QuantityRef::AdditionalCostPaymentCount
+        | QuantityRef::AdditionalCostPaymentCountFor { .. }
+        | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::TimesCostPaidThisResolution
+        | QuantityRef::ManaSpentToCast { .. }
+        | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::VoteCount { .. }
+        | QuantityRef::DieResultCount { .. } => false,
+    }
+}
+
+/// CR 614.12 + CR 110.1: recursive check over [`QuantityExpr`] delegating to
+/// [`quantity_ref_reads_battlefield`]. Exhaustive, no `_` arm.
+pub(crate) fn quantity_expr_reads_battlefield(expr: &QuantityExpr) -> bool {
+    match expr {
+        QuantityExpr::Ref { qty } => quantity_ref_reads_battlefield(qty),
+        QuantityExpr::Fixed { .. } => false,
+        QuantityExpr::DivideRounded { inner, .. }
+        | QuantityExpr::Offset { inner, .. }
+        | QuantityExpr::ClampMin { inner, .. }
+        | QuantityExpr::Multiply { inner, .. } => quantity_expr_reads_battlefield(inner),
+        QuantityExpr::UpTo { max } => quantity_expr_reads_battlefield(max),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
+            exprs.iter().any(quantity_expr_reads_battlefield)
+        }
+        QuantityExpr::Power { exponent, .. } => quantity_expr_reads_battlefield(exponent),
+        QuantityExpr::Difference { left, right } => {
+            quantity_expr_reads_battlefield(left) || quantity_expr_reads_battlefield(right)
+        }
+    }
+}
+
+/// CR 614.12 + CR 110.1: whether evaluating `condition` reads the battlefield —
+/// who controls which permanents, or a quantity / static condition that reads
+/// them. When it gates an entering permanent's replacement, a card entering in
+/// the same simultaneous event is not yet a permanent (CR 110.1), so such a
+/// condition must be read against the pre-entry battlefield ("enters tapped
+/// unless you control a Forest or an Island", "if you control five or more
+/// untapped lands, this creature enters with …"). Quantity comparisons inspect
+/// their operands so non-board conditions (Starting Town's turns taken, Steel
+/// Exemplar's mana spent) skip the pre-entry view. Exhaustive, no `_` arm.
+pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCondition) -> bool {
+    match condition {
+        ReplacementCondition::And { conditions } => conditions
+            .iter()
+            .any(replacement_condition_reads_battlefield),
+        ReplacementCondition::Not { condition } => {
+            replacement_condition_reads_battlefield(condition)
+        }
+        ReplacementCondition::UnlessControlsSubtype { .. }
+        | ReplacementCondition::UnlessControlsOtherLeq { .. }
+        | ReplacementCondition::UnlessControlsMatching { .. }
+        | ReplacementCondition::UnlessControlsCountMatching { .. }
+        | ReplacementCondition::IfControlsMatching { .. }
+        | ReplacementCondition::OnlyIfStatic { .. } => true,
+        ReplacementCondition::UnlessQuantity { lhs, rhs, .. }
+        | ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. } => {
+            quantity_expr_reads_battlefield(lhs) || quantity_expr_reads_battlefield(rhs)
+        }
+        // These variants do not opt into the entry-population view. Some read
+        // a battlefield source or a continuous permission.
+        ReplacementCondition::UnlessPlayerLifeAtMost { .. }
+        | ReplacementCondition::UnlessMultipleOpponents
+        | ReplacementCondition::UnlessYourTurn
+        | ReplacementCondition::HasMaxSpeed
+        | ReplacementCondition::CastViaEscape
+        | ReplacementCondition::CastVariantPaid { .. }
+        | ReplacementCondition::TurnUpCostSourcePaid { .. }
+        | ReplacementCondition::CastFromZone { .. }
+        | ReplacementCondition::EnteredFromZone { .. }
+        | ReplacementCondition::YouAttackedThisTurn
+        | ReplacementCondition::OpponentDamagedThisTurn
+        | ReplacementCondition::CastViaKicker { .. }
+        | ReplacementCondition::SourceTappedState { .. }
+        | ReplacementCondition::DealtDamageThisTurnBySource { .. }
+        | ReplacementCondition::EventSourceControlledBy { .. }
+        | ReplacementCondition::EffectCausedDiscard
+        | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
+        | ReplacementCondition::OnlyExtraTurn
+        | ReplacementCondition::TokenSubtypeMatches { .. }
+        | ReplacementCondition::TokenCoreTypeMatches { .. }
+        | ReplacementCondition::FirstTokenCreationEachTurn { .. }
+        | ReplacementCondition::ExceptFirstDrawInDrawStep
+        | ReplacementCondition::ClassLevelGE { .. }
+        | ReplacementCondition::DuringUntapStep { .. }
+        | ReplacementCondition::DuringDrawStep { .. }
+        | ReplacementCondition::ControllerControlsSource { .. }
+        | ReplacementCondition::Unrecognized { .. } => false,
+    }
 }
 
 /// CR 707.5 + CR 614.12: whether `id` has its own as-enters copy replacement
@@ -226,11 +443,12 @@ pub(crate) fn object_has_as_enters_copy_replacement(state: &GameState, id: Objec
 }
 
 /// CR 614.12a + CR 614.13a + CR 614.1c + CR 707.5: whether a co-entering member
-/// needs the pre-entry battlefield snapshot — a Devour sacrifice pool, a
-/// population-counting as-enters replacement, or an as-enters copy that may
-/// acquire either from the object it copies. Capturing for every copy-capable
-/// member (rather than every multi-member batch) keeps the snapshot, and the
-/// batch frame that carries it, off every entry that cannot need it.
+/// needs the pre-entry battlefield snapshot during post-approval delivery — a
+/// Devour sacrifice pool, a population-counting as-enters replacement, or an
+/// as-enters copy that may acquire either from the object it copies. Entry
+/// replacement conditions (check lands, fast lands, Dust Animus) are decided
+/// during staged approval before any member enters, so they do not require a
+/// delivery-time snapshot.
 pub(crate) fn object_needs_pre_entry_battlefield(state: &GameState, id: ObjectId) -> bool {
     object_has_devour_replacement(state, id)
         || object_has_pre_entry_population_replacement(state, id)
@@ -4663,6 +4881,7 @@ fn handle_entry_copy_choice(
     if let Some((values, display, donor)) = resolved_copy {
         let copy = crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display,
             extra_keywords: Vec::new(),
@@ -5825,6 +6044,7 @@ fn apply_copy_target_choice(
                 })?;
             let copy = crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: target.display_identity(),
                 extra_keywords: Vec::new(),
@@ -7011,6 +7231,31 @@ fn finish_copy_target_choice_entry_after_counters(
         }
     }
 
+    // CR 509.4 + CR 614.12a: a ControllerChooses liminal entry is settled at
+    // this pausable preflush, after its realized copy body and mandatory
+    // entry choices, before its entry events publish. The synchronous flush
+    // below must never be asked to choose. A prompt parks this tail (the
+    // `FinishCopyTargetChoiceEntry` stage is closed once resumed, so replaying
+    // it skips the already-settled choice/payment checks).
+    if super::effects::token::settle_pending_token_entry_blocking(state, source_id, events) {
+        let entrant = state
+            .objects
+            .get(&source_id)
+            .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+            .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))?;
+        let mut actions = vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {
+            entrant,
+            resume_stage: crate::types::game_state::CopyEntryResumeStage::ReplacementsSettled,
+        }];
+        actions.extend(counter_pause_post_actions.clone());
+        super::effects::counters::stash_pending_counter_post_actions(
+            state,
+            EffectKind::CopyTokenOf,
+            source_id,
+            actions,
+        );
+        return Ok(Some(state.waiting_for.clone()));
+    }
     // CR 400.7 + CR 403.3 + CR 614.12a: the copy is realized and every mandatory as-enters
     // choice is answered — the first instant the token IS the thing that entered. Placed before
     // the replay/batch-drain/aura blocks so their pause returns cannot strand a parked entry.
@@ -12349,6 +12594,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(2),
@@ -12370,6 +12616,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let battlefield_before = state.battlefield.clone();
@@ -12485,6 +12732,7 @@ mod tests {
         let treasure_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Treasure".to_string(),
                 power: None,
@@ -12506,6 +12754,7 @@ mod tests {
             source_id: replacement_source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let battlefield_before = state.battlefield.clone();
 
@@ -12653,6 +12902,7 @@ mod tests {
             spec: Box::new(TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: "Treasure".to_string(),
                     power: None,
@@ -12674,6 +12924,7 @@ mod tests {
                 source_id: replacement_source,
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }),
             copy: None,
             enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
@@ -14727,6 +14978,7 @@ mod tests {
             owner: PlayerId(0),
             copy: Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,
