@@ -33427,7 +33427,7 @@ mod tests {
 
             for id in villages.iter().chain([&ashaya]) {
                 let subtypes = &runner.state().objects[id].card_types.subtypes;
-                assert!(subtypes.contains(&"Forest".to_string()), "{subtypes:?}");
+                assert!(subtypes.iter().any(|i| i == "Forest"), "{subtypes:?}");
             }
             cost
         };
