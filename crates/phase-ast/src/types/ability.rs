@@ -29967,6 +29967,31 @@ pub fn reveal_hand_parks_card_choice(card_filter: &TargetFilter, choice_optional
     choice_optional || !matches!(card_filter, TargetFilter::None)
 }
 
+/// CR 701.20a–b: the entire hand is disclosed publicly, with no selection
+/// before or after the disclosure. Return the player whose hand it is.
+pub fn whole_hand_reveal_target(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::RevealHand {
+            target,
+            card_filter: TargetFilter::None,
+            count: None,
+            selection: CardSelectionMode::Chosen,
+            choice_optional: false,
+            reveal: true,
+            cardinality,
+            choice_count: None,
+        } if cardinality.is_single() => Some(target),
+        _ => None,
+    }
+}
+
+/// CR 201.2a + CR 201.4: the card noun qualified only by the chosen name.
+pub fn is_card_with_chosen_name(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::And { filters }
+        if matches!(filters.as_slice(), [TargetFilter::Typed(card), TargetFilter::HasChosenName]
+            if card.type_filters == [TypeFilter::Card] && card.properties.is_empty() && card.controller.is_none()))
+}
+
 /// CR 608.2d + CR 701.20a: "this effect parks a post-reveal card choice" over a
 /// whole `Effect` — read by the fan-out referent predicate, the trigger-lowering
 /// chosen-object boundary and the parser's per-player reveal-choice rule; the
@@ -44773,6 +44798,12 @@ pub enum TriggerCondition {
     /// CR 400.7 + CR 508.1 + CR 603.4: True only when this exact source
     /// incarnation attacked during the current combat.
     SourceAttackedThisCombat,
+    /// CR 400.7 + CR 509.1g + CR 603.4: True only when this combat's block
+    /// history holds this exact source incarnation as a blocker. Only declared
+    /// blocks are recorded today; an effect can also make a creature on the
+    /// battlefield block (CR 509.3a). A creature put onto the battlefield
+    /// blocking never "blocked" (CR 509.4).
+    SourceBlockedThisCombat,
     /// CR 701.54a/d + CR 603.4: "if you chose a creature other than ~ as your
     /// Ring-bearer" (Aragorn, Company Leader). True when the triggering
     /// `GameEvent::RingTemptsYou` event's immutable `chosen_bearer` snapshot
@@ -45440,6 +45471,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::ChoseOtherRingBearer
             | TriggerCondition::ChoseRingBearer
             | TriggerCondition::EchoDue
@@ -45582,6 +45614,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::EchoDue
             | TriggerCondition::MinCoAttackers {
                 scope: CoAttackerScope::Any,

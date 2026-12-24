@@ -20376,7 +20376,7 @@ pub(crate) fn revert_bestow_aura_form(obj: &mut crate::game::game_object::GameOb
             obj.base_card_types.subtypes.push(subtype);
         }
     }
-    obj.keywords.retain(|k| !matches!(k, Keyword::Enchant(_)));
+    obj.retain_keywords(|k| !matches!(k, Keyword::Enchant(_)));
     obj.base_keywords
         .retain(|k| !matches!(k, Keyword::Enchant(_)));
     obj.restore_token_art_baseline();
@@ -21420,6 +21420,8 @@ fn restore_face_down_cast_object(
         }
         obj.face_down = restore_face_down;
         obj.face_down_cause = None;
+        // Left on a card back in a hidden zone, it would tell which one was announced.
+        obj.forget_face_down_marks();
     }
 }
 
@@ -29084,6 +29086,21 @@ fn can_feasibly_pay_mana_cost_without_x(
     can_feasibly_pay_mana_cost_without_x_with_probe(state, player, source_id, cost, None)
 }
 
+/// CR 605.1a + CR 106.12: Whether `ability` is a mana ability that both taps
+/// its source and costs mana (Mystic Gate's "{W/U}, {T}: Add {W}{W}, {W}{U}, or
+/// {U}{U}.").
+fn is_costed_tap_mana_ability(ability: &AbilityDefinition) -> bool {
+    super::mana_abilities::is_mana_ability(ability)
+        && super::mana_sources::has_tap_component(&ability.cost)
+        && super::mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+}
+
+/// Whether any of `object`'s abilities is an [`is_costed_tap_mana_ability`].
+/// Says nothing about its controller or whether it can be activated now.
+fn has_costed_tap_mana_ability(object: &GameObject) -> bool {
+    object.abilities.iter().any(is_costed_tap_mana_ability)
+}
+
 /// Returns whether an activation is the filter-land shape that needs mana in
 /// addition to tapping its own source. The source selection is first resolved
 /// back to its live ability, so synthetic land fallback rows cannot be mistaken
@@ -29097,10 +29114,7 @@ fn is_costed_tap_mana_selection(state: &GameState, selection: &ManaSourceSelecti
                 .get(&selection.source.object_id)
                 .and_then(|object| object.abilities.get(ability_index))
         })
-        .is_some_and(|ability| {
-            super::mana_sources::has_tap_component(&ability.cost)
-                && super::mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
-        })
+        .is_some_and(is_costed_tap_mana_ability)
 }
 
 /// CR 601.2g + CR 603.3: Start the cast's mana route in its prospective
@@ -29311,17 +29325,24 @@ fn for_each_producer_filter_land_route(
 
 /// The costed-tap mana activations, on a source other than `producer`'s, that
 /// can continue a route once `producer` has resolved into `after_producer`.
+/// This runs for every successor of every producer, so permanents that have no
+/// such ability are skipped before their mana options are enumerated.
 fn route_filter_selections(
     after_producer: &GameState,
     player: PlayerId,
     producer: &ManaSourceSelection,
 ) -> Vec<ManaSourceSelection> {
-    super::mana_sources::activatable_mana_source_selections(after_producer, player)
-        .into_iter()
-        .filter(|filter| {
-            filter.source != producer.source && is_costed_tap_mana_selection(after_producer, filter)
-        })
-        .collect()
+    super::mana_sources::mana_source_selections_where(
+        after_producer,
+        player,
+        super::mana_abilities::ManaActivationPurpose::Planning,
+        has_costed_tap_mana_ability,
+    )
+    .into_iter()
+    .filter(|filter| {
+        filter.source != producer.source && is_costed_tap_mana_selection(after_producer, filter)
+    })
+    .collect()
 }
 
 /// True when `player` controls a battlefield permanent with a mana ability
@@ -29329,12 +29350,7 @@ fn route_filter_selections(
 fn controls_costed_tap_mana_source(state: &GameState, player: PlayerId) -> bool {
     state.battlefield.iter().any(|id| {
         state.objects.get(id).is_some_and(|object| {
-            object.controller == player
-                && object.abilities.iter().any(|ability| {
-                    super::mana_abilities::is_mana_ability(ability)
-                        && super::mana_sources::has_tap_component(&ability.cost)
-                        && super::mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
-                })
+            object.controller == player && has_costed_tap_mana_ability(object)
         })
     })
 }
@@ -35295,22 +35311,30 @@ fn activation_structural_eligibility(
     if super::keywords::is_ninjutsu_family_marker_ability(ability_def) {
         return ActivationStructuralEligibility::NinjutsuFamily;
     }
-    // CR 113.6 + CR 113.6b: activated abilities default to functioning only
-    // on the battlefield unless their definition names another activation zone
-    // or their printed restriction states the zone the source is in.
-    let restriction_states_source_zone = ability_def.activation_restrictions.iter().any(|r| {
-        matches!(
-            r,
-            crate::types::ability::ActivationRestriction::RequiresCondition {
-                condition: Some(condition),
-            } if restriction_condition_states_activation_zone(condition, obj.zone)
-        )
-    });
-    let required_zone = ability_def.activation_zone.unwrap_or(Zone::Battlefield);
-    if obj.zone != required_zone && !restriction_states_source_zone {
-        return ActivationStructuralEligibility::WrongZone(required_zone);
+    if !activated_ability_functions_from_zone(ability_def, obj.zone) {
+        return ActivationStructuralEligibility::WrongZone(
+            ability_def.activation_zone.unwrap_or(Zone::Battlefield),
+        );
     }
     ActivationStructuralEligibility::Eligible
+}
+
+/// CR 113.6 + CR 113.6b: activated abilities default to functioning only on the battlefield
+/// unless their definition names another activation zone or their printed restriction states
+/// `zone`.
+pub(crate) fn activated_ability_functions_from_zone(
+    ability_def: &AbilityDefinition,
+    zone: Zone,
+) -> bool {
+    ability_def.activation_zone.unwrap_or(Zone::Battlefield) == zone
+        || ability_def.activation_restrictions.iter().any(|r| {
+            matches!(
+                r,
+                crate::types::ability::ActivationRestriction::RequiresCondition {
+                    condition: Some(condition),
+                } if restriction_condition_states_activation_zone(condition, zone)
+            )
+        })
 }
 
 /// CR 113.6 + CR 113.6b + CR 602.2: Public structural activation predicate for consumers

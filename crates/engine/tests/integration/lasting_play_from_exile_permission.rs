@@ -203,14 +203,8 @@
 //! card). Separate defects upstream of this seam; #7132 is open on the first and
 //! stays open.
 //!
-//! The PLURAL members are a third such case, and the reason a plural grant is a
-//! different FORM rather than a different anaphor ("cards exiled this way …
-//! their mana costs" on Dream Harvest, "those cards … their mana costs" on
-//! Ugin, Eye of the Storms):
-//! `driver_free_cast` binds a single object. Driven through `GameRunner` with
-//! the degrade and without it, Dream Harvest exiles its cards and records a
-//! permission on NONE of them either way — unchanged, like the hand pool below.
-//! Ugin, Eye of the Storms prints the same plural.
+//! Ugin, Eye of the Storms' plural "those cards … their mana costs" grant is not
+//! driven in this module.
 //!
 //! Their parse side is pinned in
 //! `parser::oracle_effect::tests::a_free_cast_grant_with_a_stated_lifetime_is_a_lingering_permission`.
