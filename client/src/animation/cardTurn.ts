@@ -167,7 +167,10 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
     if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)
       || child.classList.contains(TURN_RING_CLASS)) continue;
     if (child instanceof HTMLElement && child.matches(MARKERS)) {
-      copy.append(combatCardCopy(child));
+      const marker = combatCardCopy(child);
+      // Hidden with the tile or the forge that shows the copy, like the rest of it.
+      for (const part of [marker, ...marker.querySelectorAll<HTMLElement>("*")]) part.style.removeProperty("visibility");
+      copy.append(marker);
       continue;
     }
     let clone = child.cloneNode(true) as Element;
@@ -256,8 +259,10 @@ export function animateTileParts(
   return Array.from(tile.children).flatMap((child) => {
     if (!(child instanceof HTMLElement) || typeof child.animate !== "function") return [];
     const [x, y] = ownTranslate(child);
+    // Markers undo the board's zoom: their offsets and their origin count in their own pixels.
+    const zoom = (child.currentCSSZoom || 1) / (tile.currentCSSZoom || 1);
     const transformOrigin =
-      `${tile.offsetWidth / 2 - child.offsetLeft - x}px ${tile.offsetHeight / 2 - child.offsetTop - y}px`;
+      `${tile.offsetWidth / 2 / zoom - child.offsetLeft - x}px ${tile.offsetHeight / 2 / zoom - child.offsetTop - y}px`;
     return [child.animate(values.map((value) => ({ [property]: value, transformOrigin })), options)];
   });
 }

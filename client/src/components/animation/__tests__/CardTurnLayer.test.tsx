@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId } from "../../../adapter/types.ts";
+import { animateTileParts } from "../../../animation/cardTurn.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -82,6 +83,7 @@ function Tile({ id, members }: { id: ObjectId; members?: ObjectId[] }) {
   const covered = members ?? [id];
   return (
     <div
+      className="permanent-card-face"
       data-permanent-card={id}
       data-object-incarnation={object.incarnation ?? 0}
       data-grouped-ids={covered.length > 1 ? covered.join(" ") : undefined}
@@ -506,7 +508,26 @@ describe("CardTurnLayer", () => {
     const [copy] = copies();
     expect(getComputedStyle(copy.querySelector(".counted-keyword-strip")!).top).toBe("21px");
     expect(getComputedStyle(copy.querySelector(".permanent-status-pill")!).paddingLeft).toBe("3px");
+    // A swing hides the tile it copies for itself.
+    tile(1).style.visibility = "hidden";
+    expect(getComputedStyle(copy.querySelector(".permanent-status-pill")!).visibility).toBe("hidden");
     rules.remove();
+  });
+
+  it("turns a marker that undoes the board's zoom around the tile's own centre", () => {
+    const board = document.createElement("div");
+    board.innerHTML = "<div></div>";
+    const marker = board.firstElementChild as HTMLElement;
+    const measure = (element: HTMLElement, sizes: Record<string, number>) => {
+      for (const [name, value] of Object.entries(sizes)) Object.defineProperty(element, name, { value });
+    };
+    measure(board, { offsetWidth: 200, offsetHeight: 140, currentCSSZoom: 0.5 });
+    measure(marker, { offsetLeft: 4, offsetTop: 21, currentCSSZoom: 1 });
+    const animate = vi.fn();
+    marker.animate = animate;
+    animateTileParts(board, "rotate", ["y 0deg"], {});
+
+    expect(animate.mock.calls[0][0]).toEqual([{ rotate: "y 0deg", transformOrigin: "46px 14px" }]);
   });
 
   it("drops its copy when it unmounts", async () => {
