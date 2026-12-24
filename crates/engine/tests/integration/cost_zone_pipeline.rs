@@ -7088,6 +7088,7 @@ fn masked_unless_payment_root_mana_batch_stays_queued_until_the_owner_settles() 
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -7831,6 +7832,7 @@ fn unless_pay_one_punisher() -> AbilityDefinition {
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -17116,6 +17118,7 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
                 .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: 10, actor: P0,
             instruction_lead: _,
+            zone: _,
             battlefield_incarnation: _,
         } if *object_id == card))
                 .count(),

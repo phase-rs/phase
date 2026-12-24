@@ -704,10 +704,28 @@ for (const [end, seat, width, height] of [["source", 1, 1440, 900], ["target", 0
       const seat = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       const real = window.requestAnimationFrame.bind(window);
       const waiting: FrameRequestCallback[] = [];
+      // A frame that looks up the seat's own cards is one that waits for them to rest. It asks for itself again.
+      const looks = new Set<FrameRequestCallback>();
+      let running: FrameRequestCallback | undefined;
+      const content = seat.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col")!;
+      const query = content.querySelectorAll.bind(content);
+      content.querySelectorAll = (selector: string) => {
+        if (running && selector === "[data-permanent-card]") looks.add(running);
+        return query(selector);
+      };
       window.requestAnimationFrame = (frame) => {
-        if (!seat.querySelector(":scope > [data-seat-hold]") || !String(frame).includes("[data-permanent-card]")) return real(frame);
-        waiting.push(frame);
-        return 0;
+        if (seat.querySelector(":scope > [data-seat-hold]") && looks.has(frame)) {
+          waiting.push(frame);
+          return 0;
+        }
+        return real((time) => {
+          running = frame;
+          try {
+            frame(time);
+          } finally {
+            running = undefined;
+          }
+        });
       };
       (window as unknown as { goOn: () => void }).goOn = () => {
         window.requestAnimationFrame = real;
@@ -848,12 +866,12 @@ for (const touch of [false, true]) {
       await load(page, 4, "block", false, "art_crop", false, CROWD);
       for (const seat of [1, 2, 3]) {
         await expect(pile(page, seat)).toHaveText(`Creatures · ${CROWD}`);
-        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-total]")).toHaveText(`×${CROWD}`);
+        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-layout] [data-permanent-count]")).toHaveText(`×${CROWD}`);
         await expect(page.getByTestId(`player-area-${seat}`).locator("[data-permanent-card]")).toHaveCount(2); // Front creature and Forest.
       }
       await outlined(card(page, 100), "sky-400");
       await point(page, card(page, 100), touch);
-      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-total]");
+      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-layout] [data-permanent-count]");
       await point(page, pileTotal, touch);
       await expect(drawer(page)).toBeVisible();
       await settle(page);

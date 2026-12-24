@@ -34,9 +34,7 @@
 //! is not inherited by a face-up merged permanent — CR 708.2a + CR 730.2e). Still
 //! deferred: CR 730.2f turn-up of a face-down merged permanent; full CR 702.140e
 //! reveal of a formerly-face-down bottom component's real abilities on a
-//! mutate-over; the split (CR 730.3) of a face-down merge survivor (the survivor's
-//! `base_*` holds the stale 2/2 face-down profile rather than the component's real
-//! card characteristics); and the extreme corner where a sticker placed on a
+//! mutate-over; and the extreme corner where a sticker placed on a
 //! face-down permanent is wiped by the Layer-1b re-seed (rules-correct per CR
 //! 708.2a — a face-down object has only its listed characteristics). Note:
 //! `apply_face_down` does not normalize `base_loyalty`/`base_defense`; that is

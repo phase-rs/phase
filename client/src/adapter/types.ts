@@ -2752,7 +2752,7 @@ export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
       family:
-        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } }
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } | { type: "Casualty"; power: number } }
         | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
@@ -3414,6 +3414,12 @@ export interface PublicZoneChoice {
   chosen: { id: ObjectId; public_name: string | null } | null;
 }
 
+/** The paused instruction of an unless payment. Only the origin is displayed. */
+export interface PendingUnlessEffect {
+  /** CR 702.21a / CR 118.12a: what asks for the payment. Absent on older servers. */
+  payment_kind?: "ward" | "unless";
+}
+
 export type WaitingFor =
   | { type: "Priority"; data: { player: PlayerId } }
   | { type: "ResolveAllConsent"; data: { epoch: number; representative: PlayerId } }
@@ -3583,8 +3589,8 @@ export type WaitingFor =
   // to pay (or declines all). Drives Tergrid's Lantern and the broader
   // "unless they X or Y" punisher class.
   | { type: "UnlessPaymentChooseCost"; data: { player: PlayerId; costs: UnlessCost[]; pending_effect: unknown; trigger_event?: unknown; effect_description?: string; affected_object?: ObjectId } }
-  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown; trigger_event?: unknown } }
-  | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
+  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: PendingUnlessEffect; remaining: number; filter?: unknown; trigger_event?: unknown } }
+  | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: PendingUnlessEffect; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
   | { type: "UnlessBounceChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number } }
   | { type: "UnlessBlightChoice"; data: { player: PlayerId; counters: number; creatures: ObjectId[]; pending_effect: unknown; cost: SerializedAbilityCost; trigger_event?: unknown; effect_description?: string | null; remaining: PlayerId[]; affected_object?: ObjectId | null } }
   | { type: "ChooseRingBearer"; data: { player: PlayerId; candidates: ObjectId[] } }
@@ -5104,6 +5110,29 @@ export interface TurnView {
 /** Why the viewer's own Resolve All run waits on the viewer's pass. */
 export type StackRunPause = "FullControl";
 
+export interface KeywordView {
+  keyword: Keyword;
+  origin: KeywordOriginView;
+}
+
+export type KeywordOriginView =
+  | { kind: "printed" }
+  | { kind: "granted"; source_name?: string }
+  | { kind: "cloaked" }
+  | { kind: "disguised" }
+  | { kind: "unknown" };
+
+export type PermanentStatusView =
+  | { kind: "goaded"; players: PlayerId[] }
+  | { kind: "suspected" }
+  | { kind: "solved" }
+  | { kind: "case" }
+  | { kind: "phased_out" }
+  | { kind: "ring_bearer" }
+  | { kind: "cant_be_blocked"; source_name?: string }
+  | { kind: "paired"; partner_name?: string }
+  | { kind: "class_level"; level: number };
+
 export interface DerivedViews {
   choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
@@ -5187,25 +5216,16 @@ export interface DerivedViews {
    *  payment performs. Present only for a draw-cost prompt. Mirrors
    *  `engine::game::derived_views::DerivedViews::unless_draw_cost`. */
   unless_draw_cost?: UnlessDrawCostView;
-  /**
-   * Engine-classified live keyword badges for battlefield permanents. The
-   * strip renders this map directly rather than deciding which keyword timing
-   * matters on the battlefield. Keyed by ObjectId-as-string.
-   */
-  battlefield_keyword_badges?: Record<string, Keyword[]>;
+  /** Distinct viewer-safe keyword lists, with rows in engine order. */
+  keyword_lists?: KeywordView[][];
+  /** Battlefield keyword markers, indexed into keyword_lists. */
+  keyword_markers?: Record<ObjectId, number>;
+  /** Remaining keyword rows for battlefield permanents, indexed into keyword_lists. */
+  preview_only_keywords?: Record<ObjectId, number>;
+  /** Viewer-safe battlefield status pills, in engine order. */
+  battlefield_statuses?: Record<ObjectId, PermanentStatusView[]>;
   /** CR 400.7 + CR 607.2a: cards currently exiled with each battlefield permanent, keyed by ObjectId-as-string. */
   linked_exile_ids?: Record<string, ObjectId[]>;
-  /**
-   * CR 509.1b: live, until-end-of-turn `CantBeBlocked` grants keyed by
-   * recipient ObjectId-as-string. A null value means the grant remains live
-   * while its source is not a public, phased-in battlefield object, so the UI
-   * shows the badge without naming an unavailable source.
-  */
-  temporary_cant_be_blocked?: Record<string, ObjectId | null>;
-
-  /** Engine-classified recipients of an applicable bare CantBeBlocked static. */
-  cant_be_blocked?: ObjectId[];
-
   /**
    * CR 509.1g: sorted public blocker-to-attacker pairs. ArrowLayer
    * renders these directly rather than deciding which combat relations are

@@ -20,6 +20,7 @@ use super::super::oracle_nom::condition::{
     parse_spell_target_superlative_suffix, parse_you_put_onto_battlefield_this_way_clause,
     parse_zone_changed_this_way_clause, DamagedThisWayRecipient,
 };
+use super::super::oracle_nom::filter::parse_color_predicate_atom;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target as nom_target;
@@ -10851,49 +10852,10 @@ fn parse_article_type_predicate(rest: &str) -> Option<TypeFilter> {
 /// (`white`/`blue`/`black`/`red`/`green`).
 fn parse_color_property_predicate(input: &str) -> Option<FilterProp> {
     let trimmed = input.trim().trim_end_matches('.').trim();
-    if let Ok((rest, prop)) = alt((
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::GE,
-                count: 2,
-            },
-            tag::<_, _, OracleError<'_>>("multicolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 1,
-            },
-            tag("monocolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 0,
-            },
-            tag("colorless"),
-        ),
-        // CR 105.1 + CR 105.2: "all colors" is all five.
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 5,
-            },
-            tag("all colors"),
-        ),
-    ))
-    .parse(trimmed)
-    {
-        if rest.trim().is_empty() {
-            return Some(prop);
-        }
-    }
-    if let Ok((rest, color)) = nom_primitives::parse_color.parse(trimmed) {
-        if rest.trim().is_empty() {
-            return Some(FilterProp::HasColor { color });
-        }
-    }
-    None
+    let (_, prop) = all_consuming(parse_color_predicate_atom)
+        .parse(trimmed)
+        .ok()?;
+    Some(prop)
 }
 
 fn parse_cost_paid_object_type_filter(text: &str) -> Option<TypeFilter> {

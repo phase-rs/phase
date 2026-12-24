@@ -3764,7 +3764,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&suspended).unwrap();
             let suspend_kw = Keyword::Suspend {
-                count: time_counters,
+                count: crate::types::keywords::SuspendCount::Fixed(time_counters),
                 cost: ManaCost::generic(2),
             };
             // CR 702.62b: off-battlefield keyword queries read `base_keywords`

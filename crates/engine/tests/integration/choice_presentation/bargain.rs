@@ -78,7 +78,7 @@ pub(super) fn admitted(r: &GameRunner, id: ObjectId) -> AdditionalCostInstanceKe
     key
 }
 
-fn sacrifice(
+pub(super) fn sacrifice(
     r: &mut GameRunner,
     key: AdditionalCostInstanceKey,
     eligible: &[ObjectId],
@@ -106,7 +106,9 @@ fn sacrifice(
             .context
             .additional_cost_payments
             .iter()
-            .filter(|p| p.origin == Origin::Bargain)
+            .filter(|p| p.origin == key.origin
+                && p.origin_ordinal == key.origin_ordinal
+                && p.grant_source == key.grant_source)
             .count(),
         1
     );
@@ -400,11 +402,23 @@ fn printed_22() {
 fn reject(r: &GameRunner, edit: impl FnOnce(&mut GameState)) {
     let before = checkpoint(r.state());
     let good = choice(r, P0);
-    assert_eq!(good["question"]["family"], question());
+    let WaitingFor::OptionalCostChoice { origin, .. } = r.state().waiting_for else {
+        panic!()
+    };
+    assert_eq!(
+        good["question"]["family"],
+        if origin == Origin::Casualty {
+            super::casualty::question(2)
+        } else {
+            question()
+        }
+    );
+    assert_binary_answers(r);
     let mut bad = r.state().clone();
     edit(&mut bad);
     assert_ne!(checkpoint(&bad), before);
     withheld(&bad);
+    assert_binary_answers(r);
     assert_eq!(choice(r, P0), good);
     assert_eq!(checkpoint(r.state()), before);
 }
@@ -628,7 +642,9 @@ fn conditional_land_boundary() {
 fn live_offer_and_announcement_identity() {
     let (r, id, bear) = mirror();
     admitted(&r, id);
-    let r = &r;
+    announcement_faults(&r, id, bear);
+}
+pub(super) fn announcement_faults(r: &GameRunner, id: ObjectId, bear: ObjectId) {
     super::buyback::check_announcement(r, id, bear);
     let (s, k) = board("Pouncing Kavu", "CCCRR");
     let kr = start(s, k);
@@ -723,7 +739,9 @@ fn prior_records_and_no_other_obligation() {
     card(&mut s, P0, "Memnite", Zone::Battlefield);
     let r = start(s, id);
     admitted(&r, id);
-    let r = &r;
+    debt_faults(&r, id, bear);
+}
+pub(super) fn debt_faults(r: &GameRunner, id: ObjectId, bear: ObjectId) {
     let edit = |f: fn(&mut PendingCast)| reject(r, |s| f(pending(s)));
     edit(|p| p.ability.context.additional_cost_paid = true);
     edit(|p| p.ability.context.additional_cost_payment_count = 1);
@@ -796,11 +814,6 @@ fn prior_records_and_no_other_obligation() {
     });
     edit(|p| p.cost_reduction_election = Some(Default::default()));
     reject(r, |s| {
-        let bear = *s
-            .battlefield
-            .iter()
-            .find(|id| s.objects[id].controller == P0 && s.objects[id].name == "Memnite")
-            .unwrap();
         pending(s)
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
@@ -1635,16 +1648,16 @@ fn hidden_bargain() {
     }
 }
 
+pub(super) fn capture(r: &GameRunner, seat: PlayerId) -> Value {
+    let mut frame = super::kicker::capture(r, seat);
+    let filtered = filter_state_for_viewer(r.state(), seat);
+    let interaction =
+        engine::game::interaction::derive_viewer_interaction(r.state(), &filtered, seat);
+    assert_eq!(interaction.opportunities.len(), 1);
+    frame["interaction"] = json!(interaction);
+    frame
+}
 pub(super) fn record_frames(frames: &mut Value) {
-    let capture = |r: &GameRunner, seat| {
-        let mut frame = super::kicker::capture(r, seat);
-        let filtered = filter_state_for_viewer(r.state(), seat);
-        let interaction =
-            engine::game::interaction::derive_viewer_interaction(r.state(), &filtered, seat);
-        assert_eq!(interaction.opportunities.len(), 1);
-        frame["interaction"] = json!(interaction);
-        frame
-    };
     let (mut r, id, _) = mirror();
     admitted(&r, id);
     frames["Bargain"] = capture(&r, P0);
@@ -1753,7 +1766,7 @@ fn overlapping_types() {
     }
 }
 
-fn grant_next(s: &mut GameState, source: ObjectId, keyword: Keyword) {
+pub(super) fn grant_next(s: &mut GameState, source: ObjectId, keyword: Keyword) {
     use engine::types::game_state::{NextSpellModifier, PendingNextSpellModifier};
     s.pending_next_spell_modifiers
         .push(PendingNextSpellModifier {

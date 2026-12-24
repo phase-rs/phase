@@ -48,6 +48,7 @@ use crate::types::zones::Zone;
 /// beside the other copy accessors so AI policies ask that single authority
 /// instead of re-deriving a battlefield scan.
 pub use crate::game::engine_replacement::find_copy_targets;
+pub use crate::game::period_confirm::{DefuseBudget, Performability, PeriodVerdict};
 pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
@@ -1887,8 +1888,258 @@ pub fn shortened_priority_state(
     })
 }
 
-/// The place an AI responder shortens at: one repetition, so the proposer sees their loop land
-/// before the AI answers it (a play-style choice, not a rule).
+/// CR 732.2b: whether the proposer of the sequence `window`'s responder window offers can still
+/// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
+/// `RespondToShortcut` window.
+pub fn period_performability(
+    window: &GameState,
+    frame: &GameState,
+    budget: &mut DefuseBudget,
+) -> Option<Performability> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    Some(crate::game::period_confirm::performability(
+        window,
+        frame,
+        &proposal.period,
+        proposal.proposer,
+        budget,
+    ))
+}
+
+/// CR 732.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
+/// the seat that answers there, and who performs the proposed sequence after its answer.
+#[derive(Debug, Clone)]
+pub struct ZeroPlace {
+    pub shorten: GameAction,
+    pub place: GameState,
+    pub seat: PlayerId,
+    pub stop: ZeroPlaceStop,
+}
+
+/// One answer at a zero place: its actions from the place frame, the state where its seat next
+/// holds priority, and the stack entries in that state the place frame did not hold.
+#[derive(Debug, Clone)]
+pub struct ZeroPlaceAnswer {
+    pub actions: Vec<GameAction>,
+    pub end: GameState,
+    pub entries: Vec<ObjectId>,
+}
+
+/// Who performs the proposed sequence, and how far the stack settles before it is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroPlaceStop {
+    /// CR 732.2a: a recorded period, its plays made above `floor`.
+    Loop { proposer: PlayerId, floor: usize },
+    /// The pre-cast route, performed by resolving the offer's spell.
+    Precast { caster: PlayerId },
+}
+
+impl ZeroPlaceStop {
+    pub fn holder(self) -> PlayerId {
+        match self {
+            ZeroPlaceStop::Loop { proposer, .. } => proposer,
+            ZeroPlaceStop::Precast { caster } => caster,
+        }
+    }
+
+    /// CR 117.3b + CR 117.3d: a priority the holder holds with none of `entries` on the stack, and
+    /// for a period, the stack no higher than its floor (CR 405.5).
+    pub fn settled(self, state: &GameState, entries: &[ObjectId]) -> bool {
+        let floor_ok = match self {
+            ZeroPlaceStop::Loop { floor, .. } => state.stack.len() <= floor,
+            ZeroPlaceStop::Precast { .. } => true,
+        };
+        state.waiting_for
+            == WaitingFor::Priority {
+                player: self.holder(),
+            }
+            && floor_ok
+            && !state.stack.iter().any(|entry| entries.contains(&entry.id))
+    }
+}
+
+/// How many of the seat's prompts an answer may answer after its first action.
+const ANSWER_PROMPT_LIMIT: usize = 8;
+
+/// CR 732.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
+/// or the breakpoint the live pre-cast offer issued to `seat` (every pre-cast breakpoint precedes
+/// the route). `None` for any other window.
+pub fn zero_place_shorten(
+    window: &GameState,
+    seat: PlayerId,
+) -> Option<(GameAction, ZeroPlaceStop)> {
+    match &window.waiting_for {
+        WaitingFor::RespondToShortcut {
+            player, proposal, ..
+        } if *player == seat && proposal.shortening_places().contains(&0) => Some((
+            GameAction::RespondToShortcut {
+                response: crate::analysis::loop_check::ShortcutResponse::Shorten {
+                    at_iteration: 0,
+                },
+            },
+            ZeroPlaceStop::Loop {
+                proposer: proposal.proposer,
+                floor: proposal.period.floor(),
+            },
+        )),
+        WaitingFor::RespondToPrecastCopyShortcut { player, epoch, .. } if *player == seat => {
+            let offer = window.precast_shortcut_runtime.offer.as_ref()?;
+            let breakpoint = offer.breakpoints.iter().find(|b| b.owner == seat)?;
+            Some((
+                GameAction::PrecastCopyShortcut {
+                    epoch: *epoch,
+                    response: crate::types::actions::PrecastCopyShortcutResponse::Shorten {
+                        breakpoint_id: breakpoint.id,
+                    },
+                },
+                ZeroPlaceStop::Precast {
+                    caster: offer.caster,
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// CR 732.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
+/// it reaches; [`ZeroPlace::first_answer`] searches its answers.
+pub fn zero_place(window: &GameState, seat: PlayerId) -> Option<ZeroPlace> {
+    let (shorten, stop) = zero_place_shorten(window, seat)?;
+    let place = shortened_priority_state(window, seat, &shorten)?;
+    Some(ZeroPlace {
+        shorten,
+        place,
+        seat,
+        stop,
+    })
+}
+
+/// Admits the options of a state the zero-place search expands.
+type AnswerAdmit<'a> = dyn FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction> + 'a;
+/// Accepts an answer the zero-place search reaches, spending from the search's budget.
+type AnswerProof<'a> = dyn FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool + 'a;
+
+impl ZeroPlace {
+    /// CR 732.2b + CR 732.2c: the first answer at the place, searched depth first, that `proven`
+    /// accepts: a priority action other than the pass and a mana ability, then each option at each
+    /// of the seat's prompts that follow, up to the seat's next priority (CR 117.3c); `admit`
+    /// filters the options of every state expanded, the place included.
+    /// Each state expanded and each option applied spends one trial of `budget`, which `proven`
+    /// shares; once a trial is refused the search ends with `None`.
+    pub fn first_answer(
+        &self,
+        budget: &mut DefuseBudget,
+        mut admit: impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
+        mut proven: impl FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool,
+    ) -> Option<ZeroPlaceAnswer> {
+        let _probe = crate::game::engine::SimulationProbeGuard::enter();
+        match self.search(
+            self.place.clone(),
+            Vec::new(),
+            budget,
+            &mut admit,
+            &mut proven,
+        ) {
+            std::ops::ControlFlow::Break(found) => found,
+            std::ops::ControlFlow::Continue(()) => None,
+        }
+    }
+
+    /// Searches on from `state`, which the answer `actions` reached; `Break(None)` once the budget
+    /// refuses a trial. A path reaching another seat's decision is no answer.
+    fn search(
+        &self,
+        state: GameState,
+        actions: Vec<GameAction>,
+        budget: &mut DefuseBudget,
+        admit: &mut AnswerAdmit<'_>,
+        proven: &mut AnswerProof<'_>,
+    ) -> std::ops::ControlFlow<Option<ZeroPlaceAnswer>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let at_place = actions.is_empty();
+        if !at_place {
+            if state.waiting_for == (WaitingFor::Priority { player: self.seat }) {
+                let entries = (state.stack.iter())
+                    .map(|entry| entry.id)
+                    .filter(|id| !self.place.stack.iter().any(|entry| entry.id == *id))
+                    .collect();
+                let answer = ZeroPlaceAnswer {
+                    actions,
+                    end: state,
+                    entries,
+                };
+                return if proven(&answer, budget) {
+                    Break(Some(answer))
+                } else {
+                    Continue(())
+                };
+            }
+            if actions.len() > ANSWER_PROMPT_LIMIT
+                || state.waiting_for.acting_player() != Some(self.seat)
+            {
+                return Continue(());
+            }
+        }
+        if !budget.spend() {
+            return Break(None);
+        }
+        let options: Vec<CandidateAction> = validated_candidate_actions(&state)
+            .into_iter()
+            .filter(|candidate| {
+                if at_place {
+                    candidate.action != GameAction::PassPriority
+                        && !activates_mana_ability(&state, &candidate.action)
+                } else {
+                    candidate.action != GameAction::CancelCast
+                }
+            })
+            .collect();
+        for option in admit(&state, options).into_iter().map(|c| c.action) {
+            if !budget.spend() {
+                return Break(None);
+            }
+            let mut next = state.clone();
+            if crate::game::engine::apply_as_current_for_simulation(&mut next, option.clone())
+                .is_ok()
+            {
+                let mut longer = actions.clone();
+                longer.push(option);
+                self.search(next, longer, budget, admit, proven)?;
+            }
+        }
+        Continue(())
+    }
+}
+
+/// CR 732.2a: the proposer's recorded answer to the prompt `state` holds, when the prompt admits
+/// it; `None` unless `window` is a `RespondToShortcut` window.
+pub fn recorded_answer(window: &GameState, state: &GameState) -> Option<GameAction> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    let legal = legal_actions(state);
+    proposal
+        .period
+        .proposer_answers(proposal.proposer, state)
+        .find(|action| legal.contains(action))
+}
+
+/// Whether, at `frame`, the spell `window` offers has left the stack or its caster has lost the
+/// last matching magecraft observer. Without the observer the spell can still be copied, but the
+/// copies no longer drain. `false` without a live offer.
+pub fn precast_defused(window: &GameState, frame: &GameState) -> bool {
+    let Some(offer) = window.precast_shortcut_runtime.offer.as_ref() else {
+        return false;
+    };
+    !frame.stack.iter().any(|entry| entry.id == offer.spell_id)
+        || !crate::game::precast_copy_shortcut::has_fixed_magecraft_observer(frame, offer.caster)
+}
+
+/// The place an AI responder shortens at when it proves no stop at its zero place: one
+/// repetition, so the proposer sees their loop land before the AI answers it (a play-style
+/// choice, not a rule).
 pub const AI_SHORTEN_PLACE: u32 = 1;
 
 fn auto_passes_initial_priority_by_default(state: &GameState) -> bool {
