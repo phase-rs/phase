@@ -15265,12 +15265,12 @@ pub(super) fn reserved_assignment_payable(
 /// than [`reserved_assignment_payable`] counts with the permanents `held` for
 /// the spell's other costs, so that its "no" proves nothing.
 /// It counts floating mana and abilities that only add a fixed amount, once for
-/// `{T}` (with or without sacrifices) or once per payment for a sacrifice (Blood
-/// Pet, Ashnod's Altar), and one ability per permanent. Any other source answers
-/// yes, usable now or not: the payment can make it usable (a sacrificed Blood
-/// Pet is a card for Titans' Nest to exile). So do triggered mana and production
-/// replacements (CR 605.4a + CR 106.12b), and convoke, improvise or delve
-/// (CR 702.51a + CR 702.126a + CR 702.66a).
+/// `{T}` (with or without sacrifices) or as often as their sacrifice can be paid
+/// (Blood Pet, Ashnod's Altar), and one ability per permanent. Any other source
+/// answers yes, usable now or not: the payment can make it usable (a sacrificed
+/// Blood Pet is a card for Titans' Nest to exile). So do triggered mana and
+/// production replacements (CR 605.4a + CR 106.12b), and convoke, improvise or
+/// delve (CR 702.51a + CR 702.126a + CR 702.66a).
 fn mana_estimate_may_fall_short(
     state: &GameState,
     player: PlayerId,
