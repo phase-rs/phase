@@ -63,7 +63,7 @@ export function classifyQuietRemovals(
     if (event.type !== "ZoneChanged" || pairs.has(event)) continue;
     const { from, to } = event.data;
     if (from === "Battlefield" && to === "Graveyard") batches.graveyard.push(event);
-    else if (to === "Exile" && (from === "Battlefield" || from === "Graveyard" || from === "Hand" || from === "Library" || from === "Stack")) {
+    else if (to === "Exile" && (from === "Battlefield" || from === "Graveyard" || from === "Hand" || from === "Library")) {
       batches.exile.push(event);
     }
   }

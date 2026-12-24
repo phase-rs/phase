@@ -203,26 +203,23 @@ pub(crate) fn is_speed_unlock_sentence(lower: &str) -> bool {
     .is_ok()
 }
 
-/// CR 609.4b: Match a board-wide "[you|players] may spend mana as though it were
-/// mana of any color" static (Chromatic Orrery / Mycosynth Lattice / Mycosynthwave),
-/// with no activation-source or spell-class qualifier tail. Both subject prefixes
-/// map to the same all-players concession — the runtime scopes
-/// `TargetFilter::Player` to every player — so they share one recognizer. Replaces
-/// a verbatim-string `==` match; the tailed forms ("... to activate abilities of
+/// CR 609.4b + CR 109.5: Match an unqualified "[you|players] may spend mana as
+/// though it were mana of any color" static, with no activation-source or
+/// spell-class qualifier tail, and return whom it affects: "you" is the source's
+/// controller (Chromatic Orrery), "players" is everyone (Mycosynth Lattice /
+/// Mycosynthwave). The tailed forms ("... to activate abilities of
 /// X", "... to cast it") are consumed by earlier arms and never reach here.
-fn parse_board_wide_spend_any_color(lower: &str) -> bool {
+fn parse_board_wide_spend_any_color(lower: &str) -> Option<TargetFilter> {
     all_consuming(terminated(
-        preceded(
-            alt((
-                tag::<_, _, OracleError<'_>>("you may "),
-                tag("players may "),
-            )),
-            tag("spend mana as though it were mana of any color"),
+        terminated(
+            parse_mana_static_subject,
+            tag("may spend mana as though it were mana of any color"),
         ),
         opt(tag(".")),
     ))
     .parse(lower)
-    .is_ok()
+    .ok()
+    .map(|(_, affected)| affected)
 }
 
 /// CR 305.2: static land-play permissions with an explicit additional-drop
@@ -450,14 +447,15 @@ fn parse_draws_during_each_other_players_draw_step(
 
 /// CR 502.3 + CR 611.3a: Single authority for the Seedborn-class untap static —
 /// "untap <subject> during each other player's|opponent's untap step". Handles
-/// both the typed "untap all <type> you control" form (Seedborn Muse; Teferi,
-/// Who Slows the Sunset's emblem) and the self-referential "untap this
+/// both the "untap all <permanents> you control" form (Seedborn Muse; Teferi,
+/// Who Slows the Sunset's emblem), also for a union of types or colors
+/// (Prophet of Kruphix; Murkfiend Liege), and the self-referential "untap this
 /// <permanent>" form (Bender's Waterskin). Both lower to
 /// `StaticMode::UntapsDuringEachOtherPlayersUntapStep`; the `affected` filter
 /// distinguishes the class untapped ("permanents/creatures you control") from
 /// the source itself (`SelfRef`), and the step owner's scope gate (CR 102.3:
-/// `DuringOpponentsTurn` for "each opponent's") becomes the condition. The
-/// subject filter for the "all" form must be controlled by "you" — rules
+/// `DuringOpponentsTurn` for "each opponent's") becomes the condition. Every
+/// member of the "all" form's subject must be controlled by "you" — rules
 /// variations outside this ("each player's permanents") aren't Seedborn
 /// semantics and fall through. Runtime integration lives in
 /// `turns::untap_permanents`, which folds the grants into the single untap.
@@ -469,11 +467,12 @@ fn parse_untaps_during_each_other_players_untap_step(
     tp: &TextPair<'_>,
     description: &str,
 ) -> Option<StaticDefinition> {
-    // "Untap all/each <type> you control during each other player's untap
+    // "Untap all/each <subject> you control during each other player's untap
     // step." — Seedborn Muse prints "all"; Prop Room and Ivorytusk Fortress
     // print "each" for the same subject shape, so both tags share this arm.
     // Delegate the subject to `parse_type_phrase_folding`, which handles the full
-    // range of type + controller + property phrases.
+    // range of type + controller + property phrases and reads a union ("creatures
+    // and lands", "green and/or blue creatures") as an `Or`.
     if let Some(rest) = nom_tag_tp(tp, "untap all ").or_else(|| nom_tag_tp(tp, "untap each ")) {
         let (filter, remainder) = parse_type_phrase_folding(rest.original);
         let remainder_lower = remainder.to_lowercase();
@@ -482,11 +481,7 @@ fn parse_untaps_during_each_other_players_untap_step(
             &remainder_lower,
             parse_each_other_players_untap_step_suffix,
         );
-        let controller_is_you = matches!(
-            &filter,
-            TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
-        );
-        if let (Some((gate, _)), true) = (gate, controller_is_you) {
+        if let (Some((gate, _)), true) = (gate, filter_is_controller_you(&filter)) {
             let mut def = StaticDefinition::new(StaticMode::UntapsDuringEachOtherPlayersUntapStep)
                 .affected(filter)
                 .description(description.to_string());
@@ -1647,14 +1642,12 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 609.4b: "[You|Players] may spend mana as though it were mana of any
-    // color." The controller form (Chromatic Orrery, "You may ...") and the
-    // all-players form (Mycosynth Lattice / Mycosynthwave, "Players may ...")
-    // both grant the board-wide any-color concession with no activation-source
-    // or spell-class qualifier tail. The runtime scopes
-    // `affected: TargetFilter::Player` to every player (`check_static_ability`),
-    // so the two phrasings share one static shape.
-    if parse_board_wide_spend_any_color(tp.lower) {
+    // CR 609.4b + CR 109.5: "[You|Players] may spend mana as though it were mana
+    // of any color." The cost is unqualified (no activation-source or spell-class
+    // tail); the printed subject decides who gets the concession. The runtime
+    // reads `affected: Controller` as the source's controller and `Player` as
+    // every player (`check_static_ability`).
+    if let Some(affected) = parse_board_wide_spend_any_color(tp.lower) {
         return Some(
             StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
@@ -1662,7 +1655,7 @@ pub(crate) fn parse_static_line_inner(
                 input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             })
-            .affected(TargetFilter::Player)
+            .affected(affected)
             .description(text.to_string()),
         );
     }
@@ -4226,6 +4219,14 @@ pub(crate) fn parse_static_line_inner(
     // Mirror Gallery (global), Sakashima of a Thousand Faces / Mirror Box
     // ("permanents you control"), Sliver Gravemother / Spider-Verse (subtype).
     if let Some(def) = parse_legend_rule_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "Planeswalkers you control aren't put into their owners' graveyards
+    // for having 0 loyalty." (CR 704.5i) ---
+    // Sanctum Lurker: the controller-scoped affected filter is checked
+    // per-permanent by the zero-loyalty SBA.
+    if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
         return Some(def);
     }
 

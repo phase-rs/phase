@@ -18,6 +18,7 @@ interface CapturedCard {
   id: number;
   animate?: Record<string, unknown>;
   transition?: Record<string, unknown>;
+  layoutId?: unknown;
 }
 
 const motionState = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ vi.mock("framer-motion", async (importOriginal) => {
           typeof transition === "object" && transition !== null
             ? (transition as Record<string, unknown>)
             : undefined,
+        layoutId: props.layoutId,
       });
     }
     const rest: Record<string, unknown> = { ...props };
@@ -867,5 +869,17 @@ describe("PermanentCard committed-attacker lunge", () => {
     expect(lastCard().animate?.y).toBe(0);
     expect(lastCard().animate?.scale).toBe(1);
     expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("withholds a permanent's layout projection under reduced motion so its first frame is full size", () => {
+    const normal = render(view([]));
+    expect(lastCard().layoutId).toBe(`permanent-${OBJECT}`);
+    normal.unmount();
+    motionState.cards.length = 0;
+    motionState.reduced = true;
+
+    render(view([]));
+
+    expect(lastCard().layoutId).toBeUndefined();
   });
 });

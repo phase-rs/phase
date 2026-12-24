@@ -236,11 +236,20 @@ export function getCanActForWaitingState(): boolean {
   );
 }
 
+function perspectivePlayerId(playerId: PlayerId, gameState: GameState | null): PlayerId {
+  return gameState?.turn_decision_controller === playerId ? gameState.active_player : playerId;
+}
+
 export function usePerspectivePlayerId(): PlayerId {
   const playerId = usePlayerId();
-  const gameState = useGameStore((s) => s.gameState);
-  if (!gameState) return playerId;
-  return gameState.turn_decision_controller === playerId ? gameState.active_player : playerId;
+  return useGameStore((s) => perspectivePlayerId(playerId, s.gameState));
+}
+
+/** The board's bottom seat at the instant a presentation launches. */
+export function getPerspectivePlayerId(): PlayerId {
+  const { gameMode, gameState } = useGameStore.getState();
+  const { activePlayerId } = useMultiplayerStore.getState();
+  return perspectivePlayerId(resolveLocalSeat(gameMode, activePlayerId, PLAYER_ID), gameState);
 }
 
 export function useCanActForWaitingState(): boolean {

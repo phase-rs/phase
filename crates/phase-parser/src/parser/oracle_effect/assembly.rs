@@ -32,10 +32,10 @@ use crate::types::ability::{
     AbilityDefinition, AbilityKind, AggregateFunction, CastFromZoneDriver, CastingPermission,
     ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
     DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr,
-    QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation,
-    SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter,
-    TypedFilter,
+    FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
+    QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
+    SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
+    TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -67,10 +67,10 @@ use super::lower::{
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
-    parse_controlled_by_same_player_target_constraint, parse_same_zone_owner_target_constraint,
-    parse_total_target_constraint, patch_choose_from_zone_counter_continuation_target,
-    patch_population_head_tap_anaphor, patch_self_ref_head_tap_anaphor,
-    rebind_revealed_card_type_pronoun_to_moved_object,
+    parse_controlled_by_same_player_target_constraint, parse_distinct_card_types_target_constraint,
+    parse_same_zone_owner_target_constraint, parse_total_target_constraint,
+    patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
+    patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
     relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
     resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
@@ -97,17 +97,19 @@ use super::{
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
     nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
-    publishes_aggregate_set_from_resolution, publishes_exiled_cause_at_resolution,
-    publishes_tracked_set_from_resolution, rebind_plural_recall_delayed_payload_to_tracked_set,
-    rebind_tracked_aggregate_to_chain_set, release_iteration_destination,
-    resolve_difference_anaphor_in_ability, retarget_counter_additional_cost_to_target,
-    rewrite_delayed_singular_recall_to_self, rewrite_grant_parent_to_filter,
-    rewrite_parent_targets_to_tracked_set, rewrite_plural_library_recall_to_tracked_set,
-    rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
-    rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
-    stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
-    starts_with_singular_subject_anaphor, try_fold_token_repeat_into_count,
-    wire_optional_cast_decline_fallback, PrintedColorCarrier, PrintedColorCarrierScope,
+    positive_parent_quality, publishes_aggregate_set_from_resolution,
+    publishes_exiled_cause_at_resolution, publishes_tracked_set_from_resolution,
+    rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
+    release_iteration_destination, resolve_difference_anaphor_in_ability,
+    retarget_counter_additional_cost_to_target, rewrite_delayed_singular_recall_to_self,
+    rewrite_grant_parent_to_filter, rewrite_parent_targets_to_tracked_set,
+    rewrite_plural_library_recall_to_tracked_set, rewrite_rounding_mode,
+    rewrite_singular_battlefield_recall_to_self, rewrite_that_type_mana_instead,
+    scan_contains_phrase, singular_battlefield_recall, stamp_delayed_returns,
+    starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
+    starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
+    try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
+    PrintedColorCarrierScope,
 };
 
 /// CR 601.2c: True when the assembled head chose one or more players at
@@ -2099,16 +2101,11 @@ fn radiance_fanout_population(effect: &Effect) -> Option<&TypedFilter> {
     else {
         return None;
     };
-    let shares_color_with_target = typed.properties.iter().any(|prop| {
-        matches!(
-            prop,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(**reference, TargetFilter::ParentTarget)
-        )
-    });
+    let shares_color_with_target = typed
+        .properties
+        .iter()
+        .filter_map(positive_parent_quality)
+        .any(|quality| quality == &SharedQuality::Color);
     let excludes_others = typed
         .properties
         .iter()
@@ -4176,6 +4173,14 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     def.repeat_for = Some(qty.clone());
                     def.repeat_timing = clause_ir.repeat_timing;
                 }
+            } else if clause_ir.parsed.sub_ability.is_none()
+                && try_fold_die_result_repeat_into_count(def.effect.as_mut(), qty)
+            {
+                // CR 706.4 + CR 701.7a + CR 122.6: one batched creation /
+                // placement for every matching die result (Clown Car, Attempted
+                // Murder). Not limited to single-clause abilities: a die-result
+                // iteration binds no per-iteration referent, and the folded batch
+                // still publishes every created token to `last_created_token_ids`.
             } else if (ir.clauses.len() == 1 || has_delayed_copy_cleanup)
                 && clause_ir.parsed.sub_ability.is_none()
                 && try_fold_token_repeat_into_count(def.effect.as_mut(), qty)
@@ -4219,7 +4224,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // (or no boundary at all — the chain root) starts a new one. The two cases
         // mirror `sub_link_after_boundary`, so duration scoping and link semantics
         // agree on what "the same sentence" means.
-        if boundary_continues_sentence(prev_boundary) {
+        //
+        // Whether the window heads the clause is the clause parser's own reading
+        // (`ClauseIr::head_window`), taken on the text it lowered after the
+        // chunk loop lifted every leading guard. A sentinel (`None` = nothing
+        // stated, `Some(Permanent)` = the sub-parser's "no window" marker) states
+        // nothing to distribute.
+        let clause_window = (clause_ir.head_window.is_some()
+            && !duration_is_unset_sentinel(&def.duration))
+        .then(|| def.duration.clone())
+        .flatten();
+        if boundary_continues_sentence(prev_boundary) && clause_window.is_some() {
+            // CR 611.2a + CR 608.2c: a mid-sentence conjunct headed by its own
+            // window ("all permanents you control phase out, and until your next
+            // turn, your life total can't change and you gain protection from
+            // everything" — Perch Protection) keeps that window and takes over as
+            // the window of the predicates it heads; the earlier window of the
+            // sentence, if any, stops at the conjunct boundary.
+            sentence_duration = clause_window;
+        } else if boundary_continues_sentence(prev_boundary) {
             if let Some(duration) = sentence_duration.clone() {
                 // Both carriers travel through the one authority; a clause whose
                 // recognizer stated its own window keeps it. The clause's own sub
@@ -4244,19 +4267,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // A new sentence: only a window that HEADS it scopes its coordinated
             // predicates ("Until your next turn, X and Y"). A trailing window
             // ("X until end of turn, then Y") belongs to its own clause, so it is not
-            // distributed — mirrors `compute_sentence_leading_duration`. Whether the
-            // window heads the clause is the clause parser's own reading
-            // (`ClauseIr::head_window`), taken on the text it lowered after the
-            // chunk loop lifted every leading guard — a general conditional
-            // ("If {W}{U} was spent to cast this spell, until your next turn, …" —
-            // Mythos of Vadrok) or a reflexive head ("If you do, until your next
-            // turn, …") — so it is not re-derived from the printed fragment here.
-            // A sentinel (`None` = nothing stated, `Some(Permanent)` = the
-            // sub-parser's "no window" marker) states nothing to distribute.
-            let heads_sentence = clause_ir.head_window.is_some();
-            sentence_duration = (heads_sentence && !duration_is_unset_sentinel(&def.duration))
-                .then(|| def.duration.clone())
-                .flatten();
+            // distributed — mirrors `compute_sentence_leading_duration`. The head
+            // window is read after every leading guard was lifted — a general
+            // conditional ("If {W}{U} was spent to cast this spell, until your next
+            // turn, …" — Mythos of Vadrok) or a reflexive head ("If you do, until
+            // your next turn, …") — so it is not re-derived from the printed
+            // fragment here.
+            sentence_duration = clause_window;
         }
         // CR 608.2c: Apply condition — chain-level takes priority over clause-level.
         let effective_condition = clause_ir
@@ -4421,10 +4438,32 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         {
             def = def.target_constraint(constraint);
         }
-        if let Some(constraint) =
-            parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
-        {
-            def = def.target_constraint(constraint);
+        if !matches!(
+            &*def.effect,
+            Effect::CastCopyOfCard {
+                constraint: Some(_),
+                ..
+            }
+        ) {
+            if let Some(constraint) =
+                parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
+            {
+                def = def.target_constraint(constraint);
+            }
+        }
+        if let Some((categories, up_to_one_per_type)) = parse_distinct_card_types_target_constraint(
+            clause_ir.source.fragment().unwrap_or_default(),
+            def.effect.target_filter(),
+        ) {
+            let max_targets = categories.len();
+            def =
+                def.target_constraint(TargetSelectionConstraint::DistinctCardTypes { categories });
+            if up_to_one_per_type && max_targets > 0 {
+                // CR 115.1 + CR 601.2c: "up to one target [filter] of each card
+                // type" permits 0..=categories.len() targets, overriding the
+                // single-slot `0..=1` extracted from "up to one".
+                def = def.multi_target(MultiTargetSpec::fixed(0, max_targets));
+            }
         }
         // CR 601.2d: Propagate distribute flag.
         if let Some(ref unit) = clause_ir.parsed.distribute {
@@ -6832,7 +6871,7 @@ mod arena_tests {
     fn replacement_shield_effect() -> Effect {
         Effect::AddTargetReplacement {
             replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::DamageDone)),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         }
     }
 

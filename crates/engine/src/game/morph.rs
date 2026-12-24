@@ -337,8 +337,7 @@ pub fn apply_face_down_creature_characteristics(
     obj.base_keywords = face_down_keywords;
     obj.abilities = Arc::new(Vec::new());
     obj.base_abilities = Arc::new(Vec::new());
-    obj.trigger_definitions = crate::types::definitions::Definitions::default();
-    obj.base_trigger_definitions = Arc::new(Vec::new());
+    obj.clear_trigger_base_definitions();
     obj.base_replacement_definitions = Arc::new(Vec::new());
     obj.replacement_definitions =
         crate::game::game_object::reseed_replacements_carrying_resolution_effects(
@@ -1020,6 +1019,7 @@ pub(crate) fn resume_turn_face_up_cost_move(
         remaining_cost,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     }) = state.pending_cost_move_resume.take()
     else {
         return Ok(state.waiting_for.clone());
@@ -1037,7 +1037,11 @@ pub(crate) fn resume_turn_face_up_cost_move(
             start_at_index: paused_at_index + 1,
             remaining_cost,
         },
-        CostMoveLedger::resumed(deferred_cost_events, departure_record_indices),
+        CostMoveLedger::resumed(
+            deferred_cost_events,
+            departure_record_indices,
+            departure_snapshots,
+        ),
         cost_event_start,
         events,
     )
@@ -1081,14 +1085,24 @@ pub(crate) fn move_turn_face_up_cost_objects(
         start_at_index,
         remaining_cost,
     } = request;
+    if start_at_index == 0 {
+        ledger.capture_departures(state, &chosen);
+    }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
-        let Some(choice_player) =
-            pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)?
+        let Some(choice_player) = crate::game::zones::with_departure_snapshot(
+            state,
+            ledger.departure_snapshots(),
+            object_id,
+            |state| {
+                pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)
+            },
+        )?
         else {
             continue;
         };
         let withhold = ledger.retain_paused_fragment(state, &events[cost_event_start..], &chosen);
-        let (deferred_cost_events, departure_record_indices) = ledger.into_parts();
+        let (deferred_cost_events, departure_record_indices, departure_snapshots) =
+            ledger.into_parts();
         state.pending_cost_move_resume = Some(PendingCostMoveResume::TurnFaceUpCostMove {
             player,
             source,
@@ -1099,6 +1113,7 @@ pub(crate) fn move_turn_face_up_cost_objects(
             remaining_cost,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         });
         if state.pending_replacement.is_some() {
             super::costs::pause_cost_payment_for_replacement_choice(state, choice_player);
@@ -1314,6 +1329,7 @@ pub fn turn_face_up(
 
     // Restore original characteristics
     let obj = state.objects.get_mut(&object_id).unwrap();
+    obj.clear_face_down_marks_record();
     obj.face_down = false;
     apply_back_face_to_object(obj, back_face);
     obj.back_face = None;

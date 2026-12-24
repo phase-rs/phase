@@ -160,7 +160,7 @@ fn tower_worker_reads_its_companions_in_the_order_auto_payment_activates_sources
         .position(|event| {
             matches!(
                 event,
-                GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == mine
+                GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == mine
             )
         })
         .expect("Mine Worker supplies green through Wild Cantor's granted ability");

@@ -193,7 +193,12 @@ impl TriggerEventKey {
         match self {
             // CR 603.10a: leaves-the-battlefield abilities (dying included) and
             // abilities that trigger when a player sacrifices a permanent.
-            Self::LeaveBattlefield(_) | Self::Dies(_) | Self::Sacrificed => true,
+            // CR 701.8a + CR 603.6c: destroying a permanent moves it from the
+            // battlefield to its owner's graveyard, so a destroy trigger is a
+            // leaves-the-battlefield ability too.
+            Self::LeaveBattlefield(_) | Self::Dies(_) | Self::Sacrificed | Self::Destroyed => {
+                true
+            }
             // CR 603.10b: abilities that trigger when a permanent phases out.
             Self::PhaseOut => true,
             // CR 603.10c: abilities that trigger when an object becomes
@@ -222,7 +227,6 @@ impl TriggerEventKey {
             | Self::Taps
             | Self::TapsForMana
             | Self::Untaps
-            | Self::Destroyed
             | Self::Discarded
             | Self::Milled
             | Self::TokenCreated
@@ -1421,14 +1425,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,
@@ -1781,14 +1789,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,

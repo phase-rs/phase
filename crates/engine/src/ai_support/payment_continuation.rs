@@ -558,6 +558,7 @@ fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -1946,6 +1947,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
 
         assert_eq!(

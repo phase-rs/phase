@@ -2749,7 +2749,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -4082,7 +4082,7 @@ mod create_boon_polarity_tests {
                 execute: Some(Box::new(tap)),
                 ..ReplacementDefinition::new(ReplacementEvent::ChangeZone)
             }),
-            target: TargetFilter::None,
+            target: TargetFilter::None.into(),
         }
     }
 
@@ -5654,6 +5654,7 @@ mod live_quantity_targeting_tests {
         );
         assert_ineligible_on_root_and_fixed_child!("unless_pay", |node: &mut ResolvedAbility| {
             node.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: TargetFilter::Any,
             });

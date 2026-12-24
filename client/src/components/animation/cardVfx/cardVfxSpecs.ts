@@ -8,13 +8,12 @@ import {
 import type { AnimationEvent } from "../../../animation/types.ts";
 import { pairBattlefieldDepartures, quietRemovalFor } from "../../../animation/quietRemoval.ts";
 import { quietRemovalSurfaces } from "../../../animation/presenters/quietRemovalVeil.ts";
-import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
+import { type AnimationImageSnapshot, paintedPermanentSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import {
   type CardFlightSpec,
   type CardFlightSpecContext,
   type RemovalFlightLifetime,
   cardFlightSpecFor,
-  counterLeaveMs,
   flightPresents,
   type RippleLook,
   rippleLookFor,
@@ -124,9 +123,6 @@ export interface CounterRippleSpec {
   targetId: ObjectId;
   look: RippleLook;
   pace: number;
-  /** When the countering spell may leave the stack, after the ripple sets
-   *  out: once the spell it counters has washed out. */
-  leaveMs: number;
 }
 
 /** A player's life total changing other than by damage a strike or blow shows. */
@@ -291,7 +287,7 @@ function damageStrikeSpecFor(
   } else {
     const object = pre?.objects[ref.Object];
     if (!object) return null;
-    target = { kind: "permanent", objectId: ref.Object, face: visibleAnimationImageSnapshot(object) };
+    target = { kind: "permanent", objectId: ref.Object, face: paintedPermanentSnapshot(object) };
   }
   return { kind: "damage", ...cause, target, amount, pace, owningStepMs, snapshotSeq };
 }
@@ -304,7 +300,7 @@ function counterRippleSpecFor(event: AnimationEvent, { pre, pace }: CardFlightSp
   if (!resolving) return null;
   const { source, origin } = resolving;
   const look = rippleLookFor(source.color);
-  return { kind: "ripple", origin, targetId: event.data.object_id, look, pace, leaveMs: counterLeaveMs(pace) };
+  return { kind: "ripple", origin, targetId: event.data.object_id, look, pace };
 }
 
 // CR 122.1: a counter is a marker placed on an object; it plays where the

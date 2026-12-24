@@ -67,6 +67,7 @@ use crate::types::ability::{
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
+use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use crate::types::identifiers::TrackedSetId;
@@ -2758,10 +2759,12 @@ pub(super) fn change_zone_selects_battlefield_permanent(
 /// subject prefix like "Target player …", which would false-positive the
 /// `"target "` scan and force Stack.
 ///
-/// Used by `target_choice_timing_for_clause` (`ChangeZone` only — mass
-/// `ChangeZoneAll` keeps the historical Stack default there) and by the
-/// `"target player" + ChangeZone/ChangeZoneAll` TargetOnly wrap (Strategic
-/// Betrayal #6505, Relic of Progenitus #6446).
+/// Used by `target_choice_timing_for_clause` / `target_choice_timing_for_parsed`
+/// (`ChangeZone` only — mass `ChangeZoneAll` keeps the historical Stack default
+/// there) and by the `"target player" + ChangeZone/ChangeZoneAll` TargetOnly
+/// wrap (Strategic Betrayal #6505, Relic of Progenitus #6446). A non-targeted
+/// pick from a published tracked set ("a creature card exiled this way",
+/// "a land card from among them") is a resolution choice.
 pub(super) fn change_zone_target_choice_timing(
     origin: Option<Zone>,
     target: &TargetFilter,
@@ -2789,6 +2792,10 @@ pub(super) fn change_zone_target_choice_timing(
         }
     } else if nom_primitives::scan_contains(fragment_lower, "target ") {
         TargetChoiceTiming::Stack
+    } else if matches!(target, TargetFilter::TrackedSetFiltered { .. }) {
+        // CR 608.2d + CR 115.10a: a member of a published tracked set is chosen
+        // while the effect is applied; it is not a target.
+        TargetChoiceTiming::Resolution
     } else if change_zone_selects_battlefield_permanent(origin, target) {
         // CR 115.1: battlefield non-targeted picks (Sothera / Strategic Betrayal
         // edict class) resolve via EffectZoneChoice after player_scope rebinding,
@@ -3200,6 +3207,19 @@ pub(super) fn target_choice_timing_for_parsed(
         // replicated keyword-counter chain must offer its own untargeted
         // choice at ITS OWN resolution (CR 608.2d), not inherit one shared
         // choice made once when the whole ability went on the stack.
+        if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
+    // CR 115.1a + CR 115.1c + CR 115.1d + CR 115.10a + CR 608.2d: a turn-face-up
+    // instruction declares a target when its text identifies an object with
+    // "target [something]";
+    // a described form ("turn a creature you control face up" — Bustle,
+    // Ugin's Mastery, Zimone) chooses its object while applying the effect, so
+    // it claims no stack slot. Context references
+    // ("the exiled card", "this creature", "it") are determined by the game and
+    // keep their existing slotless reading.
+    if let Effect::TurnFaceUp { target } = &parsed.effect {
         if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
             return TargetChoiceTiming::Resolution;
         }
@@ -6635,6 +6655,55 @@ fn effect_targets_last_created(effect: &Effect) -> bool {
     }
 }
 
+pub(super) fn reject_coin_outcome_target_binding(
+    lose: &mut AbilityDefinition,
+    fragment: impl Into<String>,
+) {
+    lose.reads_chosen_group = None;
+    // The attached instructions may depend on the same unbound referent.
+    lose.sub_ability = None;
+    lose.else_ability = None;
+    *lose.effect = Effect::unimplemented("coin_outcome_target_binding", fragment);
+}
+
+/// CR 601.2c + CR 608.2c: publish a target shared across outcomes on the
+/// announcement head so neither outcome can replace the other's binding.
+fn lift_shared_coin_target(
+    win: &mut AbilityDefinition,
+    lose: &mut AbilityDefinition,
+    head_flip: Option<&AbilityDefinition>,
+) -> Option<AbilityDefinition> {
+    let group = win.declares_chosen_group?;
+    if lose.reads_chosen_group != Some(group) {
+        return None;
+    }
+
+    let declaration = win.declares_chosen_group.take();
+    if let (Some(flip), Some(target @ TargetFilter::Typed(_))) =
+        (head_flip, win.effect.target_filter_mut())
+    {
+        let target = std::mem::replace(target, TargetFilter::ParentTarget);
+        let mut head = AbilityDefinition::new(flip.kind, Effect::TargetOnly { target });
+        head.declares_chosen_group = declaration;
+        head.target_choice_timing = win.target_choice_timing;
+        head.target_selection_mode = win.target_selection_mode;
+        head.target_chooser = win.target_chooser.take();
+        head.multi_target = win.multi_target.take();
+        head.optional_targeting = std::mem::take(&mut win.optional_targeting);
+        head.target_constraints = std::mem::take(&mut win.target_constraints);
+        head.target_prompt = win.target_prompt.take();
+        head.sub_link = flip.sub_link;
+        win.reads_chosen_group = declaration;
+        return Some(head);
+    }
+
+    // The cross-outcome binding cannot be published on the announcement head.
+    // Keep the proved win instruction, but do not let loss read some other target.
+    let fragment = lose.description.take().unwrap_or_default();
+    reject_coin_outcome_target_binding(lose, fragment);
+    None
+}
+
 /// CR 705: Post-process parsed ability defs to consolidate coin flip conditional
 /// branches into their parent `FlipCoins` effect.
 ///
@@ -6654,50 +6723,59 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
         // the `flipper` (which player flips); the following branch-only flips are
         // stubs with the default `Controller` flipper, so preserve the bare flip's
         // flipper rather than the stubs'.
-        let bare_single_flipper = match &*defs[i].effect {
-            Effect::FlipCoins {
-                flips,
-                win_effect: None,
-                lose_effect: None,
-                flipper,
-            } if flips.is_single_flip() => Some(flipper.clone()),
-            _ => None,
-        };
-        if let Some(flipper) = bare_single_flipper {
+        let bare_single_flip = matches!(&*defs[i].effect,
+            Effect::FlipCoins { flips, win_effect: None, lose_effect: None, .. }
+                if flips.is_single_flip()
+        );
+        if bare_single_flip {
             let mut win = None;
             let mut lose = None;
             let mut j = i + 1;
             while j < defs.len() && (win.is_none() || lose.is_none()) {
-                match &*defs[j].effect {
+                match &mut *defs[j].effect {
                     Effect::FlipCoins {
                         flips,
-                        win_effect: Some(w),
+                        win_effect: won @ Some(_),
                         lose_effect: None,
                         ..
                     } if flips.is_single_flip() && win.is_none() => {
-                        win = Some(w.clone());
+                        win = won.take();
                         j += 1;
                     }
                     Effect::FlipCoins {
                         flips,
                         win_effect: None,
-                        lose_effect: Some(l),
+                        lose_effect: lost @ Some(_),
                         ..
                     } if flips.is_single_flip() && lose.is_none() => {
-                        lose = Some(l.clone());
+                        lose = lost.take();
                         j += 1;
                     }
                     _ => break,
                 }
             }
             if win.is_some() || lose.is_some() {
-                *defs[i].effect = Effect::FlipCoins {
-                    flips: CoinFlipRun::single(),
-                    win_effect: win,
-                    lose_effect: lose,
-                    flipper,
+                let head = match (win.as_deref_mut(), lose.as_deref_mut()) {
+                    (Some(won), Some(lost)) => {
+                        lift_shared_coin_target(won, lost, (i == 0).then(|| &defs[i]))
+                    }
+                    _ => None,
                 };
+                if let Effect::FlipCoins {
+                    win_effect,
+                    lose_effect,
+                    ..
+                } = &mut *defs[i].effect
+                {
+                    *win_effect = win;
+                    *lose_effect = lose;
+                }
                 defs.drain(i + 1..j);
+                if let Some(head) = head {
+                    let mut flip = std::mem::replace(&mut defs[i], head);
+                    flip.sub_link = SubAbilityLink::SequentialSibling;
+                    defs.insert(i + 1, flip);
+                }
             }
         }
 
@@ -6951,10 +7029,11 @@ fn peel_for_each_prefix_count(text: &str) -> (Option<QuantityExpr>, Option<Quant
 /// CR 608.2c: peel a leading "for each of those <noun>, " / "for each of
 /// them, " prefix whose clause is exactly a demonstrative population
 /// ([`nom_quantity::parse_population_anaphor`]), returning the anaphor and the
-/// body in its original case. Context-free: whether the population has an
-/// admitted antecedent is the chunk loop's decision, which alone holds the
-/// chain's earlier clauses. Unlike [`strip_for_each_prefix_with_difference`],
-/// it yields no count — the population's own size is the count.
+/// body in its original case. Context-free: the caller decides whether the
+/// population has an antecedent. The chunk loop admits one that an earlier
+/// clause published; the clause parser takes the targets an earlier clause
+/// chose. Unlike [`strip_for_each_prefix_with_difference`], it yields no count
+/// — the population's own size is the count.
 pub(crate) fn strip_for_each_population_prefix(
     text: &str,
 ) -> Option<(nom_quantity::PopulationAnaphor, String)> {
@@ -8035,6 +8114,16 @@ fn strip_each_player_subject_fallback(
         return (Some(attr_scope), deconjugated);
     }
 
+    // CR 508.6: "attacking that player" restricts the opponents to those
+    // attacking the enchanted player (Curse of Bounty: "Each opponent attacking
+    // that player untaps all nonland permanents they control."). Dropping it
+    // would apply the effect to every opponent.
+    if let Some((attacking_scope, after_clause)) = strip_attacking_that_player_clause(&scope, rest)
+    {
+        let deconjugated = subject::deconjugate_verb(after_clause);
+        return (Some(attacking_scope), deconjugated);
+    }
+
     // CR 101.4 + CR 608.2d: "who [didn't] chose/choose the highest/lowest
     // number" restricts the player set to those whose secretly-chosen number
     // matches (or fails to match) the cross-player extremum — Wheel of
@@ -8697,6 +8786,9 @@ pub(super) fn rebind_subject_only_body_recipient(effect: &mut Effect) {
 ///   of the object the ability is on). The carried `filter` is the BARE type
 ///   (no controller axis); the per-candidate control relationship is enforced at
 ///   runtime by `player_control_count_compares`.
+///   "controls/control fewer <type> than you" is the same shape with `LT`
+///   (CR 109.4 + CR 109.5). The type phrase must be read in full, or the clause
+///   declines.
 ///
 /// The object sub-phrase ("an Elf", "a creature with power 4 or greater")
 /// delegates to the shared `parse_type_phrase_folding_with_ctx` combinator — no bespoke
@@ -8708,23 +8800,31 @@ pub(crate) fn parse_controls_permanent_object<'a>(
     ctx: &mut ParseContext,
 ) -> Option<(Comparator, QuantityExpr, TargetFilter, &'a str)> {
     let lower = rest.to_lowercase();
-    // Comparative form tried FIRST: "who controls more <type> than you".
+    // CR 109.4 + CR 109.5: comparative form tried FIRST: "who controls
+    // <more|fewer> <type> than you".
     // Mirrors `oracle_nom::condition::parse_that_player_controls_more_comparison`:
     // consume the verb prefix, then split the original-case remainder on
     // " than you" so the isolated type text and the trailing remainder both stay
     // in original case. `split_once_on_lower` is a structural boundary lookup
     // (permitted), not parsing dispatch.
-    if let Some(((), after_verb)) = nom_on_lower(rest, &lower, |i| {
+    if let Some((comparator, after_verb)) = nom_on_lower(rest, &lower, |i| {
         let (i, _) = tag("who ").parse(i)?;
-        let (i, _) = alt((tag("controls more "), tag("control more "))).parse(i)?;
-        Ok((i, ()))
+        preceded(
+            alt((tag("controls "), tag("control "))),
+            alt((
+                value(Comparator::GT, tag("more ")),
+                value(Comparator::LT, tag("fewer ")),
+            )),
+        )
+        .parse(i)
     }) {
         let after_verb_lower = after_verb.to_lowercase();
         if let Some((type_text, comparative_remainder)) =
             split_once_on_lower(after_verb, &after_verb_lower, " than you")
         {
-            let (bare_filter, _) = parse_type_phrase_folding_with_ctx(type_text, ctx);
-            if matches!(bare_filter, TargetFilter::Any) {
+            let (bare_filter, type_rest) = parse_type_phrase_folding_with_ctx(type_text, ctx);
+            // A type phrase read only in part would compare the wrong permanents.
+            if !type_rest.trim().is_empty() || matches!(bare_filter, TargetFilter::Any) {
                 return None;
             }
             // CR 109.5: the controller's own count uses a `You`-controlled filter.
@@ -8738,12 +8838,7 @@ pub(crate) fn parse_controls_permanent_object<'a>(
                 // than silently mis-counting.
                 _ => return None,
             };
-            return Some((
-                Comparator::GT,
-                you_count,
-                bare_filter,
-                comparative_remainder,
-            ));
+            return Some((comparator, you_count, bare_filter, comparative_remainder));
         }
     }
 
@@ -8905,6 +9000,28 @@ fn strip_player_attribute_clause(
         },
         verb_phrase.to_string(),
     ))
+}
+
+/// CR 508.6 + CR 102.2 + CR 102.3: "each opponent attacking that player
+/// <predicate>" (Curse of Bounty and the rest of the Commander 2017 curse cycle)
+/// narrows the set to opponents controlling a creature attacking the enchanted
+/// player. Returns the narrowed scope and the verb-phrase remainder.
+fn strip_attacking_that_player_clause<'a>(
+    base: &PlayerFilter,
+    rest: &'a str,
+) -> Option<(PlayerFilter, &'a str)> {
+    if !matches!(base, PlayerFilter::Opponent) {
+        return None;
+    }
+    let lower = rest.to_lowercase();
+    let ((), remainder) = nom_on_lower(rest, &lower, |i| {
+        value((), tag("attacking that player ")).parse(i)
+    })?;
+    let verb_phrase = remainder.trim_start();
+    if verb_phrase.is_empty() {
+        return None;
+    }
+    Some((PlayerFilter::OpponentAttackingEnchantedPlayer, verb_phrase))
 }
 
 /// CR 101.4 + CR 608.2d: a player-set restriction keyed on the number each
@@ -10821,6 +10938,129 @@ pub(super) fn strip_total_target_phrase(text: &str) -> Option<String> {
     Some(format!("{before} {after}").trim().to_string())
 }
 
+fn parse_of_each_card_type_phrase(input: &str) -> OracleResult<'_, ()> {
+    value((), tag("of each card type")).parse(input)
+}
+
+fn scan_distinct_card_types_target_phrase(lower: &str) -> Option<(&str, &str)> {
+    let (before, (), rest) = nom_primitives::scan_preceded(lower, parse_of_each_card_type_phrase)?;
+    // CR 115.1 + CR 601.2c: Gate on an explicit "target " prefix so untargeted
+    // resolution-time choices ("exile up to one card of each card type" —
+    // Grime Gorger) are not misclassified as target-selection constraints.
+    if !nom_primitives::scan_contains(before, "target ") {
+        return None;
+    }
+    Some((before, rest))
+}
+
+fn has_up_to_one_target_prefix(before: &str) -> bool {
+    nom_primitives::scan_preceded(before, |i| {
+        value((), (tag("up to one "), tag("target "))).parse(i)
+    })
+    .is_some()
+}
+
+fn filter_excludes_land(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(
+            |f| matches!(f, TypeFilter::Non(inner) if matches!(inner.as_ref(), TypeFilter::Land)),
+        ),
+        TargetFilter::And { filters } => filters.iter().any(filter_excludes_land),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_excludes_land)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+/// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c: Parse a targeted
+/// "of each card type" constraint (e.g. Uldaros Theorix's "up to one target
+/// nonland card of each card type"). Delegates to the single-authority
+/// `all_core_type_categories()` and drops `CoreType::Land` when the target
+/// filter excludes lands.
+pub(super) fn parse_distinct_card_types_target_constraint(
+    text: &str,
+    filter: Option<&TargetFilter>,
+) -> Option<(Vec<CoreType>, bool)> {
+    let lower = text.to_ascii_lowercase();
+    let (before, _) = scan_distinct_card_types_target_phrase(&lower)?;
+    let mut categories = super::all_core_type_categories();
+    if filter.is_some_and(filter_excludes_land) {
+        categories.retain(|category| *category != CoreType::Land);
+    }
+    let up_to_one_per_type = has_up_to_one_target_prefix(before);
+    Some((categories, up_to_one_per_type))
+}
+
+/// Strip an interior `"of each card type"` phrase from a targeted clause before
+/// `parse_target`, mirroring `strip_total_target_phrase`.
+pub(super) fn strip_distinct_card_types_target_phrase(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (before, rest) = scan_distinct_card_types_target_phrase(&lower)?;
+    let before = text[..before.len()].trim_end();
+    let after = text[lower.len() - rest.len()..].trim_start();
+    Some(format!("{before} {after}").trim().to_string())
+}
+
 /// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
 /// assembly reads it from the clause text into TargetSelectionConstraint, so the
 /// TargetOnly fallback must not report it as unconsumed.
@@ -10831,6 +11071,7 @@ pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
         value((), tag(CONTROLLED_BY_SAME_PLAYER)),
         value((), preceded(tag(" "), tag(SAME_ZONE_OWNER_GRAVEYARD))),
         value((), preceded(tag(" "), total_target_bound)),
+        value((), preceded(tag(" "), parse_of_each_card_type_phrase)),
     ))
     .parse(lower.as_str());
     matches!(constraint, Ok((rest, ())) if super::imperative::terminal_punctuation_only(rest))
@@ -13820,6 +14061,13 @@ pub(super) fn compute_sentence_where_x(chunks: &[ClauseChunk]) -> Vec<Option<Str
 /// among them" grammar it was added for; fixing it means teaching the chunk
 /// splitter about subject changes inside a coordinated predicate, which is a
 /// change to the splitter rather than to this binding.
+///
+/// Only the sentence HEAD is read here. A mid-sentence conjunct headed by its
+/// own window (", and until your next turn, …" — Perch Protection) is cut off
+/// by the chunk splitter and scoped in `assemble_effect_chain_with_provenance`,
+/// which lets that window take over for the predicates it heads (CR 611.2a). No
+/// printed card follows such a conjunct with a coordinated cast permission, so
+/// this pass does not track it.
 pub(super) fn compute_sentence_leading_duration(chunks: &[ClauseChunk]) -> Vec<Option<Duration>> {
     let mut out = vec![None; chunks.len()];
     let mut group_start = 0usize;
@@ -17977,6 +18225,26 @@ mod tests {
         assert_eq!(
             residual, "destroy up to one target creature that player controls",
             "residual must be the bare imperative"
+        );
+    }
+
+    // CR 508.6: "each opponent attacking that player <verb>" strips to the
+    // narrowed `OpponentAttackingEnchantedPlayer` scope and leaves the
+    // deconjugated imperative. The row is synthetic; its nearest printed text is
+    // Curse of Verbosity: "you draw a card. Each opponent attacking that player
+    // does the same."
+    #[test]
+    fn curse_opponent_attacking_that_player_strips_to_attacking_scope() {
+        use crate::types::ability::PlayerFilter;
+        assert_eq!(
+            super::strip_each_player_subject(
+                "each opponent attacking that player draws a card",
+                false,
+            ),
+            (
+                Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+                "draw a card".to_string()
+            )
         );
     }
 

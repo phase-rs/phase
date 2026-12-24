@@ -5,7 +5,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
 use nom::multi::{many0, many_till};
-use nom::sequence::{delimited, preceded, terminated};
+use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use crate::types::ability::AttackRelationReading;
@@ -977,6 +977,73 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
     (restricted, after)
 }
 
+/// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
+/// compound card class. A basic land has both the Land type and the Basic supertype.
+/// The noun phrase is read by the shared strict type-phrase reader
+/// (`oracle_nom::target::parse_type_phrase`).
+fn fold_graveyard_target_card_class_exclusion(
+    filter: TargetFilter,
+    rest: &str,
+) -> (TargetFilter, &str) {
+    let TargetFilter::Typed(base) = &filter else {
+        return (filter, rest);
+    };
+    if base.type_filters != [TypeFilter::Card]
+        || !base.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard,
+        })
+    {
+        return (filter, rest);
+    }
+
+    let lower = rest.to_lowercase();
+    let Some((excluded, after)) = nom_on_lower(rest, &lower, |input| {
+        let (rest, _) = preceded(space0, tag("other than ")).parse(input)?;
+        let (rest, _) = alt((tag("an "), tag("a "))).parse(rest)?;
+        let (rest, excluded) =
+            verify(nom_target::parse_type_phrase, is_excludable_card_class).parse(rest)?;
+        let (rest, _) = preceded(space1, tag("card")).parse(rest)?;
+        let (rest, _) = peek(alt((
+            value((), (space0, eof)),
+            value((), (space0, tag("."))),
+        )))
+        .parse(rest)?;
+        Ok((rest, excluded))
+    }) else {
+        return (filter, rest);
+    };
+
+    (
+        TargetFilter::And {
+            filters: vec![
+                filter,
+                TargetFilter::Not {
+                    filter: Box::new(excluded),
+                },
+            ],
+        },
+        after,
+    )
+}
+
+/// A card class an "other than a <type phrase> card" exclusion can name: an
+/// unqualified-controller conjunction of specific core card types (CR 205.2a),
+/// never the bare `card` / `permanent` nouns or a negated or alternative type.
+fn is_excludable_card_class(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            ..
+        }) if !type_filters.is_empty()
+            && type_filters.iter().all(|ty| {
+                is_relative_core_type_filter(ty)
+                    && !matches!(ty, TypeFilter::Card | TypeFilter::Permanent)
+            })
+    )
+}
+
 /// CR 115.10a + CR 608.2h: Bind an untargeted "each other" population to the
 /// immediate instruction's sole object target, never to a target-selection slot.
 pub(crate) fn parse_parent_target_controller_population<'a>(
@@ -1780,6 +1847,7 @@ fn parse_target_with_referent<'a>(
             fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        let (filter, rest) = fold_graveyard_target_card_class_exclusion(filter, rest);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
         // object-headed coordinated list whose later leg is a player
         // ("creature token, player, or planeswalker") is still one target
@@ -6004,6 +6072,21 @@ fn classify_negation(negated: &str) -> NegationResult {
                 prop: Box::new(FilterProp::IsCommander),
             })
         }),
+        // CR 508.1k / CR 509.1g: "nonattacking" and "nonblocking" negate combat
+        // status (`FilterProp::Attacking` / `FilterProp::Blocking`), never subtypes.
+        map(tag("attacking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Attacking {
+                    defender: None,
+                    scope: AttackDefenderMatch::default(),
+                }),
+            })
+        }),
+        map(tag("blocking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Blocking),
+            })
+        }),
     )))
     .parse(negated)
     {
@@ -6886,13 +6969,25 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // "exiled") qualify only the noun they precede.
             | FilterProp::FaceDown
             | FilterProp::InZone { zone: Zone::Exile }
-    ) || is_face_up_adjective_prop(prop)
+    ) || is_negated_adjective_prefix_prop(prop)
 }
 
-/// CR 406.3: "face-up" is read as "not face down"; like its "face-down"
-/// sibling it qualifies only the noun it precedes.
-fn is_face_up_adjective_prop(prop: &FilterProp) -> bool {
-    matches!(prop, FilterProp::Not { prop } if **prop == FilterProp::FaceDown)
+/// CR 406.3 + CR 508.1k + CR 509.1g: negated adjective prefixes ("face-up",
+/// "nonattacking", "nonblocking") qualify only the noun they precede.
+/// `FilterProp::IsCommander` stays excluded because postnominal `"except for
+/// commanders"` (e.g. Slash the Ranks) also lowers to `Not(IsCommander)` and
+/// must distribute across `Or` legs.
+fn is_negated_adjective_prefix_prop(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::Not { prop }
+            if matches!(
+                &**prop,
+                FilterProp::FaceDown
+                    | FilterProp::Attacking { defender: None, .. }
+                    | FilterProp::Blocking
+            )
+    )
 }
 
 /// Returns true when `prop` reads a creature's power and/or toughness.
@@ -8967,8 +9062,31 @@ fn parse_power_suffix(
     // consumes the leading "with " itself (optional prefix), so pass `trimmed`.
     // Recompute the consumed-byte offset against the original `text` from the
     // combinator's remainder (`text.len() - rest.len()`).
-    let (rest, prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    let (rest, mut prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    // CR 608.2c: once the controller has chosen a number in this ability, "the chosen number" is
+    // that number, not one stored on the source object (Expel the Interlopers).
+    if let Some(number) = &ctx.chosen_number_antecedent {
+        bind_chosen_number(&mut prop, number);
+    }
     Some((prop, text.len() - rest.len()))
+}
+
+/// Makes "the chosen number" in a power or toughness comparison read `number`.
+fn bind_chosen_number(prop: &mut FilterProp, number: &QuantityRef) {
+    match prop {
+        FilterProp::PtComparison { value, .. } => value.each_ref_mut(&mut |qty| {
+            if matches!(qty, QuantityRef::ChosenNumber) {
+                *qty = number.clone();
+            }
+        }),
+        // "power or toughness" compares each of the two.
+        FilterProp::AnyOf { props } => {
+            props
+                .iter_mut()
+                .for_each(|prop| bind_chosen_number(prop, number));
+        }
+        _ => {}
+    }
 }
 
 /// Canonical object-membership predicate for a superlative aggregate. Shared
@@ -12227,81 +12345,63 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
     Some((FilterProp::CastFromZone { zone }, consumed))
 }
 
+/// CR 105.2 + CR 608.2c: apply the relative clause's polarity to the whole
+/// color predicate, including any alternatives.
 fn parse_color_relative_clause_suffix(
     trimmed: &str,
     leading_ws: usize,
 ) -> Option<(Vec<FilterProp>, usize)> {
-    let (after_intro, intro_len) =
-        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that's ").parse(trimmed) {
-            (rest, "that's ".len())
-        } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that is ").parse(trimmed) {
-            (rest, "that is ".len())
-        } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that are ").parse(trimmed) {
-            (rest, "that are ".len())
-        } else {
-            return None;
-        };
-
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("one or more colors").parse(after_intro) {
-        let next_char_is_boundary = rest
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        if next_char_is_boundary {
+    let (after_intro, intro_len, negated) = parse_relative_clause_intro(trimmed)?;
+    // No printed card negates the conjunction ("that isn't both ..."), so that
+    // form declines: negating each color separately would mean "neither".
+    if !negated {
+        if let Ok((rest, props)) = terminated(
+            parse_color_conjunction,
+            not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+        )
+        .parse(after_intro)
+        {
             let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-            return Some((
-                vec![FilterProp::ColorCount {
+            return Some((props, consumed));
+        }
+    }
+    let (rest, prop) = terminated(
+        alt((
+            value(
+                FilterProp::ColorCount {
                     comparator: Comparator::GE,
                     count: 1,
-                }],
-                consumed,
-            ));
-        }
-    }
-
-    // CR 105.2: "that's exactly N colors" → ColorCount{EQ, N}. (Threefold Signal.)
-    if let Ok((after_n, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(after_intro) {
-        if let Ok((rest, n)) = nom_primitives::parse_number(after_n) {
-            if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(" colors").parse(rest) {
-                let next_char_is_boundary = rest
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-                if let (true, Ok(count)) = (next_char_is_boundary, u8::try_from(n)) {
-                    let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-                    return Some((
-                        vec![FilterProp::ColorCount {
-                            comparator: Comparator::EQ,
-                            count,
-                        }],
-                        consumed,
-                    ));
-                }
-            }
-        }
-    }
-
-    let (rest, colors) = parse_color_disjunction(after_intro).ok()?;
-    let next_char_is_boundary = rest
-        .chars()
-        .next()
-        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-    if colors.is_empty() || !next_char_is_boundary {
-        return None;
-    }
-
+                },
+                tag("one or more colors"),
+            ),
+            map_opt(
+                delimited(
+                    tag("exactly "),
+                    nom_primitives::parse_number,
+                    tag(" colors"),
+                ),
+                |n| {
+                    Some(FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: u8::try_from(n).ok()?,
+                    })
+                },
+            ),
+            parse_color_disjunction,
+        )),
+        not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+    )
+    .parse(after_intro)
+    .ok()?;
     let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-    let props = if colors.len() == 1 {
-        vec![FilterProp::HasColor { color: colors[0] }]
+    let prop = if negated {
+        FilterProp::Not {
+            prop: Box::new(prop),
+        }
     } else {
-        vec![FilterProp::AnyOf {
-            props: colors
-                .into_iter()
-                .map(|color| FilterProp::HasColor { color })
-                .collect(),
-        }]
+        prop
     };
-    Some((props, consumed))
+    Some((vec![prop], consumed))
 }
 
 fn parse_relative_clause_intro(trimmed: &str) -> Option<(&str, usize, bool)> {
@@ -12388,14 +12488,42 @@ fn parse_historic_relative_clause_suffix(
     Some((vec![prop], consumed))
 }
 
-fn parse_color_disjunction(
-    input: &str,
-) -> super::oracle_nom::error::OracleResult<'_, Vec<ManaColor>> {
-    let (rest, first) = nom_primitives::parse_color(input)?;
-    let (rest, mut tail) = many0(preceded_color_separator).parse(rest)?;
-    let mut colors = vec![first];
-    colors.append(&mut tail);
-    Ok((rest, colors))
+fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, first) = nom_filter::parse_color_predicate_atom(input)?;
+    if !matches!(first, FilterProp::HasColor { .. }) {
+        return Ok((rest, first));
+    }
+    let (rest, tail) = many0(preceded_color_separator).parse(rest)?;
+    if tail.is_empty() {
+        return Ok((rest, first));
+    }
+    let props = std::iter::once(first)
+        .chain(tail.into_iter().map(|color| FilterProp::HasColor { color }))
+        .collect();
+    Ok((rest, FilterProp::AnyOf { props }))
+}
+
+/// CR 105.2: "both red and white" (Battlegate Mimic: "Whenever you cast a spell
+/// that's both red and white") requires each listed color. The two properties
+/// are AND-combined by the property list; any further color is irrelevant.
+fn parse_color_conjunction(input: &str) -> OracleResult<'_, Vec<FilterProp>> {
+    map(
+        preceded(
+            tag("both "),
+            separated_pair(
+                nom_primitives::parse_color,
+                tag(" and "),
+                nom_primitives::parse_color,
+            ),
+        ),
+        |(first, second)| {
+            vec![
+                FilterProp::HasColor { color: first },
+                FilterProp::HasColor { color: second },
+            ]
+        },
+    )
+    .parse(input)
 }
 
 fn preceded_color_separator(input: &str) -> super::oracle_nom::error::OracleResult<'_, ManaColor> {
@@ -14382,13 +14510,58 @@ pub(crate) fn peek_zone_boundary(i: &str) -> super::oracle_nom::error::OracleRes
 mod tests {
     use super::CombatRelationSubjectWord::{Demonstrative, OneOfThose, Pronoun, SelfName};
     use super::*;
+    use crate::parser::oracle::ParsedAbilities;
     use crate::parser::oracle_ir::context::ParseContext;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::ability::AttackerBlockStatus;
     use crate::types::ability::BlockPairDirection::{CandidateIsBlocker, Either, SubjectIsBlocker};
-    use crate::types::ability::{PtStat, PtValueScope};
+    use crate::types::ability::{AbilityKind, Effect, PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+    use crate::types::triggers::TriggerMode;
+
+    #[test]
+    fn graveyard_target_card_class_exclusion_requires_a_complete_suffix() {
+        let (base, rest) = parse_target("target card in a graveyard");
+        assert!(rest.is_empty());
+        assert!(matches!(&base, TargetFilter::Typed(typed)
+            if typed.type_filters == [TypeFilter::Card]
+                && typed.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard })));
+
+        // CR 115.1a + CR 205.4c: The printed noun phrase excludes the full class.
+        let (filter, rest) =
+            parse_target("target card in a graveyard other than a basic land card. Search");
+        let mut excluded = TypedFilter::new(TypeFilter::Land);
+        excluded.properties.push(FilterProp::HasSupertype {
+            value: Supertype::Basic,
+        });
+        assert_eq!(
+            filter,
+            TargetFilter::And {
+                filters: vec![
+                    base.clone(),
+                    TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(excluded))
+                    }
+                ],
+            }
+        );
+        assert_eq!(rest, ". Search");
+
+        // Synthetic near misses pin the word boundary and decline of a longer restriction.
+        for suffix in [
+            "other than a basic land cardboard",
+            "other than a basic land card with flying",
+            "other than a nonland card",
+            "other than a land or creature card",
+        ] {
+            let text = format!("target card in a graveyard {suffix}. Search");
+            let (filter, rest) = parse_target(&text);
+            assert_eq!(filter, base, "{text}");
+            assert_eq!(rest.trim_start(), format!("{suffix}. Search"));
+            assert!(continues_target_noun_phrase(rest), "{rest:?}");
+        }
+    }
 
     /// CR 400.1: "cards" directly qualified by a zone phrase names that zone's
     /// population. The zone phrase grammar is `parse_zone_phrase_entry`'s, so
@@ -21957,6 +22130,230 @@ mod tests {
     }
 
     #[test]
+    fn nonattacking_and_nonblocking_are_registered_as_leg_local_adjective_prefixes() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+        let not_face_down = FilterProp::Not {
+            prop: Box::new(FilterProp::FaceDown),
+        };
+        let not_commander = FilterProp::Not {
+            prop: Box::new(FilterProp::IsCommander),
+        };
+        for prop in [&not_attacking, &not_blocking, &not_face_down] {
+            assert!(
+                is_adjective_prefix_prop(prop),
+                "{prop:?} must stay leg-local in is_adjective_prefix_prop"
+            );
+        }
+        assert!(
+            !is_adjective_prefix_prop(&not_commander),
+            "{not_commander:?} must remain distributable so postnominal \"except for commanders\" reaches all Or legs"
+        );
+
+        // Slash the Ranks: trailing postnominal "except for commanders" must
+        // distribute Not(IsCommander) across both Creature and Planeswalker legs.
+        let slash = crate::parser::parse_oracle_text(
+            "Destroy all creatures and planeswalkers except for commanders.",
+            "Slash the Ranks",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let crate::types::Effect::DestroyAll { target, .. } = &*slash.abilities[0].effect else {
+            panic!(
+                "Slash the Ranks: expected DestroyAll effect, got {:?}",
+                slash.abilities[0].effect
+            );
+        };
+        let TargetFilter::Or { filters } = target else {
+            panic!("Slash the Ranks: expected Or target filter, got {target:?}");
+        };
+        assert_eq!(filters.len(), 2, "Slash the Ranks: expected 2 Or legs");
+        for expected_type in [TypeFilter::Creature, TypeFilter::Planeswalker] {
+            let matching_leg = filters
+                .iter()
+                .find_map(|f| match f {
+                    TargetFilter::Typed(tf) if tf.type_filters.contains(&expected_type) => Some(tf),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Slash the Ranks: expected Typed leg with {expected_type:?} in {filters:?}"
+                    )
+                });
+            assert!(
+                matching_leg.properties.contains(&not_commander),
+                "Slash the Ranks: {expected_type:?} leg must carry Not(IsCommander): {matching_leg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nonattacking_and_nonblocking_parse_without_subtype_fallback() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+
+        let assert_typed = |filter: &TargetFilter,
+                            expected_props: &[FilterProp],
+                            expected_controller: Option<ControllerRef>,
+                            label: &str| {
+            let TargetFilter::Typed(tf) = filter else {
+                panic!("{label}: expected Typed filter, got {filter:?}");
+            };
+            assert!(
+                tf.type_filters.contains(&TypeFilter::Creature),
+                "{label}: expected Creature type filter in {tf:?}"
+            );
+            assert!(
+                !tf.type_filters
+                    .iter()
+                    .any(|t| matches!(t, TypeFilter::Non(_))),
+                "{label}: must not lower combat status to Non(Subtype): {tf:?}"
+            );
+            for prop in expected_props {
+                assert!(
+                    tf.properties.contains(prop),
+                    "{label}: expected property {prop:?} in {tf:?}"
+                );
+            }
+            assert_eq!(tf.controller, expected_controller, "{label}: controller");
+        };
+
+        // Domineering Will
+        let domineering = crate::parser::parse_oracle_text(
+            "Target player gains control of up to three target nonattacking creatures until end of turn. Untap those creatures. They block this turn if able.",
+            "Domineering Will",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            domineering.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Domineering Will",
+        );
+
+        // Alarum
+        let alarum = crate::parser::parse_oracle_text(
+            "Untap target nonattacking creature. It gets +1/+3 until end of turn.",
+            "Alarum",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            alarum.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Alarum",
+        );
+
+        // Ruthless Instincts (first bullet)
+        let ruthless = crate::parser::parse_oracle_text(
+            "Choose one —\n• Target nonattacking creature gains reach and deathtouch until end of turn. Untap it.\n• Target attacking creature gets +2/+2 and gains trample until end of turn.",
+            "Ruthless Instincts",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            ruthless.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Ruthless Instincts mode 1",
+        );
+
+        // Spider-Man, To the Rescue (reflexive trigger)
+        let spider_man = crate::parser::parse_oracle_text(
+            "Flash\nReach, vigilance\nNo One Dies! — When Spider-Man enters, you may tap him. When you do, another target nonattacking creature you control gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+            "Spider-Man, To the Rescue",
+            &["Flash".to_string(), "Reach".to_string(), "Vigilance".to_string()],
+            &["Creature".to_string()],
+            &["Spider".to_string(), "Human".to_string(), "Hero".to_string()],
+        );
+        let reflexive_target = spider_man.triggers[0]
+            .execute
+            .as_deref()
+            .and_then(|e| e.sub_ability.as_deref())
+            .and_then(|s| s.effect.target_filter())
+            .expect("Spider-Man reflexive target");
+        assert_typed(
+            reflexive_target,
+            &[not_attacking.clone(), FilterProp::Another],
+            Some(ControllerRef::You),
+            "Spider-Man, To the Rescue",
+        );
+
+        // Unlikely Alliance (stacked comma adjectives)
+        let alliance = crate::parser::parse_oracle_text(
+            "{1}{W}: Target nonattacking, nonblocking creature gets +0/+2 until end of turn.",
+            "Unlikely Alliance",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        assert_typed(
+            alliance.abilities[0].effect.target_filter().unwrap(),
+            &[not_attacking.clone(), not_blocking],
+            None,
+            "Unlikely Alliance",
+        );
+
+        // Hyphenated variant
+        let (hyphenated, rest) = parse_type_phrase_folding("non-attacking creature");
+        assert_eq!(rest.trim(), "");
+        assert_typed(
+            &hyphenated,
+            std::slice::from_ref(&not_attacking),
+            None,
+            "non-attacking creature",
+        );
+
+        // Disjunction locality: right_is_article_led, left_head_noun, and right-leg harvest
+        for (phrase, creature_idx, enchantment_idx) in [
+            ("nonattacking creature, or an enchantment", 0, 1),
+            ("nonattacking creature card or enchantment card", 0, 1),
+            ("enchantment or nonattacking creature", 1, 0),
+        ] {
+            let (parsed, rest) = parse_type_phrase_folding(phrase);
+            assert_eq!(rest.trim(), "", "{phrase}: expected full parse");
+            let TargetFilter::Or { filters } = parsed else {
+                panic!("{phrase}: expected Or filter, got {parsed:?}");
+            };
+            assert_eq!(filters.len(), 2, "{phrase}: expected 2 legs");
+            let TargetFilter::Typed(creature_tf) = &filters[creature_idx] else {
+                panic!("{phrase}: expected Typed creature leg");
+            };
+            let TargetFilter::Typed(enchantment_tf) = &filters[enchantment_idx] else {
+                panic!("{phrase}: expected Typed enchantment leg");
+            };
+            assert!(
+                creature_tf.properties.contains(&not_attacking),
+                "{phrase}: creature leg must carry Not(Attacking): {creature_tf:?}"
+            );
+            assert!(
+                !enchantment_tf.properties.contains(&not_attacking),
+                "{phrase}: Not(Attacking) must stay local and not leak onto enchantment leg: {enchantment_tf:?}"
+            );
+        }
+    }
+
+    #[test]
     fn modified_adjective_in_comma_list_silkguard() {
         // CR 700.9: Silkguard — "Auras, Equipment, and modified
         // creatures you control gain hexproof". The subject is a three-way OR
@@ -26642,6 +27039,137 @@ mod tests {
         );
     }
 
+    /// SHAPE — CR 105.2 + CR 608.2c: the negation applies to the full color test.
+    #[test]
+    fn negated_color_clauses_end_at_a_word_boundary() {
+        for (clause, count) in [
+            (" that isn't all colors", 5),
+            (" that aren't colorless", 0),
+            (" that isn't exactly two colors", 2),
+        ] {
+            let (props, consumed) =
+                parse_that_clause_suffix(&format!("{clause}."), None).expect(clause);
+            assert_eq!(consumed, clause.len());
+            assert_eq!(
+                props,
+                [FilterProp::Not {
+                    prop: Box::new(FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count
+                    }),
+                }]
+            );
+            for continuation in ["x", "_"] {
+                assert!(
+                    parse_that_clause_suffix(&format!("{clause}{continuation}"), None).is_none()
+                );
+            }
+        }
+    }
+
+    /// SHAPE — CR 109.2 + CR 608.2c: preserve the noun and controller alongside
+    /// each negated color predicate on the spell or entry trigger.
+    #[test]
+    fn negated_color_filters_survive_oracle_lowering() {
+        fn etb_effect(card: &ParsedAbilities) -> &Effect {
+            // CR 603.6a: inspect the trigger for this permanent entering.
+            let trigger = card
+                .triggers
+                .iter()
+                .find(|t| {
+                    t.mode == TriggerMode::ChangesZone
+                        && t.destination == Some(Zone::Battlefield)
+                        && t.valid_card == Some(TargetFilter::SelfRef)
+                })
+                .expect("entry trigger");
+            trigger
+                .execute
+                .as_ref()
+                .expect("entry instruction")
+                .effect
+                .as_ref()
+        }
+        let except = |count| {
+            vec![FilterProp::Not {
+                prop: Box::new(FilterProp::ColorCount {
+                    comparator: Comparator::EQ,
+                    count,
+                }),
+            }]
+        };
+
+        let maelstrom = crate::parser::parse_oracle_text(
+            "Destroy each creature that isn't all colors.",
+            "Iridian Maelstrom",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [spell] = maelstrom.abilities.as_slice() else {
+            panic!("expected one spell ability");
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        assert!(spell.sub_ability.is_none() && spell.else_ability.is_none());
+        assert!(
+            maelstrom.parse_warnings.is_empty(),
+            "{:?}",
+            maelstrom.parse_warnings
+        );
+        // CR 105.1 + CR 115.1a: exclude five-color creatures from untargeted destruction.
+        let Effect::DestroyAll { target, .. } = spell.effect.as_ref() else {
+            panic!("expected mass destruction, got {:?}", spell.effect);
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::creature().properties(except(5)))
+        );
+
+        let angel = crate::parser::parse_oracle_text(
+            "Flying, indestructible\n\
+             When Puresteel Angel enters, exile all artifacts that aren't colorless.\n\
+             Whenever Puresteel Angel deals combat damage to a player, you get an emblem with \"If you would lose the game, instead your life total becomes 20, shuffle your graveyard into your library, you lose all poison counters, and you lose this emblem.\"",
+            "Puresteel Angel", &["Flying".into(), "Indestructible".into()],
+            &["Artifact".into(), "Creature".into()], &["Angel".into()],
+        );
+        // CR 105.2c + CR 115.1d: exclude colorless artifacts from untargeted exile.
+        let Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            target,
+            ..
+        } = etb_effect(&angel)
+        else {
+            panic!("expected mass exile");
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).properties(except(0)))
+        );
+
+        let invasion = crate::parser::parse_oracle_text(
+            "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\n\
+             When this Siege enters, exile target nonland permanent an opponent controls that isn't exactly two colors.",
+            "Invasion of Ravnica", &["Transform".into()], &["Battle".into()], &["Siege".into()],
+        );
+        // CR 105.2 + CR 115.1d: the count restricts the opponent-controlled target.
+        let Effect::ChangeZone {
+            destination: Zone::Exile,
+            target,
+            ..
+        } = etb_effect(&invasion)
+        else {
+            panic!("expected targeted exile");
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(
+                TypedFilter::permanent()
+                    .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                    .controller(ControllerRef::Opponent)
+                    .properties(except(2))
+            )
+        );
+    }
+
     #[test]
     fn that_s_red_or_green_emits_color_disjunction() {
         let result = parse_that_clause_suffix(" that's red or green", None);
@@ -26660,6 +27188,65 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    /// CR 105.2: the relative clauses of Battlegate, Nightsky, Riverfall,
+    /// Shorecrasher and Woodlurker Mimic each require both listed colors.
+    #[test]
+    fn that_s_both_colors_emits_color_conjunction() {
+        for (clause, first, second) in [
+            // Battlegate Mimic
+            (
+                " that's both red and white",
+                ManaColor::Red,
+                ManaColor::White,
+            ),
+            // Nightsky Mimic
+            (
+                " that's both white and black",
+                ManaColor::White,
+                ManaColor::Black,
+            ),
+            // Riverfall Mimic
+            (" that's both blue and red", ManaColor::Blue, ManaColor::Red),
+            // Shorecrasher Mimic
+            (
+                " that's both green and blue",
+                ManaColor::Green,
+                ManaColor::Blue,
+            ),
+            // Woodlurker Mimic
+            (
+                " that's both black and green",
+                ManaColor::Black,
+                ManaColor::Green,
+            ),
+        ] {
+            assert_eq!(
+                parse_that_clause_suffix(clause, None),
+                Some((
+                    vec![
+                        FilterProp::HasColor { color: first },
+                        FilterProp::HasColor { color: second },
+                    ],
+                    clause.len(),
+                )),
+                "{clause}"
+            );
+        }
+
+        for clause in [
+            // Printed on no card; the nearest is Battlegate Mimic's "a spell
+            // that's both red and white". They pin the word boundary, the
+            // declined negation, and the incomplete pair.
+            " that's both red and whitewashed",
+            " that isn't both red and white",
+            " that's both red",
+            // The Strixhaven-Lorwyn Rover: no color words, so no conjunction.
+            " that's both the chosen college's colors",
+        ] {
+            assert_eq!(parse_that_clause_suffix(clause, None), None, "{clause}");
+        }
     }
 
     /// #641 (Urza's Ruinous Blast — "Exile all nonland permanents that aren't

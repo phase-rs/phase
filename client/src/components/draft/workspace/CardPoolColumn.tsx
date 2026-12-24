@@ -132,6 +132,88 @@ function HeaderPresentation({
   }
 }
 
+/**
+ * A board column's header: its card count, the group it shows and the control
+ * that removes the column. Shared by stacked columns and the one-row strip.
+ */
+export function CardPoolColumnHeader({
+  column,
+  sort,
+  compact = false,
+  strip = false,
+  canRemove,
+  interactionLocked = false,
+  registerHeader,
+  onRemoveColumn,
+}: {
+  column: WorkspaceBoardColumnModel;
+  sort: DraftBoardSort;
+  compact?: boolean;
+  /** A strip group can be far wider than the screen, so its header reads left to right. */
+  strip?: boolean;
+  canRemove: boolean;
+  interactionLocked?: boolean;
+  registerHeader(column: number): RefCallback<HTMLElement>;
+  onRemoveColumn(column: number): void;
+}) {
+  const { t, i18n } = useTranslation("draft");
+  const labels = column.header.descriptors.map((descriptor) => descriptorLabel(descriptor, t));
+  const labelList = new (Intl as IntlWithListFormat).ListFormat(i18n.language, {
+    style: "long",
+    type: "conjunction",
+  }).format(labels);
+  const headerName = column.header.count === undefined ? labelList : t("workspace.headers.accessible", {
+    column: column.column + 1,
+    labels: labelList,
+    count: column.header.count,
+  });
+  const visualDescriptors = column.header.descriptors.filter((descriptor) => (
+    sort === "cmc"
+      ? descriptor.kind === "mana-value-column"
+      : descriptor.kind === "engine-group" && SORT_GROUPS[sort].has(descriptor.groupKind)
+  ));
+  const hasIncompatibleDescriptor = column.header.descriptors.some((descriptor) => (
+    sort === "cmc" ? descriptor.kind !== "mana-value-column" : descriptor.kind !== "engine-group"
+  ));
+  const visualDescriptor = !hasIncompatibleDescriptor && visualDescriptors.length === 1
+    ? visualDescriptors[0]
+    : null;
+  return (
+    <header
+      ref={registerHeader(column.column)}
+      tabIndex={-1}
+      className={`relative z-10 row-start-1 flex max-[1200px]:min-h-[45px] items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
+      aria-label={headerName}
+    >
+      {column.header.count !== undefined && <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compact ? "text-xs" : "text-sm"}`}>{column.header.count}</span>}
+      {visualDescriptor !== null && (
+        <span
+          data-sort-designation
+          className={strip
+            ? "inline-flex shrink-0 items-center"
+            : "max-[1200px]:pointer-events-none absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"}
+          title={descriptorLabel(visualDescriptor, t)}
+        >
+          <HeaderPresentation
+            descriptor={visualDescriptor}
+            label={descriptorLabel(visualDescriptor, t)}
+          />
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={interactionLocked || !canRemove}
+        title={t("workspace.columns.removeHeader", { column: column.column + 1 })}
+        onClick={() => onRemoveColumn(column.column)}
+        aria-label={t("workspace.columns.removeHeader", { column: column.column + 1 })}
+        className={`${strip ? "" : "ml-auto "}h-6 w-6 max-[1200px]:min-h-11 max-[1200px]:min-w-11 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35`}
+      >
+        −
+      </button>
+    </header>
+  );
+}
+
 export function CardPoolColumn({
   column,
   sort,
@@ -154,28 +236,7 @@ export function CardPoolColumn({
   onCardActivate,
   onCardKeyDown,
 }: CardPoolColumnProps) {
-  const { t, i18n } = useTranslation("draft");
-  const labels = column.header.descriptors.map((descriptor) => descriptorLabel(descriptor, t));
-  const labelList = new (Intl as IntlWithListFormat).ListFormat(i18n.language, {
-    style: "long",
-    type: "conjunction",
-  }).format(labels);
-  const headerName = t("workspace.headers.accessible", {
-    column: column.column + 1,
-    labels: labelList,
-    count: column.header.count,
-  });
-  const visualDescriptors = column.header.descriptors.filter((descriptor) => (
-    sort === "cmc"
-      ? descriptor.kind === "mana-value-column"
-      : descriptor.kind === "engine-group" && SORT_GROUPS[sort].has(descriptor.groupKind)
-  ));
-  const hasIncompatibleDescriptor = column.header.descriptors.some((descriptor) => (
-    sort === "cmc" ? descriptor.kind !== "mana-value-column" : descriptor.kind !== "engine-group"
-  ));
-  const visualDescriptor = !hasIncompatibleDescriptor && visualDescriptors.length === 1
-    ? visualDescriptors[0]
-    : null;
+  const { t } = useTranslation("draft");
   const placeholderRow = dropPlaceholder?.column === column.column ? dropPlaceholder.row : null;
 
   return (
@@ -199,36 +260,15 @@ export function CardPoolColumn({
         </span>
       )}
       {showHeader && (
-        <header
-          ref={registerHeader(column.column)}
-          tabIndex={-1}
-          className={`relative z-10 row-start-1 flex items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compactPhoneDraft ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
-          aria-label={headerName}
-        >
-          <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compactPhoneDraft ? "text-xs" : "text-sm"}`}>{column.header.count}</span>
-          {visualDescriptor !== null && (
-            <span
-              data-sort-designation
-              className="absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"
-              title={descriptorLabel(visualDescriptor, t)}
-            >
-              <HeaderPresentation
-                descriptor={visualDescriptor}
-                label={descriptorLabel(visualDescriptor, t)}
-              />
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={interactionLocked || !canRemove}
-            title={t("workspace.columns.removeHeader", { column: column.column + 1 })}
-            onClick={() => onRemoveColumn(column.column)}
-            aria-label={t("workspace.columns.removeHeader", { column: column.column + 1 })}
-            className="ml-auto h-6 w-6 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            −
-          </button>
-        </header>
+        <CardPoolColumnHeader
+          column={column}
+          sort={sort}
+          compact={compactPhoneDraft}
+          canRemove={canRemove}
+          interactionLocked={interactionLocked}
+          registerHeader={registerHeader}
+          onRemoveColumn={onRemoveColumn}
+        />
       )}
       <div
         data-card-area

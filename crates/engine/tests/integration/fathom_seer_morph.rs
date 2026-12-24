@@ -1370,12 +1370,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when first mountain moves, got {:?}",
         sac_events1
     );
-    assert_eq!(
-        sac_events1[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain1,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events1[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain1
+        ),
+        "{:?}",
+        sac_events1[0]
     );
 
     // First mountain moved to graveyard; its delivery tail paused on NamedChoice (not clobbered by replacement_choice)
@@ -1452,12 +1457,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when second mountain moves, got {:?}",
         sac_events2
     );
-    assert_eq!(
-        sac_events2[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain2,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events2[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain2
+        ),
+        "{:?}",
+        sac_events2[0]
     );
 
     // Second mountain moved to graveyard; its delivery tail paused on second NamedChoice

@@ -3946,6 +3946,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -5130,6 +5131,171 @@ pub(crate) fn filter_implies_battlefield_permanent(filter: &TargetFilter) -> boo
     }
 }
 
+/// CR 305.9: whether `filter` describes only lands, which are played and never cast. True when a
+/// `Typed` term is `Land` (or an `AnyOf` of lands), an `And` has such a member, or every branch of
+/// an `Or` does.
+pub(crate) fn filter_admits_only_lands(filter: &TargetFilter) -> bool {
+    fn type_is_land(t: &TypeFilter) -> bool {
+        match t {
+            TypeFilter::Land => true,
+            TypeFilter::AnyOf(inners) => !inners.is_empty() && inners.iter().all(type_is_land),
+            TypeFilter::Creature
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Permanent
+            | TypeFilter::Subtype(_)
+            | TypeFilter::Non(_)
+            | TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Card
+            | TypeFilter::Scheme
+            | TypeFilter::Any => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(type_is_land),
+        TargetFilter::And { filters } => filters.iter().any(filter_admits_only_lands),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_admits_only_lands)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+/// CR 108.2: the subject must be a card on every successful branch.
+/// A negated card term or one alternative alone cannot impose that requirement.
+pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed.type_filters.contains(&TypeFilter::Card),
+        TargetFilter::And { filters } => filters.iter().any(filter_requires_card),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_requires_card)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
 /// CR 109.2: does `filter` denote ONLY permanents on the battlefield? True
 /// when it describes its object by a permanent card type or subtype
 /// ([`filter_implies_battlefield_permanent`]) and names no zone of its own
@@ -5142,8 +5308,9 @@ pub(crate) fn filter_implies_battlefield_permanent(filter: &TargetFilter) -> boo
 /// the type reading alone cannot exclude a card in another zone, since a
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
-/// replacements) and `trigger_matchers::match_becomes_target` (Horobi,
-/// Death's Wail's "Whenever a creature becomes the target...").
+/// replacements), `trigger_matchers::counter_event_subject_matches` (counter
+/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }
@@ -5178,6 +5345,53 @@ pub(crate) fn matches_target_filter_on_departure(
         ctx,
         ControllerLookup::Departed(from),
     )
+}
+
+/// CR 603.6c + CR 603.10: evaluate a non-look-back zone-change half's subject filter against the
+/// moved object as it appears immediately after the event in its destination zone. The live
+/// object supplies the post-move appearance (types, keywords, P/T, colors, owner, controller);
+/// the record's identity and provenance fields (trigger source context for `SelfRef`, cast/play
+/// origin, departure status) are preserved. Falls back to the record when the object is no longer
+/// present in the destination zone.
+pub(crate) fn matches_target_filter_on_zone_change_after_event(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    licensed: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let after_event_snapshot = state
+        .objects
+        .get(&record.object_id)
+        .filter(|live| {
+            live.zone == record.to_zone
+                && record
+                    .entered_incarnation
+                    .is_none_or(|incarnation| live.incarnation == incarnation)
+        })
+        .map(|live| {
+            live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone)
+        });
+    let Some(mut post_move) = after_event_snapshot else {
+        return matches_target_filter_on_zone_change_record_licensed(
+            state, record, licensed, filter, ctx,
+        );
+    };
+    // The live snapshot supplies the after-event appearance; the move record keeps
+    // the identity and provenance of the object whose zone change this is.
+    post_move.trigger_source_context = record.trigger_source_context.clone();
+    post_move.trigger_definitions = record.trigger_definitions.clone();
+    post_move.cast_from_zone = record.cast_from_zone;
+    post_move.played_from_zone = record.played_from_zone;
+    post_move.departure = record.departure;
+    post_move.departed_face_down = record.departed_face_down;
+    post_move.entered_incarnation = record.entered_incarnation;
+    post_move.turn_zone_change_index = record.turn_zone_change_index;
+    post_move.recorded_turn_number = record.recorded_turn_number;
+    post_move.library_pile_seat = record.library_pile_seat;
+    // `InZone`/`InAnyZone` read the object's current zone on the after-event read.
+    post_move.from_zone = Some(record.to_zone);
+    matches_target_filter_on_zone_change_record_licensed(state, &post_move, licensed, filter, ctx)
 }
 
 /// CR 603.10 + CR 603.6a + CR 611.3c: evaluate an enters observer's subject filter against the
@@ -5728,19 +5942,38 @@ pub(crate) fn face_filter_read(filter: &TargetFilter) -> FaceFilterRead {
     }
 }
 
-/// Three-state evaluation of a `TargetFilter` against a bare `CardFace`.
+/// CR 111.1 + CR 108.2: whether the object a face read stands for is a token or is
+/// represented by a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ObjectStatus {
+    Card,
+    Token,
+}
+
+/// Three-state evaluation of a `TargetFilter` against a bare `CardFace`: a card's face.
+fn target_filter_face_state(
+    face: &CardFace,
+    filter: &TargetFilter,
+    scope: FaceControllerScope,
+) -> Option<bool> {
+    object_face_state(Some(face), ObjectStatus::Card, filter, scope)
+}
+
+/// Three-state evaluation of a `TargetFilter` against an object's face, `None` when the face
+/// is unknown, and its token status, which is always known.
 ///
 /// `Some(true)`/`Some(false)` = definitely matches / definitely does not.
 /// `None` = the filter's answer depends on a live object that does not exist
-/// here, so there IS no answer.
+/// here, or on the unknown face, so there IS no answer.
 ///
 /// The distinction is load-bearing under negation. Collapsing unknown to `false`
 /// before recursing means `Not(<unknown>)` reads as `true`, so a face would be
 /// admitted by a filter whose only predicate needs a live object. Threading the
 /// third state through `Typed`/`Or`/`And`/`Not` and collapsing once, at the
 /// boolean boundary, keeps the fail-closed contract intact at every depth.
-fn target_filter_face_state(
-    face: &CardFace,
+pub(crate) fn object_face_state(
+    face: Option<&CardFace>,
+    status: ObjectStatus,
     filter: &TargetFilter,
     scope: FaceControllerScope,
 ) -> Option<bool> {
@@ -5754,35 +5987,55 @@ fn target_filter_face_state(
                     .type_filters
                     .iter()
                     // CR 205: the printed type line is always readable from a face.
-                    .map(|tf| Some(matches_type_filter_against_face(face, tf))),
+                    .map(|tf| face.map(|face| matches_type_filter_against_face(face, tf))),
             );
             terms.extend(
                 typed
                     .properties
                     .iter()
-                    .map(|property| context_free_prop_matches_face(face, property)),
+                    .map(|property| object_prop_state(face, status, property)),
             );
             kleene_and(terms)
         }
         TargetFilter::Or { filters } => kleene_or(
             filters
                 .iter()
-                .map(|inner| target_filter_face_state(face, inner, scope)),
+                .map(|inner| object_face_state(face, status, inner, scope)),
         ),
         TargetFilter::And { filters } => kleene_and(
             filters
                 .iter()
-                .map(|inner| target_filter_face_state(face, inner, scope)),
+                .map(|inner| object_face_state(face, status, inner, scope)),
         ),
         // Negating an unknown stays unknown — never `true`.
         TargetFilter::Not { filter } => {
-            target_filter_face_state(face, filter, scope).map(|matched| !matched)
+            object_face_state(face, status, filter, scope).map(|matched| !matched)
         }
         // Every remaining variant (`SelfRef`, player-scoped forms, event/LKI
         // references) needs a live object or resolution context, so a bare face
         // yields no answer rather than a definite `false` — otherwise an outer
         // `Not` would turn "cannot tell" into "matches".
         _ => None,
+    }
+}
+
+/// One `FilterProp` against an object's face, when known, and its token status.
+fn object_prop_state(
+    face: Option<&CardFace>,
+    status: ObjectStatus,
+    prop: &FilterProp,
+) -> Option<bool> {
+    match prop {
+        // CR 111.1 + CR 108.2: a token is not represented by a card.
+        FilterProp::Token => Some(status == ObjectStatus::Token),
+        FilterProp::NonToken | FilterProp::RepresentedByCard => Some(status == ObjectStatus::Card),
+        FilterProp::Not { prop } => object_prop_state(face, status, prop).map(|m| !m),
+        FilterProp::AnyOf { props } => kleene_or(
+            props
+                .iter()
+                .map(|inner| object_prop_state(face, status, inner)),
+        ),
+        _ => face.and_then(|face| context_free_prop_matches_face(face, prop)),
     }
 }
 
@@ -5989,7 +6242,15 @@ pub fn matches_type_filter_against_face(face: &CardFace, filter: &TypeFilter) ->
             .any(|card_type| card_type.is_permanent_type()),
         TypeFilter::Card | TypeFilter::Any => true,
         TypeFilter::Non(inner) => !matches_type_filter_against_face(face, inner),
-        TypeFilter::Subtype(subtype) => face.card_type.subtypes.contains(subtype),
+        // CR 702.73a + CR 205.3m: a changeling face is every creature type, and no other subtype.
+        TypeFilter::Subtype(subtype) => {
+            face.card_type.subtypes.contains(subtype)
+                || (face
+                    .keywords
+                    .iter()
+                    .any(|keyword| matches!(keyword, Keyword::Changeling))
+                    && crate::types::text_grammar::is_creature_subtype(subtype))
+        }
         TypeFilter::AnyOf(filters) => filters
             .iter()
             .any(|inner| matches_type_filter_against_face(face, inner)),
@@ -7971,6 +8232,50 @@ pub fn matches_target_filter_on_damage_record_source(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    // CR 400.7 + CR 301.5a + CR 303.4b: `AttachedTo` on a damage-history record
+    // must match the host's exact incarnation, not merely its storage `ObjectId`
+    // — a creature that dealt damage, blinked (becoming a new object), and was
+    // re-attached did not deal that earlier damage. For a latched departed
+    // attachment whose host also left the battlefield, accept only when that
+    // host's exact battlefield-departure row at `recorded` carried this source.
+    if matches!(filter, TargetFilter::AttachedTo) {
+        let Some(attached_id) = ctx
+            .trigger_source
+            .map(|source| source.source_read(state).attached_to())
+            .unwrap_or_else(|| {
+                state
+                    .objects
+                    .get(&ctx.source_id)
+                    .and_then(|source| source.attached_to)
+            })
+            .and_then(|target| target.as_object())
+        else {
+            return false;
+        };
+        if attached_id != record.source_id {
+            return false;
+        }
+        return record.source_incarnation.is_none_or(|recorded| {
+            match state.objects.get(&attached_id) {
+                Some(host) if host.zone == Zone::Battlefield => host.incarnation == recorded,
+                _ => ctx.trigger_source.is_some_and(|source| {
+                    matches!(
+                        source.source_read(state),
+                        crate::types::game_state::TriggerSourceRead::Latched(_)
+                    ) && crate::types::game_state::exact_battlefield_departure_row(
+                        state,
+                        crate::types::identifiers::ObjectIncarnationRef::of(attached_id, recorded),
+                    )
+                    .is_some_and(|row| {
+                        row.attachments
+                            .iter()
+                            .any(|att| att.identity == Some(source.identity.reference))
+                    })
+                }),
+            }
+        });
+    }
+
     // CR 608.2i + CR 608.2h: reconstruct the synthetic source with its
     // damage-time zone (Stack for a spell, Battlefield for a permanent) so a
     // zone-discriminating look-back source filter evaluates correctly instead
@@ -9562,9 +9867,10 @@ fn filter_inner_for_object(
         // Needle's activation-prohibition leg or Brain Pry's discard would
         // silently miss names that differ only by casing ("éowyn" / "Éowyn")
         // from the player's typed input.
-        // CR 709.4a + CR 709.4d: an object has the chosen name if one of its
-        // names is the chosen name; a fused split spell on the stack has both
-        // halves' names, so its right half's name counts.
+        // CR 709.4a + CR 709.3b + CR 709.4d: use the object's names in
+        // its current zone. A spell being announced can still be stored
+        // in hand, so protection checks use source_has_chosen_name instead.
+        // CR 712.8a: a double-faced card in hand has only its front name.
         TargetFilter::HasChosenName => {
             let source_ctx = source_context_from_filter(
                 state,
@@ -9577,7 +9883,12 @@ fn filter_inner_for_object(
                 granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => source_has_chosen_name(Some(obj), None, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&obj.name, n)
+                        || obj
+                            .split_half_to_combine(obj.zone)
+                            .is_some_and(|half| card_names_match(&half.name, n))
+                }
                 _ => false,
             })
         }
@@ -10832,10 +11143,26 @@ fn spell_object_matches_filter_inner_unchecked(
                     // CR 109.4: Chosen-player scope is undefined for spell-cast
                     // history (no resolution context). Fail closed.
                     ControllerRef::ChosenPlayer { .. } => return false,
+                    // CR 102.1 + CR 805.4a: a spell is cast during its controller's turn when
+                    // the caster is a player whose turn it is; on a shared team turn that is
+                    // each member of the active team (Defense Grid). CR 805.9 narrows only
+                    // text that says "active player", and no printed card names a spell's
+                    // caster that way. Without live state this leaf matches nobody, which
+                    // under `Not` is every caster; no production caller reaches it without
+                    // state.
+                    ControllerRef::ActivePlayer
+                        if !context
+                            .is_some_and(|ctx| super::players::is_turn_player(ctx.state, caster)) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }
 
+            // CR 400.1 as modified by a shared-zone format: the card is judged where it's cast
+            // from. A spell from outside the game fails the zone property that would license it.
+            let licensed = resident_zone(properties, zone, ControllerLookup::LiveOnly);
             // CR 205.1: type-filter conjunction. An EMPTY list is an empty conjunction
             // — "no type-line constraint", not "matches nothing" — and the
             // `controller` / `properties` checks carry the restriction instead. See
@@ -10844,7 +11171,14 @@ fn spell_object_matches_filter_inner_unchecked(
             type_filters.iter().all(|type_filter| {
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties.iter().all(|prop| {
-                spell_object_matches_property(record, zone, prop, all_creature_types, context)
+                spell_object_matches_property(
+                    record,
+                    zone,
+                    licensed,
+                    prop,
+                    all_creature_types,
+                    context,
+                )
             })
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
@@ -11123,9 +11457,12 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
     }
 }
 
+/// `licensed` answers a top-level `Owned` as in [`zone_axis_admits`]; a nested property gets
+/// `None`, so it keeps a single comparison.
 fn spell_object_matches_property(
     record: &SpellCastRecord,
     zone: Zone,
+    licensed: Option<Zone>,
     prop: &FilterProp,
     all_creature_types: &[String],
     context: Option<SpellFilterContext<'_>>,
@@ -11186,10 +11523,10 @@ fn spell_object_matches_property(
         // CR 601.2a + CR 400.11: Recurse through this cast-origin evaluator so
         // `Not(InZone(Hand))` also admits casts from outside the game.
         FilterProp::Not { prop: inner } => {
-            !spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            !spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
         }
         FilterProp::AnyOf { props } => props.iter().any(|inner| {
-            spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
         }),
         FilterProp::Cmc { comparator, value } => {
             let threshold = match value {
@@ -11346,8 +11683,17 @@ fn spell_object_matches_property(
                             source_context_from_spell_filter(ctx)
                         }
                     };
-                    owned_axis_admits(ctx.state, &source, controller, spell.owner)
+                    zone_axis_admits(ctx.state, licensed, spell.owner, |owner| {
+                        owned_axis_admits(ctx.state, &source, controller, owner)
+                    })
                 })
+        }),
+        // CR 108.2 + CR 707.12: a cast copy of a card is a spell but not a card. The record keeps
+        // no copy bit, so read the live object; history records still fail closed.
+        FilterProp::RepresentedByCard => context.is_some_and(|ctx| {
+            ctx.spell_object_id
+                .and_then(|id| ctx.state.objects.get(&id))
+                .is_some_and(|spell| spell.is_represented_by_a_card())
         }),
         _ => spell_record_matches_property(record, prop),
     }
@@ -12128,13 +12474,28 @@ fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
 
 /// CR 201.2a: one common name suffices, regardless of which object has
 /// additional names. A nameless object cannot match even itself.
+///
+/// CR 613.4c: with no resolving ability in scope, the parent-target referent
+/// falls back to the per-recipient object being modified ("that creature" in
+/// Mirror Box's same-name anthem), mirroring `FilterProp::Another`'s
+/// `recipient_id` branch. A missing recipient keeps the historical fail-closed
+/// `false`.
 fn shares_parent_target_name(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
+    recipient_id: Option<ObjectId>,
     candidate: &[String],
 ) -> bool {
     ability
         .and_then(|ability| parent_target_names(state, ability))
+        .or_else(|| {
+            recipient_id.and_then(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|obj| live_object_names(obj).into_owned())
+            })
+        })
         .is_some_and(|target| {
             candidate
                 .iter()
@@ -13269,9 +13630,14 @@ fn matches_filter_prop(
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
         // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
-        FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &live_object_names(obj))
-        }
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object (Mirror Box's "that creature").
+        FilterProp::SameNameAsParentTarget => shares_parent_target_name(
+            state,
+            source.ability,
+            source.recipient_id,
+            &live_object_names(obj),
+        ),
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14374,8 +14740,15 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object, as in the live evaluator.
         FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+            shares_parent_target_name(
+                state,
+                source.ability,
+                source.recipient_id,
+                &captured_names(&record.name),
+            )
         }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
@@ -14544,7 +14917,8 @@ fn zone_change_record_matches_property(
         // CR 608.2h: predicates whose state IS captured into the exit-time LKI
         // snapshot (counters, tap status) are answered from `lki_cache`, keyed by
         // the record's object id. Predicates that are NOT snapshotted (attachment,
-        // face-down, etc.) fall through to the fail-closed group below.
+        // etc.) fall through to the fail-closed group below; face-down instead
+        // reads the record's departure snapshot (`departed_face_down`).
         FilterProp::Counters {
             counters,
             comparator,
@@ -14671,9 +15045,9 @@ fn zone_change_record_matches_property(
         }
 
         // CR 700.9 + CR 603.10a: The attachment check reads `record.attachments`,
-        // which `zones::capture_attachment_snapshot` fills per moved object.
-        // Attachments that left earlier in the same batch are missing here,
-        // as they are for `EnchantedBy` and `EquippedBy`.
+        // as `EnchantedBy` and `EquippedBy` do. A batch observed by
+        // `zones::capture_batch_departures` keeps the attachments that left
+        // earlier in that batch.
         // An attachment that is both an Aura and an Equipment is recorded with one kind.
         FilterProp::Modified => {
             // The context authority also rejects records from zones other than the battlefield.
@@ -14715,6 +15089,9 @@ fn zone_change_record_matches_property(
                     attachment.kind == crate::types::ability::AttachmentKind::Equipment
                 })
         }
+        // CR 603.10a + CR 708.2: a leave-the-battlefield look-back filter asking
+        // whether the departing object was face down reads the departure snapshot.
+        FilterProp::FaceDown => record.departed_face_down(),
         FilterProp::SaddledSource
         | FilterProp::ConvokedSource
         | FilterProp::ProtectorMatches { .. }
@@ -14728,7 +15105,6 @@ fn zone_change_record_matches_property(
         | FilterProp::AttachedTo {
             to: AttachmentReferent::Host { .. },
         }
-        | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -17618,6 +17994,7 @@ mod tests {
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: Default::default(),
                 extra_keywords: vec![],
@@ -27150,6 +27527,51 @@ mod tests {
         }
     }
 
+    /// CR 108.2 + CR 707.12: only a live spell can tell a card from a cast copy of one.
+    #[test]
+    fn spell_object_filter_reads_card_representation_only_with_context() {
+        let mut state = setup();
+        let you = PlayerId(0);
+        let source = add_creature(&mut state, you, "Teferi, Mage of Zhalfir");
+        let id = create_object(
+            &mut state,
+            CardId(306),
+            you,
+            "Grizzly Bears".to_owned(),
+            Zone::Exile,
+        );
+        let spell = state.objects.get_mut(&id).unwrap();
+        spell.card_types.core_types.push(CoreType::Creature);
+        let filter = TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::RepresentedByCard]),
+        );
+        for (is_copy, expected) in [(false, true), (true, false)] {
+            state.objects.get_mut(&id).unwrap().is_copy = is_copy;
+            let spell = &state.objects[&id];
+            assert_eq!(
+                spell_object_matches_filter_from_state(
+                    &state,
+                    spell,
+                    Zone::Exile,
+                    you,
+                    &filter,
+                    source,
+                    &[],
+                ),
+                expected,
+                "is_copy: {is_copy}"
+            );
+            assert!(!spell_object_matches_filter_from(
+                spell,
+                Zone::Exile,
+                you,
+                &filter,
+                you,
+                &[],
+            ));
+        }
+    }
+
     fn add_battlefield_creature_with_cmc(
         state: &mut GameState,
         owner: PlayerId,
@@ -30965,6 +31387,31 @@ mod tests {
     // definite `Some(true)` alternative was collapsed to unknown and the typed
     // caller (which admits only `Some(true)`) rejected a filter that matches.
 
+    /// CR 702.73a + CR 205.3m: Changeling Outcast's printed face ("Changeling (This card is every
+    /// creature type.)", Creature — Shapeshifter) is a Zombie, and no Forest.
+    #[test]
+    fn a_changeling_face_is_every_creature_type_and_no_other_subtype() {
+        let outcast = CardFace {
+            name: "Changeling Outcast".to_string(),
+            card_type: crate::types::card_type::CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Shapeshifter".to_string()],
+            },
+            keywords: vec![Keyword::Changeling],
+            ..Default::default()
+        };
+        let subtype = |name: &str| TypeFilter::Subtype(name.to_string());
+        assert!(matches_type_filter_against_face(
+            &outcast,
+            &subtype("Zombie")
+        ));
+        assert!(!matches_type_filter_against_face(
+            &outcast,
+            &subtype("Forest")
+        ));
+    }
+
     /// A face with a printed white mana cost, so color props are answerable.
     fn tri_state_face() -> CardFace {
         CardFace {
@@ -31091,6 +31538,64 @@ mod tests {
                 FaceControllerScope::AssumeOwn
             ),
             "a definitely-matching alternative must admit the face"
+        );
+    }
+
+    /// CR 111.1 + CR 108.2: with no face, only the token status and the face-free forms answer.
+    #[test]
+    fn object_face_state_reads_the_token_status_with_or_without_a_face() {
+        let with = |prop: FilterProp| {
+            TargetFilter::Typed(TypedFilter {
+                properties: vec![prop],
+                ..Default::default()
+            })
+        };
+        let read = |face: Option<&CardFace>, status, filter: &TargetFilter| {
+            object_face_state(face, status, filter, FaceControllerScope::AssumeOwn)
+        };
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let face = CardFace {
+            card_type: crate::types::card_type::CardType {
+                core_types: vec![CoreType::Creature],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            read(None, ObjectStatus::Token, &with(FilterProp::NonToken)),
+            Some(false)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &with(FilterProp::NonToken)),
+            Some(true)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &with(FilterProp::Token)),
+            Some(false)
+        );
+        assert_eq!(
+            read(Some(&face), ObjectStatus::Token, &with(FilterProp::Token)),
+            Some(true)
+        );
+        assert_eq!(
+            read(
+                None,
+                ObjectStatus::Token,
+                &with(FilterProp::Not {
+                    prop: Box::new(FilterProp::Token)
+                })
+            ),
+            Some(false)
+        );
+        assert_eq!(read(None, ObjectStatus::Card, &creature), None);
+        assert_eq!(read(Some(&face), ObjectStatus::Card, &creature), Some(true));
+        assert_eq!(
+            read(None, ObjectStatus::Token, &TargetFilter::Any),
+            Some(true)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &TargetFilter::None),
+            Some(false)
         );
     }
 
@@ -31304,6 +31809,7 @@ mod tests {
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,
@@ -32635,6 +33141,64 @@ mod dandan_axis_collapse_tests {
         }
     }
 
+    /// The spell matcher reads the pile a card is cast from as the object matcher does.
+    #[test]
+    fn a_spell_filter_naming_the_shared_zone_admits_every_seat() {
+        let mut state = dandan();
+        let sources = [P0, P1].map(|seat| {
+            create_object(
+                &mut state,
+                CardId(2),
+                seat,
+                "Teferi".into(),
+                Zone::Battlefield,
+            )
+        });
+        for zone in [Zone::Graveyard, Zone::Library] {
+            let id = creature(&mut state, zone);
+            // Which seat's source admits P0's card, cast from `zone` by P1.
+            let admitted = |state: &GameState, properties: Vec<FilterProp>| {
+                let filter = typed(None, properties);
+                sources.map(|source| {
+                    let spell = &state.objects[&id];
+                    spell_object_matches_filter_from_state(
+                        state,
+                        spell,
+                        zone,
+                        P1,
+                        &filter,
+                        source,
+                        &[],
+                    )
+                })
+            };
+            let named = vec![owned(ControllerRef::You), in_zone(zone)];
+            assert_eq!(admitted(&state, named.clone()), BOTH);
+            assert_eq!(
+                admitted(&state, vec![owned(ControllerRef::You)]),
+                OWNER_ONLY,
+                "the zone alone is no licence"
+            );
+            let nested = vec![
+                in_zone(zone),
+                FilterProp::Not {
+                    prop: Box::new(owned(ControllerRef::You)),
+                },
+            ];
+            assert_eq!(
+                admitted(&state, nested),
+                OPPONENT_ONLY,
+                "a nested Owned stays a single comparison"
+            );
+            state.objects.get_mut(&id).unwrap().created_outside_game = true;
+            assert_eq!(
+                admitted(&state, named),
+                [false, false],
+                "a spell from outside the game has no origin zone"
+            );
+        }
+    }
+
     /// At the plain door a bare leaf keeps one comparison: the card's zone alone is no licence.
     #[test]
     fn an_unlicensed_filter_keeps_one_comparison() {
@@ -33054,8 +33618,9 @@ mod dandan_axis_collapse_tests {
         );
     }
 
-    /// A `Destroyed` observer reads the already-moved pile card through the plain door, so a
-    /// bare "you control" leaf keeps one comparison.
+    /// With no battlefield departure row recorded, a `Destroyed` observer falls back to the
+    /// already-moved pile card through the plain door, so a bare "you control" leaf keeps one
+    /// comparison.
     #[test]
     fn a_destroy_observer_ignores_the_other_seats_creature_in_the_shared_graveyard() {
         use crate::types::ability::TriggerDefinition;
@@ -33087,6 +33652,7 @@ mod dandan_axis_collapse_tests {
                 GameEvent::CreatureDestroyed {
                     object_id: id,
                     source_id: None,
+                    incarnation: None,
                 }
             };
             let own = destroyed(P0, 6);

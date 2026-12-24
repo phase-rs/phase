@@ -72,6 +72,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
 };
+use engine::types::js_safe_json;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::{
@@ -813,7 +814,7 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::{
     choose_action_with_issued_contract, score_candidates_for_parallel_worker,
-    select_safe_action_from_scores, AiSession, SessionCache,
+    select_from_worker_scores, AiSession, SessionCache, SubmissionOutcome,
 };
 thread_local! {
     /// Game state uses Cell<Option<T>> with take/set to avoid RefCell borrow poisoning.
@@ -842,8 +843,9 @@ thread_local! {
     /// fingerprint. The WASM bridge cannot hold the session on the stack across
     /// JS round-trips (unlike native `run_ai_actions`), so it caches here and
     /// reuses whenever `deck_pools` are unchanged. Invalidated on game
-    /// init/clear/resume; deliberately NOT invalidated on `restore_game_state`
-    /// so per-decision pool workers reuse the session.
+    /// init/clear/resume. A restore keeps its deck analysis and state-keyed
+    /// memos and drops the rest (`forget_ai_game_state`), so per-decision pool
+    /// workers reuse them.
     static AI_SESSION_CACHE: Cell<SessionCache> = const { Cell::new(SessionCache::new_empty()) };
     /// In-progress recording of GAME_STATE's actions for the Replay system.
     /// Auto-started by `initialize_game` and appended to by `submit_action` on
@@ -1177,14 +1179,23 @@ fn mint_ai_action_proposal(
     contract: AiDecisionContract,
     action: GameAction,
 ) -> JsValue {
+    ai_action_proposal(state, semantic_owner, contract, action)
+        .map_or(JsValue::NULL, |proposal| to_js(&proposal))
+}
+
+/// The natively callable body of [`mint_ai_action_proposal`].
+fn ai_action_proposal(
+    state: &GameState,
+    semantic_owner: PlayerId,
+    contract: AiDecisionContract,
+    action: GameAction,
+) -> Option<serde_json::Value> {
     if !contract.contains_action(state, &action) {
-        return JsValue::NULL;
+        return None;
     }
     let actor = contract.authorized_actor;
-    let Some(token) = issue_ai_proposal_token(contract) else {
-        return JsValue::NULL;
-    };
-    to_js(&serde_json::json!({
+    let token = issue_ai_proposal_token(contract)?;
+    Some(serde_json::json!({
         "token": token,
         "semanticOwner": semantic_owner.0,
         "actor": actor.0,
@@ -1208,6 +1219,17 @@ fn clear_ai_session_cache() {
     AI_SESSION_CACHE.with(|cell| {
         let mut cache = cell.take();
         cache.clear();
+        cell.set(cache);
+    });
+    clear_llm_memories();
+}
+
+/// Drop what the cached session learned or owes in the replaced game, keeping its deck analysis
+/// for the restored one: a pool worker restores before every decision.
+fn forget_ai_game_state() {
+    AI_SESSION_CACHE.with(|cell| {
+        let mut cache = cell.take();
+        cache.forget_game_state();
         cell.set(cache);
     });
     clear_llm_memories();
@@ -1601,12 +1623,15 @@ pub fn get_card_face_data(name: &str) -> JsValue {
             #[serde(flatten)]
             face: &'a engine::types::CardFace,
             round_trip_name: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            other_faces: Vec<&'a engine::types::CardFace>,
         }
 
         match db.get_face_by_name(name) {
             Some(face) => to_js(&FaceData {
                 face,
                 round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+                other_faces: db.other_faces_of_card(face),
             }),
             None => JsValue::NULL,
         }
@@ -4453,6 +4478,60 @@ mod codec_bridge_tests {
         clear_game_state();
     }
 
+    mod transport {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../engine/tests/integration/choice_presentation/repeatable/transport.rs"
+        ));
+    }
+    #[test]
+    fn repeatable_transport() {
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::GameState;
+        use engine::types::interaction::InteractionSubmission;
+        use engine::types::player::PlayerId;
+        struct Hosted;
+        impl transport::Transport for Hosted {
+            fn install(&mut self, state: GameState) {
+                clear_game_state();
+                install_game_state(Some(state));
+            }
+            fn state(&self) -> GameState {
+                with_installed_state(GameState::clone).unwrap()
+            }
+            fn act(&mut self, actor: PlayerId, action: GameAction) -> bool {
+                matches!(
+                    submit_action_inner(actor, action).unwrap(),
+                    SubmittedAction::Applied { .. }
+                )
+            }
+            fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool {
+                submit_interaction_inner(actor, input, Some(1))
+                    .unwrap()
+                    .is_ok()
+            }
+            fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
+                let filtered = filter_state_for_viewer(state, seat);
+                let envelope =
+                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                let prompt = &envelope["state"]["derived"]["choice_presentation"];
+                if seat == PlayerId(0) {
+                    assert_eq!(
+                        serde_json::to_value(local_seat_client_state(state)).unwrap()["derived"]
+                            ["choice_presentation"],
+                        *prompt
+                    );
+                }
+                prompt.clone()
+            }
+        }
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        let mut host = Hosted;
+        transport::run(&mut host, &db);
+        clear_game_state();
+    }
     #[test]
     fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
@@ -4471,15 +4550,41 @@ mod codec_bridge_tests {
         use engine::types::phase::Phase;
         use engine::types::zones::Zone;
 
-        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
-        for (name, mana, controller) in [
-            ("Pouncing Kavu", ManaColor::Red, P0),
-            ("Blood Beckoning", ManaColor::Black, P0),
-            ("Archangel of Wrath", ManaColor::White, P0),
-            ("Everflowing Chalice", ManaColor::Blue, P0),
-            ("Pouncing Kavu", ManaColor::Red, P1),
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        for (name, mana, controller, casualty) in [
+            ("Agate Instigator", ManaColor::Red, P0, false),
+            ("Agate Instigator", ManaColor::Red, P1, false),
+            ("Whispers of the Muse", ManaColor::Blue, P0, false),
+            ("Whispers of the Muse", ManaColor::Blue, P1, false),
+            ("Pouncing Kavu", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, true),
+            ("Burst Lightning", ManaColor::Red, P1, false),
+            ("Blood Beckoning", ManaColor::Black, P0, false),
+            ("Archangel of Wrath", ManaColor::White, P0, false),
+            ("Everflowing Chalice", ManaColor::Blue, P0, false),
+            ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
-            let mut scenario = if controller == P0 {
+            let fixed = match name {
+                "Agate Instigator" => Some((
+                    "Offspring",
+                    "{1}{R}",
+                    engine::types::ability::AdditionalCostOrigin::Offspring,
+                    4,
+                    2,
+                )),
+                "Whispers of the Muse" => Some((
+                    "Buyback",
+                    "{5}",
+                    engine::types::ability::AdditionalCostOrigin::Other,
+                    6,
+                    1,
+                )),
+                _ => None,
+            };
+            let mut scenario = if controller == P0 && fixed.is_none() {
                 GameScenario::new()
             } else {
                 GameScenario::new_n_player(3, 42)
@@ -4487,8 +4592,12 @@ mod codec_bridge_tests {
             scenario.at_phase(Phase::PreCombatMain);
             let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
-                scenario.add_basic_land(P0, color);
+                scenario.add_basic_land(P0, if fixed.is_some() { mana } else { color });
             }
+            let sacrifice = casualty.then(|| {
+                scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+            });
             let targets = ["Silvercoat Lion", "Grizzly Bears"]
                 .map(|n| scenario.add_real_card(P0, n, Zone::Graveyard, &db));
             let slaver = (controller == P1).then(|| {
@@ -4512,6 +4621,7 @@ mod codec_bridge_tests {
             });
             let mut runner = scenario.build();
             engine::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+            engine::game::install_card_db(runner.state_mut(), db.clone());
             engine::game::interaction::bind_interaction_authority(
                 runner.state_mut(),
                 InteractionSessionId("wire".into()),
@@ -4558,6 +4668,22 @@ mod codec_bridge_tests {
                 },
             )
             .unwrap();
+            if let Some(bears) = sacrifice {
+                submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
+                let waiting = &with_installed_state(GameState::clone).unwrap().waiting_for;
+                if let WaitingFor::PayCost { choices, .. } = waiting {
+                    assert!(choices.contains(&bears));
+                    submit(controller, GameAction::SelectCards { cards: vec![bears] }).unwrap();
+                }
+            } else if name == "Burst Lightning" {
+                submit(
+                    controller,
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    },
+                )
+                .unwrap();
+            }
             let multikicker = name == "Everflowing Chalice";
             if name == "Archangel of Wrath" || multikicker {
                 submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
@@ -4570,9 +4696,29 @@ mod codec_bridge_tests {
                 let expected = &reference["derived"]["choice_presentation"];
                 assert_eq!(expected.is_object(), seat == controller);
                 if seat == controller {
-                    assert_eq!(expected["question"]["type"], "PayKicker");
+                    for (i, amount) in [4, 2].into_iter().enumerate() {
+                        let label = &expected["outcomes"][i]["label"];
+                        if name == "Burst Lightning" && !casualty {
+                            assert_eq!(label["damage_instruction"]["amount"], amount);
+                        } else {
+                            assert!(label.get("damage_instruction").is_none());
+                        }
+                        let decoded: engine::game::derived_views::ChoiceOutcomeLabel =
+                            serde_json::from_value(label.clone()).unwrap();
+                        assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
+                    }
+                    if let Some((keyword, price, ..)) = fixed {
+                        assert_eq!(
+                            expected["question"],
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","cost":{"type":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)}}})
+                        );
+                        assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
+                    } else {
+                        assert_eq!(expected["question"]["type"], "PayKicker");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
+                    }
                     assert!(expected["interaction_id"].is_string());
-                    assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
                 }
                 let filtered = filter_state_for_viewer(state, seat);
                 let envelope =
@@ -4597,6 +4743,12 @@ mod codec_bridge_tests {
                     let local = serde_json::to_value(local_seat_client_state(state)).unwrap();
                     assert_eq!(&local["derived"]["choice_presentation"], expected);
                 }
+            }
+            if casualty {
+                assert!(
+                    matches!(&state.waiting_for, WaitingFor::OptionalCostChoice {pending_cast,..} if pending_cast.ability.context.additional_cost_paid)
+                );
+                continue;
             }
             if multikicker {
                 submit(controller, GameAction::DecideOptionalCost { index: 1 }).unwrap();
@@ -4650,10 +4802,20 @@ mod codec_bridge_tests {
                         )
                         .unwrap();
                         selected
+                    } else if name == "Burst Lightning" {
+                        vec![TargetRef::Player(P1)]
                     } else {
                         vec![]
                     };
                 let fork = with_installed_state(GameState::clone).unwrap();
+                for player in &fork.players {
+                    let filtered = filter_state_for_viewer(&fork, player.id);
+                    let after =
+                        serde_json::to_value(viewer_snapshot(&fork, &filtered, player.id)).unwrap();
+                    assert!(after["state"]["derived"]
+                        .get("choice_presentation")
+                        .is_none());
+                }
                 assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
                 assert!(fork.pending_cast.is_none());
                 let spell = &fork.objects[&object_id];
@@ -4663,19 +4825,44 @@ mod codec_bridge_tests {
                     assert!(fork.stack.is_empty());
                     continue;
                 }
-                let expected: &[_] = match (name == "Archangel of Wrath", accepted) {
-                    (true, true) => &[First, Second],
-                    (true, false) | (false, true) => &[First],
-                    (false, false) => &[],
-                };
+                let expected: &[_] =
+                    match (name == "Archangel of Wrath", accepted && fixed.is_none()) {
+                        (true, true) => &[First, Second],
+                        (true, false) | (false, true) => &[First],
+                        (false, false) => &[],
+                    };
                 assert_eq!(spell.zone, Zone::Stack);
                 assert_eq!(spell.kickers_paid, expected);
                 assert_eq!(fork.stack.len(), 1);
                 let entry = &fork.stack[0];
                 assert_eq!(entry.source_id, object_id);
-                let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+                let StackEntryKind::Spell {
+                    ability,
+                    actual_mana_spent,
+                    ..
+                } = &entry.kind
+                else {
                     panic!("expected spell")
                 };
+                if let Some((_, _, origin, yes, no)) = fixed {
+                    assert_eq!(*actual_mana_spent, if accepted { yes } else { no });
+                    if origin == engine::types::ability::AdditionalCostOrigin::Other {
+                        assert!(ability.is_some(), "draw spell has an ability");
+                    }
+                    if let Some(resolved) = ability {
+                        assert_eq!(
+                            resolved.context.additional_cost_payments,
+                            spell.additional_cost_payments
+                        );
+                    }
+                    assert_eq!(spell.additional_cost_payments.len(), usize::from(accepted));
+                    if accepted {
+                        assert_eq!(
+                            spell.additional_cost_payments[0],
+                            engine::types::ability::AdditionalCostInstancePayment::new(origin, 1)
+                        );
+                    }
+                }
                 if let Some(ability) = ability {
                     assert_eq!(ability.context.kickers_paid, expected);
                 }
@@ -5055,6 +5242,64 @@ mod viewer_priority_tests {
     use engine::types::phase::Phase;
 
     #[test]
+    fn viewer_snapshot_publishes_own_touch_only_to_the_touch_actor() {
+        use engine::game::engine::apply;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::actions::GameAction;
+        use engine::types::identifiers::ObjectIncarnationRef;
+        use engine::types::un_actions::UnAction;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bile = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Vile Bile",
+                2,
+                2,
+                "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        for seat in [P0, P1] {
+            apply(
+                runner.state_mut(),
+                seat,
+                GameAction::UnAction {
+                    action: UnAction::SetEnabled { enabled: true },
+                },
+            )
+            .expect("opt in");
+        }
+        let incarnation = runner.state().objects[&bile].incarnation;
+        let pressed_revision = runner.state().state_revision;
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::UnAction {
+                action: UnAction::TouchObject {
+                    target: ObjectIncarnationRef::of(bile, incarnation),
+                },
+            },
+        )
+        .expect("the touch applies");
+
+        let state = runner.state();
+        let filtered_p0 = filter_state_for_viewer(state, P0);
+        let p0 = serde_json::to_value(viewer_snapshot(state, &filtered_p0, P0))
+            .expect("viewer snapshot serializes");
+        let own = &p0["state"]["derived"]["own_touch"];
+        assert_eq!(own["target"]["object_id"], bile.0);
+        assert_eq!(own["target"]["incarnation"], incarnation);
+        assert_eq!(own["from_revision"], pressed_revision);
+
+        let filtered_p1 = filter_state_for_viewer(state, P1);
+        let p1 = serde_json::to_value(viewer_snapshot(state, &filtered_p1, P1))
+            .expect("viewer snapshot serializes");
+        assert!(p1["state"]["derived"].get("own_touch").is_none());
+    }
+
+    #[test]
     fn viewer_result_routes_turn_control_recommendation_only_to_controller() {
         let controller = PlayerId(0);
         let controlled = PlayerId(1);
@@ -5184,6 +5429,40 @@ mod viewer_priority_tests {
             .expect("viewer transition snapshot serializes");
         assert_eq!(transition["events"], serde_json::json!([]));
         assert!(transition.get("state").is_some());
+    }
+
+    mod counter_recipient_board {
+        include!("../../engine/tests/fixtures/counter_recipient_board.rs");
+    }
+
+    /// CR 400.7 + CR 708.5: the snapshot each viewer is sent, as it is serialized.
+    #[test]
+    fn viewer_transition_carries_counter_recipient_incarnation_without_hidden_names() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let board = counter_recipient_board::board(&db);
+        let turn_controller = PlayerId(2);
+        for (state, controller) in [
+            (board.state.clone(), None),
+            (board.controlled_by(turn_controller), Some(turn_controller)),
+        ] {
+            for viewer in [0, 1, 2, 3, 255] {
+                let viewer = viewer_player_id(viewer).unwrap();
+                let filtered = filter_state_for_viewer(&state, viewer);
+                let sent = serde_json::to_value(viewer_transition_snapshot(
+                    &state,
+                    &filtered,
+                    viewer,
+                    &board.events,
+                ))
+                .unwrap();
+                board.assert_view(
+                    viewer,
+                    viewer == PlayerId(0) || Some(viewer) == controller,
+                    &sent["events"],
+                    &sent["state"]["state"],
+                );
+            }
+        }
     }
 
     #[test]
@@ -5328,7 +5607,8 @@ pub fn list_token_presets_js() -> JsValue {
 }
 
 /// Export the current game state as a JSON string.
-/// Used by the engine worker to transfer state to AI workers for root parallelism.
+/// Used for saves and to transfer state to AI workers for root parallelism.
+/// The text stays exact through `JSON.parse` and `JSON.stringify`.
 #[wasm_bindgen]
 pub fn export_game_state_json() -> Result<String, JsValue> {
     with_state_mut(serialize_trusted_game_state)?.map_err(|error| JsValue::from_str(&error))
@@ -5336,7 +5616,7 @@ pub fn export_game_state_json() -> Result<String, JsValue> {
 
 fn serialize_trusted_game_state(state: &mut GameState) -> Result<String, String> {
     state.capture_rng_word_pos();
-    serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
+    js_safe_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
         .map_err(|error| format!("Failed to serialize GameState: {error}"))
 }
 
@@ -5689,7 +5969,7 @@ fn restore_local_game_state_with_intent(
     // state's history no longer matches the recorded action sequence.
     REPLAY_LOG.with(|cell| cell.set(None));
     invalidate_ai_proposals();
-    clear_llm_memories();
+    forget_ai_game_state();
     Ok(())
 }
 
@@ -7072,6 +7352,589 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
+    // ── Zero-place shortens and session follow-ups on the LLM route ─────
+
+    fn installed_state() -> GameState {
+        with_installed_state(GameState::clone).expect("a game is installed")
+    }
+
+    fn build_for(seat: PlayerId) -> serde_json::Value {
+        build_llm_decision_request_inner("VeryHard", seat.0, THREADED_ENDPOINT, "[]", 0, in_step(0))
+            .expect("the decision request builds")
+    }
+
+    fn shorten_at(at_iteration: u32) -> GameAction {
+        GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Shorten { at_iteration },
+        }
+    }
+
+    fn issued_actions(contract: AiDecisionContract) -> Vec<GameAction> {
+        contract
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    }
+
+    /// The player's Cauldron Familiar dump at P0's offer, with Lightning Bolt ("Lightning Bolt
+    /// deals 3 damage to any target.") in P1's hand and a Mountain under P1's control, installed
+    /// once P0 declares twelve repetitions: P1 answers the proposal.
+    fn install_familiar_bolt_window() -> GameState {
+        let mut state = familiar_bolt_offer();
+        apply(&mut state, PlayerId(0), declare_twelve()).expect("P0 declares the shortcut");
+        install_game_state(Some(state));
+        installed_state()
+    }
+
+    fn declare_twelve() -> GameAction {
+        GameAction::DeclareShortcut {
+            count: engine::analysis::decision_template::IterationCount::Fixed(12),
+            template: None,
+        }
+    }
+
+    /// The Familiar dump of [`install_familiar_bolt_window`] before P0 declares.
+    fn familiar_bolt_offer() -> GameState {
+        use std::io::Read;
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/tests/fixtures/familiar_relic_turn5_2p.json.gz");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("the Familiar dump opens"))
+            .read_to_string(&mut json)
+            .expect("the Familiar dump inflates");
+        let json = engine::types::game_state::record_captured_onsets_json(&json);
+        let document: serde_json::Value =
+            serde_json::from_str(&json).expect("the Familiar dump is JSON");
+        let mut state = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+            document["gameState"].clone(),
+        )
+        .expect("the Familiar dump decodes")
+        .into_game_state()
+        .expect("the Familiar dump restores");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        for (name, zone) in [
+            ("Lightning Bolt", engine::types::zones::Zone::Hand),
+            ("Mountain", engine::types::zones::Zone::Battlefield),
+        ] {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+            let id = engine::game::deck_loading::create_object_from_card_face(
+                &mut state,
+                face,
+                PlayerId(1),
+            );
+            engine::game::zones::move_to_zone(&mut state, id, zone, &mut Vec::new());
+        }
+        state.layers_dirty = engine::types::game_state::LayersDirty::full();
+        state
+    }
+
+    /// LLM1: P1's heuristic fallback shortens the Familiar loop to place 0 and queues Lightning
+    /// Bolt at Samwise Gamgee; P1's next LLM decisions return that answer, one proposal at a time
+    /// without a request, each submitted by its token, and then ask the provider again.
+    #[test]
+    fn an_llm_seat_plays_the_answer_its_heuristic_fallback_queued() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let contract = AiDecisionContract::issue(&window, seat);
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+        let shorten = choose_action_with_issued_contract(
+            &window,
+            &config,
+            &mut ChaCha20Rng::seed_from_u64(0),
+            &ai_session_for(&window),
+            &contract,
+        );
+        assert_eq!(shorten, Some(shorten_at(0)));
+        let submitted = submit_action_inner(contract.authorized_actor, shorten_at(0))
+            .expect("the game is installed");
+        assert!(matches!(submitted, SubmittedAction::Applied { .. }));
+
+        let mut proposed = Vec::new();
+        let last = loop {
+            let built = build_for(seat);
+            if !built["proposal"].is_object() || proposed.len() == 3 {
+                break built;
+            }
+            assert!(built["request"].is_null(), "{built}");
+            let token = built["proposal"]["token"].as_str().expect("a token");
+            let actor = PlayerId(
+                u8::try_from(built["proposal"]["actor"].as_u64().expect("an actor"))
+                    .expect("a seat"),
+            );
+            let action: GameAction =
+                serde_json::from_value(built["proposal"]["action"].clone()).expect("a game action");
+            assert!(
+                matches!(
+                    submit_ai_action_proposal_inner(token, actor, action.clone()),
+                    AiProposalSubmission::Applied { .. }
+                ),
+                "{action:?} is applied by its token"
+            );
+            proposed.push(action);
+        };
+        assert!(last["request"].is_object(), "the queue is spent: {last}");
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed.as_slice(),
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{proposed:?}"
+        );
+        clear_game_state();
+    }
+
+    /// A proposal for `seat` minted by a production proposal route.
+    type Propose = fn(PlayerId) -> Option<(String, PlayerId, GameAction)>;
+
+    fn llm_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        let built = build_for(seat);
+        let proposal = built.get("proposal").filter(|p| p.is_object())?;
+        Some((
+            proposal["token"].as_str().expect("a token").to_string(),
+            PlayerId(u8::try_from(proposal["actor"].as_u64().expect("an actor")).expect("a seat")),
+            serde_json::from_value(proposal["action"].clone()).expect("a game action"),
+        ))
+    }
+
+    /// [`get_ai_action_proposal`] at VeryHard without its JS shell.
+    fn heuristic_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        with_installed_state_mut(|state| {
+            let contract = AiDecisionContract::issue(state, seat);
+            let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+            let action = choose_action_with_issued_contract(
+                state,
+                &config,
+                &mut ChaCha20Rng::seed_from_u64(0),
+                &ai_session_for(state),
+                &contract,
+            )?;
+            let actor = contract.authorized_actor;
+            issue_ai_proposal_token(contract).map(|token| (token, actor, action))
+        })
+        .expect("installed")
+    }
+
+    /// The hosted Familiar window after P0 declares twelve through the host and P1's AI shortens
+    /// to place 0 by its token.
+    fn install_hosted_familiar_shortened() {
+        let offer = familiar_bolt_offer();
+        set_multiplayer_mode(true);
+        install_game_state(Some(offer));
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers the offer");
+        assert_eq!(shorten, shorten_at(0));
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+    }
+
+    /// P1's proposals after its zero-place shorten, with `interrupt` run before proposal `at`.
+    fn answer_across(propose: Propose, at: usize, interrupt: impl Fn(Propose)) -> Vec<GameAction> {
+        install_hosted_familiar_shortened();
+        let mut proposed = Vec::new();
+        while proposed.len() < 3 {
+            if proposed.len() == at {
+                interrupt(propose);
+            }
+            let Some((token, actor, action)) = propose(PlayerId(1)) else {
+                break;
+            };
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action.clone()),
+                AiProposalSubmission::Applied { .. }
+            ));
+            proposed.push(action);
+            if installed_state().waiting_for
+                == (WaitingFor::Priority {
+                    player: PlayerId(1),
+                })
+            {
+                break;
+            }
+        }
+        proposed
+    }
+
+    /// A hosted takeback vote opened (after P1's next step is minted when `minted` holds) and
+    /// closed by `close`; a minted step's token is then stale.
+    fn close_a_vote(propose: Propose, minted: bool, close: fn() -> Result<TakebackReply, String>) {
+        let stale = minted.then(|| propose(PlayerId(1)).expect("a minted step"));
+        let reply = request_takeback_inner(PlayerId(0), vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        if !minted {
+            assert_eq!(propose(PlayerId(1)), None, "no mint during the vote");
+        }
+        let closed = close().expect("installed");
+        assert!(matches!(closed, TakebackReply::Resolved(_)), "{closed:?}");
+        if let Some((token, actor, action)) = stale {
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        }
+    }
+
+    fn deny() -> Result<TakebackReply, String> {
+        respond_takeback_inner(PlayerId(1), false, vec![])
+    }
+
+    fn cancel() -> Result<TakebackReply, String> {
+        cancel_takeback_inner(PlayerId(0))
+    }
+
+    fn assert_bolt_at_samwise(proposed: &[GameAction], case: &str) {
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed,
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{case}: {proposed:?}"
+        );
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives a hosted takeback vote that invalidates its
+    /// minted step or refuses its mint, on the LLM route and the heuristic route.
+    #[test]
+    fn a_queued_zero_place_answer_survives_a_closed_takeback_vote() {
+        for propose in [llm_route as Propose, heuristic_route] {
+            for (vote_at, minted, close) in [
+                (0, true, deny as fn() -> _),
+                (0, false, cancel as fn() -> _),
+                (1, true, cancel as fn() -> _),
+                (1, false, deny as fn() -> _),
+            ] {
+                let proposed = answer_across(propose, vote_at, |propose| {
+                    close_a_vote(propose, minted, close)
+                });
+                assert_bolt_at_samwise(&proposed, &format!("vote at {vote_at}, minted {minted}"));
+            }
+        }
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives P0 setting a phase stop between P1's mint and
+    /// submit, which applies an action and leaves P1's minted step stale.
+    #[test]
+    fn a_queued_zero_place_answer_survives_another_seats_preference_write() {
+        let set_a_stop = |propose: Propose| {
+            let (token, actor, action) = propose(PlayerId(1)).expect("a minted step");
+            let stops = vec![engine::types::phase::PhaseStop {
+                phase: Phase::Upkeep,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }];
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), GameAction::SetPhaseStops { stops }),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        };
+        for propose in [llm_route as Propose, heuristic_route] {
+            for write_at in 0..2 {
+                let proposed = answer_across(propose, write_at, set_a_stop);
+                assert_bolt_at_samwise(&proposed, &format!("stop set at {write_at}"));
+            }
+        }
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// Installs P0's Familiar offer and returns its checkpoint and local scope once P0 declares and
+    /// P1 shortens to its zero place, queueing Lightning Bolt.
+    fn queue_zero_place_bolt(case: &str) -> (String, String) {
+        install_game_state(Some(familiar_bolt_offer()));
+        let LocalCheckpointCapture::Captured {
+            json: checkpoint, ..
+        } = capture_local_checkpoint_inner(None).expect("the offer is captured")
+        else {
+            panic!("{case}: a fresh capture is not stale");
+        };
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers");
+        assert_eq!(shorten, shorten_at(0), "{case}");
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert!(
+            owes_bolt(),
+            "{case}: reach-guard: P1 owes the Bolt before the restore"
+        );
+        let scope = local_game_position_inner()
+            .expect("a position")
+            .and_then(|position| position.scope)
+            .expect("a local scope");
+        (checkpoint, scope)
+    }
+
+    /// Whether the main engine's session hands P1 Lightning Bolt as its next step.
+    fn owes_bolt() -> bool {
+        let state = installed_state();
+        let owed = phase_ai::take_session_follow_up(
+            &state,
+            &ai_session_for(&state),
+            &AiDecisionContract::issue(&state, PlayerId(1)),
+        );
+        matches!(&owed, Some(GameAction::CastSpell { object_id, .. })
+            if state.objects[object_id].name == "Lightning Bolt")
+    }
+
+    /// From the restored offer, P0 declines the shortcut and passes; at P1's priority, with Bolt
+    /// castable, nothing is owed.
+    fn assert_nothing_owed_at_p1_priority(case: &str) {
+        for pick in [
+            (|action: &GameAction| matches!(action, GameAction::DeclineShortcut))
+                as fn(&GameAction) -> bool,
+            |action| matches!(action, GameAction::PassPriority),
+        ] {
+            let action = issued_actions(AiDecisionContract::issue(&installed_state(), PlayerId(0)))
+                .into_iter()
+                .find(pick)
+                .expect("P0's contract issues the step");
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), action),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+        }
+        let state = installed_state();
+        let contract = AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            contract.candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::CastSpell { object_id, .. }
+                    if state.objects[object_id].name == "Lightning Bolt")
+            }),
+            "{case}: reach-guard: Bolt is castable at P1's priority"
+        );
+        assert_eq!(
+            phase_ai::take_session_follow_up(&state, &ai_session_for(&state), &contract),
+            None,
+            "{case}"
+        );
+    }
+
+    /// P1 shortens P0's Familiar loop to its zero place and queues Lightning Bolt on Samwise; an
+    /// undo or a restore to P0's offer leaves that answer unowed and reuses the session's memos.
+    #[test]
+    fn a_restore_drops_the_zero_place_answer_the_replaced_game_queued() {
+        type Restore = fn(&str, &str);
+        let undo: Restore = |checkpoint, scope| {
+            assert_eq!(
+                undo_to_checkpoint_inner(checkpoint, scope),
+                Ok(UndoOutcome::Restored)
+            );
+        };
+        let restore: Restore = |checkpoint, _| {
+            restore_game_state_inner(checkpoint).expect("the checkpoint restores");
+        };
+        for (route, restore_to) in [("undo", undo), ("restore", restore)] {
+            let (checkpoint, scope) = queue_zero_place_bolt(route);
+            let before = ai_session_for(&installed_state());
+            restore_to(&checkpoint, &scope);
+            assert_nothing_owed_at_p1_priority(route);
+            assert!(
+                Arc::ptr_eq(
+                    &before.projection_cache,
+                    &ai_session_for(&installed_state()).projection_cache
+                ),
+                "{route}: the restore does not rebuild the session"
+            );
+        }
+        clear_game_state();
+    }
+
+    /// A pool worker restores the exported game in its own instance before scoring; that leaves
+    /// P1's queued Bolt owed on the main engine, and an undo there drops it.
+    #[test]
+    fn a_pool_workers_restore_leaves_the_main_engines_queued_answer() {
+        let (checkpoint, scope) = queue_zero_place_bolt("pool");
+        let exported =
+            with_installed_state_mut(serialize_trusted_game_state).expect("a game is installed");
+        let worker_restore = move || {
+            let exported = exported.expect("the game exports");
+            load_minimal_test_card_database();
+            restore_game_state_inner(&exported).expect("the worker restores");
+            let _ = ai_session_for(&installed_state());
+            restore_game_state_inner(&exported).expect("the worker restores again");
+        };
+        std::thread::spawn(worker_restore)
+            .join()
+            .expect("the worker thread completes");
+        assert!(owes_bolt(), "the worker's restore leaves P1's answer owed");
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_nothing_owed_at_p1_priority("pool");
+        clear_game_state();
+    }
+
+    /// LLM2: P1's contract issues place 0, but the LLM seat, which proves no stop, is asked over
+    /// the Accept and place 1 only, and its reply naming option 1 is admitted as place 1.
+    #[test]
+    fn an_llm_seat_is_not_offered_the_zero_place_of_a_loop() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let accept = GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Accept,
+        };
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, seat)),
+            vec![accept.clone(), shorten_at(0), shorten_at(1)],
+            "reach-guard: the issued contract holds place 0"
+        );
+        assert_eq!(
+            issued_actions(phase_llm::llm_decision_contract(&window, seat)),
+            vec![accept, shorten_at(1)]
+        );
+        let built = build_for(seat);
+        assert_eq!(built["optionCount"], 2, "{built}");
+        let body = built["request"]["body"].as_str().expect("a request body");
+        assert!(body.contains("Shorten At Iteration 1"), "{body}");
+        assert!(!body.contains("Shorten At Iteration 0"), "{body}");
+
+        let resolved = resolve_llm_reply(seat, &built, 200, &anthropic_reply("msg_zero", 1));
+        let admitted: Option<GameAction> =
+            serde_json::from_value(resolved["proposal"]["action"].clone()).ok();
+        assert_eq!(admitted, Some(shorten_at(1)), "{resolved}");
+        clear_game_state();
+    }
+
+    /// LLM2, pre-cast: with its breakpoint withheld P1's only option at the pre-cast window is the
+    /// Accept, a forced move the heuristic plays.
+    #[test]
+    fn an_llm_seat_is_not_offered_a_precast_breakpoint() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::actions::PrecastCopyShortcutResponse;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::zones::Zone;
+        const CHAIN_OF_SMOG: &str = "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.";
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let fixture = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../data/mtgjson/test_fixture.json"),
+        )
+        .expect("the test fixture holds Witherbloom Apprentice");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.add_real_card(p1, "Lightning Bolt", Zone::Hand, &db);
+        scenario.add_real_card(p1, "Mountain", Zone::Battlefield, &db);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p0, "Witherbloom Apprentice", Zone::Battlefield, &fixture);
+        let chain = scenario
+            .add_spell_to_hand_from_oracle(p0, "Chain of Smog", false, CHAIN_OF_SMOG)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&chain].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: chain,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Chain of Smog is cast");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(p0)),
+            })
+            .expect("Chain of Smog targets its caster");
+        let WaitingFor::PrecastCopyShortcutOffer { epoch, .. } = runner.state().waiting_for else {
+            panic!("no pre-cast offer: {:?}", runner.state().waiting_for);
+        };
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("P0 proposes the route");
+        install_game_state(Some(runner.state().clone()));
+        let window = installed_state();
+        let (breakpoint, _) =
+            engine::ai_support::zero_place_shorten(&window, p1).expect("P1 is issued a breakpoint");
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, p1)),
+            vec![
+                GameAction::PrecastCopyShortcut {
+                    epoch,
+                    response: PrecastCopyShortcutResponse::Accept,
+                },
+                breakpoint,
+            ],
+            "reach-guard: the issued contract holds the breakpoint"
+        );
+        let built = build_for(p1);
+        assert!(built["request"].is_null(), "{built}");
+        assert_eq!(built["errorKind"]["kind"], "unsupportedDecision", "{built}");
+        clear_game_state();
+    }
+
+    /// A standing pass is minted like every proposal: none while a hosted takeback vote is open.
+    #[test]
+    fn a_standing_pass_mints_no_token_while_a_takeback_vote_is_open() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        install_llm_decision(p0);
+        set_multiplayer_mode(true);
+        install_game_state(Some(installed_state()));
+        let passed = submit_action_inner(p0, GameAction::PassPriority).expect("installed");
+        assert!(matches!(passed, SubmittedAction::Applied { .. }));
+        let state = installed_state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        let contract = phase_llm::llm_decision_contract(&state, p1);
+        LLM_DECISION_MEMORY.with(|cell| {
+            let mut memory = cell.borrow_mut();
+            memory.record_decision(p1, &GameAction::PassPriority, &state, &contract);
+            assert!(
+                memory.standing_pass_available(p1, &state, &contract),
+                "reach-guard: P1's standing pass is available"
+            );
+        });
+        let reply = request_takeback_inner(p0, vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        let tokens = || AI_PROPOSALS.with(|registry| registry.borrow().proposals.len());
+        let tokens_before = tokens();
+        let during_vote = build_for(p1);
+        assert!(during_vote.is_null(), "{during_vote}");
+        assert_eq!(tokens(), tokens_before);
+
+        cancel_takeback_inner(p0).expect("installed");
+        let after_vote = build_for(p1);
+        assert_eq!(
+            after_vote["proposal"]["action"],
+            serde_json::json!(GameAction::PassPriority),
+            "control: the standing pass mints once the vote is closed: {after_vote}"
+        );
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
     /// Anthropic's idle expiry for a message thread.
     const IDLE_EXPIRY_MS: u64 = 5 * 60 * 1000;
 
@@ -7869,7 +8732,10 @@ mod restored_card_db_requirements_tests {
             game_one.iter().all(|entry| entry.turn == 0),
             "game 1 ended before its first turn: {game_one:?}"
         );
-        assert!(logs_text(&game_one, "is eliminated"), "{game_one:?}");
+        assert!(
+            logs_text(&game_one, "loses the game: concession"),
+            "{game_one:?}"
+        );
         assert!(logs_text(&game_one, "Game over"), "{game_one:?}");
 
         // The loser's play/draw choice is made on game 1's position, so it
@@ -7896,7 +8762,10 @@ mod restored_card_db_requirements_tests {
         let prompt = user_prompt_of(&next_game);
         assert_eq!(prompt.matches("Game started").count(), 1, "{prompt}");
         assert!(!prompt.contains("Game over"), "game 1 leaked: {prompt}");
-        assert!(!prompt.contains("is eliminated"), "game 1 leaked: {prompt}");
+        assert!(
+            !prompt.contains("loses the game"),
+            "game 1 leaked: {prompt}"
+        );
 
         clear_game_state();
     }
@@ -11553,6 +12422,25 @@ pub fn get_ai_action_proposal(difficulty: &str, player_id: u8) -> Result<JsValue
     })?
 }
 
+/// Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
+/// report, or `null` when none is.
+#[wasm_bindgen]
+pub fn get_ai_loop_key_proposal(seats: Vec<u8>) -> Result<JsValue, JsValue> {
+    let proposal = ai_loop_key_proposal(&seats).map_err(|error| JsValue::from_str(&error))?;
+    Ok(proposal.map_or(JsValue::NULL, |proposal| to_js(&proposal)))
+}
+
+/// The natively callable body of [`get_ai_loop_key_proposal`].
+fn ai_loop_key_proposal(seats: &[u8]) -> Result<Option<serde_json::Value>, String> {
+    with_installed_state(|state| {
+        let ai_players: std::collections::HashSet<PlayerId> =
+            seats.iter().copied().map(PlayerId).collect();
+        let (seat, action) = phase_ai::auto_play::due_loop_recording_key(state, &ai_players)?;
+        let contract = AiDecisionContract::for_preference(state, seat, action.clone());
+        ai_action_proposal(state, seat, contract, action)
+    })
+}
+
 /// Mint a proposal using the existing tactical floor without entering
 /// rollout search. This is the engine-owned escape for a timed-out optional
 /// scorer; it still issues and validates the current decision contract.
@@ -11738,29 +12626,28 @@ pub fn get_ai_action_proposal_from_scores(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(action) =
-            select_safe_action_from_scores(state, &admissible_scores, config.temperature, &mut rng)
+        let Some(action) = select_from_worker_scores(
+            state,
+            &ai_session_for(state),
+            &contract,
+            scored,
+            config.temperature,
+            &mut rng,
+            false,
+        )
+        .action
         else {
             return Ok(JsValue::NULL);
         };
-
-        let actor = contract.authorized_actor;
-        let Some(token) = issue_ai_proposal_token(contract) else {
-            return Ok(JsValue::NULL);
-        };
-        Ok(to_js(&serde_json::json!({
-            "token": token,
-            "semanticOwner": semantic_owner.0,
-            "actor": actor.0,
-            "action": action,
-        })))
+        Ok(mint_ai_action_proposal(
+            state,
+            semantic_owner,
+            contract,
+            action,
+        ))
     })?
 }
 
@@ -11784,30 +12671,25 @@ pub fn get_ai_action_proposal_from_scores_with_diagnostics(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(selected_index) = phase_ai::select_safe_action_index_from_scores(
+        let selection = select_from_worker_scores(
             state,
-            &admissible_scores,
+            &ai_session_for(state),
+            &contract,
+            scored,
             config.temperature,
             &mut rng,
-        ) else {
+            true,
+        );
+        let Some(action) = selection.action else {
             return Ok(JsValue::NULL);
         };
-        let action = admissible_scores[selected_index].0.clone();
         let actor = contract.authorized_actor;
-        let mut receipt = phase_ai::decision_receipt::ranked_receipt(
-            &contract,
-            &admissible_scores,
-            Some(selected_index),
-            config.temperature,
-            action.clone(),
-        );
+        let mut receipt = selection
+            .receipt
+            .expect("a diagnostic selection must observe its selected action");
         attach_receipt_object_names(state, &mut receipt);
         let Some(token) = issue_ai_proposal_token(contract) else {
             return Ok(JsValue::NULL);
@@ -11953,7 +12835,7 @@ fn build_llm_decision_request_inner(
         let Some(semantic_owner) = ai_semantic_owner(state, PlayerId(player_id)) else {
             return serde_json::Value::Null;
         };
-        let contract = AiDecisionContract::issue(state, semantic_owner);
+        let contract = phase_llm::llm_decision_contract(state, semantic_owner);
         // Only the seat the engine authorizes to submit this decision is asked
         // it: its owner, or the owner's controller (CR 723.5). The `None`
         // short-circuit above already refuses every seat with no binding, so
@@ -11963,21 +12845,34 @@ fn build_llm_decision_request_inner(
         if contract.authorized_actor != PlayerId(player_id) || contract.candidates.is_empty() {
             return serde_json::Value::Null;
         }
-        let is_standing_pass = LLM_DECISION_MEMORY.with(|cell| {
-            cell.borrow()
-                .standing_pass_available(semantic_owner, state, &contract)
-        });
-        if is_standing_pass {
+        // A follow-up the seat's session owes is played before anything else is minted, as on
+        // every proposal route; the client plays the returned proposal without asking.
+        let owed = phase_ai::take_session_follow_up(state, &ai_session_for(state), &contract)
+            .map(|action| (action, "Session follow-up: the next step of a chosen line"));
+        let standing_pass = || {
+            LLM_DECISION_MEMORY
+                .with(|cell| {
+                    cell.borrow()
+                        .standing_pass_available(semantic_owner, state, &contract)
+                })
+                .then_some((
+                    GameAction::PassPriority,
+                    "Standing pass: no new information since previous pass decision",
+                ))
+        };
+        if let Some((action, reasoning)) = owed.or_else(standing_pass) {
             let actor = contract.authorized_actor;
-            let token = AI_PROPOSALS.with(|registry| registry.borrow_mut().insert(contract));
+            let Some(token) = issue_ai_proposal_token(contract) else {
+                return serde_json::Value::Null;
+            };
             return serde_json::json!({
                 "proposal": {
                     "token": token,
                     "semanticOwner": semantic_owner.0,
                     "actor": actor.0,
-                    "action": GameAction::PassPriority,
+                    "action": action,
                 },
-                "reasoning": "Standing pass: no new information since previous pass decision",
+                "reasoning": reasoning,
             });
         }
         let request = CARD_DB.with(|cell| {
@@ -12147,7 +13042,7 @@ fn admit_llm_reply(
     fingerprint: &str,
     reply: phase_llm::LlmReply<'_>,
 ) -> Result<AdmittedLlmReply, phase_llm::LlmError> {
-    let contract = AiDecisionContract::issue(state, semantic_owner);
+    let contract = phase_llm::llm_decision_contract(state, semantic_owner);
     // Status-aware: a non-2xx response is refused however its body parses,
     // so a gateway or proxy error cannot masquerade as a decision. The reply
     // is read against the options THIS contract issues, never against
@@ -12239,10 +13134,19 @@ fn submit_ai_action_proposal_inner(
             action.clone(),
             submitted_at_ms,
         );
-        if let AiProposalApplication::AppliedStackPass { result }
-        | AiProposalApplication::AppliedAction { result } = &application
-        {
-            with_hosted_takeback(|hosted| hosted.ledger.observe_transition(&result.events, state));
+        let settled = match &application {
+            AiProposalApplication::AppliedStackPass { result }
+            | AiProposalApplication::AppliedAction { result } => {
+                with_hosted_takeback(|hosted| {
+                    hosted.ledger.observe_transition(&result.events, state)
+                });
+                Some(SubmissionOutcome::Applied(&action))
+            }
+            AiProposalApplication::Rejected { .. } => Some(SubmissionOutcome::Rejected),
+            AiProposalApplication::Stale => None,
+        };
+        if let Some(outcome) = settled {
+            ai_session_for(state).settle_owed_steps(proposal.contract.semantic_owner, outcome);
         }
         (application, priority_owner)
     }) {
@@ -15105,6 +16009,415 @@ mod rng_restore_bridge_tests {
     }
 }
 
+/// Restores of text that JavaScript has parsed and printed again, which rounds
+/// a bare integer above 2^53 - 1. `javascript_round_trip` stands in for it.
+#[cfg(test)]
+mod javascript_round_trip_restore_tests {
+    use super::*;
+    use engine::database::integration_fixture;
+    use engine::game::object_reads::Reader;
+    use engine::types::ability::TargetRef;
+    use engine::types::actions::MulliganChoice;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{CastPaymentMode, RandomDraw};
+    use engine::types::identifiers::TRIGGERING_SPELL_PLACEHOLDER;
+    use engine::types::js_safe_json::javascript_round_trip;
+    use engine::types::mana::ManaType;
+    use engine::types::phase::Phase;
+    use engine::types::proposed_event::ReplacementId;
+    use engine::types::zones::Zone;
+    use rand::RngCore;
+    use serde_json::{Map, Value};
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+    const RUNADI: &str = "Runadi, Behemoth Caller";
+    const CRAW_WURM: &str = "Craw Wurm";
+    const ISAMARU: &str = "Isamaru, Hound of Konda";
+    const UNSUMMON: &str = "Unsummon";
+    const REFUSAL: &str = "Failed to deserialize GameState: This saved game contains a number \
+                           that was damaged when it was saved or copied.";
+
+    /// Installs a card database holding only `names`, from the committed fixture.
+    fn install_cards(names: &[&str]) {
+        let shards = integration_fixture::read_shards(&integration_fixture::path())
+            .expect("the committed card fixture reads");
+        let mut cards = Map::new();
+        for name in names {
+            let key = name.to_lowercase();
+            let prefix = format!("{{\"key\":{},", Value::from(key.as_str()));
+            let line = shards
+                .iter()
+                .flat_map(|shard| shard.text.lines())
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+            let mut record: Value = serde_json::from_str(line).expect("a card record is JSON");
+            cards.insert(key, record["card"].take());
+        }
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string())
+            .expect("the printed faces load");
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+    }
+
+    fn installed() -> GameState {
+        with_installed_state(GameState::clone).expect("a game is installed")
+    }
+
+    fn act(actor: PlayerId, action: GameAction) {
+        let shown = format!("{action:?}");
+        match submit_action_inner(actor, action).expect("a game is installed") {
+            SubmittedAction::Applied { .. } => {}
+            SubmittedAction::Rejected { rejection } => {
+                panic!("{actor:?} {shown} was rejected: {rejection:?}")
+            }
+        }
+    }
+
+    fn debug(action: DebugAction) {
+        act(P0, GameAction::Debug(action));
+    }
+
+    /// Starts a local two-player game with `deck` on both seats, at P0's first
+    /// main phase with an empty stack.
+    fn start(deck: PlayerDeckList, format: FormatConfig) {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        initialize_game_inner(
+            Some(Ok(DeckList {
+                player: deck.clone(),
+                opponent: deck,
+                ..Default::default()
+            })),
+            42,
+            Some(Ok(
+                serde_json::to_value(format).expect("a format serializes")
+            )),
+            MatchConfig::default(),
+            2,
+            Some(0),
+            None,
+            None,
+            InitSessionKind::Local,
+        )
+        .expect("the game starts");
+        for seat in [P0, P1] {
+            act(
+                seat,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            );
+        }
+        debug(DebugAction::SetPhase {
+            phase: Phase::PreCombatMain,
+            active_player: P0,
+        });
+    }
+
+    fn start_with_forests() {
+        start(
+            PlayerDeckList {
+                main_deck: vec!["Forest".to_string(); 60],
+                ..Default::default()
+            },
+            FormatConfig::standard(),
+        );
+    }
+
+    fn create_in_hand(name: &str) -> ObjectId {
+        debug(DebugAction::CreateCard {
+            card_name: name.to_string(),
+            owner: P0,
+            zone: Zone::Hand,
+            count: 1,
+            attach_to: None,
+            run_etb: false,
+            nonlegendary: false,
+            creation_kind: DebugCardCreationKind::Card,
+        });
+        let state = installed();
+        let id = state.players[0]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == name);
+        id.unwrap_or_else(|| panic!("{name} is in hand"))
+    }
+
+    fn move_to_battlefield(object_id: ObjectId) {
+        debug(DebugAction::MoveToZone {
+            object_id,
+            to_zone: Zone::Battlefield,
+            library_position: None,
+            simulate: false,
+        });
+    }
+
+    fn cast(spell: ObjectId) {
+        let card_id = installed().objects[&spell].card_id;
+        act(
+            P0,
+            GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+    }
+
+    /// The JavaScript-facing export of the installed game.
+    fn export() -> String {
+        with_installed_state_mut(serialize_trusted_game_state)
+            .expect("a game is installed")
+            .expect("the game exports")
+    }
+
+    /// The export as it was before large integers were tagged.
+    fn untagged_export() -> String {
+        serde_json::to_string(&TrustedGameStateEnvelope::capture(installed()))
+            .expect("the game serializes")
+    }
+
+    fn has_unsafe_integer(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number
+                .as_f64()
+                .is_some_and(|number| number > 9_007_199_254_740_991.0),
+            Value::Array(items) => items.iter().any(has_unsafe_integer),
+            Value::Object(object) => object.values().any(has_unsafe_integer),
+            Value::Null | Value::Bool(_) | Value::String(_) => false,
+        }
+    }
+
+    fn collect_specific_object_ids(value: &Value, ids: &mut Vec<Value>) {
+        match value {
+            Value::Object(object) => {
+                if object.get("type").and_then(Value::as_str) == Some("SpecificObject") {
+                    ids.push(object["id"].clone());
+                }
+                for child in object.values() {
+                    collect_specific_object_ids(child, ids);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    collect_specific_object_ids(child, ids);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    fn assert_holds_placeholder(object_id: ObjectId) {
+        let object = serde_json::to_value(&installed().objects[&object_id])
+            .expect("a game object serializes");
+        let mut ids = Vec::new();
+        collect_specific_object_ids(&object, &mut ids);
+        assert!(!ids.is_empty(), "the card names the triggering spell");
+        assert!(
+            ids.iter().all(|id| *id == TRIGGERING_SPELL_PLACEHOLDER.0),
+            "{ids:?}"
+        );
+    }
+
+    /// CR 903.9b: stops a Commander game at P0's choice of zone for Isamaru,
+    /// which Unsummon is returning to hand. Returns Isamaru.
+    fn pause_at_commander_choice() -> ObjectId {
+        install_cards(&["Plains", ISAMARU, UNSUMMON]);
+        start(
+            PlayerDeckList {
+                main_deck: vec!["Plains".to_string(); 99],
+                commander: vec![ISAMARU.to_string()],
+                ..Default::default()
+            },
+            FormatConfig::commander(),
+        );
+        let commander = installed()
+            .objects
+            .values()
+            .find(|object| object.name == ISAMARU && object.owner == P0)
+            .expect("P0's commander is in the game")
+            .id;
+        move_to_battlefield(commander);
+        let unsummon = create_in_hand(UNSUMMON);
+        debug(DebugAction::AddMana {
+            player_id: P0,
+            mana: vec![ManaType::Blue],
+        });
+        cast(unsummon);
+        for _ in 0..8 {
+            match installed().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => act(
+                    P0,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(commander)),
+                    },
+                ),
+                WaitingFor::Priority { player } => act(player, GameAction::PassPriority),
+                WaitingFor::ReplacementChoice { .. } => return commander,
+                other => panic!("unexpected prompt before the zone choice: {other:?}"),
+            }
+        }
+        panic!("Unsummon never offered the zone choice");
+    }
+
+    fn pending_candidates() -> Vec<ReplacementId> {
+        let state = installed();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        state
+            .pending_replacement
+            .expect("a replacement is pending")
+            .candidates
+    }
+
+    #[test]
+    fn undo_survives_javascript_with_a_triggering_spell_placeholder_in_hand() {
+        install_cards(&["Forest", RUNADI]);
+        start_with_forests();
+        let runadi = create_in_hand(RUNADI);
+        let before = installed();
+        assert_eq!(before.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(before.stack.is_empty());
+        assert!(before.pending_replacement.is_none());
+
+        let LocalCheckpointCapture::Captured { context, json } =
+            capture_local_checkpoint_inner(None).expect("the checkpoint is captured")
+        else {
+            panic!("the checkpoint is current");
+        };
+        let scope = context.scope.expect("the game is playable");
+        assert!(json.contains(r#"{"$u64":"18446744073709551615"}"#));
+        let exported: Value = serde_json::from_str(&json).expect("the checkpoint is JSON");
+        assert!(!has_unsafe_integer(&exported));
+
+        act(P0, GameAction::PassPriority);
+        assert_ne!(installed().waiting_for, before.waiting_for);
+        assert_eq!(
+            undo_to_checkpoint_inner(&javascript_round_trip(&json), &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        let restored = installed();
+        assert_eq!(restored.waiting_for, before.waiting_for);
+        assert_eq!(restored.phase, before.phase);
+        assert_eq!(restored.turn_number, before.turn_number);
+        assert_eq!(restored.players[0].hand, before.players[0].hand);
+        assert_holds_placeholder(runadi);
+        clear_game_state();
+    }
+
+    #[test]
+    fn a_save_paused_at_a_commander_choice_survives_javascript() {
+        let commander = pause_at_commander_choice();
+        let candidates = pending_candidates();
+        let json = javascript_round_trip(&export());
+        assert!(json.contains("$u64"));
+
+        // CR 903.9b: the owner may put it into the command zone instead.
+        for (index, zone) in [(0, Zone::Command), (1, Zone::Hand)] {
+            restore_game_state_inner(&json).expect("the save restores");
+            assert_eq!(pending_candidates(), candidates);
+            act(P0, GameAction::ChooseReplacement { index });
+            assert_eq!(installed().objects[&commander].zone, zone);
+        }
+
+        clear_game_state();
+        resume_multiplayer_host_state_inner(&json).expect("the host save resumes");
+        assert_eq!(pending_candidates(), candidates);
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
+
+    #[test]
+    fn a_large_rng_seed_survives_javascript() {
+        const SEED: u64 = 0xDEAD_BEEF_CAFE_F00D;
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut state = GameState::new_two_player(SEED);
+        state.rng.draw(RandomDraw::Outcome).next_u64();
+        let json = serialize_trusted_game_state(&mut state).expect("the game exports");
+
+        restore_game_state_inner(&javascript_round_trip(&json)).expect("the save restores");
+        let mut restored = installed();
+        assert_eq!(restored.rng_seed, SEED);
+        assert_eq!(
+            restored.rng.draw(RandomDraw::Outcome).next_u64(),
+            state.rng.draw(RandomDraw::Outcome).next_u64()
+        );
+        clear_game_state();
+    }
+
+    #[test]
+    fn an_already_rounded_placeholder_save_restores_and_plays() {
+        install_cards(&["Forest", RUNADI, CRAW_WURM]);
+        start_with_forests();
+        let runadi = create_in_hand(RUNADI);
+        move_to_battlefield(runadi);
+        let wurm = create_in_hand(CRAW_WURM);
+        let rounded = javascript_round_trip(&untagged_export());
+        assert!(rounded.contains("18446744073709552000"));
+
+        clear_game_state();
+        // Restore refreshes printed definitions from the database, so without a
+        // Runadi face the saved definition is the one that plays.
+        install_cards(&["Forest", CRAW_WURM]);
+        restore_game_state_inner(&rounded).expect("the rounded save restores");
+        assert_holds_placeholder(runadi);
+
+        debug(DebugAction::AddMana {
+            player_id: P0,
+            mana: vec![ManaType::Green; 6],
+        });
+        cast(wurm);
+        for _ in 0..8 {
+            let state = installed();
+            if state.stack.is_empty() {
+                break;
+            }
+            let WaitingFor::Priority { player } = state.waiting_for else {
+                panic!("unexpected prompt: {:?}", state.waiting_for);
+            };
+            act(player, GameAction::PassPriority);
+        }
+        // Runadi: mana value 6 minus 4 is two +1/+1 counters on a 6/4.
+        let state = installed();
+        let wurm = &state.objects[&wurm];
+        assert_eq!(wurm.zone, Zone::Battlefield);
+        assert_eq!(
+            wurm.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+            Some(&2)
+        );
+        assert_eq!(wurm.power(Reader::Outside), Some(8));
+        assert_eq!(wurm.toughness(Reader::Outside), Some(6));
+        clear_game_state();
+    }
+
+    #[test]
+    fn a_rounded_replacement_choice_is_refused_without_touching_the_game() {
+        pause_at_commander_choice();
+        let good = javascript_round_trip(&export());
+        let rounded = javascript_round_trip(&untagged_export());
+        assert!(rounded.contains("18446744073709552000"));
+
+        let before = export();
+        assert_eq!(
+            prepare_restored_game_state(&rounded).map(|_| ()),
+            Err(REFUSAL.to_string())
+        );
+        assert_eq!(restore_game_state_inner(&rounded), Err(REFUSAL.to_string()));
+        assert_eq!(export(), before);
+        assert_eq!(
+            eligible_local_checkpoints_inner(&[rounded, good]),
+            Ok(vec![1])
+        );
+        clear_game_state();
+    }
+}
+
 /// Native coverage for the AI-scoring bridge's per-worker RNG re-seed.
 ///
 /// These are `#[cfg(test)]`, not `#[cfg(all(test, target_arch = "wasm32"))]`: the
@@ -17383,6 +18696,158 @@ mod hosted_takeback_tests {
             request(P0, &[P3]),
             TakebackReply::Requested(vote(P0, &[P1]))
         );
+    }
+
+    /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
+    /// seat that owns no decision, and nothing is minted once the seat holds its own turns or
+    /// while a hosted takeback vote is open.
+    #[test]
+    fn an_ai_loop_key_proposal_is_minted_submitted_and_withheld() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut state = scenario.build().state().clone();
+        state.loop_detection = LoopDetectionMode::Tournament;
+        host(state);
+        let own_turns = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Held {
+                scope: PhaseStopScope::OwnTurn,
+            },
+        };
+        let proposal = ai_loop_key_proposal(&[1])
+            .expect("a game is installed")
+            .expect("P1's hold is due");
+        assert_eq!(proposal["actor"], 1);
+        assert_eq!(
+            proposal["action"],
+            serde_json::to_value(&own_turns).unwrap()
+        );
+        let token = proposal["token"].as_str().expect("a token").to_string();
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, P1, own_turns),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert_eq!(
+            installed().loop_keys_held,
+            [(P1, PhaseStopScope::OwnTurn)].into()
+        );
+        assert_eq!(ai_loop_key_proposal(&[1]), Ok(None));
+
+        bolt_3h_with_p0_vote_open();
+        with_installed_state_mut(|state| {
+            state.loop_detection = LoopDetectionMode::Tournament;
+        })
+        .expect("a game is installed");
+        assert!(
+            phase_ai::auto_play::due_loop_recording_key(
+                &installed(),
+                &std::collections::HashSet::from([P3])
+            )
+            .is_some(),
+            "reach: P3's hold is due"
+        );
+        assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
+    }
+
+    /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined
+    /// vote leaves the release standing. Every other action stays frozen.
+    #[test]
+    fn a_release_during_an_open_vote_is_applied() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            host(state);
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Held {
+                            scope: PhaseStopScope::AllTurns,
+                        },
+                    },
+                ),
+                None
+            );
+            assert!(
+                installed().records_loops_for(P0),
+                "{mode:?}: reach: P0's window is open"
+            );
+            pass(P0);
+            assert_eq!(
+                request(P0, &[P3]),
+                TakebackReply::Requested(vote(P0, &[P1]))
+            );
+            assert!(matches!(
+                submit(P1, GameAction::PassPriority),
+                SubmittedAction::Rejected { rejection } if rejection == not_allowed()
+            ));
+
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Released,
+                    },
+                ),
+                None
+            );
+            assert_eq!(
+                respond(P1, false, &[P3]),
+                resolved(TakebackResolution::Declined, Some(P1))
+            );
+            let state = installed();
+            assert!(state.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                state.records_loops_for(P0),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// CR 732.2a: a P2P host resume releases a guest's persisted key before any action, so a
+    /// stale window cannot decide a mandatory loop; Interactive restores carry no key.
+    #[test]
+    fn a_host_resume_releases_a_guests_loop_recording_key() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            state.set_loop_recording_key(
+                P1,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::AllTurns,
+                },
+            );
+            assert_eq!(
+                state.loop_keys_held.contains_key(&P1),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: reach: the snapshot holds P1's key"
+            );
+            assert!(state.records_loops_for(P1), "{mode:?}");
+
+            host(state);
+            let resumed = installed();
+            assert!(resumed.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                resumed.records_loops_for(P1),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
     }
 
     /// W1: on the current branch only the humans still in the game vote.

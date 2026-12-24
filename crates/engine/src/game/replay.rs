@@ -15,34 +15,43 @@ use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
-use crate::types::actions::GameAction;
-use crate::types::events::{EventObjectSnapshot, GameEvent};
-use crate::types::game_state::{
-    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+use crate::types::ability::{
+    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ContinuousModification,
+    Effect, EffectKind, ResolvedAbility,
 };
-use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
+use crate::types::actions::GameAction;
+use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
+use crate::types::game_state::{
+    CardIdentityRules, CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode,
+    WaitingFor,
+};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    CARD_IDENTITY_FORMAT_VERSION, COMBAT_DAMAGE_WINDOW_FORMAT_VERSION,
+    COPIED_CARD_DATA_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::ResolutionFrame;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
+use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
     start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
+use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -127,6 +136,12 @@ fn reconstruct_initial_state_for_version(
         header.player_count,
         header.seed,
     );
+    if format_version < CARD_IDENTITY_FORMAT_VERSION {
+        state.card_identity_rules = CardIdentityRules::Lost;
+    }
+    if format_version < COPIED_CARD_DATA_FORMAT_VERSION {
+        state.copied_card_data = CopiedCardData::HeldByPermanent;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()
@@ -401,6 +416,7 @@ impl ReplayPlayer {
             .enumerate()
         {
             admit_recorded_pass(self.log.format_version, &state, recorded)?;
+            reject_pre_equip_numbering_activation(self.log.format_version, &state, recorded)?;
             let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
@@ -471,6 +487,11 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded,
             )?;
+            reject_pre_face_only_coin_recording(
+                self.log.format_version,
+                &applied.events,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -505,6 +526,11 @@ impl ReplayPlayer {
                     &state,
                     &fast_forward.events,
                     recorded,
+                )?;
+                reject_pre_face_only_coin_recording(
+                    self.log.format_version,
+                    &fast_forward.events,
+                    recorded.seq,
                 )?;
             }
         }
@@ -1056,6 +1082,270 @@ fn reject_pre_explore_completion_recording(
         }),
         None => Ok(()),
     }
+}
+
+/// The `(source, ability index)` a recorded action names in its source's
+/// activated-ability list (`casting::activated_ability_definitions`), which
+/// numbers mana and non-mana abilities in one index space. The two recorded
+/// carriers of such an index are `GameAction::ActivateAbility.ability_index`
+/// and `ManaSourceSelection.ability_index` (in `TapLandForMana` and
+/// `ActivateManaSource`); a new carrier must be added here.
+fn recorded_ability_slot(action: &GameAction) -> Option<(ObjectId, usize)> {
+    match action {
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } => Some((*source_id, *ability_index)),
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => selection
+            .ability_index
+            .map(|index| (selection.source.object_id, index)),
+        // Every other action names no activated-ability index: `Equip` builds
+        // its ability without one, and other `index` fields index
+        // engine-authored prompt lists (as `GameAction::payment_mode_mut`
+        // selects its few carriers).
+        _ => None,
+    }
+}
+
+/// Identifies equip slots by the Equip tag or a self-attaching effect, which is
+/// the shape of equip (CR 702.6a). Other abilities can match too (Stasis Cell);
+/// that only moves an equip boundary earlier, so it fails safe.
+fn is_equip_slot(definition: &AbilityDefinition) -> bool {
+    definition.ability_tag == Some(AbilityTag::Equip) || is_intrinsic_equip_grant(definition)
+}
+
+/// CR 111.3 + CR 707.2: whether the copiable abilities `object` is using may
+/// include a token's own equip, whose numbering changed in replay format 16.
+///
+/// An ability does not name its origin, so any self-attaching equip counts in
+/// the two sets that can carry a token's: a token's own abilities (a token copy
+/// takes the copied body as its own), and those of the layer-1 copy effect the
+/// object is under. A face-up merged permanent is always under one (CR 702.140e:
+/// it has the abilities of every component, whatever its topmost one looks
+/// like), so neither the characteristics nor the printed identity of such a set
+/// tells whether a token's equip is in it; a face-down one has none of those
+/// abilities (CR 708.2a). A copy effect that cannot be found counts too.
+///
+/// This is wider than the change, which only fails safe: a copy of a printed
+/// Equipment, or of a non-Equipment that can attach itself (Stasis Cell), counts
+/// although its numbering is the same. A card using its own abilities never
+/// does.
+fn may_hold_token_equip(state: &GameState, object: &GameObject) -> bool {
+    match object.characteristic_set() {
+        CharacteristicSetRef::Own => {
+            object.is_token && object.base_abilities.iter().any(is_intrinsic_equip_grant)
+        }
+        CharacteristicSetRef::Copied(copy) => state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.id == copy.continuous_effect_id)
+            .and_then(|effect| effect.modifications.get(copy.modification_index))
+            .is_none_or(|modification| match modification {
+                ContinuousModification::CopyValues { values, .. } => {
+                    values.abilities.iter().any(is_intrinsic_equip_grant)
+                }
+                _ => true,
+            }),
+    }
+}
+
+/// CR 205.3g + CR 702.6a: whether `modifications` both make their recipient an
+/// Equipment and grant it an equip ability ("… are Equipment in addition to
+/// their other types and have … equip {N}"), the grant shape whose reading
+/// changed in replay format 16.
+fn grants_equipment_and_equip(modifications: &[ContinuousModification]) -> bool {
+    let adds_equipment = modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::AddSubtype { subtype } if subtype == "Equipment"
+        )
+    });
+    let grants_equip = modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantAbility { definition } if is_equip_slot(definition)
+        )
+    });
+    adds_equipment && grants_equip
+}
+
+/// Whether a static on the battlefield (granted statics included) or a
+/// transient continuous effect carries the "are Equipment … and have … equip"
+/// grant shape. The transient scan only fails safe: the cards of this shape
+/// grant through statics on the battlefield.
+fn equip_grant_shape_in_play(state: &GameState) -> bool {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .any(|object| {
+            object
+                .static_definitions
+                .iter_all()
+                .any(|definition| grants_equipment_and_equip(&definition.modifications))
+        })
+        || state
+            .transient_continuous_effects
+            .iter()
+            .any(|effect| grants_equipment_and_equip(&effect.modifications))
+}
+
+/// Whether `definition`, a granted equip slot, may be another permanent's equip
+/// that its bearer gained with that permanent's activated abilities, so it may
+/// be an equip older formats did not list there (Covert Sunglasses').
+///
+/// CR 613.1f: a static "has all activated abilities of …" stamps each gained
+/// ability with the permanent it came from; a resolved "gains all activated
+/// abilities of target …" (Quicksilver Elemental) freezes them into a transient
+/// effect without that stamp, so any transient equip grant in play counts. A
+/// static that grants equip itself (Puresteel Paladin) is neither.
+fn may_be_gained_equip(state: &GameState, definition: &AbilityDefinition) -> bool {
+    definition.granting_object.is_some()
+        || state.transient_continuous_effects.iter().any(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantAbility { definition } if is_equip_slot(definition)
+                )
+            })
+        })
+}
+
+fn equip_numbering_refusal(index: usize, name: &str) -> String {
+    format!(
+        "recording predates replay format version {EQUIP_NUMBERING_FORMAT_VERSION}: it uses \
+         ability {index} of {name}, which older formats may have numbered differently; they \
+         could give a token's own equip a second, granted instance, and read some \"are \
+         Equipment … and equip\" grants differently (CR 113.2c, CR 702.6a)"
+    )
+}
+
+/// CR 113.2c + CR 702.6a: a recording older than
+/// `EQUIP_NUMBERING_FORMAT_VERSION` names an activated ability by its index in
+/// the source's list, and that list changed in format 16 in three places.
+///
+/// - A token (or a copy of one, CR 707.2) whose own text gives it equip had that
+///   equip once as its own ability and again as a granted instance from its own
+///   static, after its characteristic abilities (CR 613.1f). Covert Sunglasses
+///   also gained its equip, which moves every ability after it: a merged
+///   permanent has all its components' abilities (CR 702.140e) and the engine
+///   appends them in top-to-bottom component order, so a component under the
+///   token comes after the token's equip. The old
+///   duplicate and any granted slot come after it too, so every index at or
+///   after the first equip is refused, with one exception: the first equip itself
+///   when no ability follows it. A recording that names its index had an ability
+///   there, and without the equip it would have had none, so it is the same
+///   equip. Once its own abilities were removed (CR 613.1f) the old suffix order
+///   is undecidable, so every index is refused.
+/// - "… are Equipment … and have … equip {N}" grants now install an equip older
+///   builds dropped or read twice. While such a grant is in play, an index at or
+///   after an object's first granted equip, in the live activated-ability order,
+///   may name a different ability, and is refused.
+/// - An object that gained another permanent's activated abilities gained that
+///   permanent's new equip too (`may_be_gained_equip`), so an index at or after
+///   its first granted equip is refused.
+///
+/// Indices before those boundaries name the same ability in both formats. The
+/// check reads the pre-action state, which is the list the index was recorded
+/// against (as `admit_recorded_pass` does); applying first would let a shifted
+/// index resolve a different ability.
+fn reject_pre_equip_numbering_activation(
+    format_version: Option<u32>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    // A current recording (or one with no version, which `load` rejects)
+    // numbers abilities as this engine does.
+    if format_version.is_none_or(|version| version >= EQUIP_NUMBERING_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let Some((source_id, index)) = recorded_ability_slot(&recorded.action) else {
+        return Ok(());
+    };
+    // A missing source is rejected by `apply`, which the loop reports as a desync.
+    let Some(object) = state.objects.get(&source_id) else {
+        return Ok(());
+    };
+    let slots = activated_ability_definitions(state, source_id);
+    let equip_slots: Vec<(usize, &AbilityDefinition)> = slots
+        .iter()
+        .filter(|(_, definition)| is_equip_slot(definition))
+        .map(|(slot, definition)| (*slot, definition))
+        .collect();
+    let granted_equips: Vec<(usize, &AbilityDefinition)> = equip_slots
+        .iter()
+        .copied()
+        .filter(|(slot, _)| {
+            object.activated_ability_provenance(*slot) == AbilityProvenance::Granted
+        })
+        .collect();
+
+    let own_equip_numbering_differs = may_hold_token_equip(state, object) && {
+        let has_characteristic_equip = equip_slots.iter().any(|(slot, _)| {
+            matches!(
+                object.activated_ability_provenance(*slot),
+                AbilityProvenance::Characteristic(_)
+            )
+        });
+        if !has_characteristic_equip {
+            // CR 613.1f: its own abilities were removed; refuse every index.
+            true
+        } else {
+            equip_slots.first().is_some_and(|(first, _)| {
+                // An old list without this equip had nothing at its slot, so a
+                // recorded index there names the equip itself.
+                let equip_ends_list = slots.last().is_some_and(|(last, _)| last == first);
+                index > *first || (index == *first && !equip_ends_list)
+            })
+        }
+    };
+    let grant_numbering_differs = granted_equips
+        .first()
+        .is_some_and(|(first, _)| index >= *first)
+        && equip_grant_shape_in_play(state);
+    let gained_numbering_differs = granted_equips
+        .iter()
+        .any(|(slot, definition)| index >= *slot && may_be_gained_equip(state, definition));
+
+    if own_equip_numbering_differs || grant_numbering_differs || gained_numbering_differs {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: equip_numbering_refusal(index, &object.name),
+        });
+    }
+    Ok(())
+}
+
+/// CR 705.2: Earlier writers treated ordinary heads and tails as a win and a
+/// loss, potentially changing which triggers fired. Refuse at settlement,
+/// not at announcement or while Krark's Thumb is still offering coins.
+fn reject_pre_face_only_coin_recording(
+    format_version: Option<u32>,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < FACE_ONLY_COIN_FORMAT_VERSION)
+        && events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::CoinFlipped {
+                    reading: Some(CoinFlipReading::FaceOnly { .. }),
+                    ..
+                }
+            )
+        })
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {FACE_ONLY_COIN_FORMAT_VERSION}: \
+                 a face-only coin flip was treated as a win or loss"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Verify owned passes against the pre-action window. Only untyped passes
@@ -3289,6 +3579,130 @@ mod tests {
             .clone();
 
         assert_eq!(reconstructed, live);
+    }
+
+    fn stacked_face_only_coin() -> GameState {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ral = scenario.add_planeswalker_from_oracle(
+            PlayerId(0), "Ral Zarek", "Ral", 7,
+            "+1: Tap target permanent, then untap another target permanent.\n−2: Ral Zarek deals 3 damage to any target.\n−7: Flip five coins. Take an extra turn after this one for each coin that comes up heads.",
+        ).id();
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: ral,
+                ability_index: 2,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce the face-only ultimate");
+        assert_eq!(runner.state().stack.back().unwrap().source_id, ral);
+        runner.state().clone()
+    }
+
+    fn assert_coin_replay_boundary(initial: &GameState, live: &GameState, mut log: ReplayLog) {
+        let settlement_index = log.actions.last().unwrap().seq;
+        for version in [13, REPLAY_FORMAT_VERSION] {
+            log.format_version = Some(version);
+            let mut current = player_from(initial, log.clone());
+            assert_eq!(current.seek(current.len()).unwrap(), live, "{version}");
+        }
+        log.format_version = Some(12);
+        let mut old = player_from(initial, log);
+        assert!(!old.seek(settlement_index).unwrap().stack.is_empty());
+        let error = old
+            .seek(old.len())
+            .expect_err("refuse the first changed settlement");
+        assert!(
+            matches!(
+                error,
+                ReplayError::Desync { index, ref message }
+                    if index == settlement_index && message.contains("face-only coin flip")
+            ),
+            "{error:?}"
+        );
+    }
+
+    fn settled_face_only_coins(events: &[GameEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::CoinFlipped {
+                        reading: Some(CoinFlipReading::FaceOnly { .. }),
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn older_replay_refuses_ordinary_face_only_coin_settlement_but_replays_its_prefix() {
+        let initial = stacked_face_only_coin();
+        let mut live = initial.clone();
+        let mut log = ReplayLog::new(two_player_header(initial.rng_seed));
+        for expected in [0, 5] {
+            let (actor, action) = next_priority_pass(&live).unwrap();
+            let result = apply(&mut live, actor, action.clone()).expect("pass applies");
+            assert_eq!(settled_face_only_coins(&result.events), expected);
+            log.push_action(actor, action);
+        }
+        assert!(live.stack.is_empty() && matches!(live.waiting_for, WaitingFor::Priority { .. }));
+        assert_coin_replay_boundary(&initial, &live, log);
+    }
+
+    #[test]
+    fn older_replay_refuses_face_only_coin_settlement_inside_resolve_all() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut initial = stacked_face_only_coin();
+        for player in [p0, p1] {
+            initial.auto_pass.insert(
+                player,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        apply(
+            &mut initial,
+            p0,
+            GameAction::BeginResolveAll {
+                max_resolutions: 0,
+                scope: ResolveAllScope::Shared,
+            },
+        )
+        .expect("begin Resolve All consent");
+        let WaitingFor::ResolveAllConsent { epoch, .. } = initial.waiting_for else {
+            panic!("expect opponent consent before Resolve All");
+        };
+        // Construct the legacy Ready-latch path used by recorded atomic batches.
+        initial
+            .resolve_all_consent_run
+            .as_mut()
+            .unwrap()
+            .auto_pass_baseline = None;
+        initial.auto_pass.remove(&p0);
+
+        let mut live = initial.clone();
+        let mut log = ReplayLog::new(two_player_header(initial.rng_seed));
+        let grant = GameAction::RespondResolveAllConsent {
+            epoch,
+            decision: ResolveAllConsentDecision::Grant,
+        };
+        let result = apply(&mut live, p1, grant.clone()).expect("grant Resolve All consent");
+        assert_eq!(settled_face_only_coins(&result.events), 0);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        log.push_action(p1, grant);
+        let batch = resolve_all_ready_prefix(&mut live, p0).expect("Resolve All batch applies");
+        assert_eq!(settled_face_only_coins(&batch.events), 5);
+        assert!(live.stack.is_empty());
+        log.push_resolve_all_boundary(p0);
+        assert_coin_replay_boundary(&initial, &live, log);
     }
 
     #[test]

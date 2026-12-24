@@ -123,6 +123,7 @@ pub use super::oracle_keyword::keyword_display_name;
 use super::oracle_keyword::{
     is_keyword_cost_line, is_kicker_family_line, parse_kicker_additional_cost_line,
     parse_router_keyword_fragment, parse_router_keyword_line, parse_router_keyword_list,
+    raise_suspend_x_floor,
 };
 use super::oracle_level::parse_level_blocks;
 use super::oracle_modal::{
@@ -2604,6 +2605,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -7769,7 +7771,7 @@ fn parse_normalized_oracle_ir(
                     emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
-                    emitter.keyword_at(item_line, __item);
+                    emitter.keyword_at(item_line, raise_suspend_x_floor(__item, min_x_value));
                 }
                 i += 1;
                 continue;
@@ -9608,7 +9610,7 @@ fn parse_normalized_oracle_ir(
         // the is_spell branch and produce an Unimplemented effect.
         if lower_starts_with(&lower, "suspend ") {
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
-                emitter.keyword_at(item_line, kw);
+                emitter.keyword_at(item_line, raise_suspend_x_floor(kw, min_x_value));
                 i += 1;
                 continue;
             }
@@ -10302,6 +10304,28 @@ fn parse_normalized_oracle_ir(
                     continue;
                 }
             }
+        }
+
+        // Leftover permanent text can still be a valid static even when classifier
+        // heuristics miss it. Ask the actual static parser before any effect parser,
+        // which would read an ongoing bonus as a one-shot spell effect. The static
+        // parser strips a known ability word itself, so the line goes in as printed.
+        let static_line = normalize_self_refs_for_static(&line, card_name);
+        let defs = parse_static_line_with_graveyard_keyword_continuation(
+            &static_line,
+            Some(raw_line),
+            Some(card_name),
+        );
+        if !defs.is_empty() {
+            for __item in defs {
+                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
+            }
+            i += 1;
+            continue;
+        }
+
+        // Not a static: the body under the ability word may still be an effect.
+        if let Some(effect_text) = strip_ability_word(&line) {
             // Try as effect
             ctx.subject = None;
             ctx.actor = None;
@@ -10324,23 +10348,6 @@ fn parse_normalized_oracle_ir(
                 i += 1;
                 continue;
             }
-        }
-
-        // Leftover permanent text can still be a valid static even when classifier
-        // heuristics miss it. Try the actual static parser before falling through
-        // to generic dispatch/unimplemented categorization.
-        let static_line = normalize_self_refs_for_static(&line, card_name);
-        let defs = parse_static_line_with_graveyard_keyword_continuation(
-            &static_line,
-            Some(raw_line),
-            Some(card_name),
-        );
-        if !defs.is_empty() {
-            for __item in defs {
-                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
-            }
-            i += 1;
-            continue;
         }
 
         // Priority 14a: the dispatcher parses once and retains successful spell IR.
@@ -15376,7 +15383,8 @@ fn x_annotation_min_value(line: &str) -> u32 {
 /// consumed as a keyword plus an additional cost and a permanent spell has no
 /// spell node to carry the floor, so it rides the object as
 /// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
-/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f),
+/// so `raise_suspend_x_floor` puts it on the keyword instead.
 fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
     if min_x_value > 0 {
         emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
@@ -15990,6 +15998,7 @@ mod has_unimplemented_wrapper_recursion_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 win_effect: Some(payload("flips_win")),
                 lose_effect: Some(payload("flips_lose")),

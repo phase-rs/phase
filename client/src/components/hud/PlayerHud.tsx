@@ -2,12 +2,14 @@ import { useCallback, useLayoutEffect, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -134,7 +136,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const showMatchScore = useGameStore((s) => s.gameState?.match_config?.match_type === "Bo3");
   const stormCount = useGameStore((s) => s.gameState?.derived?.storm_count ?? 0);
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   // The query the stacked row's CSS reads (`lg:flex`), so its tick shows only where the row does.
   const stackedRowShown = useMediaQuery("(width >= 64rem)");
@@ -170,9 +172,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const seatColor = useSeatColor(playerId);
   const avatarIdentity = useMultiplayerStore((s) => s.playerAvatars.get(playerId) ?? null);
   const stepText = useTurnStepText();
-  // Below `lg`, and on a compact-height desktop, the stacked HUD is unchanged.
-  // Only the normal-height desktop gets the docked slim bar.
-  const slimBar = !compact;
+  // Phones and screens under 1024px wide keep the stacked HUD; the rest get the docked slim bar.
+  const slimBar = useIsSlimBar();
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
   const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
   const sideControlsNode = useMovableNode(

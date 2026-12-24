@@ -21,6 +21,13 @@ pub enum LapseSettlement {
     Settled,
 }
 
+/// When a seat was left, and when its reconnect grace runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatAbsence {
+    pub left_at: Instant,
+    pub lapses_at: Instant,
+}
+
 pub struct ReconnectManager {
     pub grace_period: Duration,
     disconnected: HashMap<String, DisconnectInfo>,
@@ -168,6 +175,42 @@ impl ReconnectManager {
             .collect()
     }
 
+    /// Start one seat's grace over from `at`; a seat without a record stays
+    /// without one.
+    pub fn restart_grace(&mut self, game_code: &str, player: PlayerId, at: Instant) {
+        if let Some(info) = self
+            .disconnected
+            .get_mut(&format!("{}:{}", game_code, player.0))
+        {
+            info.disconnect_time = at;
+        }
+    }
+
+    /// Every seat with a disconnect record.
+    pub fn absent_seats(&self) -> Vec<(String, PlayerId)> {
+        self.disconnected
+            .values()
+            .map(|info| (info.game_code.clone(), info.player_id))
+            .collect()
+    }
+
+    /// Where one seat's record stands, or `None` without one.
+    pub fn settlement(&self, game_code: &str, player: PlayerId) -> Option<LapseSettlement> {
+        self.disconnected
+            .get(&format!("{}:{}", game_code, player.0))
+            .map(|info| info.settlement)
+    }
+
+    /// Have a settled record owe its transition again; its deadline stands.
+    pub fn reopen(&mut self, game_code: &str, player: PlayerId) {
+        if let Some(info) = self
+            .disconnected
+            .get_mut(&format!("{}:{}", game_code, player.0))
+        {
+            info.settlement = LapseSettlement::Owed;
+        }
+    }
+
     /// Erase one seat's record.
     pub fn consume(&mut self, game_code: &str, player: PlayerId) {
         self.disconnected
@@ -183,6 +226,16 @@ impl ReconnectManager {
         {
             info.settlement = LapseSettlement::Settled;
         }
+    }
+
+    /// `player`'s current absence, or `None` when the seat has no disconnect
+    /// record.
+    pub fn absence(&self, game_code: &str, player: PlayerId) -> Option<SeatAbsence> {
+        let key = format!("{}:{}", game_code, player.0);
+        self.disconnected.get(&key).map(|info| SeatAbsence {
+            left_at: info.disconnect_time,
+            lapses_at: info.disconnect_time + info.grace_period,
+        })
     }
 
     pub fn is_disconnected(&self, game_code: &str, player: PlayerId) -> bool {

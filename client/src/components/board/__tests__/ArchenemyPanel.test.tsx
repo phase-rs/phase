@@ -196,7 +196,6 @@ describe("ArchenemyPanel scheme viewer", () => {
   // The active scheme differs from every past one, so a test can tell the
   // enlarged active card from a history card.
   function seed(waitingFor: WaitingFor = buildPriorityWaitingFor()) {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = stateWithArchenemy({
       waiting_for: waitingFor,
       derived: {
@@ -212,8 +211,7 @@ describe("ArchenemyPanel scheme viewer", () => {
         },
       },
     });
-    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, dispatch, stateHistory: [] });
-    return dispatch;
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, stateHistory: [] });
   }
 
   // As the game page mounts them: the panel on the board, the viewer inside
@@ -330,7 +328,7 @@ describe("ArchenemyPanel scheme viewer", () => {
   });
 
   it("Escape closes the viewer and leaves a pending target pick in place", async () => {
-    const dispatch = seed(buildTargetSelectionWaitingFor());
+    seed(buildTargetSelectionWaitingFor());
     mountPage();
     await userEvent.click(historyButton());
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -344,14 +342,14 @@ describe("ArchenemyPanel scheme viewer", () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true, cancelable: true }));
     });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).not.toHaveBeenCalledWith({ type: "CancelCast" });
 
     // Reach guard: with the viewer closed, a fresh Escape cancels the same cast.
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", cancelable: true }));
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("does not render while closed", () => {

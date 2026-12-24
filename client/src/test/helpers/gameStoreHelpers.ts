@@ -1,14 +1,12 @@
 import { act } from "react";
-import { vi } from "vitest";
 
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types";
-import { blockOfferKey, type BlockOffer, type BlockRooms } from "../../game/choiceDraft";
+import { declarationKey, type BlockOffer, type BlockRooms } from "../../game/choiceDraft";
 import { useGameStore, type GameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildGameState } from "../factories/gameStateFactory";
 
 type GameStoreTestState = Partial<GameStore> & {
-  dispatch?: GameStore["dispatch"];
   gameState?: GameState;
   legalActions?: GameAction[];
   waitingFor?: WaitingFor | null;
@@ -17,7 +15,6 @@ type GameStoreTestState = Partial<GameStore> & {
 export function setGameStoreForTest({
   gameState = buildGameState(),
   waitingFor = gameState.waiting_for,
-  dispatch = vi.fn().mockResolvedValue([]),
   legalActions,
   ...overrides
 }: GameStoreTestState = {}) {
@@ -25,13 +22,12 @@ export function setGameStoreForTest({
     useGameStore.setState({
       gameState,
       waitingFor,
-      dispatch,
       ...(legalActions === undefined ? {} : { legalActions }),
       ...overrides,
     });
   });
 
-  return { dispatch, gameState, waitingFor };
+  return { gameState, waitingFor };
 }
 
 /**
@@ -48,7 +44,7 @@ export function seedBlockRooms(rooms: BlockRooms): BlockOffer {
     throw new Error("seedBlockRooms needs the DeclareBlockers prompt in the game store");
   }
   const offer: BlockOffer = {
-    key: blockOfferKey(prompt, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount),
+    key: declarationKey(prompt, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount),
     prompt,
     rooms,
   };

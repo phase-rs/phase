@@ -6746,7 +6746,7 @@ mod tests {
                             zone: DraftWorkspaceZone::Deck,
                         })
                         .collect(),
-                    authorized_addition_names: Vec::new(),
+                    ..Default::default()
                 },
             );
             statistics.push(analysis.statistics.expect("every Deck card resolves"));

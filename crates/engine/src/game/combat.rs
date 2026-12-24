@@ -1854,6 +1854,94 @@ pub fn choose_entry_attack_target_or_enter(
     }
 }
 
+/// CR 400.7 + CR 506.3e + CR 506.4c: whether `info` is an attacker a creature
+/// entering under `blocker_controller`'s control may block. The single
+/// authority shared by the offered list, the answer revalidation, and block
+/// placement: the attacker is still an attacking creature, its attacked
+/// relation is still current through [`active_attack_target`] (so a
+/// planeswalker or battle that left and came back is a different permanent,
+/// CR 400.7), and that relation is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect.
+fn entry_blocking_attacker_is_live(
+    state: &GameState,
+    info: &AttackerInfo,
+    blocker_controller: PlayerId,
+) -> bool {
+    if !is_attacker_in_play(state, info.object_id) {
+        return false;
+    }
+    let Some((target, _)) = active_attack_target(state, info) else {
+        return false;
+    };
+    // CR 508.5: the attacked player, the planeswalker's controller or the
+    // battle's protector.
+    defending_player_for_target(state, target) == Some(blocker_controller)
+}
+
+/// CR 509.4 + CR 506.3e: the live attackers a creature put onto the
+/// battlefield blocking may choose: current attackers still in play whose
+/// live attack destination is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect. Blocking restrictions do not apply
+/// (CR 509.4b); a stale/retired attack destination is not offered.
+pub fn valid_entry_blocking_attackers(
+    state: &GameState,
+    blocker_controller: PlayerId,
+) -> Vec<ObjectId> {
+    let Some(combat) = state.combat.as_ref() else {
+        return Vec::new();
+    };
+    combat
+        .attackers
+        .iter()
+        .filter(|info| entry_blocking_attacker_is_live(state, info, blocker_controller))
+        .map(|info| info.object_id)
+        .collect()
+}
+
+/// CR 509.4 + CR 506.3e: settle which attacker a token put onto the
+/// battlefield blocking blocks as it enters. No legal attacker enters
+/// unblocking (CR 609.3); a sole live legal attacker is seated; several park
+/// `WaitingFor::EntryBlockingAttackerChoice` for the controller's board pick.
+/// Returns the chooser only when resolution must pause.
+pub fn choose_entry_blocking_attacker_or_enter(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Option<PlayerId> {
+    // CR 613.1 + CR 614.12: settle continuous type changes before deciding
+    // whether the actual entrant is a creature (CR 506.3a). The token may be
+    // asked about before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, object_id);
+    crate::game::layers::flush_layers(state);
+    let is_creature = state.objects.get(&object_id).is_some_and(|entrant| {
+        entrant.zone == Zone::Battlefield
+            && entrant.card_types.core_types.contains(&CoreType::Creature)
+    });
+    if !is_creature {
+        return None;
+    }
+    let valid_attackers = valid_entry_blocking_attackers(state, controller);
+    match valid_attackers.as_slice() {
+        [] => None,
+        [attacker] => {
+            // CR 509.4: the sole live legal attacker is forced.
+            let _placed = place_blocking(state, object_id, *attacker, events);
+            None
+        }
+        _ => {
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryBlockingAttackerChoice {
+                    player: controller,
+                    object_id,
+                    valid_attackers,
+                },
+            );
+            Some(controller)
+        }
+    }
+}
+
 /// CR 508.7b + CR 508.7c: destinations an attacking creature may be reselected
 /// to attack: opponents of ITS controller (not of the chooser), their
 /// planeswalkers, and battles they protect; declaration requirements and
@@ -2050,9 +2138,11 @@ pub(crate) fn record_block_edge(
 /// and must not reuse this function.
 ///
 /// CR 506.3a: a noncreature entrant never becomes a blocking permanent. Per
-/// CR 506.3e, a creature only becomes a blocker if `attacker_id` is attacking its
-/// controller, a planeswalker they control, or a battle they protect (captured
-/// by `AttackerInfo.defending_player`); otherwise it enters without blocking.
+/// CR 506.3e + CR 506.4c, a creature only becomes a blocker if `attacker_id` is
+/// still attacking its controller, a planeswalker they control, or a battle
+/// they protect, decided through the shared `entry_blocking_attacker_is_live`
+/// authority (the attacker's own pin and its current attacked permanent's
+/// incarnation); otherwise it enters without blocking.
 /// CR 509.3a/509.3b + CR 509.4: entering blocking never fires blocker-side
 /// "blocks" abilities, so no `BlockersDeclared`
 /// event is emitted. CR 509.3c/509.3d: attacker-side events distinguish the first
@@ -2064,8 +2154,8 @@ pub fn place_blocking(
     attacker_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    // CR 613.1: entry may only have dirtied layers, so settle continuous type
-    // changes before deciding whether the actual entrant is a creature.
+    // CR 613.1: the token may be placed before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, blocker_id);
     crate::game::layers::flush_layers(state);
     let Some(blocker) = state.objects.get(&blocker_id) else {
         return false;
@@ -2077,12 +2167,21 @@ pub fn place_blocking(
     }
     let blocker_controller = blocker.controller;
     let reference = ObjectIncarnationRef::from_object(blocker);
+    // CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4a: the same live-destination
+    // check the offering and answer paths use; a planeswalker or battle that
+    // left and came back is a different permanent, so the attacker is no longer
+    // attacking anything. Named-pin callers reach this check too.
+    let attacker_is_live = state
+        .combat
+        .as_ref()
+        .and_then(|combat| combat.attackers.iter().find(|a| a.object_id == attacker_id))
+        .is_some_and(|info| entry_blocking_attacker_is_live(state, info, blocker_controller));
+    if !attacker_is_live {
+        return false;
+    }
     let Some(combat) = state.combat.as_mut() else {
         return false;
     };
-    // CR 506.3e: the entering creature only blocks an attacker that is attacking
-    // its controller, a planeswalker they control, or a battle they protect —
-    // exactly the side recorded as `AttackerInfo.defending_player`.
     let Some(info) = combat
         .attackers
         .iter_mut()
@@ -2090,9 +2189,6 @@ pub fn place_blocking(
     else {
         return false;
     };
-    if info.defending_player != blocker_controller {
-        return false;
-    }
     // CR 509.1h: an attacking creature with one or more blockers becomes blocked.
     // The bit is sticky, so its prior value is recorded rather than recomputed.
     let expected_attacker_blocked = info.blocked;
@@ -11204,31 +11300,109 @@ pub(crate) fn goading_players_for_creature_gated(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() {
         return HashSet::new();
     }
-    let mut players = obj.goaded_by.clone();
-
-    // CR 701.15b + CR 611.2a/b: A resolving effect designates the exact
-    // registered object for its stated lifetime. Its controller is the goader;
-    // removing abilities from the recipient does not remove that designation.
-    players.extend(state.transient_continuous_effects.iter().filter_map(|tce| {
-        (matches!(tce.affected, TargetFilter::SpecificObject { id } if id == creature_id)
-            && tce.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::AddStaticMode {
-                        mode: StaticMode::Goaded
-                    }
-                )
-            })
-            && super::layers::transient_effect_is_live(state, tce))
-        .then_some(tce.controller)
-    }));
-
+    let transients = state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|effect| transient_goad(state, effect, |id| id == creature_id))
+        .map(|(_, player)| player);
     if has_goad_static {
         crate::game::perf_counters::record_static_full_scan();
-        players.extend(goad_static_hits_for_creature(state, creature_id).map(|(p, _)| p));
+    }
+    let statics = has_goad_static.then(|| goad_static_sources(state));
+    goading_players_for_permanent(state, obj, transients, statics.into_iter().flatten()).collect()
+}
+
+/// CR 701.15b + CR 611.2a: a live resolution-created designation records its
+/// player on the exact registered recipient, independently of its abilities.
+fn transient_goad(
+    state: &GameState,
+    effect: &TransientContinuousEffect,
+    includes: impl FnOnce(ObjectId) -> bool,
+) -> Option<(ObjectId, PlayerId)> {
+    let &TargetFilter::SpecificObject { id } = &effect.affected else {
+        return None;
+    };
+    (includes(id)
+        && effect.modifications.iter().any(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                }
+            )
+        })
+        && super::layers::transient_effect_is_live(state, effect))
+    .then_some((id, effect.controller))
+}
+
+fn goading_players_for_permanent<'a>(
+    state: &'a GameState,
+    object: &'a GameObject,
+    transients: impl Iterator<Item = PlayerId> + 'a,
+    statics: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = PlayerId> + 'a {
+    object
+        .goaded_by
+        .iter()
+        .copied()
+        .chain(transients)
+        .chain(goad_static_hits(state, object.id, statics).map(|(player, _)| player))
+}
+
+/// Same sources as `goading_players_for_creature_gated`, gathered once for a
+/// projection that asks about every permanent.
+pub(crate) struct BattlefieldGoadSources<'a> {
+    transients: HashMap<ObjectId, Vec<PlayerId>>,
+    statics: Vec<(&'a GameObject, &'a TargetFilter)>,
+}
+
+impl<'a> BattlefieldGoadSources<'a> {
+    pub(crate) fn collect(state: &'a GameState) -> Self {
+        let mut transients = HashMap::<_, Vec<_>>::new();
+        for (id, player) in state
+            .transient_continuous_effects
+            .iter()
+            .filter_map(|effect| transient_goad(state, effect, |_| true))
+        {
+            transients.entry(id).or_default().push(player);
+        }
+        let statics = if static_kind_present(state, StaticModeKind::Goaded) {
+            crate::game::perf_counters::record_static_full_scan();
+            goad_static_sources(state).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            transients,
+            statics,
+        }
     }
 
-    players
+    pub(crate) fn display_players(
+        &mut self,
+        state: &GameState,
+        object: &GameObject,
+    ) -> Vec<PlayerId> {
+        if self.transients.is_empty() && self.statics.is_empty() && object.goaded_by.is_empty() {
+            return Vec::new();
+        }
+        let mut players = if object.is_phased_out() {
+            // Preserve the stored designations while continuous effects don't apply.
+            object.goaded_by.iter().copied().collect::<Vec<_>>()
+        } else {
+            let mut players = self.transients.remove(&object.id).unwrap_or_default();
+            players.extend(goading_players_for_permanent(
+                state,
+                object,
+                std::iter::empty(),
+                self.statics.iter().copied(),
+            ));
+            players
+        };
+        players.sort_unstable();
+        players.dedup();
+        players
+    }
 }
 
 pub(crate) fn goading_players_for_creature(
@@ -11335,17 +11509,28 @@ fn goad_static_hits_for_creature<'a>(
     state: &'a GameState,
     creature_id: ObjectId,
 ) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
-    super::functioning_abilities::battlefield_active_statics(state).filter_map(
-        move |(source, def)| {
-            if !static_designates_goad(def) {
-                return None;
-            }
-            let affected = def.affected.as_ref()?;
-            let ctx = FilterContext::from_source(state, source.id);
-            matches_target_filter(state, creature_id, affected, &ctx)
-                .then_some((source.controller, source.id))
-        },
-    )
+    goad_static_hits(state, creature_id, goad_static_sources(state))
+}
+
+fn goad_static_sources(state: &GameState) -> impl Iterator<Item = (&GameObject, &TargetFilter)> {
+    battlefield_active_statics(state).filter_map(|(source, def)| {
+        if !static_designates_goad(def) {
+            return None;
+        }
+        Some((source, def.affected.as_ref()?))
+    })
+}
+
+fn goad_static_hits<'a>(
+    state: &'a GameState,
+    creature_id: ObjectId,
+    sources: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
+    sources.filter_map(move |(source, affected)| {
+        let ctx = FilterContext::from_source(state, source.id);
+        matches_target_filter(state, creature_id, affected, &ctx)
+            .then_some((source.controller, source.id))
+    })
 }
 
 /// Declare blockers: validate, populate CombatState, emit event, auto-order by ObjectId.

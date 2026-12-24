@@ -24,6 +24,8 @@ export interface WorkspaceCardDragCapability {
   controller: DraftWorkspaceDragController;
   touchDragEnabled?: boolean;
   touchScrollEnabled?: boolean;
+  /** The axis a touch scrolls along when it does not drag; a one-row strip scrolls sideways. */
+  touchScrollAxis?: "x" | "y";
   makeSource(
     card: WorkspaceCardEntryModel,
     width: number,
@@ -145,7 +147,7 @@ export function WorkspaceCard({
         ref={registerCard}
         type="button"
         disabled={interactionLocked}
-        className={`${ownerFace ? "relative " : ""}block w-full overflow-hidden rounded-md bg-neutral-900 text-left shadow-lg focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-300 ${drag?.touchDragEnabled ? drag.touchScrollEnabled ? "touch-pan-y" : "touch-none" : ""}`}
+        className={`${ownerFace ? "relative " : ""}block w-full overflow-hidden rounded-md bg-neutral-900 text-left shadow-lg focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-300 ${drag?.touchDragEnabled ? drag.touchScrollEnabled ? drag.touchScrollAxis === "x" ? "touch-pan-x" : "touch-pan-y" : "touch-none" : ""}`}
         aria-label={t("workspace.card.inspect", { card: card.name })}
         onMouseEnter={() => onHover?.(card)}
         onMouseLeave={() => {

@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
@@ -33,6 +34,8 @@ interface ActionRailStatusRowProps {
  */
 export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
+  // The slim bar draws the phase row and the mode chips; a phone, or a screen under 1024px wide, keeps them here.
+  const phone = !useIsSlimBar();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.
@@ -48,7 +51,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end slim-corner:lg:flex-wrap slim-corner:lg:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
@@ -60,15 +63,16 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           <MobilePhaseChip compact />
           <PriorityModeChip />
         </>
-      ) : (
+      ) : phone ? (
         <div data-tap-through className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <MobilePhaseChip compact={isMobile} />
           {isMobile && <PriorityModeChip />}
         </div>
-      )}
+      ) : null}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
-      <HandBadge compact={compact} />
+      {/* An empty hand takes no height from the rail, or the support cards beside it would move. */}
+      <HandBadge compact={compact} keepsPlace={!phone} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
           auto-choice chip (self-hides when no yields stand). */}

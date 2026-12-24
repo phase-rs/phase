@@ -5,6 +5,8 @@ import {
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
+import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
+import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,
@@ -41,11 +43,14 @@ const NON_VISUAL_EVENTS = new Set([
   "GameStarted",
   "ExtraTurnCreated",
   "ManaAdded",
+  // CR 106.4 / CR 605.1a: the trigger events behind `ManaAdded` — a mana ability
+  // produced mana, a permanent was tapped for mana. Nothing draws or sounds them;
+  // left out of this set, each held every mana tap for an empty 200 ms step
+  // before the card turned.
+  "ManaAbilityProduced",
+  "TappedForMana",
   "DamageCleared",
   "CardsDrawn",
-  // CR 733.1: a cancelled cast is reported for a later cancel-return flight; until
-  // that consumer lands it animates nothing and must not queue an empty step.
-  "SpellCastCancelled",
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
@@ -86,6 +91,9 @@ const NON_VISUAL_EVENTS = new Set([
   "PhaseChanged",
   "PhaseChangedFor",
 ]);
+
+/** Skipped events that nevertheless keep what follows out of the beats before them. */
+const BEAT_ENDING_SILENT_EVENTS = new Set(["PhaseChanged", "PhaseChangedFor", "ManaAbilityProduced", "TappedForMana"]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
  *  activation is presented like the mana it adds (`ManaAdded` is non-visual),
@@ -132,12 +140,13 @@ interface NormalizeEventsOptions {
    *  here, and carried on each effect. Omitted by callers that have none
    *  (tests, previews): every combat hit then keeps today's fixed slam. */
   preEventState?: GameState | null;
+  skipBoardMotion?: boolean;
   postEventState?: GameState | null;
   skipDrawMotion?: boolean;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
-type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast">;
+type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
 
 /** A permanent's move off the battlefield. */
 function leavesBattlefield(event: AnimationEvent): event is Extract<AnimationEvent, { type: "ZoneChanged" }> {
@@ -941,12 +950,13 @@ function findFallbackRun(
 
 /** The spells announced in `events` whose cast is still pending after them. */
 function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState | null | undefined): Set<number> {
-  if (!state?.has_pending_cast) return new Set();
-  const spells = new Set(state.stack.filter((entry) => entry.kind.type === "Spell").map((entry) => entry.id));
+  // The engine's is_pending mark is the whole test: an Assist prompt pauses a spell the has_pending_cast flag does not cover.
+  const pending = pendingCastObjectId(state);
+  if (pending === null) return new Set();
   const cast = new Set(events.flatMap((event) => (event.type === "SpellCast" ? [event.data.object_id] : [])));
   return new Set(
     events.flatMap((event) =>
-      event.type === "StackPushed" && spells.has(event.data.object_id) && !cast.has(event.data.object_id)
+      event.type === "StackPushed" && event.data.object_id === pending && !cast.has(event.data.object_id)
         ? [event.data.object_id]
         : [],
     ),
@@ -1025,6 +1035,85 @@ function holdNamedGainsInReportOrder(
     moved = true;
   }
   return moved ? steps.filter((step) => step.effects.length > 0) : steps;
+}
+
+interface TargetsIllegalReport {
+  event: Extract<GameEvent, { type: "StackResolved" }>;
+  index: number;
+  stepIndex: number;
+}
+
+/** Attaches all-targets-illegal reports after every event is grouped, so a
+ *  report never affects another event's grouping or any step's duration. */
+function attachTargetsIllegalReports(
+  events: GameEvent[],
+  steps: AnimationStep[],
+  reports: readonly TargetsIllegalReport[],
+  pacingMultipliers: Record<PacingCategory, number>,
+): AnimationStep[] {
+  if (reports.length === 0) return steps;
+  const claimedExits = new Set<GameEvent>();
+  const exitForReport = new Map<TargetsIllegalReport, GameEvent>();
+  for (const report of reports) {
+    const objectId = report.event.data.object_id;
+    let exit: GameEvent | undefined;
+    for (let index = report.index - 1; index >= 0; index--) {
+      const candidate = events[index];
+      if (candidate.type === "ZoneChanged" && candidate.data.object_id === objectId
+        && candidate.data.from === "Stack" && !claimedExits.has(candidate)) {
+        exit = candidate;
+        break;
+      }
+    }
+    if (!exit) {
+      for (let index = report.index + 1; index < events.length; index++) {
+        const candidate = events[index];
+        if (candidate.type === "ZoneChanged" && candidate.data.object_id === objectId
+          && candidate.data.from === "Stack" && !claimedExits.has(candidate)) {
+          exit = candidate;
+          break;
+        }
+      }
+    }
+    if (exit) {
+      claimedExits.add(exit);
+      exitForReport.set(report, exit);
+    }
+  }
+
+  const stepByEvent = new Map<AnimationEvent, AnimationStep>();
+  for (const step of steps) {
+    for (const effect of step.effects) {
+      if (!stepByEvent.has(effect.event)) stepByEvent.set(effect.event, step);
+    }
+  }
+
+  const effectFor = (report: TargetsIllegalReport): StepEffect => ({
+    event: report.event,
+    duration: 0,
+    displayOnly: true,
+    targetsIllegalPacing: pacingMultipliers.effects,
+  });
+  const effectsByStep = new Map<AnimationStep, StepEffect[]>();
+  const trailing: StepEffect[] = [];
+  for (const report of reports) {
+    const exit = exitForReport.get(report);
+    // A report with no exit (an ability's) rides in the step that follows it, so
+    // it adds no beat before the commit. Only trailing reports get a step of
+    // their own, which the dispatcher shows without waiting.
+    const step = (exit ? stepByEvent.get(exit) : undefined) ?? steps[report.stepIndex];
+    if (step) {
+      let effects = effectsByStep.get(step);
+      if (!effects) effectsByStep.set(step, effects = []);
+      effects.push(effectFor(report));
+    } else {
+      trailing.push(effectFor(report));
+    }
+  }
+  for (const [step, effects] of effectsByStep) {
+    step.effects.unshift(...effects);
+  }
+  return trailing.length === 0 ? steps : [...steps, { effects: trailing, duration: 0 }];
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,6 +1224,7 @@ export function normalizeEvents(
   );
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
+  const targetsIllegalReports: TargetsIllegalReport[] = [];
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);
   }
@@ -1164,6 +1254,10 @@ export function normalizeEvents(
     }
 
     const event = events[index];
+    if (event.type === "StackResolved" && event.data.outcome === "AllTargetsIllegal") {
+      targetsIllegalReports.push({ event, index, stepIndex: steps.length });
+      continue;
+    }
     if (event.type === "CardDrawn") {
       if (!pairedMarkers.has(event)) {
         const audible: StepEffect = { event, duration: 0 };
@@ -1173,13 +1267,41 @@ export function normalizeEvents(
       }
       continue;
     }
+    if (event.type === "LandPlayed") {
+      // Preserve the engine's land-play sound, not an empty beat before the
+      // paired ZoneChanged can land on the committed board.
+      const audible: StepEffect = { event, duration: 0 };
+      const step = openStep();
+      if (step) step.effects.push(audible);
+      else steps.push({ effects: [audible], duration: 0 });
+      continue;
+    }
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
     if (isNonVisualEvent(event) && !isAnnouncement) {
-      if (event.type === "PhaseChanged" || event.type === "PhaseChangedFor") boundary = steps.length;
+      // A skipped event that ended a beat still ends it: without its step, the
+      // next source's life payment would merge into this one's.
+      if (BEAT_ENDING_SILENT_EVENTS.has(event.type)) boundary = steps.length;
       continue;
     }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
+    if (isBoardFlightEvent(event, options?.postEventState)) {
+      // The event decides the candidate stack-layout time; the presenter drops
+      // it when the slide or flight is not actually shown. A cancelled cast's
+      // flight is presentation-only after its commit, so its step has no wait.
+      // No stack counts.
+      const pace = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
+      effect.boardFlightPacing = pace;
+      // A cancelled cast commits at once and its return flight tails the commit:
+      // keep the pacing for the flight, but reserve no stack-slide wait.
+      if (event.type === "SpellCastCancelled") {
+        effect.duration = 0;
+      } else {
+        const cue = stackSlideCue([effect]);
+        effect.duration = cue ? Math.round((cue.delay + BOARD_STACK_SLIDE_MS) * pace) : 0;
+      }
+    }
+
     const departure = departurePairs.get(event);
     if (event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed") {
       effect.reportedBattlefieldExit = departure?.move.data.to ?? null;
@@ -1339,5 +1461,8 @@ export function normalizeEvents(
     step.duration = stepDuration(step.effects);
   }
 
-  return holdNamedGainsInReportOrder(steps, options?.preEventState);
+  return holdNamedGainsInReportOrder(
+    attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),
+    options?.preEventState,
+  );
 }

@@ -3650,7 +3650,7 @@ fn bane_armor_counts_once_in_both_legal_orders() {
         assert_eq!(zone_changes_of(&events, aura).len(), 1);
         assert_eq!(destroyed_reports_of(&events, aura), 1);
         assert_eq!(destroyed_reports_of(&events, thopter), 0);
-        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == bane)));
+        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == aura && *source == bane)));
         assert_eq!(
             runner.state().objects[&bane]
                 .counters(Reader::Outside)
@@ -4347,7 +4347,7 @@ fn d16_outer_prevention_stays_silent() {
     assert_eq!(destroyed_reports_of(&events, a), 1);
     assert_eq!(destroyed_reports_of(&events, b), 0);
     assert_eq!(zone_changes_of(&events, a).len(), 1);
-    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == a && *source == doom)));
+    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == a && *source == doom)));
     assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Destroy, source_id, .. } if *source_id == doom)).count(), 1);
 }
 #[test]
@@ -4486,7 +4486,7 @@ fn targeted_multi_destroy_skips_pause_probe() {
         assert!(runner.state().players[1].graveyard.contains(&id));
         assert_eq!(zone_changes_of(&events, id).len(), 1);
         assert_eq!(destroyed_reports_of(&events, id), 1);
-        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == id && *source == spite)));
+        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == id && *source == spite)));
     }
     assert_eq!(runner.state().players[0].life, life - 5);
     assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Destroy, source_id, .. } if *source_id == spite)).count(), 1);
@@ -4554,7 +4554,7 @@ fn decree_singleton_standalone_skips_pause_probe() {
     assert!(runner.state().players[0].hand.contains(&top));
     assert_eq!(zone_changes_of(&events, bear).len(), 1);
     assert_eq!(destroyed_reports_of(&events, bear), 1);
-    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == bear && *source == decree)));
+    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == bear && *source == decree)));
     let completions: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
@@ -4718,7 +4718,7 @@ fn d12_sba_lethal_death_emits_source_none_once() {
     let events = resolve_prompts_and_triggers(&mut runner, events);
     assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
     assert_eq!(destroyed_reports_of(&events, victim), 1);
-    assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == victim)));
+    assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == victim)));
 }
 #[test]
 fn d13_sba_batch_pause_collects_destroyed_trigger() {
@@ -5222,6 +5222,7 @@ fn bane_count_case(rest_in_peace: bool) {
             .iter()
             .any(|e| matches!(e, GameEvent::CreatureDestroyed {
             object_id, source_id: Some(source),
+            ..
         } if *object_id == id && *source == bane)));
         assert!(events.iter().any(|e| matches!(e, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to, .. }
             if *object_id == id && *to == if rest_in_peace { Zone::Exile } else { Zone::Graveyard })));
@@ -5251,7 +5252,7 @@ fn bane_count_case(rest_in_peace: bool) {
     );
     for id in [battlesphere, leyline].into_iter().chain(rip) {
         assert_eq!(destroyed_reports_of(&events, id), 1);
-        assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == id && *source == bane)));
+        assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == id && *source == bane)));
     }
 }
 #[test]

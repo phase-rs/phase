@@ -296,8 +296,31 @@
     },
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Diseño del tablero" },
-    "layout": { "label": "Diseño", "columns": "Columnas", "maxPerRow": "Máximo de columnas por fila", "decreaseMaxPerRow": "Reducir máximo de columnas por fila", "increaseMaxPerRow": "Aumentar máximo de columnas por fila" },
-    "sort": { "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de maná", "color": "Color", "rarity": "Rareza", "type": "Tipo" },
+    "layout": { "label": "Diseño", "columns": "Columnas", "maxPerRow": "Máximo de columnas por fila", "decreaseMaxPerRow": "Reducir máximo de columnas por fila", "increaseMaxPerRow": "Aumentar máximo de columnas por fila", "sort": "Ordenar" },
+    "builderLayout": { "label": "Diseño", "rail": "Mazo lateral", "boards": "Tableros", "columns": "Columnas", "stacks": "Pilas", "list": "Lista", "inspector": "Inspector", "settings": "Ajustes de diseño" },
+    "inspector": { "rail": "Carta y mazo", "stats": "Estadísticas", "empty": "Pasa el cursor o enfoca una carta para examinarla." },
+    "phoneLayout": { "tabs": "Pestañas", "drawer": "Cajón" },
+    "drawer": { "label": "Mazo", "view": "Ver mazo", "done": "Listo" },
+    "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
+    "filters": {
+      "label": "Filtros",
+      "search": "Buscar nombres de cartas",
+      "colors": "Colores",
+      "types": "Tipos",
+      "rarities": "Rarezas",
+      "min": "Valor de maná mínimo",
+      "max": "Valor de maná máximo",
+      "showing": "Mostrando {{shown}} de {{total}}",
+      "reset": "Restablecer",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Después ordenar por",
+      "swap": "Intercambiar agrupación y orden",
+      "name": "Nombre",
+      "none": "Ninguno",
+      "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de maná", "color": "Color", "rarity": "Rareza", "type": "Tipo"
+    },
     "rows": { "label": "Filas del tablero", "one": "Una fila", "two": "Dos filas" },
     "rowHeaders": { "creatures": "Criaturas", "nonCreatures": "No criaturas" },
     "columns": { "label": "Columnas del tablero", "add": "Añadir columna", "removeFinal": "Quitar última columna", "removeHeader": "Quitar columna {{column}}" },
@@ -321,6 +344,7 @@
     "drag": { "started": "Arrastrando {{card}}.", "target": "Soltar en {{zone}}, columna {{column}}.", "success": "Se eligió {{card}}.", "moved": "Se movió {{card}}.", "cancelled": "Elección cancelada.", "rejected": "No se pudo elegir {{card}} y se restauró.", "dispatchError": "No se pudo enviar {{card}}. Inténtalo de nuevo." },
     "announcement": {
       "moved": "Se movió {{card}} a {{zone}}, columna {{column}}, posición {{position}}.",
+      "movedToSurface": "Se movió {{card}} a {{zone}} ({{surface}}).",
       "columnRemoved": "Se quitó la columna {{column}} y se reconstruyó el tablero."
     }
   },
@@ -334,6 +358,11 @@
     "versus": "contra"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Criaturas",
+      "spells": "Hechizos que no son criatura",
+      "lands": "Tierras"
+    },
     "clearDeck": "Vaciar mazo",
     "undoClear": "Deshacer",
     "basicLandsCount_one": "Tierras básicas ({{count}})",

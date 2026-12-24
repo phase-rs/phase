@@ -235,6 +235,7 @@ pub mod turns;
 pub mod un_actions;
 pub mod visibility;
 pub(crate) mod wish_scope;
+pub(crate) mod x_funding;
 pub mod zone_pipeline;
 // Zone-mutation primitives. Production code outside the engine crate must go
 // through zone_pipeline::move_object — the module is only public to test
@@ -264,7 +265,7 @@ pub use bracket_estimate::{
     Barometer, BarometerAuthority, BracketAxis, BracketCheck, BracketCheckOutcome, BracketCoverage,
     BracketEstimate, BracketEstimateRequest, ComboBarometer, ComboCheck, ComboDeclaration,
     ComboFloorRule, ComboFloorTrigger, ComboWindow, CommanderBracketTier, DeclarationVerdict,
-    EstimateConfidence, FloorRule, FloorRuleSource, EARLY_ASSEMBLE_CEILING,
+    EstimateConfidence, FloorRule, FloorRuleSource,
 };
 pub use bracket_explanation::{
     BracketCard, BracketCardRole, BracketCut, BracketExplanation, BracketLadderStep, BracketReason,

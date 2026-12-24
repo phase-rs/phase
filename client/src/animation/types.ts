@@ -84,6 +84,10 @@ export interface StepEffect {
   reportedBattlefieldExit?: Zone | null;
   /** Category pacing for an uncovered departure; zero means commit without motion. */
   quietRemovalPacing?: number;
+  /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
+  boardFlightPacing?: number;
+  /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
+  targetsIllegalPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
@@ -138,7 +142,6 @@ export const EVENT_DURATIONS: Record<string, number> = {
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,
-  SpellCast: 500,
   CreatureDestroyed: 400,
   TokenCreated: 400,
   CounterAdded: 200,

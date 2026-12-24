@@ -914,6 +914,7 @@ fn sacrifice_observer_fires_once_per_event() {
     let event = GameEvent::PermanentSacrificed {
         object_id: victim,
         player_id: PlayerId(0),
+        incarnation: None,
     };
 
     process_triggers(&mut state, &[event]);
@@ -1025,7 +1026,14 @@ fn panharmonicon_still_doubles_after_dedup() {
         obj.static_definitions.push(
             crate::types::ability::StaticDefinition::new(StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::new(
+                            crate::types::ability::TypeFilter::AnyOf(vec![
+                                crate::types::ability::TypeFilter::Artifact,
+                                crate::types::ability::TypeFilter::Creature,
+                            ]),
+                        ),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
             })
@@ -1389,7 +1397,14 @@ fn panharmonicon_does_not_double_attack_triggers() {
     let _panh = install_doubler(
         &mut state,
         TriggerCause::EntersBattlefield {
-            core_types: vec![CoreType::Artifact, CoreType::Creature],
+            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                crate::types::ability::TypedFilter::new(crate::types::ability::TypeFilter::AnyOf(
+                    vec![
+                        crate::types::ability::TypeFilter::Artifact,
+                        crate::types::ability::TypeFilter::Creature,
+                    ],
+                )),
+            ),
             entrant: crate::types::statics::CausingObject::Any,
         },
     );
@@ -1933,7 +1948,14 @@ fn isshin_and_panharmonicon_only_isshin_matches_attack_event() {
     let _panh = install_doubler(
         &mut state,
         TriggerCause::EntersBattlefield {
-            core_types: vec![CoreType::Artifact, CoreType::Creature],
+            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                crate::types::ability::TypedFilter::new(crate::types::ability::TypeFilter::AnyOf(
+                    vec![
+                        crate::types::ability::TypeFilter::Artifact,
+                        crate::types::ability::TypeFilter::Creature,
+                    ],
+                )),
+            ),
             entrant: crate::types::statics::CausingObject::Any,
         },
     );
@@ -2651,6 +2673,7 @@ fn issue_451_who_controls_sacrifice_trigger_gates_at_runtime() {
     let sac_event = GameEvent::PermanentSacrificed {
         object_id: ObjectId(777),
         player_id: sacrificer,
+        incarnation: None,
     };
 
     // No one controls an artifact → the who-controls intervening-if fails.

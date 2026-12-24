@@ -38,7 +38,7 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const payload = (index: number) => ({ type: "DecideOptionalCost", data: { index } });
 
 it.each([0, 1])("reversed answers still dispatch index %i", (index) => {
-  for (const frame of [capturedKicker("Kavu"), capturedKicker("Archangel")]) {
+  for (const frame of [capturedKicker("Burst"), capturedKicker("Kavu"), capturedKicker("Archangel")]) {
     frame.view.outcomes.reverse();
     publish(frame);
     render(<OptionalCostModal />);
@@ -52,7 +52,7 @@ it.each([0, 1])("reversed answers still dispatch index %i", (index) => {
 });
 
 it.each(["Enter", " "])("held keys across refresh %j", (key) => {
-  for (const frame of [capturedKicker("Kavu"), capturedKicker("ChaliceOnce")]) {
+  for (const frame of [capturedKicker("Burst"), capturedKicker("Kavu"), capturedKicker("ChaliceOnce")]) {
     publish(frame);
     render(<OptionalCostModal />);
     const rows = [button(/^Kick/), button(/Continue|Stop/)];
@@ -103,7 +103,7 @@ it.each(["presentation", "opportunity", "waiting"])("resets only at a new %s occ
 });
 
 it.each(["close", "backdrop", "Escape"])("only cancels via %s", (how) => {
-  for (const frame of [capturedKicker("Kavu"), capturedKicker("ChaliceTwice"), capturedKicker("Cascade")]) {
+  for (const frame of [capturedKicker("Burst"), capturedKicker("Kavu"), capturedKicker("ChaliceTwice"), capturedKicker("Cascade")]) {
     publish(frame);
     render(<OptionalCostModal />);
     if (how === "close") fireEvent.click(button("Close"));
@@ -212,7 +212,7 @@ it("falls back when the current price and the offer both omit generic", () => {
 
 it.each(["safe", "discards", undefined] as const)("rejects a %s kicker tone on either answer", (tone) => {
   for (const index of [0, 1]) {
-    const frame = capturedKicker("Kavu");
+    const frame = capturedKicker("Burst");
     frame.view.outcomes[index].tone = tone as never;
     publish(frame);
     render(<OptionalCostModal />);
@@ -225,7 +225,7 @@ it.each(["safe", "discards", undefined] as const)("rejects a %s kicker tone on e
 
 it.each(["absent", "draw", "unknown", "cost", "family", "missing", "source id", "owner", "answer", "malformed", "duplicate", "extra", "swapped", "stale"])(
   "keeps indexed legacy buttons on %s presentation", (bad) => {
-    const frame = capturedKicker("Kavu");
+    const frame = capturedKicker("Burst");
     const { view } = frame;
     const [yes, no] = view.outcomes;
     switch (bad) {
@@ -305,6 +305,103 @@ it.each(SUPPORTED_LNGS)("localizes every declaration without fallback in %s", as
     fireEvent.click(row(yes));
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(0));
     dispatch.mockClear();
+    cleanup();
+  }
+});
+
+const names = ["Kick this spell", "Continue without kicking"];
+const lines = ["Deal 4 damage if it resolves", "Deal 2 damage if it resolves"];
+
+it.each([false, true])("keeps damage with its answer through refresh (reversed %s)", (reverse) => {
+  for (const index of [0, 1]) {
+    const frame = capturedKicker("Burst");
+    if (reverse) frame.view.outcomes.reverse();
+    publish(frame);
+    render(<OptionalCostModal />);
+    expect(imageRequest).toHaveBeenCalledWith("Burst Lightning", expect.objectContaining({ size: "normal" }));
+    expect(inspectHoverProps).toHaveBeenCalledWith(frame.wait.data.pending_cast.object_id);
+    for (const visible of [true, false, true]) {
+      const next = structuredClone(frame);
+      if (!visible) for (const { label } of next.view.outcomes) Reflect.deleteProperty(label, "damage_instruction");
+      publish(next);
+      names.forEach((name, i) => {
+        const row = button(name);
+        expect(row).toHaveAccessibleName(name);
+        if (visible) {
+          expect(row).toHaveAccessibleDescription(lines[i]);
+          expect(row).toContainElement(screen.getByText(lines[i]));
+        } else {
+          expect(row).not.toHaveAccessibleDescription();
+          expect(screen.queryByText(lines[i])).toBeNull();
+        }
+      });
+    }
+    fireEvent.click(button(names[index]));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(index));
+    dispatch.mockClear();
+    cleanup();
+  }
+});
+
+it.each([0, 1])("drops both instructions on malformed partner %i", (index) => {
+  for (const bad of [undefined, null, 1, [], {}, { amount: 4, type: "Other" }, { amount: 4, extra: true },
+    ...[false, 0, -1, 1.5, "4", 2147483648, 4294967296, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity].map((amount) => ({ amount }))]) {
+    const frame = capturedKicker("Burst");
+    const { label } = frame.view.outcomes[index];
+    if (bad === undefined) Reflect.deleteProperty(label, "damage_instruction");
+    else Object.assign(label, { damage_instruction: bad });
+    publish(frame);
+    render(<OptionalCostModal />);
+    expect(screen.queryByText(/damage if it resolves/)).toBeNull();
+    for (const name of names) expect(button(name)).not.toHaveAccessibleDescription();
+    for (const [i, name] of [...names, "Close"].entries()) {
+      fireEvent.click(button(name));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(i === 2 ? { type: "CancelCast" } : payload(i));
+      dispatch.mockClear();
+    }
+    cleanup();
+  }
+});
+
+it.each(["Archangel", "ChaliceOnce", "BurstHidden"] as const)("rejects a pair without a visible single kicker on %s", (name) => {
+  const frame = capturedKicker(name);
+  frame.view.outcomes.forEach(({ label }, i) => Object.assign(label, { damage_instruction: { amount: i + 2 } }));
+  publish(frame);
+  render(<OptionalCostModal />);
+  expect(screen.queryByText(/damage if it resolves/)).toBeNull();
+  fireEvent.click(button(/^(Kick|Choose)/));
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(0));
+});
+
+it.each([null, { name: "Disclosed", object_id: null }, { name: "", object_id: 1 },
+  { name: "  ", object_id: 1 }, { name: "Burst Lightning", object_id: 0 },
+  { name: "Burst Lightning", object_id: -1 }])("withholds instructions and preview for %j", (source) => {
+  const frame = capturedKicker("Burst");
+  frame.view.source = source;
+  if (source?.object_id != null) frame.wait.data.pending_cast.object_id = source.object_id;
+  publish(frame);
+  render(<OptionalCostModal />);
+  expect(screen.queryByText(/damage if it resolves/)).toBeNull();
+  expect(imageRequest).not.toHaveBeenCalled();
+  expect(inspectHoverProps).not.toHaveBeenCalled();
+  expect(button(source?.object_id == null ? names[0] : /kick it/i)).toBeEnabled();
+});
+
+it.each(SUPPORTED_LNGS)("localizes damage without fallback in %s", async (lng) => {
+  const local = i18n.cloneInstance({ lng, fallbackLng: false });
+  await local.changeLanguage(lng);
+  const t = local.getFixedT(lng, "game", "optionalCost.kicker");
+  const frame = capturedKicker("Burst");
+  for (const amounts of [[4, 2], [1, 2147483647]]) {
+    frame.view.outcomes.forEach(({ label }, i) => Object.assign(label, { damage_instruction: { amount: amounts[i] } }));
+    publish(frame);
+    render(<I18nextProvider i18n={local}><OptionalCostModal /></I18nextProvider>);
+    for (const [i, name] of [t("kick"), t("without")].entries()) {
+      const line = t("damage", { count: amounts[i] });
+      expect(line).toContain(String(amounts[i]));
+      expect(button(name)).toHaveAccessibleDescription(line);
+      expect(button(name)).toContainElement(screen.getByText(line));
+    }
     cleanup();
   }
 });

@@ -45,7 +45,7 @@ use crate::types::ability::{
     SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
     SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
     TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -60,7 +60,9 @@ use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, Prote
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, CostReductionReach, RuleModExemptionAction, StaticMode,
+};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 use nom::branch::alt;
@@ -2195,6 +2197,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
         }
@@ -4380,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -5325,6 +5331,9 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
     }
+    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
+        d.push(("zone change occurrence".into(), "first each turn".into()));
+    }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
     if let Some(threshold) = &trig.blocker_count {
@@ -5669,6 +5678,7 @@ fn fmt_trigger_condition(
         TC::ControlsNone { filter } => format!("you control no {}", fmt_target(filter)),
         TC::AttackedThisTurn => "attacked this turn".into(),
         TC::SourceAttackedThisCombat => "source attacked this combat".into(),
+        TC::SourceBlockedThisCombat => "source blocked this combat".into(),
         TC::FirstCombatPhaseOfTurn => "first combat phase of the turn".into(),
         TC::CastSpellThisTurn { filter } => match filter {
             Some(f) => format!("cast a {} spell this turn", fmt_target(f)),
@@ -9220,21 +9230,25 @@ enum AbilityNodeGap<'a> {
     UnboundControlRecipient,
 }
 
-/// The coverage label for a GiveControl whose player recipient ("target player", "target
-/// opponent", "an opponent") is never announced or chosen: `resolve_give` binds it only when
-/// exactly one player qualifies, so it fails with two or more qualifying players (every game for
-/// "target player").
+/// The coverage label for a GiveControl whose player recipient ("an opponent") is
+/// never announced or chosen: `resolve_give` binds it only when exactly one
+/// player qualifies, so it fails with two or more qualifying players.
+/// Declared recipients ("target player", "target opponent") announce via slots
+/// and retired from this gap; the label key stays stable.
 pub const GIVE_CONTROL_UNBOUND_RECIPIENT_GAP: &str = "Effect:give_control_unbound_recipient";
 
-/// CR 601.2c / CR 608.2d: a "target player/opponent" or "an opponent" recipient that no target
-/// slot or choice binds, so `unique_recipient_from_filter` resolves it only when one player
-/// qualifies.
+/// CR 601.2c / CR 608.2d: a still-unbound GiveControl recipient — bare
+/// `TargetFilter::Opponent` ("an opponent"), or a declared-target shape the
+/// announcement gate does not fire on — that no target slot or choice binds,
+/// so `unique_recipient_from_filter` resolves it only when one player
+/// qualifies. Reuses the gate as the single authority.
 fn give_control_recipient_is_unbound(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::GiveControl { recipient, .. }
-            if matches!(recipient, TargetFilter::Player)
-                || crate::types::ability::payer_is_declared_target(recipient)
+            if matches!(recipient, TargetFilter::Opponent)
+                || (crate::types::ability::payer_is_declared_target(recipient)
+                    && crate::types::ability::give_control_recipient_slot_filter(effect).is_none())
     )
 }
 
@@ -11698,14 +11712,6 @@ enum StructuralFeature {
     /// target cards from your graveyard into your library", Transcendent
     /// Dragon's ", then you may cast it without paying its mana cost".
     CounterExileRiderTailDropped,
-    /// CR 615.7: several sources of one simultaneous damage instruction can deal damage to one
-    /// recipient (Allies at Last: "each deal damage equal to their power to target creature";
-    /// Rakdos Charm: "Each creature deals 1 damage to its controller"). A limited shield there
-    /// ("Prevent the next 4 damage") may be split among those sources, as the recipient's
-    /// controller chooses; the engine offers which source's damage the shield meets first and
-    /// spends it on that damage in full. The card parses, and with no limited shield on a shared
-    /// recipient it works, so nothing else in coverage can see it.
-    SharedShieldSplitUnoffered,
     /// CR 614.6 + CR 615.5 + CR 616.1: a combat damage substitute can move a chosen or
     /// filtered permanent other than its own source off the battlefield during the modified
     /// damage event. Combat may run another recipient's prevention rider before that move,
@@ -11736,7 +11742,6 @@ impl StructuralFeature {
             }
             InertProtectionQualityGrant => "structural:inert_protection_quality_grant",
             CounterExileRiderTailDropped => "structural:counter_exile_rider_tail_dropped",
-            SharedShieldSplitUnoffered => "structural:shared_shield_split_unoffered",
             DamageSubstituteCrossRecipientOrder => {
                 "structural:damage_substitute_cross_recipient_order"
             }
@@ -11769,11 +11774,6 @@ impl StructuralFeature {
             // `event_source_lift_referent_stops::transcendent_dragon_does_not_run_the_cast_coverage_reports_as_a_gap`
             // (Transcendent Dragon's cast is never offered).
             CounterExileRiderTailDropped => FeatureSupport::Unhandled,
-            // MEASURED UNHANDLED: `damage_substitution_replacements`
-            // (`a_batch_keeps_a_shared_shield_for_the_players_choice`: Mending Hands meets the
-            // Hill Giant's or the Rumbling Baloth's damage in full, giving 3/20 or 0/23; the
-            // 2-and-2 split, 2/21, is never offered).
-            SharedShieldSplitUnoffered => FeatureSupport::Unhandled,
             DamageSubstituteCrossRecipientOrder => FeatureSupport::Unhandled,
         }
     }
@@ -12203,19 +12203,6 @@ fn extract_ability_features_with_token_statics(
     if counter_exile_rider_drops_its_tail(def) {
         emit_structural(features, StructuralFeature::CounterExileRiderTailDropped);
     }
-    // CR 615.7: several sources of one instruction can hit one shielded recipient.
-    if matches!(
-        &*def.effect,
-        Effect::EachDealsDamageEqualToPower { .. }
-            | Effect::EachSourceDealsDamage { .. }
-            | Effect::DealDamage {
-                damage_source: Some(crate::types::ability::DamageSource::EachTarget),
-                ..
-            }
-    ) {
-        emit_structural(features, StructuralFeature::SharedShieldSplitUnoffered);
-    }
-
     // Condition
     if let Some(ref cond) = def.condition {
         emit_structural(features, StructuralFeature::Condition);
@@ -12565,6 +12552,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue
@@ -12818,6 +12806,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -13311,6 +13300,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         }
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
+        QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
         QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
@@ -13673,7 +13663,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::AnyPlayerAttackedYouLastTurn { .. } => {
             ("AnyPlayerAttackedYouLastTurn", Handled)
         }
-        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Unhandled),
+        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Handled),
         StaticCondition::UnlessPay { .. } => ("UnlessPay", Handled),
         // CR 903.3 / CR 903.3d: resolved by the `ControlsCommander` arm of
         // `layers::evaluate_condition_inner` (both ownership scopes).
@@ -15075,10 +15065,16 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("can't lose the game")
             }
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j: Mirror Gallery / Sakashima class — legend-rule exemption.
-            StaticMode::LegendRuleDoesntApply => {
-                effective_lower.contains("legend rule") && effective_lower.contains("doesn't apply")
-            }
+            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // covered textually by action so each unified action matches only its own
+            // printed predicate.
+            StaticMode::RuleModExemption { action } => match action {
+                RuleModExemptionAction::LegendRule => {
+                    effective_lower.contains("legend rule")
+                        && effective_lower.contains("doesn't apply")
+                }
+                RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+            },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
                     && effective_lower.contains("can't cause you to")
@@ -15376,7 +15372,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -17457,6 +17456,7 @@ mod tests {
         ];
         let mut paying = allowlisted();
         paying.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         });
@@ -17553,6 +17553,7 @@ mod tests {
             )
         };
         let rider = || UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         };
@@ -17766,7 +17767,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -18226,48 +18227,45 @@ mod tests {
         }
     }
 
-    /// CR 615.7: a damage instruction whose several sources can hit one recipient (Allies at
-    /// Last, Coordinated Clobbering's "They each deal damage", Rakdos Charm's third mode) is fenced as `shared_shield_split_unoffered`; a fight,
-    /// whose two sources each hit the other (Pit Fight), is not.
+    /// CR 615.7: all three simultaneous damage forms reach the shared shield choice.
     #[test]
-    fn a_shared_recipient_damage_instruction_is_a_coverage_gap() {
-        const TAG: &str = "structural:shared_shield_split_unoffered";
-        type Case = (&'static str, &'static str, &'static [&'static str], bool);
-        let cards: [Case; 4] = [
+    fn a_shared_recipient_damage_instruction_has_no_coverage_gap() {
+        let cards = [
             (
                 "Coordinated Clobbering",
                 "Tap one or two target untapped creatures you control. They each deal damage equal to their power to target creature an opponent controls.",
                 &["Sorcery"],
-                true,
             ),
             (
                 "Allies at Last",
                 "Affinity for Allies (This spell costs {1} less to cast for each Ally you control.)\nUp to two target creatures you control each deal damage equal to their power to target creature an opponent controls.",
                 &["Instant"],
-                true,
             ),
             (
                 "Rakdos Charm",
                 "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
                 &["Instant"],
-                true,
-            ),
-            (
-                "Pit Fight",
-                "Target creature you control fights another target creature. (Each deals damage equal to its power to the other.)",
-                &["Instant"],
-                false,
             ),
         ];
-        for (name, oracle, types, fenced) in cards {
+        for (name, oracle, types) in cards {
             let face = counter_rider_face(name, oracle, &[], types);
-            let mut features = HashMap::new();
-            extract_card_features(&face, &mut features);
-            assert_eq!(
-                features.get(TAG),
-                fenced.then_some(&FeatureSupport::Unhandled),
-                "{name}"
+            assert!(
+                face.abilities
+                    .iter()
+                    .any(|def| ability_tree_any(def, &|node| matches!(
+                        &*node.effect,
+                        Effect::EachDealsDamageEqualToPower { .. }
+                            | Effect::EachSourceDealsDamage { .. }
+                            | Effect::DealDamage {
+                                damage_source: Some(
+                                    crate::types::ability::DamageSource::EachTarget
+                                ),
+                                ..
+                            }
+                    ))),
+                "{name}: missing simultaneous damage"
             );
+            assert_eq!(card_face_gaps(&face), Vec::<String>::new(), "{name}");
         }
     }
 
@@ -18364,7 +18362,6 @@ mod tests {
     #[test]
     fn a_combat_damage_rider_choice_is_not_a_coverage_gap() {
         use crate::types::ability::SubAbilityLink;
-        const STRUCTURAL: &str = "ResolverFeature:structural:";
         for (name, oracle, keywords, types) in COMBAT_DAMAGE_RIDER_CASES {
             let mut face = counter_rider_face(name, oracle, keywords, types);
             // Reach guard: the parse holds its damage shield: a damage replacement with an action
@@ -18408,19 +18405,6 @@ mod tests {
             }
             assert_eq!(card_face_gaps(&face), expected_gaps, "{name}");
         }
-        // Instrument control: the structural family is reported where it applies (Rakdos Charm's
-        // `shared_shield_split_unoffered`), so the negative above is not vacuous.
-        let rakdos_charm = counter_rider_face(
-            "Rakdos Charm",
-            "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
-            &[],
-            &["Instant"],
-        );
-        let gaps = card_face_gaps(&rakdos_charm);
-        assert!(
-            gaps.iter().any(|gap| gap.starts_with(STRUCTURAL)),
-            "Rakdos Charm: a structural resolver gap: {gaps:?}"
-        );
     }
 
     /// CR 608.2c + CR 614.1a: the card-level verdict. Transcendent Dragon's
@@ -18510,7 +18494,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -19875,6 +19859,7 @@ mod tests {
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -19896,6 +19881,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let details = |attack_request: TokenAttackRequest| {
             let mut repl = ReplacementDefinition::new(ReplacementEvent::CreateToken);
@@ -21322,6 +21308,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -22397,6 +22384,82 @@ mod tests {
         }
     }
 
+    /// CR 702.29e: Sojourner's Companion, built through the production
+    /// MTGJSON→face path, is audited by `audit_semantic` with no finding and reads
+    /// supported with no gap in the coverage report. The in-tree counterpart of
+    /// `cargo semantic-audit` and of the card's `cargo coverage` row.
+    #[test]
+    fn sojourners_companion_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Sojourner's Companion";
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-oracle".to_string()),
+                scryfall_id: Some("sojourners-companion-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // The audit is live for this face. The appended line is synthetic, not card
+        // text: Sojourner's Companion prints only the two lines above, so no printed
+        // line can show the audit reporting a drop. It is the only silent drop, so
+        // the card's own two lines are covered.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach-guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
+    }
+
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`
     /// head must not be labelled as an event read; an event trigger's must.
     #[test]
@@ -22789,6 +22852,65 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             rarities: Default::default(),
             attraction_lights: vec![],
         }
+    }
+
+    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
+    /// action-specific — each action matches only its own printed predicate,
+    /// and each action's registry key stays supported.
+    #[test]
+    fn rule_mod_exemption_coverage_text_is_action_specific() {
+        use crate::parser::oracle_static::parse_static_line;
+
+        const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+        const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
+
+        let mut face = make_face();
+
+        // Zero-loyalty action: positive and wrong-action sibling.
+        let mut zero = parse_static_line(LURKER_LINE).expect("parsed Sanctum Lurker line");
+        assert_eq!(
+            zero.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
+        zero.description = None;
+        face.oracle_text = Some(LURKER_LINE.into());
+        face.static_abilities = vec![zero.clone()];
+        assert!(audit_card_lines(LURKER_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut zero_with_legend_action = zero;
+        zero_with_legend_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+        face.static_abilities = vec![zero_with_legend_action];
+        assert!(audit_card_lines(LURKER_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Legend-rule action: positive and wrong-action sibling.
+        let mut legend = parse_static_line(GALLERY_LINE).expect("parsed Mirror Gallery line");
+        assert_eq!(
+            legend.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+        legend.description = None;
+        face.oracle_text = Some(GALLERY_LINE.into());
+        face.static_abilities = vec![legend.clone()];
+        assert!(audit_card_lines(GALLERY_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut legend_with_zero_action = legend;
+        legend_with_zero_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        };
+        face.static_abilities = vec![legend_with_zero_action];
+        assert!(audit_card_lines(GALLERY_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
     }
 
     #[test]
@@ -24955,7 +25077,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -25036,7 +25158,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 
@@ -25214,6 +25336,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -25225,6 +25348,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),
@@ -30572,6 +30696,93 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
+    /// CR 503.1a + CR 611.3a: retain both the upkeep chain and the controlled toxic filter.
+    #[test]
+    fn corrupted_threshold_support_preserves_hive_and_nested_conditions() {
+        use crate::types::ability::{ControllerRef, FilterProp, TriggerConstraint, TypedFilter};
+        use crate::types::phase::Phase;
+        let hive = max_speed_matrix_face(
+            "Skrelv's Hive",
+            "At the beginning of your upkeep, you lose 1 life and create a 1/1 colorless Phyrexian Mite artifact creature token with toxic 1 and \"This token can't block.\"\nCorrupted — As long as an opponent has three or more poison counters, creatures you control with toxic have lifelink.",
+            &["Corrupted"], &["Enchantment"], &[]);
+        let [grant] = hive.static_abilities.as_slice() else {
+            panic!("expected one Hive static")
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(
+            grant.condition,
+            Some(StaticCondition::OpponentPoisonAtLeast { count: 3 })
+        );
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::WithKeyword {
+                        value: Keyword::Toxic(1)
+                    }])
+            ))
+        );
+        assert_eq!(
+            grant.modifications,
+            [ContinuousModification::AddKeyword {
+                keyword: Keyword::Lifelink
+            }]
+        );
+        let [upkeep] = hive.triggers.as_slice() else {
+            panic!("expected one Hive trigger")
+        };
+        assert_eq!(upkeep.mode, TriggerMode::Phase);
+        assert_eq!(upkeep.phase, Some(Phase::Upkeep));
+        assert_eq!(
+            upkeep.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let loss = upkeep.execute.as_deref().unwrap();
+        assert!(matches!(
+            loss.effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: Some(TargetFilter::Controller)
+            }
+        ));
+        let token = loss.sub_ability.as_deref().unwrap();
+        let Effect::Token {
+            keywords,
+            static_abilities,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            ..
+        } = token.effect.as_ref()
+        else {
+            panic!("expected one Mite for the controller")
+        };
+        assert!(keywords.contains(&Keyword::Toxic(1)));
+        assert!(static_abilities
+            .iter()
+            .any(|def| def.mode == StaticMode::CantBlock
+                && def.affected == Some(TargetFilter::SelfRef)));
+
+        let steed = max_speed_matrix_face(
+            "Incisor Steed",
+            "Vigilance\nCorrupted Metalcraft — As long as you control three or more artifacts and an opponent has three or more poison counters, Incisor Steed gets +3/+0.",
+            &["Corrupted Metalcraft", "Vigilance"], &["Artifact", "Creature"], &["Phyrexian", "Horse"]);
+        assert!(
+            matches!(&steed.static_abilities[0].condition, Some(StaticCondition::And { conditions }) if conditions.contains(&StaticCondition::OpponentPoisonAtLeast { count: 3 }))
+        );
+        for face in [&hive, &steed] {
+            let mut features = HashMap::new();
+            extract_card_features(face, &mut features);
+            assert_eq!(
+                features.get("static_condition:OpponentPoisonAtLeast"),
+                Some(&FeatureSupport::Handled),
+                "{features:?}"
+            );
+        }
+        let card = coverage_result_for_face(hive);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+    }
+
     /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent
     /// aggregates stay unhandled.
     #[test]
@@ -31816,10 +32027,13 @@ mod unpublished_event_source_tests {
         assert_eq!(audit_semantic(&db).total_supported_audited, 2);
     }
 
-    /// CR 601.2c / CR 608.2d: a `TargetFilter::Player` or declared-target player
-    /// recipient of GiveControl is a coverage gap; a context recipient is not.
+    /// CR 601.2c / CR 608.2d: announced GiveControl recipients ("target player",
+    /// "target opponent") claim slots and retired from the unbound-recipient
+    /// gap; bare-`Opponent` ("an opponent") recipients are still gapped; a
+    /// context recipient is not.
     #[test]
     fn give_control_player_recipient_is_an_unbound_recipient_gap() {
+        // Retired: declared recipients announce via slots (no gap).
         for (name, type_line, types, oracle) in [
             (
                 "Donate",
@@ -31838,6 +32052,38 @@ mod unpublished_event_source_tests {
                 "Artifact Creature — Bird",
                 &["Artifact", "Creature"][..],
                 "Flying\nWhenever this creature attacks, gain control of target permanent you own but don't control.\nDisguise {1}{U}\nWhen this creature is turned face up, target opponent gains control of any number of target permanents you control. Draw a card for each one they gained control of this way.",
+            ),
+            (
+                "Witch Hunt",
+                "Enchantment",
+                &["Enchantment"][..],
+                "Players can't gain life.\nAt the beginning of your upkeep, this enchantment deals 4 damage to you.\nAt the beginning of your end step, target opponent chosen at random gains control of this enchantment.",
+            ),
+        ] {
+            let face = parsed_face(name, type_line, types, oracle);
+            assert!(
+                !card_face_gaps(&face)
+                    .iter()
+                    .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
+                "{name}: {:?}",
+                card_face_gaps(&face)
+            );
+        }
+
+        // Retained: untargeted "an opponent" normalizes to bare `Opponent`,
+        // which no slot binds (still gapped).
+        for (name, type_line, types, oracle) in [
+            (
+                "Vislor Turlough",
+                "Legendary Creature — Rogue",
+                &["Creature"][..],
+                "Deal with the Black Guardian \u{2014} When Vislor Turlough enters, you may have an opponent gain control of it. If you do, it's goaded for as long as they control it.\nAt the beginning of your end step, draw a card, then you lose life equal to the number of cards in your hand.\nDoctor's companion (You can have two commanders if the other is the Doctor.)",
+            ),
+            (
+                "Khârn the Betrayer",
+                "Legendary Creature — Astartes Berserker",
+                &["Creature"][..],
+                "Berzerker \u{2014} Khârn the Betrayer attacks or blocks each combat if able.\nSigil of Corruption \u{2014} When you lose control of Khârn the Betrayer, draw two cards.\nThe Betrayer \u{2014} If damage would be dealt to Khârn the Betrayer, prevent that damage and an opponent of your choice gains control of it.",
             ),
         ] {
             let face = parsed_face(name, type_line, types, oracle);
@@ -31879,6 +32125,38 @@ mod unpublished_event_source_tests {
                 .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
             "{:?}",
             card_face_gaps(&kain)
+        );
+
+        // CR 115.1c + #8057/F2: Crown of Doom's "Target player other than
+        // this artifact's owner" subject fails closed to `Unimplemented`
+        // (honest) — no `GiveControl` node exists to retire, and the card
+        // stays unsupported.
+        let crown = parsed_face(
+            "Crown of Doom",
+            "Artifact",
+            &["Artifact"],
+            "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        );
+        let mut crown_give_control = false;
+        for def in crown
+            .abilities
+            .iter()
+            .chain(crown.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            for_each_ability_tree_node(def, TokenStaticTraversal::Include, &mut |node, _| {
+                crown_give_control |= matches!(&*node.effect, Effect::GiveControl { .. });
+            });
+        }
+        assert!(
+            !crown_give_control,
+            "Crown's exclusion subject fails closed: no GiveControl node: {:#?}",
+            crown.abilities
+        );
+        let trigger_registry = build_trigger_registry();
+        let static_registry = build_static_registry();
+        assert!(
+            !is_card_supported(&crown, &trigger_registry, &static_registry),
+            "Crown stays honestly unsupported"
         );
     }
 }

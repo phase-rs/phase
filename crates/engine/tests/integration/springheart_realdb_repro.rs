@@ -10,15 +10,16 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCondition, ContinuousModification, Effect, EffectOutcomeSignal, ResolvedAbility,
-    TargetFilter,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
-use engine::types::card_type::CoreType;
+use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastingVariant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
-    ReplacementChoiceKind, StackEntryKind, TriggerSourceContext, WaitingFor,
+    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, ReplacementChoiceKind, ShardChoice, StackEntryKind,
+    TriggerSourceContext, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1270,7 +1271,7 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
                 | MirrorAnswer::RefuseMissingObservation { legacy: true, .. }
         );
         if legacy {
-            project_v0140(wire, delver, face_up, transform, host == delver, parked);
+            project_v0140(wire, delver, face_up, transform, parked);
         } else if let MirrorAnswer::RefuseMissingObservation { .. }
         | MirrorAnswer::RestoreUnavailable
         | MirrorAnswer::RestoreReplacement = answer
@@ -1789,7 +1790,7 @@ fn mirror_mockery_legacy_grave_history(history: GraveyardHistory) {
     }
 
     let wire = &mut save["state"];
-    project_v0140(wire, donor, DELVER, false, true, false);
+    project_v0140(wire, donor, DELVER, false, false);
     if history == GraveyardHistory::JournalGap {
         let journal = &mut wire["resolved_rules_journal"];
         let ordinal = journal["next_command_ordinal"].as_u64().unwrap();
@@ -1817,7 +1818,7 @@ fn mirror_mockery_legacy_grave_history(history: GraveyardHistory) {
             }
             Err(PersistedRestoreError::UnsupportedStackObject(reason)) => {
                 assert!(
-                    reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:"),
+                    reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_COPY:"),
                     "unexpected compatibility refusal: {reason}"
                 );
             }
@@ -1988,7 +1989,7 @@ fn mirror_mockery_checked_front_departure(
     assert_mirror_copy_exiled(&mut current, mirror, other_face.map(|_| false));
 
     let mut legacy = save;
-    project_v0140(&mut legacy["state"], donor, donor_name, false, true, parked);
+    project_v0140(&mut legacy["state"], donor, donor_name, false, parked);
     if other_face.is_some() {
         assert_missing_donor_refused(legacy, mirror, parked, false);
     } else {
@@ -2218,7 +2219,7 @@ fn assert_missing_donor_refused(
 ) {
     match checked_restore(save) {
         Err(PersistedRestoreError::UnsupportedStackObject(reason)) => assert!(
-            reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:"),
+            reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_COPY:"),
             "unexpected compatibility refusal: {reason}"
         ),
         Err(other) => panic!("unexpected restore failure: {other}"),
@@ -2307,7 +2308,10 @@ fn set_departure_observation(
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
+        .find(|row| {
+            row["from_zone"] == "Battlefield"
+                && row["trigger_source_context"]["identity"]["reference"] == reference
+        })
         .expect("the exact battlefield departure");
     let observation = record
         .as_object_mut()
@@ -2329,8 +2333,41 @@ fn set_departure_observation(
         record.as_object_mut().unwrap().remove("departure_copy"),
         Some(observation)
     );
-    if let Some(replacement) = replacement {
-        record["departure_copy"] = replacement;
+    if let Some(replacement) = &replacement {
+        record["departure_copy"] = replacement.clone();
+    }
+    // An older writer wrote the same observation into every copy of the record,
+    // such as the departure event a pending trigger carries.
+    rewrite_departure_copies(wire, &reference, replacement.as_ref());
+}
+
+fn rewrite_departure_copies(value: &mut Value, donor: &Value, replacement: Option<&Value>) {
+    match value {
+        Value::Object(map) => {
+            let names_donor = map
+                .get("trigger_source_context")
+                .and_then(|context| context.pointer("/identity/reference"))
+                == Some(donor);
+            if names_donor && map.contains_key("departure_copy") {
+                match replacement {
+                    Some(replacement) => {
+                        map.insert("departure_copy".into(), replacement.clone());
+                    }
+                    None => {
+                        map.remove("departure_copy");
+                    }
+                }
+            }
+            for value in map.values_mut() {
+                rewrite_departure_copies(value, donor, replacement);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                rewrite_departure_copies(value, donor, replacement);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2339,7 +2376,6 @@ fn project_v0140(
     donor: ObjectIncarnationRef,
     face_up: &str,
     back_up: bool,
-    was_mirror_host: bool,
     parked: bool,
 ) {
     // v0.140.0 exports the trusted envelope with ResolutionStateWire v21.
@@ -2363,22 +2399,18 @@ fn project_v0140(
         context.get("transformed_permanent"),
         back_up.then_some(&Value::Bool(true))
     );
-    if was_mirror_host {
-        assert_eq!(
-            record["departure_copy"]["source"]["values"]["name"],
-            face_up
-        );
-    } else {
-        // This unrelated Delver left without attachments. The current writer
-        // records an explicitly unavailable source for that departure.
-        assert_eq!(record["departure_copy"], serde_json::json!({}));
-    }
+    assert_eq!(
+        record["departure_copy"]["source"]["values"]["name"],
+        face_up
+    );
     assert!(context.get("created_outside_game").is_none());
-    // The post-tag counter and layer grants are runtime-only. This board
-    // has no priority automation, cleanup, cast permission, or damage pause.
+    // The post-tag counter, layer grants and the touch receipt are runtime-only.
+    // This board has no priority automation, cleanup, cast permission, or damage
+    // pause.
     for field in [
         "priority_windows_opened",
         "priority_passing_interrupted",
+        "touch_receipt",
         "pending_cleanup_discards",
         "current_trigger_damage_total",
     ] {
@@ -2596,6 +2628,14 @@ fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
         for member in [alteration, serra, mirror.object_id] {
             assert!(record.co_departed.contains(&member));
         }
+        // CR 608.2h: the host's LKI keeps the values its departure observation read.
+        let host = record.trigger_source_context().unwrap().identity.reference;
+        let observed = serde_json::to_value(&record.departure_copy).unwrap();
+        let lki = &runner.state().lki_copiable_values_by_incarnation[&bear][&host.incarnation];
+        assert_eq!(
+            (lki.name.as_str(), &observed["source"]["values"]["name"]),
+            ("Serra Angel", &Value::from("Serra Angel"))
+        );
         // CR 608.2h + CR 707.2: even if Alteration's cleanup ran first, the
         // host's copiable characteristics are from before the shared event.
         answer_mirror_copy(&mut runner, mirror, true);
@@ -2613,4 +2653,604 @@ fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
         let token = token.id;
         assert_exile_at_end_combat(&mut runner, mirror, token);
     }
+}
+
+const RATADRABIK: &str = "Ratadrabik of Urborg";
+const SHEPHERD: &str = "Nightmare Shepherd";
+const ETALI: &str = "Etali, Primal Conqueror";
+const BOROMIR: &str = "Boromir, Warden of the Tower";
+const DELVER: &str = "Delver of Secrets";
+
+/// P0 controls `copiers` and `donors`; P1 casts Murder at each donor in turn,
+/// and P0 passes until it resolves.
+fn murder_donors(copiers: &[&str], donors: &[&str]) -> (GameRunner, Vec<ObjectIncarnationRef>) {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for copier in copiers {
+        scenario.add_real_card(P0, copier, Zone::Battlefield, db);
+    }
+    let donors: Vec<ObjectId> = donors
+        .iter()
+        .map(|donor| scenario.add_real_card(P0, donor, Zone::Battlefield, db))
+        .collect();
+    let murders: Vec<ObjectId> = donors
+        .iter()
+        .map(|_| scenario.add_real_card(P1, "Murder", Zone::Hand, db))
+        .collect();
+    for _ in 0..3 {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let refs = donors
+        .iter()
+        .map(|&donor| current_ref(&runner, donor))
+        .collect();
+    for (&donor, &murder) in donors.iter().zip(&murders) {
+        pass_from(&mut runner, P0);
+        fund(
+            &mut runner,
+            P1,
+            &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+        );
+        runner.cast(murder).target_object(donor).commit();
+        pass_from(&mut runner, P1);
+        pass_from(&mut runner, P0);
+        assert_eq!(runner.state().objects[&donor].zone, Zone::Graveyard);
+    }
+    (runner, refs)
+}
+
+fn assert_departed_copy_refused(save: Value) {
+    match checked_restore(save) {
+        Err(PersistedRestoreError::UnsupportedStackObject(reason)) => assert!(
+            reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_COPY:"),
+            "unexpected compatibility refusal: {reason}"
+        ),
+        Err(other) => panic!("unexpected restore failure: {other}"),
+        Ok(_) => panic!("restore admitted a copy whose donor's faces were not recorded"),
+    }
+}
+
+/// Passes until the stack is empty, accepting every optional effect and
+/// choosing the first offered cards.
+fn settle_accepting(runner: &mut GameRunner) {
+    for _ in 0..32 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::ChooseFromZoneChoice { cards, count, .. } => GameAction::SelectCards {
+                cards: cards.iter().take(*count).copied().collect(),
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("legal action");
+    }
+    panic!("the stack did not empty");
+}
+
+fn restore_and_settle(save: Value) -> GameRunner {
+    let mut runner = checked_restore(save).expect("restore the saved game");
+    settle_accepting(&mut runner);
+    runner
+}
+
+fn token_faces(runner: &GameRunner) -> (String, Option<String>) {
+    let token = only_battlefield_token(runner);
+    (
+        token.name.clone(),
+        token.back_face.as_ref().map(|face| face.name.clone()),
+    )
+}
+
+#[test]
+fn ratadrabik_v0149_save_of_a_destroyed_etali_is_refused() {
+    let (mut runner, donors) = murder_donors(&[RATADRABIK], &[ETALI]);
+    let save = capture_save(&mut runner);
+    for observation in [Some(serde_json::json!({})), None] {
+        let mut projected = save.clone();
+        set_departure_observation(&mut projected["state"], donors[0], observation);
+        assert_departed_copy_refused(projected);
+    }
+    // CR 707.8a: the same save with its observation copies both faces.
+    let runner = restore_and_settle(save);
+    assert_eq!(
+        token_faces(&runner),
+        (ETALI.to_owned(), Some("Etali, Primal Sickness".to_owned()))
+    );
+}
+
+#[test]
+fn ratadrabik_v0149_save_of_a_destroyed_single_faced_card_still_loads() {
+    // CR 707.2: a single-faced card's last-known values are the whole copy.
+    let (mut runner, donors) = murder_donors(&[RATADRABIK], &[BOROMIR]);
+    let mut save = capture_save(&mut runner);
+    set_departure_observation(&mut save["state"], donors[0], Some(serde_json::json!({})));
+    let runner = restore_and_settle(save);
+    assert_eq!(token_faces(&runner), (BOROMIR.to_owned(), None));
+    assert!(!only_battlefield_token(&runner)
+        .card_types
+        .supertypes
+        .contains(&Supertype::Legendary));
+}
+
+#[test]
+fn ratadrabik_v0149_save_reads_only_the_departure_its_trigger_names() {
+    // CR 603.2: Delver is not legendary, so only Boromir's death triggered Ratadrabik and "that creature" is Boromir.
+    let (mut runner, donors) = murder_donors(&[RATADRABIK], &[DELVER, BOROMIR]);
+    assert_eq!(runner.state().stack.len(), 1);
+    let mut save = capture_save(&mut runner);
+    for &donor in &donors {
+        set_departure_observation(&mut save["state"], donor, Some(serde_json::json!({})));
+    }
+    let runner = restore_and_settle(save);
+    assert_eq!(token_faces(&runner), (BOROMIR.to_owned(), None));
+}
+
+#[test]
+fn ratadrabik_v0149_save_at_trigger_ordering_needs_the_donors_faces() {
+    let (mut runner, donors) = murder_donors(&[RATADRABIK, SHEPHERD], &[ETALI]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OrderTriggers { player: P0, .. }
+    ));
+    assert!(runner.state().pending_trigger_order.is_some());
+    assert!(runner.state().stack.is_empty());
+    let save = capture_save(&mut runner);
+    let mut projected = save.clone();
+    set_departure_observation(
+        &mut projected["state"],
+        donors[0],
+        Some(serde_json::json!({})),
+    );
+    assert_departed_copy_refused(projected);
+    assert!(checked_restore(save).is_ok());
+}
+
+#[test]
+fn nightmare_shepherd_v0149_save_copying_a_destroyed_card_needs_its_faces() {
+    let (mut runner, donors) = murder_donors(&[SHEPHERD], &[DELVER]);
+    let mut save = capture_save(&mut runner);
+    set_departure_observation(&mut save["state"], donors[0], Some(serde_json::json!({})));
+    assert_departed_copy_refused(save);
+
+    let (mut runner, donors) = murder_donors(&[SHEPHERD], &["Grizzly Bears"]);
+    let mut save = capture_save(&mut runner);
+    set_departure_observation(&mut save["state"], donors[0], Some(serde_json::json!({})));
+    let runner = restore_and_settle(save);
+    assert_eq!(token_faces(&runner), ("Grizzly Bears".to_owned(), None));
+}
+
+#[test]
+fn nightmare_shepherd_v0149_save_at_its_exile_prompt_needs_the_donors_faces() {
+    let at_exile_prompt = |donor: &str| {
+        let (mut runner, donors) = murder_donors(&[SHEPHERD], &[donor]);
+        pass_from(&mut runner, P0);
+        pass_from(&mut runner, P1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+        (capture_save(&mut runner), donors[0])
+    };
+
+    let (save, donor) = at_exile_prompt(DELVER);
+    let mut projected = save.clone();
+    set_departure_observation(&mut projected["state"], donor, Some(serde_json::json!({})));
+    assert_departed_copy_refused(projected);
+    let runner = restore_and_settle(save);
+    assert_eq!(
+        token_faces(&runner),
+        (DELVER.to_owned(), Some("Insectile Aberration".to_owned()))
+    );
+
+    let (mut save, donor) = at_exile_prompt("Grizzly Bears");
+    set_departure_observation(&mut save["state"], donor, Some(serde_json::json!({})));
+    let runner = restore_and_settle(save);
+    assert_eq!(token_faces(&runner), ("Grizzly Bears".to_owned(), None));
+}
+
+#[test]
+fn furnace_blessed_conqueror_v0149_save_copying_itself_after_murder_needs_its_faces() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guardian = scenario.add_real_card(P0, "Sun-Blessed Guardian", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: guardian,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the transform ability");
+    while !runner.state().stack.is_empty()
+        || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+    {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayMana; shards.len()],
+            },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("legal action");
+    }
+    assert_eq!(
+        runner.state().objects[&guardian].name,
+        "Furnace-Blessed Conqueror"
+    );
+    let conqueror = current_ref(&runner, guardian);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(guardian, AttackTarget::Player(P1))])
+        .unwrap();
+    pass_from(&mut runner, P0);
+    runner.cast(murder).target_object(guardian).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    assert_eq!(runner.state().objects[&guardian].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+    let save = capture_save(&mut runner);
+
+    let mut projected = save.clone();
+    set_departure_observation(
+        &mut projected["state"],
+        conqueror,
+        Some(serde_json::json!({})),
+    );
+    assert_departed_copy_refused(projected);
+    // CR 707.8a: the same save with its observation copies both faces, back face up.
+    let runner = restore_and_settle(save);
+    assert_eq!(
+        token_faces(&runner),
+        (
+            "Furnace-Blessed Conqueror".to_owned(),
+            Some("Sun-Blessed Guardian".to_owned())
+        )
+    );
+    assert!(only_battlefield_token(&runner).transformed);
+}
+
+/// Kiki-Jiki copies The Flood of Mars; the token attacks targeting Kiki-Jiki,
+/// and P1 destroys the token while its trigger waits.
+fn flood_token_destroyed_with_its_trigger_waiting() -> (GameRunner, ObjectId, ObjectIncarnationRef)
+{
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    let flood = scenario.add_real_card(P0, "The Flood of Mars", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    for _ in 0..3 {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .activate(kiki, 0)
+        .target_object(flood)
+        .try_resolve()
+        .expect("Kiki-Jiki copies The Flood of Mars");
+    let token = battlefield_tokens(&runner)
+        .next()
+        .expect("Kiki-Jiki creates a token")
+        .id;
+    let token_ref = current_ref(&runner, token);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(token, AttackTarget::Player(P1))])
+        .expect("the token attacks");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(kiki)),
+        })
+        .expect("target Kiki-Jiki");
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(token).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    // CR 111.7: the destroyed token ceases to exist.
+    assert!(runner
+        .state()
+        .objects
+        .get(&token)
+        .is_none_or(|object| object.zone != Zone::Battlefield));
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1);
+    let trigger = stack[0].ability().expect("the attack trigger waits");
+    assert!(matches!(
+        trigger.sub_ability.as_deref().map(|sub| &sub.effect),
+        Some(Effect::BecomeCopy {
+            target: TargetFilter::SelfRef,
+            ..
+        })
+    ));
+    (runner, kiki, token_ref)
+}
+
+fn flood_copy_reading(runner: &GameRunner, kiki: ObjectId) -> (String, u32) {
+    let kiki = &runner.state().objects[&kiki];
+    (
+        kiki.name.clone(),
+        kiki.counters(Reader::Outside)
+            .get(&CounterType::Generic("flood".to_owned()))
+            .copied()
+            .unwrap_or(0),
+    )
+}
+
+#[test]
+fn flood_of_mars_v0149_save_after_its_token_is_destroyed_still_copies_it() {
+    let (mut runner, kiki, token) = flood_token_destroyed_with_its_trigger_waiting();
+    let save = capture_save(&mut runner);
+    // CR 608.2h + CR 707.2: the copy takes the departed token's last-known copiable values.
+    let expected = ("The Flood of Mars".to_owned(), 1);
+    assert_eq!(
+        flood_copy_reading(&restore_and_settle(save.clone()), kiki),
+        expected
+    );
+    for observation in [Some(serde_json::json!({})), None] {
+        let mut projected = save.clone();
+        set_departure_observation(&mut projected["state"], token, observation);
+        assert_eq!(
+            flood_copy_reading(&restore_and_settle(projected), kiki),
+            expected
+        );
+    }
+}
+
+/// P0 and P1 hold the named cards on the battlefield and in hand, in argument
+/// order, over libraries of three Islands each.
+fn real_board(
+    p0: &[&str],
+    p0_hand: &[&str],
+    p1: &[&str],
+    p1_hand: &[&str],
+) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut ids = Vec::new();
+    for (player, zone, names) in [
+        (P0, Zone::Battlefield, p0),
+        (P0, Zone::Hand, p0_hand),
+        (P1, Zone::Battlefield, p1),
+        (P1, Zone::Hand, p1_hand),
+    ] {
+        for name in names {
+            ids.push(scenario.add_real_card(player, name, zone, db));
+        }
+    }
+    for _ in 0..3 {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    (runner, ids)
+}
+
+/// Activates `source`'s first ability, choosing `target` if it asks for one,
+/// and returns once it is on the stack.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: Option<ObjectId>) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activation accepted");
+    for _ in 0..4 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: target.map(TargetRef::Object),
+                    })
+                    .expect("target accepted");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected activation prompt {other:?}"),
+        }
+    }
+    panic!("the activation did not reach the stack");
+}
+
+/// The save, and the save with `donor`'s departure observation empty (v0.149.0)
+/// or absent (v0.140), each load and settle to one token with `expected` faces.
+fn assert_every_projection_copies(
+    save: Value,
+    donor: ObjectIncarnationRef,
+    expected: (&str, Option<&str>),
+) {
+    let expected = (expected.0.to_owned(), expected.1.map(str::to_owned));
+    assert_eq!(token_faces(&restore_and_settle(save.clone())), expected);
+    for observation in [Some(serde_json::json!({})), None] {
+        let mut projected = save.clone();
+        set_departure_observation(&mut projected["state"], donor, observation);
+        assert_eq!(token_faces(&restore_and_settle(projected)), expected);
+    }
+}
+
+fn is_inferred_copy_of_parent(ability: &ResolvedAbility) -> bool {
+    matches!(
+        ability.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && ability.targets.is_empty()
+}
+
+#[test]
+fn yenna_v0149_save_after_ephemerate_copies_glorious_anthem() {
+    let (mut runner, ids) = real_board(
+        &["Yenna, Redtooth Regent", "Glorious Anthem"],
+        &["Ephemerate"],
+        &[],
+        &[],
+    );
+    let (yenna, anthem, ephemerate) = (ids[0], ids[1], ids[2]);
+    let departed = current_ref(&runner, yenna);
+    fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    activate_onto_stack(&mut runner, yenna, Some(anthem));
+    fund(&mut runner, P0, &[ManaType::White]);
+    runner.cast(ephemerate).target_object(yenna).commit();
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P1);
+    let state = runner.state();
+    assert_eq!(state.objects[&yenna].zone, Zone::Battlefield);
+    assert_ne!(state.objects[&yenna].incarnation, departed.incarnation);
+    assert_eq!(state.stack.len(), 1);
+    let root = state.stack[0].ability().expect("Yenna's ability");
+    assert_eq!(root.targets, vec![TargetRef::Object(anthem)]);
+    assert!(root
+        .sub_ability
+        .as_deref()
+        .is_some_and(is_inferred_copy_of_parent));
+    let save = capture_save(&mut runner);
+    // CR 113.7a: the ability copies its target although Yenna left.
+    assert_every_projection_copies(save, departed, ("Glorious Anthem", None));
+}
+
+#[test]
+fn orvar_v0149_save_copies_the_spells_target_after_orvar_left() {
+    let (mut runner, ids) = real_board(
+        &["Orvar, the All-Form", "Grizzly Bears"],
+        &["Giant Growth"],
+        &["Scavenging Ooze"],
+        &["Murder"],
+    );
+    let (orvar, bears, growth, ooze, murder) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let departed = current_ref(&runner, orvar);
+    fund(&mut runner, P0, &[ManaType::Green]);
+    runner.cast(growth).target_object(bears).commit();
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(orvar).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Green]);
+    activate_onto_stack(&mut runner, ooze, Some(orvar));
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    assert_eq!(runner.state().objects[&orvar].zone, Zone::Exile);
+    assert_eq!(runner.state().stack.len(), 2);
+    let save = capture_save(&mut runner);
+    // CR 113.7a: the trigger copies its spell's target although Orvar left.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
+}
+
+/// P1 destroys Grizzly Bears and Mimic Vat exiles it; P0 activates the Vat,
+/// which P1 destroys and Scavenging Ooze exiles while the ability waits.
+fn mimic_vat_ability_waiting_after_the_vat_left() -> (GameRunner, ObjectIncarnationRef, ObjectId) {
+    let (mut runner, ids) = real_board(
+        &["Mimic Vat", "Grizzly Bears"],
+        &[],
+        &["Scavenging Ooze"],
+        &["Murder", "Shatter"],
+    );
+    let (vat, bears, ooze, murder, shatter) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let departed = current_ref(&runner, vat);
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(bears).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    settle_accepting(&mut runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    fund(
+        &mut runner,
+        P0,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    activate_onto_stack(&mut runner, vat, None);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Colorless, ManaType::Red]);
+    runner.cast(shatter).target_object(vat).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Green]);
+    activate_onto_stack(&mut runner, ooze, Some(vat));
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    assert_eq!(runner.state().objects[&vat].zone, Zone::Exile);
+    (runner, departed, bears)
+}
+
+#[test]
+fn mimic_vat_v0149_save_copies_the_chosen_card_after_the_vat_left() {
+    let (mut runner, departed, _) = mimic_vat_ability_waiting_after_the_vat_left();
+    let state = runner.state();
+    assert_eq!(state.stack.len(), 1);
+    let root = state.stack[0].ability().expect("Mimic Vat's ability");
+    assert!(matches!(root.effect, Effect::ChooseFromZone { .. }));
+    assert!(root
+        .sub_ability
+        .as_deref()
+        .is_some_and(is_inferred_copy_of_parent));
+    let save = capture_save(&mut runner);
+    // CR 608.2d: "a card exiled with this artifact" is chosen as the ability resolves.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
+}
+
+#[test]
+fn mimic_vat_v0149_save_at_its_choice_copies_the_chosen_card() {
+    let (mut runner, departed, bears) = mimic_vat_ability_waiting_after_the_vat_left();
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P1);
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        &state.waiting_for,
+        WaitingFor::ChooseFromZoneChoice { cards, .. } if *cards == [bears]
+    ));
+    let continuation = state
+        .active_ability_continuation()
+        .expect("the parked copy");
+    assert!(is_inferred_copy_of_parent(&continuation.chain));
+    let save = capture_save(&mut runner);
+    // CR 608.2d: the card chosen at this prompt is what the copy names.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
 }

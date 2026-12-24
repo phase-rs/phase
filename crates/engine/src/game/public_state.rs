@@ -25,6 +25,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
     super::engine::refresh_equip_target_offer(state);
+    super::engine::withdraw_prohibited_tap_payment_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -455,6 +456,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             GameEvent::PermanentSacrificed {
                 object_id,
                 player_id,
+                ..
             } => {
                 // The paired battlefield→graveyard `ZoneChanged` marks the object
                 // + battlefield display; mark the controlling player too.
@@ -830,6 +832,16 @@ mod tests {
                 object_id: ObjectId(1),
                 valid_targets: Vec::new(),
                 purpose: Default::default(),
+            }),
+            None,
+        );
+        // CR 509.4: adding a blocking attacker resolves during any combat step
+        // (or later in the turn via an effect), not a turn-based action.
+        assert_eq!(
+            step_bound_phase(&WaitingFor::EntryBlockingAttackerChoice {
+                player: PlayerId(0),
+                object_id: ObjectId(1),
+                valid_attackers: Vec::new(),
             }),
             None,
         );
@@ -1301,6 +1313,8 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.

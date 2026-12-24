@@ -49,7 +49,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::game_state::{
     ActionResult, CastPaymentMode, CombatDamageAssignmentMode, GameState, ReplacementActionScope,
-    WaitingFor,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1212,7 +1212,7 @@ fn undergrowth_champion_keeps_its_reading_across_both_orders_of_a_double_block()
 }
 
 /// CR 608.2f + CR 700.1 + CR 611.3a: a combat batch that parks keeps the guard reading it opened
-/// with, in memory and through a save and load at the second prompt. Undergrowth Champion with no
+/// with, in memory and through reloads at prevention and counter ordering. Undergrowth Champion with no
 /// counter attacks and two Grizzly Bears block it; it assigns its 2 to the first (CR 510.1c). P0
 /// cast Temper at X = 1 ("Prevent the next X damage that would be dealt to target creature this
 /// turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature.") at the
@@ -1220,10 +1220,10 @@ fn undergrowth_champion_keeps_its_reading_across_both_orders_of_a_double_block()
 ///
 /// The batch opens with the Champion's guard ("while it has a +1/+1 counter on it") false, so its
 /// shield applies to none of the 4 damage (its ruling: "its prevention effect will apply once to
-/// all that damage"). Temper prevents 1, and its counter meets the three effects: P0 orders them,
-/// two prompts (CR 616.1, CR 616.1f). Hardened Scales twice gives ((1+1)+1)×2 = 6; Hardened
-/// Scales then Doubling Season (1+1)×2+1 = 5. The Bears' other 3 is dealt to the Champion even
-/// though it has counters by then, because the batch read the guard before they were put.
+/// all that damage"). P0 chooses which Bear Temper prevents 1 from (CR 615.7), then orders
+/// the three effects on its counter in two prompts (CR 616.1, CR 616.1f).
+/// Hardened Scales twice gives ((1+1)+1)×2 = 6. Scales then Doubling Season gives
+/// (1+1)×2+1 = 5. The Bears' other 3 is dealt under the opening guard reading.
 #[test]
 fn undergrowth_champion_keeps_its_batch_reading_across_a_combat_park() {
     for round_trip in [false, true] {
@@ -1260,10 +1260,39 @@ fn undergrowth_champion_keeps_its_batch_reading_across_a_combat_park() {
                 &[(first_bear, champion), (second_bear, champion)],
                 |runner| {
                     asked += 1;
-                    if round_trip && asked == 2 {
-                        // The second prompt is answered on a reloaded game: the parked record
-                        // carries the batch's reading.
-                        reload_at_the_combat_park(runner);
+                    if asked == 1 {
+                        if round_trip {
+                            reload_at_the_combat_park(runner);
+                        }
+                        let WaitingFor::ReplacementChoice {
+                            kind: ReplacementChoiceKind::DamageBatch,
+                            candidates,
+                            ..
+                        } = &runner.state().waiting_for
+                        else {
+                            panic!("expected Temper's prevention choice");
+                        };
+                        let dealers: Vec<_> = candidates
+                            .iter()
+                            .map(|candidate| {
+                                assert!(candidate
+                                    .description
+                                    .starts_with("Prevent damage with Temper"));
+                                let [row] = candidate.damage.as_ref().unwrap().rows.as_slice()
+                                else {
+                                    panic!("expected one Bear per option");
+                                };
+                                assert_eq!((row.incoming, row.max), (2, 1));
+                                row.source.unwrap()
+                            })
+                            .collect();
+                        assert_eq!(offered(&dealers), offered(&[first_bear, second_bear]));
+                        return GameAction::ChooseReplacement {
+                            index: dealers.iter().position(|&id| id == second_bear).unwrap(),
+                        };
+                    }
+                    if round_trip && asked == 3 {
+                        save_and_load(runner);
                     }
                     answer(runner.state())
                 },
@@ -1277,16 +1306,15 @@ fn undergrowth_champion_keeps_its_batch_reading_across_a_combat_park() {
                 "{label}"
             );
             assert!(
-                combat
-                    .prompts
+                combat.prompts[1..]
                     .iter()
                     .all(|prompt| !prompt.contains(&champion)),
                 "{label}: the Champion's shield is never offered"
             );
-            assert_eq!(combat.prompts.len(), 2, "{label}: {:?}", combat.prompts);
-            assert_eq!(combat.choosers, vec![P0, P0], "{label}");
+            assert_eq!(combat.prompts.len(), 3, "{label}: {:?}", combat.prompts);
+            assert_eq!(combat.choosers, vec![P0, P0, P0], "{label}");
             assert_eq!(
-                offered(&combat.prompts[0]),
+                offered(&combat.prompts[1]),
                 offered(&[scales_a, scales_b, season]),
                 "{label}"
             );
@@ -1663,7 +1691,7 @@ fn every_stashed_portion_carries_the_batch_reading() {
 }
 
 /// The Champion's printed shield and Acolyte's Reward's resolved shield, as the prompt names them.
-const CHAMPION_SHIELD: &str = "If damage would be dealt to ~ while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from ~.";
+const CHAMPION_SHIELD: &str = "If damage would be dealt to ~ while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from ~. (all damage)";
 const ACOLYTES_REWARD_SHIELD: &str = "Prevent damage with Acolyte's Reward";
 /// The summary Test of Faith's shield shows under the creature it protects.
 const TEST_OF_FAITH_SHIELD: &str = "Prevent damage with Test of Faith";
@@ -1678,9 +1706,16 @@ const PHYTOHYDRA_SUBSTITUTION: &str =
 fn a_riders_damage_reads_the_guard_live() {
     let mut scenario = main_phase();
     let champion = undergrowth_champion(&mut scenario, P1, 1);
-    let first = scenario.add_creature(P0, "Bear A", 2, 2).id();
-    let second = scenario.add_creature(P0, "Bear B", 2, 2).id();
-    devotion_to_white(&mut scenario, 2);
+    let first = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let second = scenario.add_creature(P0, "Walking Corpse", 2, 2).id();
+    for _ in 0..2 {
+        scenario
+            .add_creature(P0, "Savannah Lions", 2, 1)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            });
+    }
     let acolyte = spell(&mut scenario, "Acolyte's Reward", ACOLYTES_REWARD, true);
     let band = spell(&mut scenario, "Band Together", BAND_TOGETHER, true);
     let mut runner = scenario.build();
@@ -4396,6 +4431,8 @@ fn counters_added_to(events: &[GameEvent], id: ObjectId) -> Vec<(u32, PlayerId)>
                 count,
                 actor,
                 instruction_lead: _,
+                zone: _,
+                battlefield_incarnation: _,
             } if *object_id == id => Some((*count, *actor)),
             _ => None,
         })
@@ -6039,7 +6076,11 @@ fn transferred_gatta_and_luzzu_rider_uses_counter_chooser_for_apnap() {
         .find(|object| object.name == "Gatta and Luzzu" && object.zone == Zone::Battlefield)
         .expect("Gatta and Luzzu resolved")
         .id;
-    cast(&mut runner, offering, vec![TargetRef::Object(gatta)]);
+    cast(
+        &mut runner,
+        offering,
+        vec![TargetRef::Player(P1), TargetRef::Object(gatta)],
+    );
     assert_eq!(runner.state().objects[&gatta].controller, P1);
     cast(&mut runner, harm, vec![TargetRef::Object(bears)]);
 

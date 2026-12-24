@@ -50,19 +50,7 @@ export const presentZoneChanged: Choreography = (effect, context) => {
       if (vfxQuality !== "minimal") {
         const summonColor = colors.length > 0 ? hexToRgb(getCardColors(colors)[0]) : undefined;
         classic.particles.summonBurst(pos.x, pos.y, summonColor);
-
-        if (fromZone === "Stack") {
-          const snapshot = visiblePreEventSnapshot(object_id);
-          const stackPos = classic.stackPosition(object_id);
-          classic.spawnCastArc(stackPos, pos, snapshot, "resolve-permanent", Math.min(1, pace));
-        }
       }
-    }
-  } else if (fromZone === "Stack" && toZone === "Graveyard") {
-    if (vfxQuality !== "minimal") {
-      const snapshot = visiblePreEventSnapshot(object_id);
-      const stackPos = classic.stackPosition(object_id);
-      classic.spawnCastArc(stackPos, stackPos, snapshot, "resolve-spell", Math.min(1, pace));
     }
   } else if (fromZone === "Library" && toZone === "Graveyard") {
     // CR 701.17a: each milled card goes from its owner's library to

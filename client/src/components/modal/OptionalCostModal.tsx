@@ -33,7 +33,7 @@ function giftKindLabel(
   }
 }
 
-const kickerIndex = { Accept: 0, Decline: 1 } satisfies Record<AutoMayChoice["type"], number>;
+const declarationIndex = { Accept: 0, Decline: 1 } satisfies Record<AutoMayChoice["type"], number>;
 
 function symbols(cost: ManaCost) {
   return manaCostToShards(cost).map((s) => `{${s}}`).join("") || "{0}";
@@ -56,6 +56,95 @@ function matchesFamily(a: KickerFamily, b: KickerFamily) {
   }
 }
 
+function damageAmount(value: unknown): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).length !== 1 || !Object.hasOwn(value, "amount") || !("amount" in value)) return;
+  const { amount } = value;
+  if (typeof amount === "number" && Number.isInteger(amount) && amount > 0 && amount <= 0x7fffffff) return amount;
+}
+
+function keywordOptions(
+  { cost, pending_cast, origin, gift_kind, times_kicked }: OptionalCostWaitingFor["data"],
+  view: ChoicePresentation,
+  opportunity: string | undefined,
+  t: TFunction<"game">,
+) {
+  const { question, source, outcomes, interaction_id: id } = view;
+  if (question?.type !== "PayKeywordCost" || cost.type !== "Optional"
+    || !cost.data?.cost || "cost" in question
+    || cost.data.printed_additional_cost_ordinal != null
+    || gift_kind != null
+    || (opportunity !== undefined && opportunity !== id)
+    || (source != null && (typeof source.name !== "string" || !source.name.trim()))
+    || (source?.object_id != null && (!Number.isSafeInteger(source.object_id)
+      || source.object_id <= 0 || source.object_id !== pending_cast?.object_id))
+    || view.default_answer != null || !Array.isArray(outcomes) || outcomes.length !== 2
+    || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
+    || !outcomes.every((row) => row?.tone === "neutral" && row.remembered_label == null
+      && (row.answer?.type === "Accept" || row.answer?.type === "Decline")
+      && row.label?.type === row.answer.type)) return;
+
+  const { family } = question;
+  function prompt(title: string, labels: Record<AutoMayChoice["type"], string>, description?: string) {
+    return {
+      title,
+      options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone,
+        description: answer.type === "Accept" ? description : undefined,
+        separateDescription: answer.type === "Accept" && description !== undefined,
+      })),
+    };
+  }
+  switch (family?.type) {
+    case "Once": {
+      if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
+        || "declared" in family || "next_total" in family || "keyword" in family) return;
+      const operand = family.cost;
+      if (operand?.type === "Casualty") {
+        const { power } = operand;
+        if (origin !== "Casualty" || !Number.isSafeInteger(power) || power <= 0 || power > 2147483647
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2
+          || Object.keys(operand).length !== 2) return;
+        return prompt(t("optionalCost.casualty.question", { power }), {
+          Accept: t("optionalCost.casualty.pay", { power }), Decline: t("optionalCost.casualty.without"),
+        }, t("optionalCost.casualty.description", { power }));
+      }
+      if (operand?.type === "Bargain") {
+        if (origin !== "Bargain" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.bargain.question"), {
+          Accept: t("optionalCost.bargain.pay"), Decline: t("optionalCost.bargain.without"),
+        }, t("optionalCost.bargain.description"));
+      }
+      if (cost.data.cost.type !== "Mana" || !matchesCost(operand?.cost, cost.data.cost.cost)) return;
+      const current = { cost: symbols(operand.cost) };
+      const key = operand.type === "Buyback" && (origin == null || origin === "Other") ? "buyback"
+        : operand.type === "Offspring" && origin === "Offspring" ? "offspring" : undefined;
+      if (!key) return;
+      return prompt(t(`optionalCost.${key}.question`, current), {
+        Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`),
+      });
+    }
+    case "Repeatable": {
+      const { keyword, declared, next_total } = family;
+      if (cost.data.cost.type !== "Mana" || !matchesCost(family.cost, cost.data.cost.cost)
+        || cost.data.repeatable !== true || (keyword !== "Squad" && keyword !== "Replicate")
+        || origin !== keyword || declared !== times_kicked
+        || !Number.isInteger(declared) || declared < 0 || declared > 0xffffffff
+        || !Number.isInteger(next_total) || next_total <= 0 || next_total > 0xffffffff) return;
+      const current = { cost: symbols(family.cost) };
+      const key = keyword === "Squad" ? "squad" : "replicate";
+      return declared === 0
+        ? prompt(t(`optionalCost.repeat.${key}.question`, current), {
+            Accept: t(`optionalCost.repeat.${key}.once`), Decline: t(`optionalCost.repeat.${key}.without`),
+          })
+        : prompt(t(`optionalCost.repeat.${key}.again`, current), {
+            Accept: t("optionalCost.repeat.more", { total: next_total }),
+            Decline: t("optionalCost.repeat.stop", { declared }),
+          });
+    }
+  }
+}
+
 function kickerOptions(
   { cost, pending_cast, origin, gift_kind }: OptionalCostWaitingFor["data"],
   view: ChoicePresentation,
@@ -67,8 +156,8 @@ function kickerOptions(
   const { family } = question;
   const [offer] = cost.data.costs;
   if (cost.data.costs.length !== 1 || offer?.type !== "Mana" || !matchesCost(question.cost, offer.cost)
-    || (source != null && typeof source.name !== "string")
-    || (source?.object_id != null && source.object_id !== pending_cast.object_id)
+    || (source != null && (typeof source.name !== "string" || !source.name.trim()))
+    || (source?.object_id != null && (!Number.isSafeInteger(source.object_id) || source.object_id <= 0 || source.object_id !== pending_cast.object_id))
     || !Array.isArray(outcomes) || outcomes.length !== 2
     || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
     || !outcomes.every((row) => row?.tone === "neutral" && (
@@ -96,7 +185,13 @@ function kickerOptions(
     }
   };
   const text = labels();
-  return { title, options: outcomes.map(({ answer, tone }) => ({
+  const amounts = outcomes.map(({ label }) =>
+    label.type === "Kick" || label.type === "DeclineKicker" ? damageAmount(label.damage_instruction) : undefined);
+  const showDamage = family.type === "Single" && source?.object_id != null
+    && amounts.every((amount) => amount !== undefined);
+  return { title, options: outcomes.map(({ answer, tone }, index) => ({
+    description: showDamage ? t("optionalCost.kicker.damage", { count: amounts[index] }) : undefined,
+    separateDescription: showDamage,
     id: answer.type, label: text[answer.type], tone,
   })) };
 }
@@ -109,8 +204,11 @@ export function OptionalCostModalContent({
 }: OptionalCostModalProps) {
   const { t } = useTranslation("game");
   if (presentation && (!opportunity || !presentation.interaction_id || opportunity === presentation.interaction_id)) {
-    const prompt = kickerOptions(waitingFor.data, presentation, t);
-    const { source } = presentation;
+    const fixedKeyword = presentation.question?.type === "PayKeywordCost";
+    const prompt = fixedKeyword
+      ? keywordOptions(waitingFor.data, presentation, opportunity, t)
+      : kickerOptions(waitingFor.data, presentation, t);
+    const source = fixedKeyword && presentation.source?.object_id == null ? null : presentation.source;
     if (prompt) return (
       <ChoiceModal
         {...prompt}
@@ -121,7 +219,7 @@ export function OptionalCostModalContent({
         previewObjectId={source?.object_id ?? undefined}
         onChoose={(id) => {
           if (id === "Accept" || id === "Decline") {
-            dispatch({ type: "DecideOptionalCost", data: { index: kickerIndex[id] } });
+            dispatch({ type: "DecideOptionalCost", data: { index: declarationIndex[id] } });
           }
         }}
         onClose={() => dispatch({ type: "CancelCast" })}

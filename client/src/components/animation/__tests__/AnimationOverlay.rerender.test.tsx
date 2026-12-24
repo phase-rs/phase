@@ -2,7 +2,6 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AnimationStep } from "../../../animation/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { director } from "../../../animation/director.ts";
@@ -22,7 +21,6 @@ import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 const particles = vi.hoisted(() => ({
   explosion: vi.fn(),
   projectile: vi.fn(),
-  spellImpact: vi.fn(),
   damageFlash: vi.fn(),
   playerDamage: vi.fn(),
   healEffect: vi.fn(),
@@ -65,6 +63,7 @@ const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1)
 
 function seedCast() {
   currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+  const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X } } as const;
   act(() => {
     useGameStore.setState({
       gameState: buildGameState({ objects: buildObjectMap(elves.inHand().build()) }),
@@ -74,14 +73,11 @@ function seedCast() {
         objects: buildObjectMap(elves.params({ zone: "Stack" }).build()),
       }),
     );
-    const event: AnimationStep["effects"][number]["event"] = {
-      type: "SpellCast",
-      data: { card_id: X, controller: 0, object_id: X },
-    };
     useAnimationStore
       .getState()
       .enqueueSteps([{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
   });
+  return event;
 }
 
 beforeEach(() => {
@@ -134,15 +130,20 @@ it.each(["normal", "reduced motion", "speed zero"] as const)(
 
 describe("AnimationOverlay re-render", () => {
   it("does not present an active step again when the overlay re-renders", () => {
-    seedCast();
+    const event = seedCast();
 
     const { rerender } = render(<AnimationOverlay containerRef={containerRef} />);
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
-    expect(particles.spellImpact).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-board-card-flight]")).toBeNull();
+    act(() => useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 1, legalResult: buildLegalActionsResult(),
+    }, { events: [event], presentedEvents: [event] }));
+    const flight = document.querySelector("[data-board-card-flight]");
+    expect(flight).not.toBeNull();
 
     rerender(<AnimationOverlay containerRef={containerRef} />);
 
-    expect(particles.spellImpact).toHaveBeenCalledTimes(1);
+    expect([...document.querySelectorAll("[data-board-card-flight]")]).toEqual([flight]);
   });
 
   it("lets live swings finish when the last step simply ends", () => {

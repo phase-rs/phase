@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
 
@@ -7,11 +7,11 @@ import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { type AnimationEvent, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -19,6 +19,9 @@ import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { presentEffect } from "../index.ts";
 import { stepLandings } from "../../stepLandings.ts";
+import { clearCardLandings, takeCardLanding } from "../../cardLanding.ts";
+import { cancelPresentationTails } from "../../presentationTail.ts";
+import { rememberReleaseFromElement } from "../../releaseOrigin.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { formatLifeReadout, useDisplayedLife } from "../../../hooks/useDisplayedLife.ts";
 
@@ -84,6 +87,17 @@ function rect(): DOMRect {
   return new DOMRect(10, 20, 63, 88);
 }
 
+/** A dragged card's painted face at the pointer's release point. */
+function releasedElement(): HTMLElement {
+  const released = document.createElement("div");
+  released.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
+  Object.defineProperty(released, "offsetWidth", { value: 80 });
+  Object.defineProperty(released, "offsetHeight", { value: 112 });
+  document.body.appendChild(released);
+  onTestFinished(() => released.remove());
+  return released;
+}
+
 /** Records every visible Classic call; timers run so a scheduled impact is
  *  recorded where it lands, not when it was scheduled. */
 function recordingClassic(
@@ -94,7 +108,7 @@ function recordingClassic(
     spawnFloat: (_position, value, color) => calls.push(`float:${value}:${color}`),
     spawnDeathClone: () => calls.push("deathClone"),
     spawnReveal: () => calls.push("reveal"),
-    spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
+    spawnCastArc: (_snapshot, mode) => calls.push(`castArc:${mode}`),
     spawnHandDraw: () => calls.push("handDraw"),
     spawnQuietRemoval: (box) => calls.push(`quietRemoval:${box.look}:${box.cardName ?? "hidden"}`),
     quietRemovalPosition: () => rect(),
@@ -110,7 +124,6 @@ function recordingClassic(
       calls.push(`landDamageHit:${amount}:${isPlayerTarget}`),
     particles: {
       explosion: () => calls.push("particles.explosion"),
-      spellImpact: () => calls.push("particles.spellImpact"),
       playerDamage: () => calls.push("particles.playerDamage"),
       healEffect: () => calls.push("particles.healEffect"),
       summonBurst: () => calls.push("particles.summonBurst"),
@@ -125,7 +138,6 @@ function recordingClassic(
     registryRect: () => rect(),
     objectPosition: () => ({ x: 50, y: 60 }),
     playerHudPosition: () => ({ x: 100, y: 120 }),
-    stackPosition: () => ({ x: 300, y: 240 }),
     damageTargetPosition: () => ({ x: 200, y: 220 }),
     center: (value) => ({ x: value.x + value.width / 2, y: value.y + value.height / 2 }),
     cardElement,
@@ -358,9 +370,9 @@ const cases: Case[] = [
     effect: spellCast,
     seed: () =>
       seed(gameState(boardObject(X, "Hand")), gameState(boardObject(X, "Stack"))),
-    specKinds: ["flight"],
-    none: ["particles.spellImpact", "castArc:cast"],
-    accept: [],
+    specKinds: [],
+    none: ["castArc:cast"],
+    accept: ["castArc:cast"],
   },
   {
     name: "TurnStarted",
@@ -373,8 +385,8 @@ const cases: Case[] = [
     name: "ZoneChanged",
     effect: zoneEntered,
     seed: () => seed(gameState(boardObject(X, "Stack")), gameState(boardObject(X))),
-    specKinds: ["flight"],
-    none: ["reveal", "particles.summonBurst", "castArc:resolve-permanent"],
+    specKinds: [],
+    none: [],
     accept: [],
   },
   {
@@ -410,6 +422,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearCardLandings();
   useAnimationStore.getState().clearQueue();
   useAnimationStore.getState().setAnimationNewState(null);
   useGameStore.getState().reset();
@@ -897,6 +910,48 @@ function boardObjectElement(): HTMLElement {
   return element;
 }
 
+// CR 708.5: a player may look at a face-down permanent they control, so their
+// own state carries its real name. The board still shows its back.
+describe("a hit on a face-down permanent that stays on the battlefield", () => {
+  const faceDown = (params: Partial<GameObject> = {}): GameObject => ({
+    ...damageTarget, name: "Coral Trickster", face_down: true, ...params,
+  });
+  const faceUp = (params: Partial<GameObject> = {}): GameObject => faceDown({ face_down: false, ...params });
+  const knockbackFace = (pre: GameObject, hit: StepEffect, post = pre) => {
+    seed(gameState(damageSource, pre), gameState(damageSource, post));
+    const { specs } = run(hit, "accept", { cardElement: boardObjectElement });
+    const knockback = specs.find((spec) => spec.kind === "knockback");
+    if (!knockback) throw new Error("the hit offered no knockback");
+    return knockback.face;
+  };
+
+  describe.each([["combat", slamAtCreature], ["noncombat", damageDealt]])("%s", (_kind, hit) => {
+    it("offers no face for a face-down creature its controller may look at", () => {
+      expect(knockbackFace(faceDown(), hit)).toBeNull();
+    });
+
+    it("offers no face for a face-down creature its viewer has stolen", () => {
+      expect(knockbackFace(faceDown({ owner: 1, controller: 0 }), hit)).toBeNull();
+    });
+
+    it("keeps the art of a face-up creature", () => {
+      expect(knockbackFace(faceUp(), hit)).toMatchObject({ cardName: "Coral Trickster" });
+    });
+
+    it("follows the board when the same update turns the creature over", () => {
+      expect(knockbackFace(faceDown(), hit, faceUp())).toBeNull();
+      expect(knockbackFace(faceUp(), hit, faceDown())).toMatchObject({ cardName: "Coral Trickster" });
+    });
+
+    it("lands once in the Classic style, which draws no face and rocks no card", () => {
+      seed(gameState(damageSource, faceDown()), gameState(damageSource, faceDown()));
+      const { calls, knockbacks } = run(hit, "none", { cardElement: boardObjectElement });
+      expect(calls.filter((call) => call.startsWith("landDamageHit:"))).toEqual(["landDamageHit:3:false"]);
+      expect(knockbacks).toBe(0);
+    });
+  });
+});
+
 describe("a combat pair's returning hit", () => {
   const band = COMBAT_STRIKE_BANDS.heavy;
   const strike = (source: number, target: number): StepEffect => ({
@@ -1086,46 +1141,919 @@ describe("DamageDealt under reduced motion", () => {
   });
 });
 
-describe("classic spell flights", () => {
-  function flightPoints(effect: StepEffect, post: GameState, pre: GameState) {
+describe("commit-owned spell landing", () => {
+  it.each([
+    { from: "Library", anchor: "data-library-pile", key: "0" },
+    { from: "Command", anchor: "data-command-card", key: String(X) },
+  ] as const)("lands a land played from $from after the matching commit", ({ from, anchor, key }) => {
+    const before = { ...boardObject(X, from), incarnation: 1 };
+    const after: GameObject = { ...before, zone: "Battlefield", incarnation: 2, played_from_zone: from };
+    const pre = gameState(before);
+    const post = gameState(after);
     seed(pre, post);
-    const arcs: { from: { x: number; y: number }; to: { x: number; y: number } }[] = [];
-    const classic: ClassicPresenter = {
-      ...recordingClassic([]),
-      stackPosition: () => ({ x: 321, y: 123 }),
-      spawnCastArc: (from, to) => arcs.push({ from, to }),
-    };
-    presentEffect(effect, {
-      stepEffects: [effect],
-      owningStepMs: 500,
-      snapshotSeq: 1,
-      pace: 1,
-      vfxQuality: "full",
-      reduceMotion: false,
-      classic,
+    const pile = document.createElement("div");
+    pile.setAttribute(anchor, key);
+    pile.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
+    Object.defineProperty(pile, "offsetWidth", { value: 80 });
+    Object.defineProperty(pile, "offsetHeight", { value: 112 });
+    document.body.appendChild(pile);
+    onTestFinished(() => pile.remove());
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(step.effects[0], {
+      stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     });
-    return arcs;
-  }
-
-  it("lands a cast on the measured stack instead of the assumed point", () => {
-    const arcs = flightPoints(
-      spellCast,
-      gameState(boardObject(X, "Stack")),
-      gameState(boardObject(X, "Hand")),
-    );
-
-    expect(arcs).toEqual([{ from: { x: 50, y: 60 }, to: { x: 321, y: 123 } }]);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    const surface = document.createElement("div");
+    onTestFinished(() => surface.remove());
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 165, y: 286 });
   });
 
-  it("flies a resolving spell in from the measured stack", () => {
-    const arcs = flightPoints(
-      zoneEntered,
-      gameState(boardObject(X)),
-      gameState(boardObject(X, "Stack")),
-    );
+  it("launches a dragged land from the release pose, not its old hand slot", () => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    const released = document.createElement("div");
+    released.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
+    Object.defineProperty(released, "offsetWidth", { value: 80 });
+    Object.defineProperty(released, "offsetHeight", { value: 112 });
+    document.body.appendChild(released);
+    rememberReleaseFromElement(X, released);
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 165, y: 286 });
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(true);
+    spawnCastArc.mock.calls[0]?.[3].onSettled?.();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
 
-    expect(arcs).toEqual([{ from: { x: 321, y: 123 }, to: { x: 50, y: 60 } }]);
+  it("veils the whole card during the board flight and drops the veil at landing", () => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const effect = effectFor(event);
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic([]),
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    // Taken before the commit that removes the hand card and starts its exit.
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(true);
+    // The whole object is veiled for the flight, including the arriving surface,
+    // and the landing release drops it.
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    clearCardLandings();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+  });
+
+  it("hands the release-origin veil to a cast flight until that flight settles", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Llanowar Elves", incarnation: 1 };
+    const after = { ...before, zone: "Stack" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X, cast_incarnation: 2 } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Stack")).toBe(true);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    spawnCastArc.mock.calls[0]?.[3].onSettled?.();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("shows a face-down resolving permanent's back, never its underlying face, to its controller", () => {
+    // Llanowar Elves — “{T}: Add {G}.” cast face down via morph/disguise.
+    const before = { ...boardObject(X, "Stack"), face_down: true, incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    const anchor = document.createElement("div");
+    anchor.setAttribute("data-stack-entry", String(X));
+    anchor.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+    Object.defineProperty(anchor, "offsetWidth", { value: 63 });
+    Object.defineProperty(anchor, "offsetHeight", { value: 88 });
+    document.body.appendChild(anchor);
+    onTestFinished(() => anchor.remove());
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), snapshotRect: () => undefined, spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    onTestFinished(() => surface.remove());
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    const call = spawnCastArc.mock.calls[0];
+    expect(call).toBeDefined();
+    expect(call?.[0]).toBeNull();
+    expect(call?.[3].endFace).toBeNull();
+  });
+
+  it("shows a face-down morph cast's flight from its back on both ends", () => {
+    // Llanowar Elves — “{T}: Add {G}.” cast face down via morph/disguise.
+    const before = { ...boardObject(X, "Hand"), name: "Llanowar Elves", incarnation: 1 };
+    const after = { ...before, zone: "Stack" as const, face_down: true, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X, cast_incarnation: 2 } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const call = spawnCastArc.mock.calls[0];
+    expect(call).toBeDefined();
+    expect(call?.[0]).toBeNull();
+    expect(call?.[3].endFace).toBeNull();
+    // Settle the launched flight so its release-origin hold cannot leak into later tests.
+    call?.[3].onSettled?.();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+  });
+
+  it("reports a cast whose motion is reduced as unshown and holds no veil", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Llanowar Elves", incarnation: 1 };
+    const after = { ...before, zone: "Stack" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X, cast_incarnation: 2 } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const shown = presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: true,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("drops the release-origin veil once when the launch is already aborted", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Llanowar Elves", incarnation: 1 };
+    const after = { ...before, zone: "Stack" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X, cast_incarnation: 2 } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const lifetime = new AbortController();
+    lifetime.abort();
+    const unveil = vi.spyOn(useAnimationStore.getState(), "unveilFlight");
+    try {
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        presentationLifetime: lifetime.signal,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Stack")).toBe(false);
+      expect(unveil).toHaveBeenCalledTimes(1);
+      expect(unveil).toHaveBeenCalledWith(X);
+    } finally {
+      unveil.mockRestore();
+    }
+  });
+
+  it("leaves no veil and launches nothing when no source pose exists", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Llanowar Elves", incarnation: 1 };
+    const after = { ...before, zone: "Stack" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X, cast_incarnation: 2 } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const shown = presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), snapshotRect: () => undefined, spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("drops the release-origin veil once when the arrival landing cannot be registered", () => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    // No stamped entered_incarnation: rememberCardLanding refuses the landing.
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield",
+    } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const unveil = vi.spyOn(useAnimationStore.getState(), "unveilFlight");
+    try {
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+      expect(unveil).toHaveBeenCalledTimes(1);
+      expect(unveil).toHaveBeenCalledWith(X);
+    } finally {
+      unveil.mockRestore();
+    }
+  });
+
+  it.each([
+    { label: "reduced motion", reduceMotion: true, vfxQuality: "full" as const },
+    { label: "minimal quality", reduceMotion: false, vfxQuality: "minimal" as const },
+  ])("leaves the hand copy unveiled when travel is cut at $label", ({ reduceMotion, vfxQuality }) => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    rememberReleaseFromElement(X, releasedElement());
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const effect = { ...effectFor(event), boardFlightPacing: reduceMotion ? 0 : 1 };
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality, reduceMotion,
+      classic: recordingClassic([]),
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    clearCardLandings();
+  });
+
+  it("leaves a click play with no release origin unveiled by the flight", () => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const effect = effectFor(event);
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic([]),
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    clearCardLandings();
+  });
+
+  it.each([
+    { label: "reduced motion", reduceMotion: true, vfxQuality: "full" as const },
+    { label: "minimal quality", reduceMotion: false, vfxQuality: "minimal" as const },
+  ])("flashes a played Forest's arrival, with no travel, at $label", ({ reduceMotion, vfxQuality }) => {
+    // Forest — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
+    seed(gameState(before), gameState(after));
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    // Reduced motion reaches here with the board pacing the dispatcher zeroes.
+    const effect = { ...effectFor(event), boardFlightPacing: reduceMotion ? 0 : 1 };
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality, reduceMotion,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(surface.querySelector("[data-arrival-flash]")).not.toBeNull();
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    cancelPresentationTails();
+    expect(surface.querySelector("[data-arrival-flash]")).toBeNull();
+  });
+
+  it("starts a Llanowar Elves set-down only on its stamped entry's commit and generation", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const before = { ...boardObject(X, "Stack"), name: "Llanowar Elves", incarnation: 3 };
+    const after = { ...before, zone: "Battlefield" as const, incarnation: 4 };
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
+    } } as const;
+    const effect = effectFor(event);
+    seed(gameState(before), gameState(after));
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const generation = useGameStore.getState().gameSessionGeneration;
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(300, 240, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    const entry = document.createElement("div");
+    entry.dataset.stackEntry = String(X);
+    entry.getBoundingClientRect = rect;
+    document.body.appendChild(entry);
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    takeCardLanding(X, 4, generation, 4, surface);
+    takeCardLanding(X, 3, generation, 5, surface);
+    takeCardLanding(X, 4, generation + 1, 5, surface);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 4, generation, 5, surface);
+    expect(spawnCastArc).toHaveBeenCalledWith(
+      expect.objectContaining({ cardName: "Llanowar Elves" }), "resolve-permanent", 1,
+      expect.objectContaining({ objectId: X, snapshotSeq: 5 }),
+    );
+    expect(spawnCastArc.mock.calls[0]?.[3].aim()).toMatchObject({ x: 331.5, y: 284 });
+    takeCardLanding(X, 4, generation, 5, surface);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a pending cast StackPushed flight", () => {
+  const CARD = 44;
+
+  function presentPush() {
+    const pre = gameState(boardObject(CARD, "Hand"));
+    const post: GameState = {
+      ...gameState(boardObject(CARD, "Hand")),
+      stack: [buildStackEntry({ id: CARD, source_id: CARD })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: CARD }),
+      derived: {
+        stack_entry_details: {
+          [CARD]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
+    seed(pre, post);
+    const event = { type: "StackPushed", data: { object_id: CARD } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    return spawnCastArc;
+  }
+
+  it("aims at the stack tab when the stack UI cannot fit the held copy", () => {
+    const tab = document.createElement("div");
+    tab.setAttribute("data-testid", "stack-collapsed-tab");
+    tab.getBoundingClientRect = () => new DOMRect(620, 210, 44, 64);
+    document.body.appendChild(tab);
+    onTestFinished(() => tab.remove());
+    const spawnCastArc = presentPush();
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(spawnCastArc.mock.calls[0]?.[3].aim()).toEqual({ x: 642, y: 242, w: 80, h: 112, angleDeg: 0 });
+  });
+
+  it("aims at the held stack slot when the stack panel fits the copy", () => {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-testid", "stack-panel");
+    panel.getBoundingClientRect = () => new DOMRect(600, 100, 200, 300);
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-stack-pile-scroller", "");
+    scroller.getBoundingClientRect = () => new DOMRect(600, 140, 200, 200);
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(CARD));
+    entry.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
+    scroller.appendChild(entry);
+    panel.appendChild(scroller);
+    document.body.appendChild(panel);
+    onTestFinished(() => panel.remove());
+    const spawnCastArc = presentPush();
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(spawnCastArc.mock.calls[0]?.[3].aim()).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+  });
+});
+
+describe("a cancelled cast return", () => {
+  const CARD = 45;
+  const bolt = (zone: GameObject["zone"]) => buildGameObject({
+    id: CARD,
+    name: "Lightning Bolt",
+    zone,
+    card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    display_visible_to_viewer: true,
+  });
+  const event = {
+    type: "SpellCastCancelled",
+    data: { player_id: 0, object_id: CARD, returned_to: "Hand" },
+  } as const;
+
+  function seedCancel() {
+    const pre: GameState = {
+      ...gameState(bolt("Hand")),
+      stack: [buildStackEntry({ id: CARD, source_id: CARD })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: CARD }),
+    };
+    seed(pre, gameState(bolt("Hand")));
+  }
+
+  function mountStack() {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-testid", "stack-panel");
+    panel.getBoundingClientRect = () => new DOMRect(600, 100, 200, 300);
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(CARD));
+    entry.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
+    document.body.append(panel, entry);
+    onTestFinished(() => { panel.remove(); entry.remove(); });
+    return entry;
+  }
+
+  function mountHold(id: number = CARD) {
+    const hold = document.createElement("div");
+    hold.setAttribute("data-pending-cast-hold", String(id));
+    hold.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
+    Object.defineProperty(hold, "offsetWidth", { value: 100 });
+    Object.defineProperty(hold, "offsetHeight", { value: 140 });
+    document.body.appendChild(hold);
+    onTestFinished(() => hold.remove());
+    return hold;
+  }
+
+  function presentCancel(options: {
+    reduceMotion?: boolean; pace?: number; vfxQuality?: "full" | "minimal";
+    spawn?: ClassicPresenter["spawnCastArc"];
+  } = {}) {
+    const effect = effectFor(event);
+    const spawnCastArc = options.spawn
+      ? vi.fn<ClassicPresenter["spawnCastArc"]>(options.spawn)
+      : vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const shown = presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: options.pace ?? 1,
+      vfxQuality: options.vfxQuality ?? "full", reduceMotion: options.reduceMotion ?? false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    return { shown, spawnCastArc };
+  }
+
+  it("returns Lightning Bolt from the held copy to the owner's hand", () => {
+    mountStack();
+    const hold = mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(true);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    const call = spawnCastArc.mock.calls[0]!;
+    expect(call[0]).toMatchObject({ cardName: "Lightning Bolt" });
+    expect(call[1]).toBe("stack-transfer");
+    expect(call[2]).toBe(1);
+    expect(call[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+    expect(call[3].endFace).toMatchObject({ cardName: "Lightning Bolt" });
+    // Once the commit removed the held copy, the flight aims at the real hand card.
+    hold.remove();
+    const hand = document.createElement("div");
+    hand.setAttribute("data-hand-card", "");
+    hand.dataset.objectId = String(CARD);
+    hand.getBoundingClientRect = () => new DOMRect(120, 520, 60, 84);
+    Object.defineProperty(hand, "offsetWidth", { value: 60 });
+    Object.defineProperty(hand, "offsetHeight", { value: 84 });
+    document.body.appendChild(hand);
+    onTestFinished(() => hand.remove());
+    expect(call[3].aim()).toEqual({ x: 150, y: 562, w: 60, h: 84, angleDeg: 0 });
+  });
+
+  it("falls back to the stack entry pose when no held copy is drawn", () => {
+    mountStack();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(true);
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+  });
+
+  it("skips the return when the held copy is hidden behind the incoming cast flight", () => {
+    mountStack();
+    const hold = mountHold();
+    hold.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  it("skips the return when no held copy is drawn and the stack entry is hidden behind the incoming cast flight", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    const entry = mountStack();
+    entry.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  describe("returning to the command zone", () => {
+    const COMMANDER = 46;
+    const atraxa = (zone: GameObject["zone"]) => buildGameObject({
+      id: COMMANDER,
+      name: "Atraxa, Praetors' Voice",
+      zone,
+      card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Phyrexian", "Angel", "Horror"] },
+      display_visible_to_viewer: true,
+    });
+    const commandEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: COMMANDER, returned_to: "Command" },
+    } as const;
+
+    function seedCommandCancel() {
+      const pre: GameState = {
+        ...gameState(atraxa("Command")),
+        stack: [buildStackEntry({ id: COMMANDER, source_id: COMMANDER })],
+        waiting_for: buildManaPaymentWaitingFor(),
+        has_pending_cast: true,
+        pending_cast: buildPendingCast({ object_id: COMMANDER }),
+      };
+      seed(pre, gameState(atraxa("Command")));
+    }
+
+    function presentCommandCancel() {
+      const effect = effectFor(commandEvent);
+      const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+      const shown = presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      return { shown, spawnCastArc };
+    }
+
+    it("skips the return when no real Command card anchor is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
+    });
+
+    it("skips the return even when a real Command card anchor is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      const anchor = document.createElement("div");
+      anchor.setAttribute("data-command-card", String(COMMANDER));
+      anchor.getBoundingClientRect = () => new DOMRect(300, 200, 80, 112);
+      Object.defineProperty(anchor, "offsetWidth", { value: 80 });
+      Object.defineProperty(anchor, "offsetHeight", { value: 112 });
+      document.body.appendChild(anchor);
+      onTestFinished(() => anchor.remove());
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
+    });
+  });
+
+  it("drops the return flight when the card is cast again or leaves the returned zone", () => {
+    mountStack();
+    mountHold();
+    seedCancel();
+    const { spawnCastArc } = presentCancel();
+    const board = spawnCastArc.mock.calls[0]![3];
+    const post = useAnimationStore.getState().animationNewState!;
+    expect(board.accepts(post, new Set<GameEvent>([event]))).toBe(true);
+    const recast: GameState = {
+      ...post,
+      stack: [buildStackEntry({ id: CARD, source_id: CARD })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: CARD }),
+      derived: {
+        stack_entry_details: {
+          [CARD]: { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
+    expect(board.stillThere(recast)).toBe(false);
+    expect(board.accepts(recast, new Set<GameEvent>([event]))).toBe(false);
+    expect(board.stillThere(gameState(bolt("Graveyard")))).toBe(false);
+  });
+
+  it("reports an arc the host settled synchronously as unshown", () => {
+    // document.hidden, motion off or speed 0 makes spawnBoardArc settle inside the call.
+    mountStack();
+    mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel({
+      spawn: (_snapshot, _mode, _pace, board) => { board.onSettled?.(); },
+    });
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(shown).toBe(false);
+  });
+
+  it.each([
+    { label: "reduced motion", reduceMotion: true, pace: 1, vfxQuality: "full" as const, stackSurface: true },
+    { label: "speed 0", reduceMotion: false, pace: 0, vfxQuality: "full" as const, stackSurface: true },
+    { label: "minimal vfx quality", reduceMotion: false, pace: 1, vfxQuality: "minimal" as const, stackSurface: true },
+    { label: "no stack surface", reduceMotion: false, pace: 1, vfxQuality: "full" as const, stackSurface: false },
+  ])("presents nothing and adds no wait at $label", ({ reduceMotion, pace, vfxQuality, stackSurface }) => {
+    if (stackSurface) mountStack();
+    mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel({ reduceMotion, pace, vfxQuality });
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+});
+
+describe("a card leaving the stack", () => {
+  const CARD = 42;
+
+  function mountStack(entryTop: number | null) {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-testid", "stack-panel");
+    panel.getBoundingClientRect = () => new DOMRect(700, 100, 200, 300);
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-stack-pile-scroller", "");
+    scroller.getBoundingClientRect = () => new DOMRect(700, 140, 200, 200);
+    document.body.append(panel, scroller);
+    onTestFinished(() => { panel.remove(); scroller.remove(); });
+    if (entryTop === null) return;
+    const top = entryTop;
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(CARD));
+    entry.getBoundingClientRect = () => new DOMRect(720, top, 100, 140);
+    document.body.append(entry);
+    onTestFinished(() => entry.remove());
+  }
+
+  function presentLeavingStack() {
+    const card = (zone: GameObject["zone"]) => buildGameObject({
+      id: CARD, name: "Opt", zone,
+      card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+      display_visible_to_viewer: true,
+    });
+    seed(gameState(card("Stack")), gameState(card("Graveyard")));
+    const event = { type: "ZoneChanged", data: {
+      object_id: CARD, from: "Stack", to: "Graveyard",
+    } } as const;
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 500, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    return spawnCastArc;
+  }
+
+  it("starts from the measured stack entry pose", () => {
+    mountStack(160);
+    const spawnCastArc = presentLeavingStack();
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 770, y: 230, w: 100, h: 140 });
+  });
+
+  it("falls back to the panel when the entry is clipped", () => {
+    mountStack(300);
+    const spawnCastArc = presentLeavingStack();
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 800, y: 250, w: 80, h: 112 });
+  });
+
+  it("launches nothing when the entry is missing", () => {
+    mountStack(null);
+    const spawnCastArc = presentLeavingStack();
+    expect(spawnCastArc).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolving permanent arrival cue", () => {
+  function llanowar(id: number, zone: GameObject["zone"], incarnation: number): GameObject {
+    return buildGameObject({
+      id, name: "Llanowar Elves", zone, incarnation, power: 1, toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+      display_visible_to_viewer: true,
+    });
+  }
+
+  function runArrival(still: boolean) {
+    useGameStore.setState({ lastCommittedSeq: 0 });
+    const before = llanowar(X, "Stack", 3);
+    const after: GameObject = { ...before, zone: "Battlefield", incarnation: 4 };
+    seed(gameState(before), gameState(after));
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
+    } } as const;
+    const effect = { ...effectFor(event), boardFlightPacing: still ? 0 : 1 };
+    const calls: string[] = [];
+    // The resolving card leaves from its stack entry, which is on screen before it resolves.
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(X));
+    entry.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+    document.body.appendChild(entry);
+    onTestFinished(() => entry.remove());
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: still,
+      classic: { ...recordingClassic(calls), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    onTestFinished(() => surface.remove());
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 4, useGameStore.getState().gameSessionGeneration, 5, surface);
+    return { calls, spawnCastArc, surface };
+  }
+
+  it("gives a resolving permanent exactly one arrival cue", () => {
+    const normal = runArrival(false);
+    expect(normal.spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(normal.calls.filter((call) => call === "reveal" || call.startsWith("particles.summonBurst"))).toEqual([]);
+    clearCardLandings();
+    cancelPresentationTails();
+
+    const still = runArrival(true);
+    expect(still.spawnCastArc).not.toHaveBeenCalled();
+    expect(still.surface.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+    expect(still.calls.filter((call) => call === "reveal" || call.startsWith("particles.summonBurst"))).toEqual([]);
+    clearCardLandings();
+    cancelPresentationTails();
+  });
+
+  it("gives an arrival past the batch cap a landing press without travel", () => {
+    useGameStore.setState({ lastCommittedSeq: 0 });
+    const ids = Array.from({ length: FLIGHT_BATCH_MAX + 1 }, (_, index) => 200 + index);
+    const overflowId = ids[FLIGHT_BATCH_MAX];
+    const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
+    const post = gameState(...ids.map((id) => llanowar(id, "Battlefield", 2)));
+    seed(pre, post);
+    const events = ids.map((id): GameEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
+    }));
+    const effects = events.map(effectFor);
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(overflowId));
+    entry.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+    document.body.appendChild(entry);
+    onTestFinished(() => entry.remove());
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 500, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    for (const effect of effects) presentEffect(effect, context);
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    const animate = vi.fn(() => ({ cancel: vi.fn(), finished: Promise.resolve() }));
+    Object.defineProperty(surface, "animate", { value: animate });
+    document.body.appendChild(surface);
+    onTestFinished(() => surface.remove());
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    takeCardLanding(overflowId, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(animate).toHaveBeenCalledTimes(1);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    cancelPresentationTails();
+  });
+
+  it("flashes an arrival past the batch cap when motion is reduced", () => {
+    useGameStore.setState({ lastCommittedSeq: 0 });
+    const ids = Array.from({ length: FLIGHT_BATCH_MAX + 1 }, (_, index) => 200 + index);
+    const overflowId = ids[FLIGHT_BATCH_MAX];
+    const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
+    const post = gameState(...ids.map((id) => llanowar(id, "Battlefield", 2)));
+    seed(pre, post);
+    const events = ids.map((id): GameEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
+    }));
+    const effects = events.map((event) => ({ ...effectFor(event), boardFlightPacing: 0 }));
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 500, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: true,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    for (const effect of effects) presentEffect(effect, context);
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    const animate = vi.fn();
+    Object.defineProperty(surface, "animate", { value: animate });
+    document.body.appendChild(surface);
+    onTestFinished(() => surface.remove());
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    takeCardLanding(overflowId, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(surface.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+    expect(animate).not.toHaveBeenCalled();
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    cancelPresentationTails();
   });
 });
 

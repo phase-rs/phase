@@ -8,11 +8,10 @@ use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
-    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
-    BattlefieldEntryRecord, ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation,
-    FaceState, GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
-    OpenInstruction, ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus,
-    ZoneChangeRecord,
+    BattlefieldEntryRecord, CardIdentityRules, ClosedInstruction, DepartureAttachmentSnapshot,
+    DepartureCombatSnapshot, DepartureCopyObservation, FaceState, GameState, InstructionLead,
+    InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
+    ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -248,13 +247,18 @@ pub(super) fn capture_exit_lki(
     object_id: ObjectId,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
     scope: ExitLkiScope,
+    observed: Option<&crate::types::game_state::DepartedCopySource>,
 ) {
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
     let occurrence = ObjectIncarnationRef::from_object(obj);
-    let lki_copiable_values =
-        crate::game::layers::compute_current_copiable_values(state, object_id);
+    // CR 603.10a + CR 608.2h: a battlefield departure's LKI keeps the copiable
+    // values its departure observation read before the move.
+    let lki_copiable_values = match observed {
+        Some(observed) => Some(observed.values.clone()),
+        None => crate::game::layers::compute_current_copiable_values(state, object_id),
+    };
     let lki = crate::types::game_state::LKISnapshot {
         name: obj.name.clone(),
         token_image_ref: obj.token_image_ref.clone(),
@@ -318,7 +322,7 @@ pub(crate) fn apply_raw_zone_exit_cleanup(
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .expect("zone-exit cleanup must reference a live object");
-    apply_zone_exit_cleanup(state, object_id, from, to, attachments);
+    apply_zone_exit_cleanup(state, object_id, from, to, attachments, None);
     zone_exit_bookkeeping(state, occurrence, from, to);
 }
 
@@ -444,6 +448,7 @@ fn apply_zone_exit_cleanup(
     from: Zone,
     to: Zone,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
+    observed: Option<&crate::types::game_state::DepartedCopySource>,
 ) {
     // CR 608.2h + CR 707.2: record the spell's stack entry and object before
     // any of this function's own reverts (`cast_occurrence` clear below,
@@ -477,13 +482,25 @@ fn apply_zone_exit_cleanup(
                 .get(&object_id)
                 .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
     {
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
+        capture_exit_lki(
+            state,
+            object_id,
+            attachments,
+            ExitLkiScope::Latest,
+            observed,
+        );
     } else if from == Zone::Graveyard {
         // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
         // graveyard, and a relational restriction is then compared against
         // that card as it last existed there, so the departing incarnation
         // keeps its own record.
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
+        capture_exit_lki(
+            state,
+            object_id,
+            attachments,
+            ExitLkiScope::IncarnationOnly,
+            None,
+        );
     }
 
     // CR 722.3c: the prepare-face copy remains in exile only while its linked
@@ -633,6 +650,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
     // Immortal / Skullbriar keep their counters on a move to any zone outside
     // their `excluded_zones`; every other object follows the CR 122.2 default.
     let preserve_counters = counters_persist_on_move(state, object_id, to);
+    let rules = state.card_identity_rules;
 
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
@@ -691,10 +709,13 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // face-down spell leaving the stack for a zone other than the battlefield,
         // is revealed to all players. Restore its stored identity so public zones
         // show the real card instead of a face-down 2/2 shell.
-        if obj_mut.face_down
-            && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield))
+        let face_down_component =
+            rules == CardIdentityRules::Kept && obj_mut.is_face_down_component();
+        if (from == Zone::Battlefield && (obj_mut.face_down || face_down_component))
+            || (from == Zone::Stack && to != Zone::Battlefield && obj_mut.face_down)
         {
             obj_mut.face_down = false;
+            obj_mut.forget_face_down_marks();
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
             }
@@ -2003,7 +2024,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
         snapshot_object.snapshot_for_zone_change(object_id, Some(from), to);
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
-    zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    capture_departure_attachments(state, obj, &mut zone_change_record);
     record_departure_copy(state, obj, &mut zone_change_record);
     // CR 603.10a + CR 607.2a: Leaves-the-battlefield triggers look back to the
     // object as it existed immediately before the move. Snapshot linked "exiled
@@ -2049,6 +2070,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
         from,
         to,
         zone_change_record.attachments.clone(),
+        zone_change_record
+            .departure_copy
+            .as_ref()
+            .and_then(|observation| observation.source.as_deref()),
     );
 
     // CR 800.4a + CR 603.6c: the player-leaves-game procedure names how this
@@ -3393,38 +3418,11 @@ fn sever_battlefield_attachment_graph_on_exit(
     severed_and_announced
 }
 
-/// CR 608.2h + CR 707.8a: capture a possible attachment copy donor before
-/// the move severs attachments or clears the old object's copiable faces.
+/// CR 608.2h + CR 707.8a: every battlefield departure is a possible copy
+/// donor, so capture it before the move severs attachments or clears the old
+/// object's copiable faces.
 fn observe_departure_copy(state: &GameState, object: &GameObject) -> DepartureCopyObservation {
-    use crate::types::ability::AttachmentKind;
-    let host = object.id.into();
-    let live_attachment = || {
-        crate::game::filter::phased_in_attachment_of_kinds(
-            state,
-            object,
-            &[AttachmentKind::Aura, AttachmentKind::Equipment],
-        )
-        .any(|attachment| {
-            attachment.zone == Zone::Battlefield && attachment.attached_to == Some(host)
-        })
-    };
-    let departed_attachment = || {
-        // The last move of this host bounds the old attachment evidence to
-        // its current incarnation. Selection still belongs to targeting.
-        state
-            .zone_changes_this_turn
-            .iter()
-            .rev()
-            .take_while(|record| record.object_id != object.id)
-            .any(|record| {
-                record.attached_to == Some(host)
-                    && matches!(
-                        battlefield_departure_source_context_from_record(record),
-                        BattlefieldDepartureSourceContext::Present(_)
-                    )
-            })
-    };
-    let source = if object.is_phased_in() && (live_attachment() || departed_attachment()) {
+    let source = if object.is_phased_in() {
         super::effects::token_copy::capture_departed_copy_source(state, object)
             .map(std::sync::Arc::new)
     } else {
@@ -3443,11 +3441,40 @@ fn snapshot_departure_member(
         status: capture_combat_status(state, object.id),
         block_pairs: super::combat::live_block_pairs_of(state, object.id),
         departure_copy,
+        departure_attachments: Some(DepartureAttachmentSnapshot {
+            attachments: capture_attachment_snapshot(state, object),
+            attached_to: object.attached_to,
+        }),
+    }
+}
+
+/// CR 603.10a + CR 603.6e: write the attachment edges a battlefield departure
+/// looks back to. A member of a simultaneous batch reads the battlefield as it
+/// was before the batch's first member moved, so a host and its Equipment or
+/// Aura leaving in one event keep their edge in both records whichever moves
+/// first; a lone move — or a legacy save whose batch snapshot never recorded
+/// attachment edges (`departure_attachments == None`) — reads the live object.
+/// Must run before the departure sever (CR 701.3d) clears the live edges.
+fn capture_departure_attachments(
+    state: &GameState,
+    object: &GameObject,
+    record: &mut ZoneChangeRecord,
+) {
+    let batch_snapshot = (object.zone == Zone::Battlefield)
+        .then(|| ObjectIncarnationRef::from_object(object))
+        .and_then(|identity| simultaneous_departure_combat(state, identity))
+        .and_then(|snapshot| snapshot.departure_attachments.as_ref());
+    match batch_snapshot {
+        Some(snapshot) => {
+            record.attachments.clone_from(&snapshot.attachments);
+            record.attached_to = snapshot.attached_to;
+        }
+        None => record.attachments = capture_attachment_snapshot(state, object),
     }
 }
 
 /// CR 608.2h + CR 730.2a: serial component delivery splits the permanent
-/// before allocating its child group. Capture an attachment donor while
+/// before allocating its child group. Capture the copy donor while
 /// the exact battlefield incarnation still has its merge's copiable values.
 pub(super) fn observe_serial_merged_departure(
     state: &GameState,
@@ -3523,22 +3550,96 @@ pub(crate) fn capture_batch_departures(
         );
 }
 
+/// CR 603.10a + CR 608.2h: Snapshot every live battlefield permanent in a
+/// simultaneous departure batch (cost sacrifice, player-scope sacrifice,
+/// multi-object cost move) immediately before the first member moves, so later
+/// deliveries in the same event still observe pre-sever attachment edges
+/// (CR 701.3d), combat roles, and copiable faces. Returns empty when fewer than
+/// two distinct battlefield permanents are present.
+pub(crate) fn capture_simultaneous_departure_snapshots(
+    state: &GameState,
+    members: &[ObjectId],
+) -> Vec<DepartureCombatSnapshot> {
+    let mut snapshots = Vec::new();
+    let mut seen = HashSet::new();
+    for &object_id in members {
+        if !seen.insert(object_id) {
+            continue;
+        }
+        let Some(object) = state.objects.get(&object_id) else {
+            continue;
+        };
+        if object.zone != Zone::Battlefield {
+            continue;
+        }
+        let departure_copy = Some(observe_departure_copy(state, object));
+        snapshots.push(snapshot_departure_member(state, object, departure_copy));
+    }
+    if snapshots.len() < 2 {
+        snapshots.clear();
+    }
+    snapshots
+}
+
+/// CR 603.10a + CR 608.2h: Publish `member`'s pre-event departure snapshot in
+/// `state.active_departure_combat` for the duration of `deliver`, restoring any
+/// outer snapshot on exit so nested deliveries compose cleanly.
+pub(crate) fn with_departure_snapshot<R>(
+    state: &mut GameState,
+    snapshots: &[DepartureCombatSnapshot],
+    member: ObjectId,
+    deliver: impl FnOnce(&mut GameState) -> R,
+) -> R {
+    let previous = std::mem::replace(
+        &mut state.active_departure_combat,
+        snapshots
+            .iter()
+            .find(|snapshot| snapshot.identity.object_id == member)
+            .cloned()
+            .map(Box::new),
+    );
+    let result = deliver(state);
+    state.active_departure_combat = previous;
+    result
+}
+
 pub(crate) fn simultaneous_departure_combat(
     state: &GameState,
     identity: ObjectIncarnationRef,
 ) -> Option<&crate::types::game_state::DepartureCombatSnapshot> {
-    match state.active_departure_combat.as_deref() {
-        Some(snapshot) => (snapshot.identity == identity).then_some(snapshot),
-        None => state
-            .resolution_stack
-            .paused_owner_group_of(identity.object_id)
-            .and_then(|group| {
-                group
-                    .departure_combat
-                    .iter()
-                    .find(|item| item.identity == identity)
-            }),
+    if let Some(snapshot) = state.active_departure_combat.as_deref() {
+        return (snapshot.identity == identity).then_some(snapshot);
     }
+    if let Some(snapshot) = state
+        .resolution_stack
+        .paused_owner_group_of(identity.object_id)
+        .and_then(|group| {
+            group
+                .departure_combat
+                .iter()
+                .find(|item| item.identity == identity)
+        })
+    {
+        return Some(snapshot);
+    }
+    if let Some(snapshot) = state
+        .pending_cost_move_resume
+        .as_ref()
+        .and_then(crate::types::game_state::PendingCostMoveResume::departure_snapshots)
+        .and_then(|snapshots| snapshots.iter().find(|item| item.identity == identity))
+    {
+        return Some(snapshot);
+    }
+    state
+        .pending_player_scope_sacrifice_choice
+        .as_ref()
+        .and_then(|choice| {
+            choice
+                .completion
+                .departure_snapshots
+                .iter()
+                .find(|item| item.identity == identity)
+        })
 }
 
 fn capture_zone_change_combat(
@@ -3953,7 +4054,7 @@ pub fn move_to_library_at_index(
     let mut zone_change_record = obj.snapshot_for_zone_change(object_id, Some(from), Zone::Library);
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
-    zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    capture_departure_attachments(state, obj, &mut zone_change_record);
     record_departure_copy(state, obj, &mut zone_change_record);
     zone_change_record.combat_status =
         capture_zone_change_combat(state, obj, &mut zone_change_record);
@@ -4014,6 +4115,10 @@ pub fn move_to_library_at_index(
         from,
         Zone::Library,
         zone_change_record.attachments.clone(),
+        zone_change_record
+            .departure_copy
+            .as_ref()
+            .and_then(|observation| observation.source.as_deref()),
     );
 
     let resolved_zone_change = resolve_and_apply_positioned_zone_change(
@@ -4818,7 +4923,8 @@ pub fn apply_resolved_zone_record_edit(
 
 /// CR 707.10 + CR 707.12 + CR 722.3c: records-then-applies the birth of `body`,
 /// a copy its writer built on the stack or in exile with a freshly drawn id.
-pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, body: GameObject) {
+pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, mut body: GameObject) {
+    body.reset_copied_keyword_origins();
     let command = ResolvedCopyCreationCommand {
         resulting_next_object_id: body.id.0 + 1,
         body: Box::new(body),
@@ -5067,6 +5173,56 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 603.10a + CR 608.2h: a departure reads its copiable values once, and
+    /// its LKI records the values its departure observation read.
+    #[test]
+    fn a_battlefield_departure_reads_its_copiable_values_once() {
+        for to_library in [false, true] {
+            let mut state = setup();
+            let id = create_object(
+                &mut state,
+                CardId(77),
+                PlayerId(0),
+                "Departing Bear".to_string(),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types = vec![CoreType::Creature];
+            object.base_card_types = object.card_types.clone();
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(object.power(Reader::Outside));
+            object.set_copiable_base_toughness(object.toughness(Reader::Outside));
+            object.base_characteristics_initialized = true;
+            let incarnation = state.objects[&id].incarnation;
+            let mut events = Vec::new();
+            crate::game::layers::reset_active_effect_collection_count();
+            if to_library {
+                move_to_library_position(&mut state, id, true, &mut events);
+            } else {
+                move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+            }
+            assert_eq!(
+                crate::game::layers::active_effect_collection_count(),
+                1,
+                "to_library={to_library}"
+            );
+            let observed = state
+                .zone_changes_this_turn
+                .iter()
+                .find(|record| record.object_id == id)
+                .and_then(|record| record.departure_copy.as_ref()?.source.as_deref())
+                .expect("a phased-in departure observes its copy source")
+                .values
+                .clone();
+            assert_eq!(observed.name, "Departing Bear");
+            assert_eq!(
+                state.lki_copiable_values_by_incarnation[&id].get(&incarnation),
+                Some(&observed)
+            );
+        }
     }
 
     fn cast_prohibition_fixture(zone: Zone, intrinsic: bool) -> (GameState, ObjectId) {

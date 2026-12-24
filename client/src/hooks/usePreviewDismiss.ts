@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
-import { elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
+import { calloutPassesStillMouse, elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
 
 /**
  * Safety mechanism to dismiss the card preview when the pointer is no longer
@@ -52,7 +52,8 @@ export function usePreviewDismiss() {
       // pointer-events-none surfaces (the preview image) never match it — the
       // same "over a card or its info panel" test the old sample performed.
       // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
-      if (!pointerOverCardHover()) {
+      // The stack's bubble passing over a still mouse has not taken it off the card.
+      if (!pointerOverCardHover() && !calloutPassesStillMouse()) {
         dismissPreview();
         hoverObject(null);
       }
@@ -80,6 +81,9 @@ export function usePreviewDismiss() {
 
     function onPointerDown(event: PointerEvent) {
       const el = document.elementFromPoint(event.clientX, event.clientY);
+      // A mouse or pen working the companion leaves a finger's held card up.
+      if (event.pointerType !== "touch" && useUiStore.getState().touchHoldObjectId != null
+        && el?.closest("[data-companion-fan-card], [data-companion-hold-patch]")) return;
       const isOverCard = elementInCardHover(el);
       if (!isOverCard && !isOverPreview(event.clientX, event.clientY)) {
         dismissPreview();
