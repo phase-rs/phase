@@ -1063,32 +1063,16 @@ pub(crate) fn eliminate_players(
                     if !leaving_set.contains(&pending.current_player) {
                         state.pending_player_scope_unless_payment = Some(pending);
                         super::engine_resolution_choices::DepartureSettlement::NotSettled
-                    } else if let Some((next, rest)) = pending.remaining_players.split_first() {
-                        pending.current_player = *next;
-                        pending.remaining_players = rest.to_vec();
-                        state.set_waiting_for(WaitingFor::UnlessPayment {
-                            player: pending.current_player,
-                            cost: pending.cost.clone(),
-                            pending_effect: pending.pending_effect.clone(),
-                            trigger_event: None,
-                            effect_description: None,
-                            remaining: Vec::new(),
-                            affected_object: None,
-                            repeat: None,
-                        });
-                        state.pending_player_scope_unless_payment = Some(pending);
-                        super::engine_resolution_choices::DepartureSettlement::NotSettled
                     } else {
                         // The departed prompt contributes no new decline, but earlier
                         // surviving decliners still owe the source controller one
-                        // aggregate token batch. Reinstall then settle through the
-                        // regular terminal-payment authority so `waiting_for` cannot
-                        // retain this eliminated player's stale prompt.
-                        state.pending_player_scope_unless_payment = Some(pending);
-                        match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
-                            state, events,
+                        // aggregate token batch. The poll's own authority asks the next
+                        // seat or settles, so `waiting_for` cannot retain this
+                        // eliminated player's stale prompt.
+                        match crate::game::engine_payment_choices::continue_token_unless_payment_after_departure(
+                            state, pending, events,
                         ) {
-                            Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
+                            Ok(settlement) => settlement,
                             Err(error) => {
                                 tracing::error!(%error, "token unless payment was not settled after a departure");
                                 debug_assert!(

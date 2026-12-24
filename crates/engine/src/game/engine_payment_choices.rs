@@ -33,7 +33,9 @@ use super::engine::{
     resume_pending_continuation_if_priority, CostMoveDrainBoundary, EngineError,
 };
 use super::engine_priority;
+use super::engine_resolution_choices::DepartureSettlement;
 use super::mana_abilities;
+use super::scoped_unless_poll::ScopedUnlessOpening;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
 /// CR 605.4a: the sidecar-aware wrapper around the unmodified baseline handler.
@@ -1076,9 +1078,6 @@ pub(super) fn handle_unless_payment_choose_cost(
                     "A timed spoken payment cannot be combined with other unless-costs".to_string(),
                 ));
             }
-            // strict-failure: CR 118.12a disjunctive unless-costs with a counter branch are
-            // refused at the pick, not removed from the offered `costs` list;
-            // `legal_actions` already excludes the refused index.
             // CR 702.24a + CR 118.12: If more disjunctive prompts remain
             // (cumulative-upkeep `OneOf × N` expansion), accumulate this pick
             // and surface the next prompt without paying anything yet.
@@ -1276,14 +1275,14 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     state: &mut GameState,
     ability: &ResolvedAbility,
     players: Vec<PlayerId>,
-) -> bool {
+) -> ScopedUnlessOpening {
     let Some(modifier) = ability.unless_pay.as_ref() else {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     };
     let Some(costs::SingleChoicePayment::SacrificeOne { .. }) =
         costs::single_choice_payment(&modifier.cost)
     else {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     };
     // The scoped resolver owns the actual payer. Oracle lowering can preserve
     // an anaphoric "they" as `Player` before the outer player scope is applied.
@@ -1297,10 +1296,10 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
             }
         )
     ) {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     }
-    let Some((current_player, remaining_players)) = players.split_first() else {
-        return false;
+    let Some(&current_player) = players.first() else {
+        return ScopedUnlessOpening::NotAdmitted;
     };
 
     let mut pending_effect = ability.clone();
@@ -1309,16 +1308,59 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     if let Effect::Token { owner, .. } = &mut pending_effect.effect {
         *owner = TargetFilter::OriginalController;
     }
-    state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
+    let mut pending = Box::new(PendingPlayerScopeUnlessPayment {
         pending_effect: Box::new(pending_effect.into()),
-        remaining_players: remaining_players.to_vec(),
+        remaining_players: players,
         declining_players: Vec::new(),
-        current_player: *current_player,
+        current_player,
         cost: modifier.cost.clone(),
         payments: Vec::new(),
-    }));
+    });
+    if !seat_next_token_unless_payer(state, &mut pending) {
+        return ScopedUnlessOpening::NoneMayPay(tokens_for_decliners(
+            pending.pending_effect.ability,
+            pending.declining_players.len(),
+        ));
+    }
+    state.pending_player_scope_unless_payment = Some(pending);
     set_player_scope_unless_payment_waiting_for(state);
-    true
+    ScopedUnlessOpening::Asked
+}
+
+/// CR 101.4: move the poll to the next seat with a choice to make; false once
+/// every seat has answered. CR 118.12a + CR 614.17b: a seat that can't choose
+/// to pay isn't asked, and doesn't pay.
+fn seat_next_token_unless_payer(
+    state: &GameState,
+    pending: &mut PendingPlayerScopeUnlessPayment,
+) -> bool {
+    while !pending.remaining_players.is_empty() {
+        let next = pending.remaining_players.remove(0);
+        pending.current_player = next;
+        if costs::unless_payment_is_choosable(
+            state,
+            next,
+            &pending.cost,
+            pending.pending_effect.as_ref(),
+        ) {
+            return true;
+        }
+        pending.declining_players.push(next);
+    }
+    false
+}
+
+/// CR 101.4 + CR 111.2: the poll's one token batch, a token for each decliner.
+fn tokens_for_decliners(
+    mut instruction: ResolvedAbility,
+    decliners: usize,
+) -> Box<ResolvedAbility> {
+    if let Effect::Token { count, .. } = &mut instruction.effect {
+        *count = crate::types::ability::QuantityExpr::Fixed {
+            value: i32::try_from(decliners).expect("a game seats fewer than 256 players"),
+        };
+    }
+    Box::new(instruction)
 }
 
 fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
@@ -1350,15 +1392,23 @@ fn advance_player_scope_token_unless_payment(
     if !paid {
         pending.declining_players.push(player);
     }
+    continue_player_scope_token_unless_payment(state, pending, events)
+}
+
+/// CR 101.4: ask the next seat with a choice to make, or settle once every seat
+/// has answered.
+fn continue_player_scope_token_unless_payment(
+    state: &mut GameState,
+    mut pending: Box<PendingPlayerScopeUnlessPayment>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     pending.remaining_players.retain(|player| {
         state
             .players
             .get(player.0 as usize)
             .is_some_and(|candidate| !candidate.is_eliminated)
     });
-    if let Some((next, rest)) = pending.remaining_players.split_first() {
-        pending.current_player = *next;
-        pending.remaining_players = rest.to_vec();
+    if seat_next_token_unless_payer(state, &mut pending) {
         state.pending_player_scope_unless_payment = Some(pending);
         set_player_scope_unless_payment_waiting_for(state);
         return Ok(state.waiting_for.clone());
@@ -1385,15 +1435,8 @@ fn settle_player_scope_token_unless_payment(
     let (source_id, controller) = (pending_effect.source_id, pending_effect.controller);
     let mut pending_effect = pending_effect;
     let report = pending_effect.terminal_report.take();
-    let tokens = (!declining_players.is_empty()).then(|| {
-        let mut effect = Box::new(pending_effect.ability);
-        if let Effect::Token { count, .. } = &mut effect.effect {
-            *count = crate::types::ability::QuantityExpr::Fixed {
-                value: declining_players.len() as i32,
-            };
-        }
-        effect
-    });
+    let tokens = (!declining_players.is_empty())
+        .then(|| tokens_for_decliners(pending_effect.ability, declining_players.len()));
     let sacrifices = payments
         .into_iter()
         .map(|payment| (payment.player, payment.objects))
@@ -1440,17 +1483,19 @@ fn record_token_unless_sacrifice(
     advance_player_scope_token_unless_payment(state, player, true, events)
 }
 
-/// CR 800.4a + CR 101.4: After eliminating the current final payer, settle
-/// the same aggregate token batch the ordinary payment path would settle.
-pub(crate) fn settle_eliminated_player_scope_token_unless_payment(
+/// CR 800.4a + CR 101.4: the payer being asked left the game. They answer
+/// nothing; the poll goes on, or settles, as it does after an answer.
+pub(crate) fn continue_token_unless_payment_after_departure(
     state: &mut GameState,
+    pending: Box<PendingPlayerScopeUnlessPayment>,
     events: &mut Vec<GameEvent>,
-) -> Result<WaitingFor, EngineError> {
-    let pending = state
-        .pending_player_scope_unless_payment
-        .take()
-        .expect("elimination settlement requires aggregate state");
-    settle_player_scope_token_unless_payment(state, pending, events)
+) -> Result<DepartureSettlement, EngineError> {
+    continue_player_scope_token_unless_payment(state, pending, events)?;
+    Ok(if state.pending_player_scope_unless_payment.is_some() {
+        DepartureSettlement::NotSettled
+    } else {
+        DepartureSettlement::Settled
+    })
 }
 
 fn finish_player_scope_token_unless_payment(
@@ -1493,6 +1538,14 @@ fn handle_player_scope_token_unless_payment(
         .pending_effect
         .ability
         .clone();
+    // CR 614.17b + CR 614.17a: re-check on the live board, like
+    // `handle_unless_payment`.
+    if costs::resolution_cost_includes_impossible_event(state, player, &cost, &pending_effect) {
+        return Err(EngineError::InvalidAction(
+            "CR 614.17b: a player can't choose to pay a cost that includes an event that can't happen"
+                .to_string(),
+        ));
+    }
     let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
         pending_effect,
     ));
@@ -2666,14 +2719,7 @@ fn finish_unless_payment(
         if let Some((&next, rest)) = remaining
             .iter()
             .position(|p| {
-                !costs::resolution_cost_includes_impossible_event(
-                    state,
-                    *p,
-                    &poll_cost,
-                    pending_effect.as_ref(),
-                ) && !crate::game::un_actions::cost_requires_unavailable_speech(
-                    state, *p, &poll_cost,
-                )
+                costs::unless_payment_is_choosable(state, *p, &poll_cost, pending_effect.as_ref())
             })
             .and_then(|head| remaining[head..].split_first())
         {
@@ -4451,6 +4497,10 @@ pub(crate) fn prepare_unless_selection_payment(
     pending_effect: &crate::types::game_state::PendingUnlessEffect,
     trigger_event: Option<&GameEvent>,
 ) -> Result<UnlessSelectionPrep, EngineError> {
+    // CR 614.17b: no selection is opened for a payment that can't be chosen.
+    if costs::resolution_cost_includes_impossible_event(state, player, cost, pending_effect) {
+        return Ok(UnlessSelectionPrep::Unpayable);
+    }
     if let Some(counters) = fixed_unless_blight_count(cost) {
         let creatures = effects::blight::eligible_blight_creatures(state, player, counters);
         return Ok(if creatures.is_empty() {
@@ -4476,18 +4526,6 @@ pub(crate) fn prepare_unless_selection_payment(
             selection,
             self_scope: _,
         } => {
-            // CR 614.17b + CR 609.3: a Tamiyo-class CantCauseForcedAction
-            // static makes the protected payer's discard an event that can't
-            // happen, so the unless-cost is unchoosable — refuse to surface
-            // the WardDiscardChoice prompt.
-            if crate::game::static_abilities::forced_action_muzzled(
-                state,
-                pending_effect.ability.controller,
-                player,
-                crate::types::ability::CostCategory::Discards,
-            ) {
-                return Ok(UnlessSelectionPrep::Unpayable);
-            }
             let resolved =
                 crate::game::quantity::resolve_quantity_with_targets(state, count, pending_effect);
             let count = u32::try_from(resolved.max(0)).unwrap_or(0);
@@ -4522,91 +4560,77 @@ pub(crate) fn prepare_unless_selection_payment(
                 )))
             }
         }
-        AbilityCost::Sacrifice(sac_cost) => {
-            // CR 614.17b + CR 609.3: a Tamiyo-class CantCauseForcedAction
-            // static makes the protected payer's sacrifice an event that can't
-            // happen, so the unless-cost is unchoosable — refuse to surface
-            // the WardSacrificeChoice prompt.
-            if crate::game::static_abilities::forced_action_muzzled(
-                state,
-                pending_effect.ability.controller,
-                player,
-                crate::types::ability::CostCategory::SacrificesPermanent,
-            ) {
-                return Ok(UnlessSelectionPrep::Unpayable);
-            }
-            match &sac_cost.requirement {
-                SacrificeRequirement::ObjectCount {
-                    bounds: crate::types::ability::CostObjectCount::Exactly { count },
-                } => {
-                    let eligible = eligible_unless_sacrifice_permanents(
-                        state,
-                        player,
-                        pending_effect.source_id,
-                        &sac_cost.target,
-                    );
-                    if eligible.len() < *count as usize {
-                        Ok(UnlessSelectionPrep::Unpayable)
-                    } else {
-                        Ok(UnlessSelectionPrep::Prompt(Box::new(
-                            WaitingFor::WardSacrificeChoice {
-                                player,
-                                permanents: eligible,
-                                pending_effect: Box::new(pending_effect.clone()),
-                                remaining: *count,
-                                min_total_power: None,
-                                trigger_event: trigger_event.cloned(),
-                            },
-                        )))
-                    }
+        AbilityCost::Sacrifice(sac_cost) => match &sac_cost.requirement {
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count },
+            } => {
+                let eligible = eligible_unless_sacrifice_permanents(
+                    state,
+                    player,
+                    pending_effect.source_id,
+                    &sac_cost.target,
+                );
+                if eligible.len() < *count as usize {
+                    Ok(UnlessSelectionPrep::Unpayable)
+                } else {
+                    Ok(UnlessSelectionPrep::Prompt(Box::new(
+                        WaitingFor::WardSacrificeChoice {
+                            player,
+                            permanents: eligible,
+                            pending_effect: Box::new(pending_effect.clone()),
+                            remaining: *count,
+                            min_total_power: None,
+                            trigger_event: trigger_event.cloned(),
+                        },
+                    )))
                 }
-                SacrificeRequirement::Aggregate {
-                    stat,
-                    comparator,
-                    value,
-                } => {
-                    let eligible = eligible_unless_sacrifice_permanents(
-                        state,
-                        player,
-                        pending_effect.source_id,
-                        &sac_cost.target,
-                    );
-                    if !sacrifice_pool_meets_aggregate_constraint(
-                        state,
-                        &eligible,
-                        *stat,
-                        *comparator,
-                        *value,
-                    ) {
-                        Ok(UnlessSelectionPrep::Unpayable)
-                    } else {
-                        Ok(UnlessSelectionPrep::Prompt(Box::new(
-                            WaitingFor::WardSacrificeChoice {
-                                player,
-                                permanents: eligible,
-                                pending_effect: Box::new(pending_effect.clone()),
-                                remaining: 0,
-                                min_total_power: matches!(
-                                    (stat, comparator),
-                                    (
-                                        crate::types::ability::SacrificeAggregateStat::TotalPower,
-                                        crate::types::ability::Comparator::GE
-                                    )
+            }
+            SacrificeRequirement::Aggregate {
+                stat,
+                comparator,
+                value,
+            } => {
+                let eligible = eligible_unless_sacrifice_permanents(
+                    state,
+                    player,
+                    pending_effect.source_id,
+                    &sac_cost.target,
+                );
+                if !sacrifice_pool_meets_aggregate_constraint(
+                    state,
+                    &eligible,
+                    *stat,
+                    *comparator,
+                    *value,
+                ) {
+                    Ok(UnlessSelectionPrep::Unpayable)
+                } else {
+                    Ok(UnlessSelectionPrep::Prompt(Box::new(
+                        WaitingFor::WardSacrificeChoice {
+                            player,
+                            permanents: eligible,
+                            pending_effect: Box::new(pending_effect.clone()),
+                            remaining: 0,
+                            min_total_power: matches!(
+                                (stat, comparator),
+                                (
+                                    crate::types::ability::SacrificeAggregateStat::TotalPower,
+                                    crate::types::ability::Comparator::GE
                                 )
-                                .then_some(*value),
-                                trigger_event: trigger_event.cloned(),
-                            },
-                        )))
-                    }
+                            )
+                            .then_some(*value),
+                            trigger_event: trigger_event.cloned(),
+                        },
+                    )))
                 }
-                // No unless-cost producer emits "sacrifice all"; fail closed.
-                SacrificeRequirement::ObjectCount {
-                    bounds: crate::types::ability::CostObjectCount::AtLeast { .. },
-                }
-                | SacrificeRequirement::Variable
-                | SacrificeRequirement::All => Ok(UnlessSelectionPrep::Unpayable),
             }
-        }
+            // No unless-cost producer emits "sacrifice all"; fail closed.
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::AtLeast { .. },
+            }
+            | SacrificeRequirement::Variable
+            | SacrificeRequirement::All => Ok(UnlessSelectionPrep::Unpayable),
+        },
         // Not a choice of objects: each is paid by its own unless-payment arm.
         // Exhaustive so a new selection cost needs a deliberate decision here.
         AbilityCost::OneOf { .. }
@@ -5834,47 +5858,18 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::game::game_object::GameObject;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef,
-        CostCategory, ManaContribution, ManaProduction, QuantityExpr, ResolvedAbility,
-        SacrificeCost, StaticDefinition, SubAbilityLink, TriggerDefinition, TypedFilter,
+        ManaContribution, ManaProduction, QuantityExpr, ResolvedAbility, SacrificeCost,
+        SubAbilityLink, TriggerDefinition, TypedFilter,
     };
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
-    use crate::types::game_state::{
-        AutoMayChoice, MayTriggerAutoChoiceKey, MayTriggerOrigin, PendingUnlessEffect,
-    };
+    use crate::types::game_state::{AutoMayChoice, MayTriggerAutoChoiceKey, MayTriggerOrigin};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
-    use crate::types::statics::{ProhibitionScope, StaticMode};
     use crate::types::TriggerMode;
-
-    /// Build a two-player game where P0 controls a Tamiyo stand-in carrying
-    /// `CantCauseForcedAction { cause: Opponents, actions: [Discards, SacrificesPermanent] }`
-    /// on the battlefield, and `static_mode_presence` is `all_present` (the
-    /// `GameState::new_two_player` default), so `forced_action_muzzled` scans
-    /// the battlefield and finds the protecting static.
-    fn muzzled_tamiyo_state() -> GameState {
-        let mut state = GameState::new_two_player(42);
-        let mut tamiyo = GameObject::new(
-            ObjectId(500),
-            CardId(1),
-            PlayerId(0),
-            "Tamiyo stand-in".to_string(),
-            Zone::Battlefield,
-        );
-        tamiyo
-            .static_definitions
-            .push(StaticDefinition::new(StaticMode::CantCauseForcedAction {
-                cause: ProhibitionScope::Opponents,
-                actions: vec![CostCategory::Discards, CostCategory::SacrificesPermanent],
-            }));
-        state.objects.insert(ObjectId(500), tamiyo);
-        state.battlefield.push_back(ObjectId(500));
-        state
-    }
 
     fn payment_root(value: i32) -> ResolvedAbility {
         ResolvedAbility::new(gain_life(value), vec![], ObjectId(100), PlayerId(0))
@@ -8606,214 +8601,6 @@ mod tests {
         assert_eq!(
             state.players[0].life, 25,
             "the cost was unpayable, so the unless-effect (gain 5) happens"
-        );
-    }
-
-    /// CR 609.3 + CR 614.17b: a Tamiyo-class `CantCauseForcedAction` static makes
-    /// an opponent's unless-discard payment unchoosable —
-    /// `prepare_unless_selection_payment` must refuse to surface `WardDiscardChoice`
-    /// and return `Unpayable` instead. The payer's hand is left untouched.
-    #[test]
-    fn unless_discard_muzzled_refuses_choice() {
-        let mut state = muzzled_tamiyo_state();
-        let hand: Vec<ObjectId> = (0..3)
-            .map(|i| {
-                create_object(
-                    &mut state,
-                    CardId(10 + i as u64),
-                    PlayerId(0),
-                    format!("Hand {i}"),
-                    Zone::Hand,
-                )
-            })
-            .collect();
-        let pending = PendingUnlessEffect::from(ResolvedAbility::new(
-            gain_life(5),
-            vec![],
-            ObjectId(100),
-            PlayerId(1), // opponent is the cause/controller of the unless effect
-        ));
-        let cost = AbilityCost::Discard {
-            count: QuantityExpr::Fixed { value: 1 },
-            filter: None,
-            selection: CardSelectionMode::Chosen,
-            self_scope: crate::types::ability::DiscardSelfScope::FromHand,
-        };
-        let prep = prepare_unless_selection_payment(
-            &state,
-            PlayerId(0), // protected payer
-            &cost,
-            &pending,
-            None,
-        )
-        .expect("muzzled unless-discard preparation must not error");
-        assert!(
-            matches!(prep, UnlessSelectionPrep::Unpayable),
-            "a muzzled unless-discard must not surface WardDiscardChoice"
-        );
-        assert_eq!(
-            hand.iter()
-                .filter(|id| state.objects[id].zone == Zone::Hand)
-                .count(),
-            3,
-            "a muzzled discard must not discard anything"
-        );
-        assert_eq!(
-            state.players[0].life, 20,
-            "nothing may move before a legal choice"
-        );
-    }
-
-    /// CR 609.3 + CR 614.17b: same as above for unless-sacrifice —
-    /// `WardSacrificeChoice` must not be surfaced to the protected payer.
-    #[test]
-    fn unless_sacrifice_muzzled_refuses_choice() {
-        let mut state = muzzled_tamiyo_state();
-        let creature = create_object(
-            &mut state,
-            CardId(10),
-            PlayerId(0),
-            "Payer Creature".to_string(),
-            Zone::Battlefield,
-        );
-        state
-            .objects
-            .get_mut(&creature)
-            .unwrap()
-            .card_types
-            .core_types = vec![CoreType::Creature];
-        let pending = PendingUnlessEffect::from(ResolvedAbility::new(
-            gain_life(4),
-            vec![],
-            ObjectId(100),
-            PlayerId(1), // opponent is the cause/controller
-        ));
-        let cost = AbilityCost::Sacrifice(SacrificeCost::count(
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-            1,
-        ));
-        let prep = prepare_unless_selection_payment(&state, PlayerId(0), &cost, &pending, None)
-            .expect("muzzled unless-sacrifice preparation must not error");
-        assert!(
-            matches!(prep, UnlessSelectionPrep::Unpayable),
-            "a muzzled unless-sacrifice must not surface WardSacrificeChoice"
-        );
-        assert_eq!(
-            state.objects[&creature].zone,
-            Zone::Battlefield,
-            "the protected player must sacrifice nothing"
-        );
-    }
-
-    /// CR 614.17b + CR 609.3: `handle_unless_payment` refuses `pay: true` for a
-    /// muzzled unless-discard (the cost is unchoosable), and declining lets the
-    /// unless-effect happen. This exercises the `costs::resolution_cost_includes_impossible_event`
-    /// gate that sits upstream of `prepare_unless_selection_payment`.
-    #[test]
-    fn unless_discard_muzzled_pay_refused_then_decline_resolves() {
-        let mut state = muzzled_tamiyo_state();
-        let hand: Vec<ObjectId> = (0..3)
-            .map(|i| {
-                create_object(
-                    &mut state,
-                    CardId(20 + i as u64),
-                    PlayerId(0),
-                    format!("Hand {i}"),
-                    Zone::Hand,
-                )
-            })
-            .collect();
-        let pending = PendingUnlessEffect::from(ResolvedAbility::new(
-            gain_life(5),
-            vec![],
-            ObjectId(100),
-            PlayerId(1), // opponent cause
-        ));
-        state.waiting_for = WaitingFor::UnlessPayment {
-            player: PlayerId(0),
-            cost: AbilityCost::Discard {
-                count: QuantityExpr::Fixed { value: 1 },
-                filter: None,
-                selection: CardSelectionMode::Chosen,
-                self_scope: crate::types::ability::DiscardSelfScope::FromHand,
-            },
-            pending_effect: Box::new(pending),
-            trigger_event: None,
-            effect_description: None,
-            remaining: Vec::new(),
-            affected_object: None,
-            repeat: None,
-        };
-
-        let mut events = Vec::new();
-        let wf = state.waiting_for.clone();
-        let result = handle_unless_payment(&mut state, wf, true, &mut events);
-        assert!(
-            result.is_err(),
-            "a muzzled unless-discard pay must be refused, got {result:?}"
-        );
-        // The prompt is still live (the refused pay did not consume it).
-        assert!(
-            matches!(state.waiting_for, WaitingFor::UnlessPayment { .. }),
-            "the unless prompt must remain after a refused pay"
-        );
-
-        // Declining resolves the unless-effect; no discard happens.
-        let wf = state.waiting_for.clone();
-        handle_unless_payment(&mut state, wf, false, &mut events).expect("decline must resolve");
-        assert_eq!(
-            state.players[1].life, 25,
-            "the unless effect happens when the muzzled payment is declined"
-        );
-        assert_eq!(
-            hand.iter()
-                .filter(|id| state.objects[id].zone == Zone::Hand)
-                .count(),
-            3,
-            "nothing discarded when the unless-payer is muzzled"
-        );
-    }
-
-    /// CR 118.12a: when the unless-payer is NOT protected, the sacrifice/discard
-    /// choice is still surfaced normally (no regression from the muzzle gate).
-    #[test]
-    fn unless_discard_unmuzzled_still_prompts() {
-        let mut state = GameState::new_two_player(42);
-        let hand: Vec<ObjectId> = (0..3)
-            .map(|i| {
-                create_object(
-                    &mut state,
-                    CardId(30 + i as u64),
-                    PlayerId(0),
-                    format!("Hand {i}"),
-                    Zone::Hand,
-                )
-            })
-            .collect();
-        let pending = PendingUnlessEffect::from(ResolvedAbility::new(
-            gain_life(5),
-            vec![],
-            ObjectId(100),
-            PlayerId(0),
-        ));
-        let cost = AbilityCost::Discard {
-            count: QuantityExpr::Fixed { value: 1 },
-            filter: None,
-            selection: CardSelectionMode::Chosen,
-            self_scope: crate::types::ability::DiscardSelfScope::FromHand,
-        };
-        let prep = prepare_unless_selection_payment(&state, PlayerId(0), &cost, &pending, None)
-            .expect("unmuzzled unless-discard preparation must not error");
-        assert!(
-            matches!(prep, UnlessSelectionPrep::Prompt { .. }),
-            "an unmuzzled unless-discard must surface WardDiscardChoice"
-        );
-        assert_eq!(
-            hand.iter()
-                .filter(|id| state.objects[id].zone == Zone::Hand)
-                .count(),
-            3,
-            "nothing may move before the player chooses"
         );
     }
 

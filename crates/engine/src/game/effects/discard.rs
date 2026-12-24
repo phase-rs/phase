@@ -599,15 +599,13 @@ pub fn resolve(
             // discard ANY card, regardless of which one. CR 118.12: a cost
             // discard is the payment the payer already chose. Whether a
             // Tamiyo-class static lets them choose it is decided at the choice
-            // (Tamiyo's ruling: "you can't choose to sacrifice or discard"; the
-            // gate is missing, #11091), so delivery does not re-read the muzzle.
+            // (`costs::unless_payment_is_choosable`; Tamiyo's ruling: "you can't
+            // choose to sacrifice or discard"), so delivery does not re-read the
+            // muzzle.
             if cause == DiscardCause::Effect
                 && crate::game::static_abilities::forced_action_muzzled(
                     state,
-                    ability
-                        .context
-                        .resolving_controller
-                        .unwrap_or(ability.controller),
+                    ability.cause_controller(),
                     player_id,
                     crate::types::ability::CostCategory::Discards,
                 )
@@ -1116,10 +1114,7 @@ pub(super) fn player_hand_discard_pool(
     // the scoped actor is the player choosing from their hand.
     if crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability
-            .context
-            .resolving_controller
-            .unwrap_or(ability.controller),
+        ability.cause_controller(),
         discard_player,
         crate::types::ability::CostCategory::Discards,
     ) {

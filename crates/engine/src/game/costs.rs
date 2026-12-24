@@ -4526,24 +4526,23 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         // CR 702.24a: `expand_per_counter` resolves this into a concrete cost before the
         // predicate is consulted.
         AbilityCost::PerCounter { .. } => false,
-        // CR 614.17b + CR 609.3: an opponent's unless-cost that forces the
-        // protected payer to sacrifice or discard is an event that can't happen
-        // for them (Tamiyo, Collector of Tales class), so the cost is
-        // unchoosable. `ability.controller` is the spell/ability forcing the
-        // payment (the cause); `payer` is the acting player the static protects.
+        // CR 614.17b + CR 701.21a + CR 701.9a: a sacrifice or discard an
+        // opponent's spell or ability asks of a protected payer can't happen
+        // (Tamiyo, Collector of Tales; Sigarda, Host of Herons).
         AbilityCost::Sacrifice(_) => crate::game::static_abilities::forced_action_muzzled(
             state,
-            ability.controller,
+            ability.cause_controller(),
             payer,
             crate::types::ability::CostCategory::SacrificesPermanent,
         ),
         AbilityCost::Discard { .. } => crate::game::static_abilities::forced_action_muzzled(
             state,
-            ability.controller,
+            ability.cause_controller(),
             payer,
             crate::types::ability::CostCategory::Discards,
         ),
-        // No counter-placement event is performed while paying any remaining variant.
+        // No event a can't-effect is consulted for is performed while paying any
+        // remaining variant.
         AbilityCost::Mana { .. }
         | AbilityCost::ManaDynamic { .. }
         | AbilityCost::Tap
@@ -4571,6 +4570,52 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         | AbilityCost::KeywordCostOfCastSpell { .. }
         | AbilityCost::Unimplemented { .. } => false,
     }
+}
+
+/// CR 118.12a + CR 608.2d + CR 614.17b: whether an unless payment of `cost` may
+/// be put to `payer` as a choice: it includes no event that can't happen and no
+/// phrase `payer` hasn't opted in to say. The single authority for every place
+/// that publishes an unless payment, or a branch of one. Like
+/// [`resolution_cost_includes_impossible_event`], it is NOT an affordability test.
+///
+/// A choice among costs is open when one branch is, whatever closes the others,
+/// so the two reasons are judged together on each branch.
+pub(crate) fn unless_payment_is_choosable(
+    state: &GameState,
+    payer: PlayerId,
+    cost: &AbilityCost,
+    ability: &ResolvedAbility,
+) -> bool {
+    match cost {
+        AbilityCost::OneOf { costs } => costs
+            .iter()
+            .any(|branch| unless_payment_is_choosable(state, payer, branch, ability)),
+        // Every part is paid. The parts are also judged together (CR 121.2b).
+        AbilityCost::Composite { costs } => {
+            costs
+                .iter()
+                .all(|part| unless_payment_is_choosable(state, payer, part, ability))
+                && !resolution_cost_includes_impossible_event(state, payer, cost, ability)
+        }
+        _ => {
+            !resolution_cost_includes_impossible_event(state, payer, cost, ability)
+                && !cost_requires_unavailable_speech(state, payer, cost)
+        }
+    }
+}
+
+/// CR 118.12a + CR 608.2d: the branches of a choice among unless costs that
+/// `payer` may choose, in printed order.
+pub(crate) fn choosable_unless_branches(
+    state: &GameState,
+    payer: PlayerId,
+    branches: Vec<AbilityCost>,
+    ability: &ResolvedAbility,
+) -> Vec<AbilityCost> {
+    branches
+        .into_iter()
+        .filter(|branch| unless_payment_is_choosable(state, payer, branch, ability))
+        .collect()
 }
 
 /// CR 118.3 + CR 118.12: resolution-time payability. A player can't pay a cost
