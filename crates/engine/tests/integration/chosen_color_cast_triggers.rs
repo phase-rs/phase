@@ -2754,7 +2754,12 @@ fn conceding_at_a_reflected_token_color_prompt_leaves_nothing_behind() {
         runner.act(action).expect("resolve the Ooze's trigger");
     }
     let token = asked_token(runner);
-    assert!(is_mare_copy(runner, token), "reached: a copy of the Mare");
+    let asked = &runner.state().objects[&token];
+    assert_eq!(
+        (asked.name.as_str(), asked.is_token),
+        (MARE, true),
+        "reached: the Ooze token is a copy of the Mare"
+    );
     assert_eq!(
         frame_kinds(runner),
         [FrameKind::CounterAdditions, FrameKind::CounterAdditions]
