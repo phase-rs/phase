@@ -123,22 +123,28 @@ impl PeriodItem {
     /// repetition minted that the replay no longer holds, is the replay's object minted at the
     /// same point; every other object is the one recorded.
     fn rebound_id(&self, id: ObjectId, replay: &GameState) -> ObjectId {
+        rebound_minted(
+            id,
+            self.minted(id, replay),
+            replay.next_object_id.wrapping_sub(self.next_object_id),
+        )
+    }
+
+    /// The ids `rebound_id` rebinds when it reads `id`: from the repetition's floor when the replay
+    /// no longer holds `id`, otherwise from the period's.
+    fn minted(&self, id: ObjectId, replay: &GameState) -> std::ops::Range<u64> {
         let since = if replay.objects.contains_key(&id) {
             self.minted_since
         } else {
             self.repetition_since.min(self.minted_since)
         };
-        rebound_minted(
-            id,
-            since..self.next_object_id,
-            replay.next_object_id.wrapping_sub(self.next_object_id),
-        )
+        since..self.next_object_id
     }
 
-    /// CR 400.7: whether `id` is an object the period minted before this item was recorded, a new
-    /// object in each repetition.
-    fn minted_before(&self, id: ObjectId) -> bool {
-        (self.minted_since..self.next_object_id).contains(&id.0)
+    /// CR 400.7: whether `id` is an object the period minted before this item was recorded, or
+    /// one the repetition minted that the replay no longer holds, a new object in each repetition.
+    fn minted_before(&self, id: ObjectId, replay: &GameState) -> bool {
+        self.minted(id, replay).contains(&id.0)
     }
 
     /// The source of the trigger this target answer was made for, as `replay` names it.
@@ -4502,7 +4508,7 @@ fn answer(
             ) if end.answers == UnaskedAnswers::Lapse
                 && item.cost_move.is_some()
                 && recorded.len() == *count
-                && recorded.iter().all(|id| item.minted_before(*id))
+                && recorded.iter().all(|id| item.minted_before(*id, replay))
                 && named.iter().any(|id| !choices.contains(id)) =>
             {
                 replay.waiting_for.forced_cost_payment()
@@ -7737,7 +7743,7 @@ impl DefuseSearch<'_> {
         sources: &BTreeSet<ObjectId>,
     ) -> Option<Role> {
         if item.play.is_some() {
-            let source = play_source(&item.action).filter(|id| !item.minted_before(*id))?;
+            let source = play_source(&item.action).filter(|id| !item.minted_before(*id, replay))?;
             let due = matches!(replay.waiting_for, WaitingFor::Priority { player } if player == item.seat)
                 && item.play.map(|(depth, _)| depth) == Some(run.0.depth_at(replay));
             let refused = apply_for_seat_with_mode(
@@ -7766,7 +7772,7 @@ impl DefuseSearch<'_> {
         let gone = !cards.is_empty()
             && cards.iter().all(|id| {
                 sources.contains(id)
-                    && !item.minted_before(*id)
+                    && !item.minted_before(*id, replay)
                     && !choices.contains(&item.rebound_id(*id, replay))
             });
         (*player == item.seat && gone).then(|| Role::Cost {
@@ -11383,6 +11389,32 @@ mod tests {
             ObjectId(39),
             "older"
         );
+    }
+
+    /// CR 400.7: an id is minted exactly when `rebound_id` rebinds it, the repetition's ids the
+    /// replay lost included.
+    #[test]
+    fn minted_before_agrees_with_rebound_id() {
+        let mut replay = GameState::new_two_player(7);
+        let drake = object_at(&mut replay, 40, "Shrieking Drake");
+        replay.next_object_id = 60;
+        let item = PeriodItem {
+            seat: PlayerId(0),
+            action: GameAction::PassPriority,
+            play: None,
+            mandatory_answer: false,
+            next_object_id: 50,
+            minted_since: 45,
+            repetition_since: 40,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+        };
+        for (id, minted) in [(drake, false), (ObjectId(41), true), (ObjectId(46), true)] {
+            assert_eq!(item.minted_before(id, &replay), minted, "{id:?}");
+            assert_eq!(item.rebound_id(id, &replay) != id, minted, "{id:?}");
+        }
     }
 
     /// CR 400.7: every object-naming action names, through the minted-object mapping, the replay's
