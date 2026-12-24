@@ -138,13 +138,27 @@ describe("quiet turns", () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
+  /** A turn asked for, with only its frame's check run: the board is quiet, so the work is queued. */
+  async function queued() {
+    // One turn first, so that the still frames are counted already.
+    asked();
+    await pass(FRAMES_MS);
+    const settled = asked();
+    vi.advanceTimersToNextTimer();
+    expect(settled).not.toHaveBeenCalled();
+    return settled;
+  }
+
+  it("do the queued work in the next task", async () => {
+    const settled = await queued();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
   it.each([["a press", () => { window.dispatchEvent(new PointerEvent("pointerdown")); }, () => {}], ...HOLDS])(
     "go back to waiting when %s between the check and the work",
     async (_what, start, stop) => {
-      const settled = asked();
-      // Only the frame's check runs: it finds the board quiet and queues the work.
-      vi.advanceTimersToNextTimer();
-      expect(settled).not.toHaveBeenCalled();
+      const settled = await queued();
       start();
       await pass(QUIET_MS - FRAMES_MS);
       expect(settled).not.toHaveBeenCalled();
