@@ -247,13 +247,18 @@ pub(super) fn capture_exit_lki(
     object_id: ObjectId,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
     scope: ExitLkiScope,
+    observed: Option<&crate::types::game_state::DepartedCopySource>,
 ) {
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
     let occurrence = ObjectIncarnationRef::from_object(obj);
-    let lki_copiable_values =
-        crate::game::layers::compute_current_copiable_values(state, object_id);
+    // CR 603.10a + CR 608.2h: a battlefield departure's LKI keeps the copiable
+    // values its departure observation read before the move.
+    let lki_copiable_values = match observed {
+        Some(observed) => Some(observed.values.clone()),
+        None => crate::game::layers::compute_current_copiable_values(state, object_id),
+    };
     let lki = crate::types::game_state::LKISnapshot {
         name: obj.name.clone(),
         token_image_ref: obj.token_image_ref.clone(),
@@ -317,7 +322,7 @@ pub(crate) fn apply_raw_zone_exit_cleanup(
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .expect("zone-exit cleanup must reference a live object");
-    apply_zone_exit_cleanup(state, object_id, from, to, attachments);
+    apply_zone_exit_cleanup(state, object_id, from, to, attachments, None);
     zone_exit_bookkeeping(state, occurrence, from, to);
 }
 
@@ -443,6 +448,7 @@ fn apply_zone_exit_cleanup(
     from: Zone,
     to: Zone,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
+    observed: Option<&crate::types::game_state::DepartedCopySource>,
 ) {
     // CR 608.2h + CR 707.2: record the spell's stack entry and object before
     // any of this function's own reverts (`cast_occurrence` clear below,
@@ -476,13 +482,25 @@ fn apply_zone_exit_cleanup(
                 .get(&object_id)
                 .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
     {
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
+        capture_exit_lki(
+            state,
+            object_id,
+            attachments,
+            ExitLkiScope::Latest,
+            observed,
+        );
     } else if from == Zone::Graveyard {
         // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
         // graveyard, and a relational restriction is then compared against
         // that card as it last existed there, so the departing incarnation
         // keeps its own record.
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
+        capture_exit_lki(
+            state,
+            object_id,
+            attachments,
+            ExitLkiScope::IncarnationOnly,
+            None,
+        );
     }
 
     // CR 722.3c: the prepare-face copy remains in exile only while its linked
@@ -2048,6 +2066,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
         from,
         to,
         zone_change_record.attachments.clone(),
+        zone_change_record
+            .departure_copy
+            .as_ref()
+            .and_then(|observation| observation.source.as_deref()),
     );
 
     // CR 800.4a + CR 603.6c: the player-leaves-game procedure names how this
@@ -4089,6 +4111,10 @@ pub fn move_to_library_at_index(
         from,
         Zone::Library,
         zone_change_record.attachments.clone(),
+        zone_change_record
+            .departure_copy
+            .as_ref()
+            .and_then(|observation| observation.source.as_deref()),
     );
 
     let resolved_zone_change = resolve_and_apply_positioned_zone_change(
@@ -5142,6 +5168,56 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 603.10a + CR 608.2h: a departure reads its copiable values once, and
+    /// its LKI records the values its departure observation read.
+    #[test]
+    fn a_battlefield_departure_reads_its_copiable_values_once() {
+        for to_library in [false, true] {
+            let mut state = setup();
+            let id = create_object(
+                &mut state,
+                CardId(77),
+                PlayerId(0),
+                "Departing Bear".to_string(),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types = vec![CoreType::Creature];
+            object.base_card_types = object.card_types.clone();
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(object.power(Reader::Outside));
+            object.set_copiable_base_toughness(object.toughness(Reader::Outside));
+            object.base_characteristics_initialized = true;
+            let incarnation = state.objects[&id].incarnation;
+            let mut events = Vec::new();
+            crate::game::layers::reset_active_effect_collection_count();
+            if to_library {
+                move_to_library_position(&mut state, id, true, &mut events);
+            } else {
+                move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+            }
+            assert_eq!(
+                crate::game::layers::active_effect_collection_count(),
+                1,
+                "to_library={to_library}"
+            );
+            let observed = state
+                .zone_changes_this_turn
+                .iter()
+                .find(|record| record.object_id == id)
+                .and_then(|record| record.departure_copy.as_ref()?.source.as_deref())
+                .expect("a phased-in departure observes its copy source")
+                .values
+                .clone();
+            assert_eq!(observed.name, "Departing Bear");
+            assert_eq!(
+                state.lki_copiable_values_by_incarnation[&id].get(&incarnation),
+                Some(&observed)
+            );
+        }
     }
 
     fn cast_prohibition_fixture(zone: Zone, intrinsic: bool) -> (GameState, ObjectId) {
