@@ -7063,6 +7063,7 @@ impl AdvanceOperands for GameEvent {
                 count,
                 actor: _,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             }
             | Self::CounterRemoved {
@@ -7070,6 +7071,7 @@ impl AdvanceOperands for GameEvent {
                 counter_type: _,
                 count,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             } => {
                 object_id.operands(f);
