@@ -10866,7 +10866,8 @@ fn hand_card_has_warp(state: &GameState, object_id: ObjectId) -> bool {
 /// CR 113.2c + CR 601.2b: the menu's only option when it names a keyword
 /// instance, or is the printed-cost cast of a hand card none of whose warp costs
 /// is payable (CR 118.9b) — the cast an unannounced `CastSpell` goes ahead with,
-/// no menu. An unannounced preparation prices neither.
+/// no menu. Unannounced preparation can default to Warp, so the payable option
+/// is prepared explicitly.
 fn sole_elected_option<'a>(
     state: &GameState,
     object_id: ObjectId,

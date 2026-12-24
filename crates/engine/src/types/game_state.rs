@@ -20101,7 +20101,8 @@ pub enum EmergeSacrificeQuality {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(tag = "type")]
 pub enum AlternativeCastKeyword {
-    /// Custom Warp keyword — exile-at-end-step rider; no CR section.
+    /// CR 702.185a: Pay the warp cost from hand and exile the resulting permanent
+    /// at the beginning of the next end step.
     Warp,
     /// CR 702.74a: ETB + sacrifice trigger fires when the resolving permanent
     /// was cast for its evoke cost.
