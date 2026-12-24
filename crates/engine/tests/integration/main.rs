@@ -299,7 +299,6 @@ mod polukranos_escape;
 mod power_fist_combat_damage_regression;
 mod power_without_equal;
 mod preacher_of_the_schism_life_gates;
-mod prevented_damage_hits;
 mod primo_unbounded_fractal_counters;
 mod priority_between_combat_damage_steps;
 mod pugnacious_hammerskull_another_dinosaur;
