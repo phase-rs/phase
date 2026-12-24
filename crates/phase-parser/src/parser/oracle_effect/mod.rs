@@ -12774,6 +12774,45 @@ fn try_parse_for_each_target_copy_token(
     Some(clause)
 }
 
+/// CR 608.2c + CR 707.2: "For each of those <noun>, create a token that's a
+/// copy of that <noun>" after an instruction that chose targets (Hate Mirage).
+/// The noun restates the chosen targets, so this is the "for each of them"
+/// distributor with its antecedent spelled out: the copy step makes one token
+/// for each target. Any other instruction keeps its own reading, because its
+/// resolver may not act once per target.
+fn try_parse_for_each_restated_target_copy_token(
+    tp: TextPair<'_>,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> Option<ParsedEffectClause> {
+    let Some(TargetFilter::Typed(chosen)) = ctx.chain_prior_chosen_target.as_ref() else {
+        return None;
+    };
+    let (nom_quantity::PopulationAnaphor::Restated(noun), body) =
+        lower::strip_for_each_population_prefix(tp.original)?
+    else {
+        return None;
+    };
+    // non-dispatch: membership in the typed filter's Vec<TypeFilter>
+    if !chosen.type_filters.contains(&noun) {
+        return None;
+    }
+    let mut body_ctx = ctx.clone();
+    let clause = parse_effect_clause_with_damage_context(&body, &mut body_ctx, damage_context);
+    if !matches!(
+        clause.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            source_filter: None,
+            ..
+        }
+    ) {
+        return None;
+    }
+    *ctx = body_ctx;
+    Some(clause)
+}
+
 /// Parse the residual of a "choose ..." head as a bare battlefield-object
 /// selection filter: a `Typed` filter with NO controller/zone constraint and no
 /// leading "target", consuming the entire input. Returns `None` otherwise — the
@@ -14888,6 +14927,12 @@ fn parse_effect_clause_inner_with_damage_context(
         .parse(input)
     }) {
         return parse_effect_clause_with_damage_context(rest, ctx, damage_context);
+    }
+
+    // "For each of those <noun>, [token copy]" — the same distributor with the
+    // chosen targets named by their type (Hate Mirage).
+    if let Some(clause) = try_parse_for_each_restated_target_copy_token(tp, ctx, damage_context) {
+        return clause;
     }
 
     // CR 109.5 + CR 608.2c + CR 800.4g: "you and that player each <body>" —
