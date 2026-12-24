@@ -12,6 +12,12 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AssistPaymentUI } from "../AssistPaymentUI.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
     next_object_id: 100,
@@ -134,12 +140,11 @@ describe("AssistPaymentUI", () => {
   });
 
   it("dispatches CommitAssistPayment with the selected value", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -158,12 +163,11 @@ describe("AssistPaymentUI", () => {
   });
 
   it("commits generic:0 when paying nothing", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -180,12 +184,11 @@ describe("AssistPaymentUI", () => {
   // which `handleCommit`'s null-guard is observable. Matched pair: the negative alone would
   // be satisfied by a component that never dispatches at all.
   it("AP/enter: Enter submits a valid amount and refuses to coerce one above max_generic", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -206,12 +209,11 @@ describe("AssistPaymentUI", () => {
   // The assist domain is 0..max_generic (CR 702.132a), and the engine's own
   // `number_projection` synthesizes `min: 0`. An entry above max must not reach the engine.
   it("AP/above-max: an entry over max_generic cannot be committed", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);

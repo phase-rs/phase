@@ -62198,6 +62198,7 @@ fn conjure_of_your_choice_from_spellbook_onto_battlefield() {
             destination,
             tapped,
             selection,
+            book: None,
         } => {
             assert_eq!(destination, Zone::Battlefield);
             assert!(!tapped);
@@ -62219,7 +62220,8 @@ fn conjure_of_your_choice_from_spellbook_apostrophe_source() {
         Effect::DraftFromSpellbook {
             destination: Zone::Battlefield,
             tapped: false,
-            selection: SpellbookSelection::Chosen
+            selection: SpellbookSelection::Chosen,
+            book: None,
         }
     ));
 }
@@ -62233,7 +62235,8 @@ fn conjure_of_your_choice_from_spellbook_into_library() {
         Effect::DraftFromSpellbook {
             destination: Zone::Library,
             tapped: false,
-            selection: SpellbookSelection::Chosen
+            selection: SpellbookSelection::Chosen,
+            book: None,
         }
     ));
 }
@@ -62248,7 +62251,8 @@ fn conjure_a_random_card_from_spellbook_onto_battlefield() {
         Effect::DraftFromSpellbook {
             destination: Zone::Battlefield,
             tapped: false,
-            selection: SpellbookSelection::Random
+            selection: SpellbookSelection::Random,
+            book: None,
         }
     ));
 }
@@ -62261,7 +62265,8 @@ fn conjure_a_random_card_from_spellbook_into_hand() {
         Effect::DraftFromSpellbook {
             destination: Zone::Hand,
             tapped: false,
-            selection: SpellbookSelection::Random
+            selection: SpellbookSelection::Random,
+            book: None,
         }
     ));
 }
@@ -62394,7 +62399,8 @@ fn conjure_random_from_spellbook_into_exile() {
         Effect::DraftFromSpellbook {
             destination: Zone::Exile,
             tapped: false,
-            selection: SpellbookSelection::Random
+            selection: SpellbookSelection::Random,
+            book: None,
         }
     ));
 }

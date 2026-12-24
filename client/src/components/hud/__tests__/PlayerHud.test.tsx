@@ -19,6 +19,12 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 /** Tablets and the desktop mount the bottom row; only a phone keeps the stacked
  *  plate. These tests are about the plate's own drawing at a width that has room
  *  for a life bar, so they stand a phone in at that width. */
@@ -365,9 +371,9 @@ describe("PlayerHud", () => {
     const plateTag = () => document.querySelector("[data-hud-target]")?.tagName;
 
     function mount(waitingFor: WaitingFor, gameState: GameState = buildGameState()) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
-        useGameStore.setState({ dispatch, gameState, waitingFor });
+        useGameStore.setState({ gameState, waitingFor });
       });
       render(<PlayerHud />);
       return { dispatch };
@@ -518,11 +524,10 @@ describe("PlayerHud", () => {
       });
       cleanup();
 
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
         useMultiplayerStore.setState({ isSpectator: true });
         useGameStore.setState({
-          dispatch,
           gameMode: "spectate",
           gameState: buildGameState(),
           waitingFor: targetSelection([0]),
