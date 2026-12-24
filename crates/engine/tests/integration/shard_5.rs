@@ -187,6 +187,7 @@ mod sin_spiras_punishment_repeat;
 mod single_graveyard_cast_grant_9334;
 mod siona_attached_aura_trigger;
 mod siphon_insight_mana_rider;
+mod skipped_instruction_tracked_set;
 mod skitterfang_reflexive_without_counter;
 mod skullcrack_unpreventable_damage_halo_suppression;
 mod skullspore_nexus_dynamic_pt;

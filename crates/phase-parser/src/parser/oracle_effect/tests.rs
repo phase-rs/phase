@@ -21649,70 +21649,127 @@ fn assassins_trophy_its_controller_may_search_chain() {
     );
 }
 
-/// CR 603.5 + CR 608.2d: a third-party subject's "may" survives every predicate lowering.
-/// Nearest printed card per row:
-/// ExileTop "its controller": Expedited Inheritance.
-/// ExileTop "that player": Benthic Infiltrator's ingest.
-/// RevealUntil: Polymorph.
-/// RevealTop: Aven Windreader.
-/// Manifest: Reality Shift.
-/// ExileFromTopUntil: Bismuth Mindrender.
-/// Generic tail (Draw): Edric, Spymaster of Trest.
+/// CR 603.5 + CR 608.2d: printed triggers whose "may" belongs to a third-party
+/// subject stay optional, with that subject as the chooser.
 #[test]
-fn subject_may_survives_every_subject_predicate_lowering() {
+fn printed_third_party_may_triggers_stay_optional() {
+    use crate::parser::oracle_trigger::parse_trigger_line;
+    type Row = (
+        &'static str,
+        &'static str,
+        fn(&Effect) -> bool,
+        TargetFilter,
+    );
+    let rows: [Row; 2] = [
+        (
+            "Expedited Inheritance",
+            "Whenever a creature is dealt damage, its controller may exile that many cards from the top of their library. They may play those cards until the end of their next turn.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+            TargetFilter::EventTargetController,
+        ),
+        (
+            "Edric, Spymaster of Trest",
+            "Whenever a creature deals combat damage to one of your opponents, its controller may draw a card.",
+            |e| matches!(e, Effect::Draw { .. }),
+            TargetFilter::ParentTargetController,
+        ),
+    ];
+    for (name, text, is_variant, chooser) in rows {
+        let def = parse_trigger_line(text, name);
+        let execute = def.execute.unwrap_or_else(|| panic!("{name}: no execute"));
+        assert!(is_variant(&execute.effect), "{name}: {:?}", execute.effect);
+        assert!(execute.optional, "{name}");
+        assert_eq!(execute.optional_player, Some(chooser), "{name}");
+    }
+}
+
+/// CR 603.5 + CR 608.2d: made-up shapes, not printed text. No printed card puts
+/// "may" on these predicates; each row names the nearest printed card. The plain
+/// rows are controls that must stay mandatory.
+#[test]
+fn made_up_third_party_may_shapes_stay_optional() {
     use crate::types::ability::AbilityKind;
     type Row = (&'static str, &'static str, fn(&Effect) -> bool);
-    let rows: [Row; 7] = [
+    let may_rows: [Row; 5] = [
         (
-            "Its controller may exile that many cards from the top of their library.",
+            "Benthic Infiltrator",
+            "That player may exile the top card of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "Polymorph",
+            "Its controller may reveal cards from the top of their library until they reveal a creature card.",
+            |e| matches!(e, Effect::RevealUntil { .. }),
+        ),
+        (
+            "Aven Windreader",
+            "Its controller may reveal the top card of their library.",
+            |e| matches!(e, Effect::RevealTop { .. }),
+        ),
+        (
+            "Reality Shift",
+            "Its controller may manifest the top card of their library.",
+            |e| matches!(e, Effect::Manifest { .. }),
+        ),
+        (
+            "Bismuth Mindrender",
+            "Its controller may exile cards from the top of their library until they exile a nonland card.",
+            |e| matches!(e, Effect::ExileFromTopUntil { .. }),
+        ),
+    ];
+    let plain_rows: [Row; 7] = [
+        (
+            "Expedited Inheritance",
             "Its controller exiles that many cards from the top of their library.",
             |e| matches!(e, Effect::ExileTop { .. }),
         ),
         (
-            "That player may exile the top card of their library.",
+            "Benthic Infiltrator",
             "That player exiles the top card of their library.",
             |e| matches!(e, Effect::ExileTop { .. }),
         ),
         (
-            "Its controller may reveal cards from the top of their library until they reveal a creature card.",
+            "Polymorph",
             "Its controller reveals cards from the top of their library until they reveal a creature card.",
             |e| matches!(e, Effect::RevealUntil { .. }),
         ),
         (
-            "Its controller may reveal the top card of their library.",
+            "Aven Windreader",
             "Its controller reveals the top card of their library.",
             |e| matches!(e, Effect::RevealTop { .. }),
         ),
         (
-            "Its controller may manifest the top card of their library.",
+            "Reality Shift",
             "Its controller manifests the top card of their library.",
             |e| matches!(e, Effect::Manifest { .. }),
         ),
         (
-            "Its controller may exile cards from the top of their library until they exile a nonland card.",
+            "Bismuth Mindrender",
             "Its controller exiles cards from the top of their library until they exile a nonland card.",
             |e| matches!(e, Effect::ExileFromTopUntil { .. }),
         ),
         (
-            "Its controller may draw a card.",
+            "Edric, Spymaster of Trest",
             "Its controller draws a card.",
             |e| matches!(e, Effect::Draw { .. }),
         ),
     ];
-    let mut dropped_may = Vec::new();
-    for (may_text, plain_text, is_variant) in rows {
-        let def = parse_effect_chain(may_text, AbilityKind::Spell);
-        assert!(is_variant(&def.effect), "{may_text}: {:?}", def.effect);
-        if !def.optional || def.optional_player != Some(TargetFilter::ParentTargetController) {
-            dropped_may.push((may_text, def.optional, def.optional_player));
-        }
-
-        let def = parse_effect_chain(plain_text, AbilityKind::Spell);
-        assert!(is_variant(&def.effect), "{plain_text}: {:?}", def.effect);
-        assert!(!def.optional, "{plain_text}");
-        assert_eq!(def.optional_player, None, "{plain_text}");
+    for (nearest, text, is_variant) in may_rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{nearest}: {:?}", def.effect);
+        assert!(def.optional, "{nearest}: {text}");
+        assert_eq!(
+            def.optional_player,
+            Some(TargetFilter::ParentTargetController),
+            "{nearest}: {text}"
+        );
     }
-    assert!(dropped_may.is_empty(), "{dropped_may:#?}");
+    for (nearest, text, is_variant) in plain_rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{nearest}: {:?}", def.effect);
+        assert!(!def.optional, "{nearest}: {text}");
+        assert_eq!(def.optional_player, None, "{nearest}: {text}");
+    }
 }
 
 /// CR 701.21a + CR 701.23a + CR 608.2c (issue #5977): The Hunger Tide Rises

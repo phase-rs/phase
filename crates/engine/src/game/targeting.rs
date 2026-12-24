@@ -3465,18 +3465,19 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         TargetFilter::EventTargetController => {
             let event = event?;
             let target_obj_id = extract_target_object_from_event(event)?;
-            // CR 608.2h + CR 109.4: prefer the LKI snapshot once the recipient
-            // has LEFT the battlefield, rather than reading live first.
-            // `reset_for_battlefield_exit` reverts `controller` to the OWNER on
-            // exit, and the object row survives in the graveyard, so a
-            // live-first read silently returns the owner for exactly the case
-            // this variant must handle — lethal combat damage, where CR 704.5g
-            // has already moved the recipient before the trigger resolves.
-            // When owner and controller coincide that substitution is
-            // invisible, which is why the regressions deliberately diverge
-            // them. Same authority as `ParentTargetController`.
-            let controller =
-                crate::game::ability_utils::last_known_permanent_controller(state, target_obj_id)?;
+            // CR 400.7 + CR 608.2h: the incarnation the damage event names, not a
+            // new object at the same id; after it left, its last known controller.
+            let controller = match event_target_incarnation_for_state(state, event, target_obj_id) {
+                Some(pin) => crate::game::ability_utils::incarnation_controller(
+                    state,
+                    pin.object_id,
+                    pin.incarnation,
+                )?,
+                None => crate::game::ability_utils::last_known_permanent_controller(
+                    state,
+                    target_obj_id,
+                )?,
+            };
             Some(TargetRef::Player(controller))
         }
         TargetFilter::ParentTarget => {
