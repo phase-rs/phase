@@ -12163,9 +12163,8 @@ fn mirror_march_flip_win_effect_folds_copy_haste_exile_on_last_created() {
 }
 
 /// CR 705.2 + CR 608.2c: the fixed-count sibling has the same per-win rider
-/// boundary as Mirror March. The present-tense form is used by cards such as
-/// Yusri, Fortune's Flame; once lowered, the copied token's haste/exile riders
-/// must be part of `FlipCoins.win_effect`, not post-loop siblings.
+/// boundary as Mirror March. The copied token's haste/exile riders must be part
+/// of `FlipCoins.win_effect`, not post-loop siblings.
 #[test]
 fn flip_coins_present_tense_win_effect_folds_last_created_riders() {
     let text = "Whenever a nontoken creature you control enters, flip two coins. \

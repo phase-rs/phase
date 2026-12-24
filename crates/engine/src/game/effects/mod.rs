@@ -31991,6 +31991,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // still reads (Clown Car). Its lifetime is the resolving stack entry's:
     // cleared in `stack::resolve_top` before an object begins resolving and in
     // `stack::finish_resolving_stack_entry` (CR 608.2c, CR 706.4).
+    // `state.coin_flips_this_resolution` has the same lifetime.
     // CR 101.4 + CR 608.2d: Per-resolution secret-number ledger. A per-player
     // `Effect::Choose { NumberRange }` fan-out records each answer as
     // `ChosenAttribute::Number` on the chooser (`bind_named_choice`), and

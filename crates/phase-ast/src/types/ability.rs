@@ -11082,6 +11082,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -11966,6 +11967,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => {}
     }
 }
@@ -14572,6 +14574,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::Devotion { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
@@ -16477,6 +16480,12 @@ pub enum QuantityRef {
     /// times"). Reads `state.die_results_this_resolution`: post-modifier
     /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
     DieResultCount { filter: DieResultFilter },
+    /// CR 705.2 + CR 608.2c: Number of flips of the most recent coin-flip
+    /// instruction in this resolution that match `filter` ("for each flip you
+    /// win", "if you won five flips this way" — Yusri, Fortune's Flame).
+    /// Reads `state.coin_flips_this_resolution`: the kept coin of each flip,
+    /// never an ignored or a prevented one (CR 614.6).
+    CoinFlipCount { filter: CoinFlipFilter },
 }
 
 /// Which name stickers a [`QuantityRef::NameStickerLetterCount`] reads.
@@ -16637,6 +16646,7 @@ impl QuantityRef {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -16804,6 +16814,7 @@ impl QuantityRef {
             | QuantityRef::CommanderCastFromCommandZoneCount
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         }
     }
@@ -16928,6 +16939,7 @@ impl QuantityRef {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -17915,6 +17927,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
     }
 }
@@ -32060,6 +32073,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => RecipientRead::Unread,
     }
 }
@@ -46318,7 +46332,7 @@ pub struct CounterTriggerFilter {
 }
 
 /// CR 705.2: Typed result filter for coin-flip triggers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoinFlipResult {
     Won,
     Lost,
@@ -46355,10 +46369,21 @@ impl CoinFlipCall {
 }
 
 /// CR 705.1: The side that lands face up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoinFace {
     Heads,
     Tails,
+}
+
+/// CR 705.2: which settled flips a [`QuantityRef::CoinFlipCount`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CoinFlipFilter {
+    /// Flips someone won or lost. A flip that only shows a face matches only if an
+    /// effect gave it a result (CR 705.3).
+    Result(CoinFlipResult),
+    /// Flips that show this face, for instructions that care only about the face. A
+    /// called flip records no face and never matches.
+    Face(CoinFace),
 }
 
 /// CR 705.1 + CR 705.2: how many coins one flip instruction flips, and when the run stops.

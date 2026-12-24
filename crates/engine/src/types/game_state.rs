@@ -40672,6 +40672,21 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
 
+    /// CR 705.2 + CR 608.2c: What the kept coin of each flip showed, for the most recent
+    /// `Effect::FlipCoins` instruction within the current top-level resolution,
+    /// in flip order. `flip_coin` empties it when the instruction starts and
+    /// fills it where it publishes `CoinFlipped`, so an ignored coin (Krark's
+    /// Thumb) and a prevented flip (CR 614.6) are never in it. Read by
+    /// `QuantityRef::CoinFlipCount` ("for each flip you lose", "if you won five
+    /// flips this way").
+    ///
+    /// Same lifetime as `die_results_this_resolution`. A branch that itself
+    /// flips coins replaces the tally; no printed card reads the count after
+    /// such a branch. The tally does not say who flipped: no printed card
+    /// counts "you won N flips this way" after another player's flips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coin_flips_this_resolution: Vec<crate::types::events::CoinFlipReading>,
+
     /// CR 608.2c + CR 109.5: Player actions performed during the current
     /// top-level ability resolution. Distinct from turn-level trackers like
     /// `players_who_searched_library_this_turn`: this set accumulates only
@@ -52434,6 +52449,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             die_results_this_resolution: Vec::new(),
+            coin_flips_this_resolution: Vec::new(),
             player_actions_this_way: HashSet::new(),
             settled_discards_this_way: None,
             last_effect_amount: None,
@@ -57288,6 +57304,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             die_results_this_resolution: _,
+            coin_flips_this_resolution: _,
             player_actions_this_way: _,
             settled_discards_this_way: _,
             last_effect_amount: _,
@@ -58763,6 +58780,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         die_results_this_resolution: _,
+        coin_flips_this_resolution: _,
         player_actions_this_way: _,
         settled_discards_this_way: _,
         last_effect_amount: _,
@@ -59536,6 +59554,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.die_results_this_resolution == other.die_results_this_resolution
+            && self.coin_flips_this_resolution == other.coin_flips_this_resolution
             && self.player_actions_this_way == other.player_actions_this_way
             && self.settled_discards_this_way == other.settled_discards_this_way
             && self.last_effect_count == other.last_effect_count

@@ -19,8 +19,8 @@ use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
-    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ContinuousModification,
-    Effect, EffectKind, ResolvedAbility,
+    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ChoiceType,
+    ContinuousModification, Effect, EffectKind, QuantityRef, ResolvedAbility,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
@@ -34,11 +34,12 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    CARD_IDENTITY_FORMAT_VERSION, COMBAT_DAMAGE_WINDOW_FORMAT_VERSION,
-    COPIED_CARD_DATA_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
+    EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
+    FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    SIMULTANEOUS_FLIP_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -433,6 +434,7 @@ impl ReplayPlayer {
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
             let flips_before = FlipStepContext::capture(&state);
+            let counts_chosen_number_before = next_instruction_counts_chosen_number(&state);
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
             let applied = match recorded.kind {
@@ -498,6 +500,11 @@ impl ReplayPlayer {
             reject_pre_face_only_coin_recording(
                 self.log.format_version,
                 &applied.events,
+                recorded.seq,
+            )?;
+            reject_pre_chosen_number_count_recording(
+                self.log.format_version,
+                counts_chosen_number_before,
                 recorded.seq,
             )?;
             reject_pre_simultaneous_flip_recording(
@@ -815,6 +822,47 @@ fn reject_pre_surviving_work_departure(
                 "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
                  player left the game at a choice inside another player's draw, and what that \
                  player was still owed was dropped when it was recorded (CR 800.4a)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 608.2c + CR 608.2d: whether the game waits for a "choose a number" whose number
+/// the next instruction counts by ("Flip that many coins").
+fn next_instruction_counts_chosen_number(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice {
+            choice_type: ChoiceType::NumberRange { .. },
+            ..
+        }
+    ) && state
+        .active_ability_continuation()
+        .and_then(|pending| pending.chain.effect.count_expr())
+        .is_some_and(|count| {
+            count.any_ref(&mut |qty| matches!(qty, QuantityRef::PlayerChosenNumber { .. }))
+        })
+}
+
+/// CR 608.2c + CR 608.2d: before `CHOSEN_NUMBER_COUNT_FORMAT_VERSION`, "that many" after a
+/// lone "choose a number" was another amount: for Yusri, Fortune's Flame the number of
+/// attackers. The answer to such a choice is refused whatever number it names. It is the
+/// first step at which such a game can differ: Yusri's draws, damage and permission all
+/// come after it. A recorded action answers the choice, and Resolve All stops at it.
+fn reject_pre_chosen_number_count_recording(
+    format_version: Option<u32>,
+    counts_chosen_number_before: bool,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if counts_chosen_number_before
+        && format_version.is_some_and(|version| version < CHOSEN_NUMBER_COUNT_FORMAT_VERSION)
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {CHOSEN_NUMBER_COUNT_FORMAT_VERSION}: \
+                 the instruction after a number choice did not use the chosen number"
             ),
         });
     }
@@ -2503,6 +2551,61 @@ mod tests {
     fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
         apply(live, actor, action.clone()).expect("the live action applies");
         log.push_action(actor, action);
+    }
+
+    /// CR 608.2c + CR 608.2d: the answer to a number choice is refused in an older recording
+    /// if the next instruction counts by it (By Invitation Only, My Deck is About a Seven,
+    /// Choice of Damnations). Void ("Choose a number. Destroy all artifacts and creatures with
+    /// mana value equal to that number.") counts nothing by its number.
+    #[test]
+    fn a_number_choice_is_refused_only_where_the_number_is_counted() {
+        let db = shared_card_db();
+        for (card, counted) in [
+            ("By Invitation Only", true),
+            ("My Deck is About a Seven", true),
+            ("Choice of Damnations", true),
+            ("Void", false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for land in ["Plains", "Swamp", "Mountain"] {
+                for _ in 0..7 {
+                    scenario.add_real_card(PlayerId(0), land, Zone::Battlefield, db);
+                }
+            }
+            let bears = scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
+            let spell = scenario.add_real_card(PlayerId(0), card, Zone::Hand, db);
+            let mut runner = scenario.build();
+            let cast = runner.cast(spell);
+            match card {
+                "My Deck is About a Seven" => drop(cast.target_object(bears).commit()),
+                "By Invitation Only" => drop(cast.commit()),
+                _ => drop(cast.target_player(PlayerId(1)).commit()),
+            }
+            for _ in 0..2 {
+                assert!(
+                    !next_instruction_counts_chosen_number(runner.state()),
+                    "{card}"
+                );
+                runner.act(GameAction::PassPriority).expect("a legal pass");
+            }
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::NamedChoice {
+                        choice_type: ChoiceType::NumberRange { .. },
+                        ..
+                    }
+                ),
+                "{card}: {:?}",
+                runner.state().waiting_for
+            );
+            let before = next_instruction_counts_chosen_number(runner.state());
+            assert_eq!(before, counted, "{card}");
+            let check = reject_pre_chosen_number_count_recording;
+            assert_eq!(check(Some(17), before, 7).is_err(), counted, "{card}");
+            assert!(check(Some(18), before, 7).is_ok(), "{card}");
+        }
     }
 
     /// CR 608.2c: an older recording is refused at a step where a run of several flips
