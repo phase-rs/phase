@@ -46195,8 +46195,9 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     parsed_clause(gap_diagnosis::clause_gap_unimplemented(tp.original))
 }
 
-/// CR 702.171c: a creature that saddled the source is a closed class of objects, so
-/// "choose a … that saddled it" picks one of them, not a target (CR 115.10a).
+/// CR 702.171c + CR 115.10a: true when the filter is limited to creatures that saddled
+/// the source. "Choose a … that saddled it" has no word "target", so the choice is
+/// untargeted; "target creature that saddled it" (Giant Beaver) still targets.
 fn chooses_among_saddlers(target: &TargetFilter) -> bool {
     crate::types::ability::filter_contains_filter_prop(target, &|prop| {
         matches!(prop, FilterProp::SaddledSource)
