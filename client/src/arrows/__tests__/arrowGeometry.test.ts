@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
-  tailPoint, type Box, type Label,
+  covers, tailPoint, uncovered, type Box, type Label,
 } from "../arrowGeometry.ts";
 
 const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
@@ -46,6 +46,31 @@ describe("ends on cards", () => {
   it("takes a turned card's own size from its outline", () => {
     expect(boxOf({ left: 0, top: 0, width: 120, height: 160, outline: { width: 160, height: 120, angleDeg: 90 } }))
       .toEqual({ x: 60, y: 80, width: 160, height: 120, turn: Math.PI / 2 });
+  });
+});
+
+describe("uncovered", () => {
+  it("keeps to the largest part of the card beside the panel", () => {
+    // 160 by 120 around (400, 200); the panel covers its lower right.
+    const part = uncovered(card(400, 200), { left: 350, top: 180, width: 400, height: 500 });
+    expect(part).toEqual({ x: 400, y: 160, width: 160, height: 40, turn: 0 });
+    expect(uncovered(card(400, 200), { left: 420, top: 100, width: 400, height: 500 }))
+      .toEqual({ x: 370, y: 200, width: 100, height: 120, turn: 0 });
+  });
+
+  it("measures a card lying on its side as it lies", () => {
+    // 160 by 120 upright, so 120 wide and 160 high here.
+    const part = uncovered(card(200, 200, 90), { left: 100, top: 210, width: 300, height: 400 });
+    expect(part.x).toBeCloseTo(200);
+    expect(part.width).toBeCloseTo(120);
+    expect(part.y).toBeCloseTo(165);
+    expect(part.height).toBeCloseTo(90);
+    expect(covers({ left: 100, top: 210, width: 300, height: 400 }, part)).toBe(false);
+  });
+
+  it("is the whole card where nothing covers it, or nearly all of it is covered", () => {
+    expect(uncovered(card(400, 200), { left: 600, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
+    expect(uncovered(card(400, 200), { left: 325, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
   });
 });
 

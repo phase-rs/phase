@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { AttackTarget, GameState, ObjectId } from "../../adapter/types.ts";
+import type { AttackTarget, GameState, ObjectId, StackTargetDisplay } from "../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
-import { buildFormatConfig, buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
-import { attackRelations, blockRelations } from "../arrowRelations.ts";
+import { buildFormatConfig, buildGameState, buildPlayers, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
+import { attackRelations, blockRelations, targetRelations } from "../arrowRelations.ts";
 
 const NO_COMBAT = {
   blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
@@ -98,5 +98,50 @@ describe("blockRelations", () => {
       { tone: "block", source: 20, objectIds: [20, 100], playerIds: [2, 1], concerning: false },
     ]);
     expect(blockRelations(state, [], 1)[0].concerning).toBe(true);
+  });
+});
+
+describe("targetRelations", () => {
+  const BOLT = 7;
+  const COUNTERSPELL = 8;
+  const objects = buildObjectMap(
+    { ...buildGameObject({ name: "Grizzly Bears", id: 42, controller: 2 }), zone: "Battlefield" },
+    { ...buildGameObject({ name: "Hill Giant", id: 43, controller: 2 }), zone: "Graveyard" },
+  );
+  const relations = (targets: StackTargetDisplay[], shown: Partial<Parameters<typeof targetRelations>[1]> = {}) =>
+    targetRelations([buildStackEntry({ id: COUNTERSPELL, source_id: COUNTERSPELL }), buildStackEntry({ id: BOLT, source_id: BOLT })], {
+      details: { [BOLT]: { source_name: "Lightning Bolt", kind_label: "Spell", targets } },
+      objects,
+      activeEntryId: BOLT,
+      held: new Set(),
+      representatives: new Map(),
+      ...shown,
+    });
+
+  it("has one arrow for each target, objects and players alike", () => {
+    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Player: 3 }, label: "Player 4" }])).toMatchObject([
+      { key: "7-0", tone: "target", source: BOLT, objectIds: [BOLT, 42], waiting: false },
+      { key: "7-1", tone: "target", source: BOLT, seat: 3, playerIds: [3], waiting: false },
+    ]);
+  });
+
+  it("leaves out a target that is no longer the same object", () => {
+    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears", current: false }])).toEqual([]);
+  });
+
+  it("falls back to the controller's plate for a permanent only", () => {
+    const [bears, giant] = relations([{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Object: 43 }, label: "Hill Giant" }]);
+    expect(bears.to).toContain('div[data-player-hud="2"]');
+    expect(giant.to.join()).not.toContain("data-player-hud");
+  });
+
+  it("points at the card drawn for a targeted spell, and starts on a held cast's copy", () => {
+    const [arrow] = relations([{ target: { Object: 12 }, label: "Shock" }], { representatives: new Map([[12, 10]]), held: new Set([BOLT]) });
+    expect(arrow.to).toEqual(['[data-stack-entry="10"]']);
+    expect(arrow.from).toEqual(['[data-pending-cast-hold="7"]']);
+  });
+
+  it("marks the arrows of an entry that isn't looked at as waiting", () => {
+    expect(relations([{ target: { Object: 42 }, label: "Grizzly Bears" }], { activeEntryId: COUNTERSPELL })).toMatchObject([{ waiting: true }]);
   });
 });

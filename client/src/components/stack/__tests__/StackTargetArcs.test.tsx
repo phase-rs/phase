@@ -71,16 +71,36 @@ function anchor(attribute: string, value: string, x: number): HTMLElement {
   return el;
 }
 
-function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack) {
+function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack, collapsed = false) {
   return (
     <StackPanelLeavingContext.Provider value={leaving}>
-      <StackTargetArcs stack={entries} activeEntryId={7} isCollapsed={false}
+      <StackTargetArcs stack={entries} activeEntryId={7} isCollapsed={collapsed}
         detailsByEntry={detailsByEntry} stackEntryRepresentatives={representatives} />
     </StackPanelLeavingContext.Provider>
   );
 }
 
-const path = () => document.querySelector("path[marker-end]")?.getAttribute("d");
+/** Lets the arrow layer draw until nothing moves any more. */
+const settle = () => act(() => { vi.advanceTimersByTime(800); });
+interface Drawn { from: { x: number; y: number }; tip: { x: number; y: number } }
+/** Where the arrow is, or undefined while none shows. */
+function drawn(key = "7-0"): Drawn | undefined {
+  const arrow = document.querySelector(`[data-arrow-key="${key}"]`);
+  if (!arrow || Number(arrow.getAttribute("opacity")) === 0) return undefined;
+  const numbers = (text: string | null | undefined) => (text?.match(/-?[\d.]+(?:e-?\d+)?/g) ?? []).map(Number);
+  const [startX, startY] = numbers(arrow.querySelector("[data-arrow-line]")?.getAttribute("d"));
+  const [tipX, tipY] = numbers(arrow.querySelector("[data-arrow-head]")?.getAttribute("transform"));
+  return { from: { x: startX, y: startY }, tip: { x: tipX, y: tipY } };
+}
+const strength = (key = "7-0") => Number(document.querySelector(`[data-arrow-key="${key}"]`)?.getAttribute("opacity"));
+/** The arrow ends inside the 10px box whose left edge is at `x`. */
+function expectTipOn(x: number) {
+  const { tip } = drawn()!;
+  expect(tip.x).toBeGreaterThanOrEqual(x);
+  expect(tip.x).toBeLessThanOrEqual(x + 10);
+  expect(tip.y).toBeGreaterThanOrEqual(100);
+  expect(tip.y).toBeLessThanOrEqual(110);
+}
 
 describe("StackTargetArcs", () => {
   beforeEach(() => {
@@ -100,11 +120,12 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
     render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
 
     setGameStoreForTest({ gameState: bearsSnapshot(3, false) });
-    expect(path()).toBeUndefined();
+    settle();
+    expect(drawn()).toBeUndefined();
   });
 
   it("draws no arrow on a late mount whose committed slot says current false", () => {
@@ -112,8 +133,8 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(3, false) });
     render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeUndefined();
+    settle();
+    expect(drawn()).toBeUndefined();
   });
 
   it.each([true, undefined])("draws a same-ID retarget to the returned anchor after a skipped stale snapshot (current=%s)", (current) => {
@@ -121,21 +142,21 @@ describe("StackTargetArcs", () => {
     const original = anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
     const view = render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toMatch(/ 105 105$/);
+    settle();
+    expectTipOn(100);
 
     // The Bears went to exile and back, and Lightning Bolt was retargeted
     // before this client received its next snapshot.
     original.remove();
     anchor("data-object-id", "42", 240);
     setGameStoreForTest({ gameState: bearsSnapshot(3, current) });
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toMatch(/ 245 105$/);
+    settle();
+    expectTipOn(240);
 
     view.unmount();
     render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toMatch(/ 245 105$/);
+    settle();
+    expectTipOn(240);
   });
 
   it.each([
@@ -146,18 +167,19 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
     render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
 
     // Keep the object's fields identical: only the post slot authorizes hiding.
     const post = { ...bearsSnapshot(1), derived: { stack_entry_details: entries } };
     act(() => { useAnimationStore.getState().setAnimationNewState(post); });
-    expect(path()).toBeTruthy();
+    expect(drawn()).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(42); });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
     } finally {
       act(() => release?.());
     }
@@ -183,8 +205,8 @@ describe("StackTargetArcs", () => {
       },
     };
     const view = render(arcs(false, triggerDetails, triggered));
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
 
     const post = buildGameState({
       stack: [],
@@ -198,13 +220,16 @@ describe("StackTargetArcs", () => {
         useAnimationStore.getState().setAnimationNewState(post);
         if (exitWithSnapshot) view.rerender(arcs(true, triggerDetails, triggered));
       });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
       if (!exitWithSnapshot) view.rerender(arcs(true, triggerDetails, triggered));
 
       act(() => release?.());
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
       act(() => { useAnimationStore.getState().setAnimationNewState(null); });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
     } finally {
       act(() => release?.());
     }
@@ -214,14 +239,14 @@ describe("StackTargetArcs", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-    const resting = path();
+    settle();
+    const resting = drawn();
     expect(resting).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(42); });
-      expect(path()).toBe(resting);
+      expect(drawn()).toEqual(resting);
     } finally {
       act(() => release?.());
     }
@@ -232,26 +257,88 @@ describe("StackTargetArcs", () => {
     anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(3, current) });
     render(<CommittedArcs />);
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
   });
 
   it("suppresses the arrow while its stack source is veiled and restores it on reveal", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-    const resting = path();
+    settle();
+    const resting = drawn();
     expect(resting).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(7); });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
     } finally {
       act(() => release?.());
     }
-    expect(path()).toBe(resting);
+    settle();
+    expect(drawn()).toEqual(resting);
+  });
+
+  it.each(["hidden for its flight", "folded away"])("shows no arrow for one frame longer than its row, %s", (how) => {
+    const row = anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const view = render(arcs(false));
+    settle();
+    expect(drawn()).toBeTruthy();
+    let release: (() => void) | undefined;
+    try {
+      if (how === "folded away") {
+        row.remove();
+        view.rerender(arcs(false, details, stack, true));
+      } else {
+        row.style.visibility = "hidden";
+        act(() => { release = holdFlightVeil(7); });
+      }
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(document.querySelector("[data-arrow-key]")).toBeNull();
+    } finally {
+      act(() => release?.());
+    }
+  });
+
+  it("points at a pile on the board rather than at the card in a window opened over it", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-grouped-ids", "42", 100);
+    render(arcs(false));
+    settle();
+    expectTipOn(100);
+    const viewer = document.createElement("div");
+    viewer.setAttribute("aria-modal", "true");
+    document.body.append(viewer);
+    viewer.append(anchor("data-object-id", "42", 900));
+    fireEvent.scroll(window);
+    settle();
+    expectTipOn(100);
+  });
+
+  it("lets go of its old target at once when the new one shows nowhere", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const view = render(arcs(false));
+    settle();
+    view.rerender(arcs(false, { "7": { ...details["7"], targets: [{ target: { Object: 43 }, label: "Hill Giant" }] } }));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(document.querySelector('[data-arrow-key="7-0"]')).toHaveAttribute("opacity", "0");
+  });
+
+  it("keeps its tip on the part of a player's plate beside the stack", () => {
+    anchor("data-stack-entry", "7", 500);
+    const plate = anchor("data-player-hud", "1", 0);
+    plate.getBoundingClientRect = () => new DOMRect(300, 20, 200, 40);
+    const panel = anchor("data-stack-panel", "", 0);
+    panel.getBoundingClientRect = () => new DOMRect(380, 10, 400, 600);
+    render(arcs(false, { "7": { ...details["7"], targets: [{ target: { Player: 1 }, label: "Opponent" }] } }));
+    settle();
+    const { tip } = drawn()!;
+    expect(tip.x).toBeGreaterThan(300);
+    expect(tip.x).toBeLessThan(380);
   });
 
   it("redraws the arrow on a pending-cast hold once landing reveals it without a veil update", () => {
@@ -308,11 +395,13 @@ describe("StackTargetArcs", () => {
       // The hold owns its own "all" veil; the announcement flight holds the
       // same scope alongside it.
       act(() => { releaseFlight = holdFlightVeil(7); });
-      act(() => { vi.advanceTimersByTime(400); });
+      settle();
       const hold = document.querySelector<HTMLElement>('[data-pending-cast-hold="7"]');
       expect(hold).not.toBeNull();
       expect(hold!.style.visibility).toBe("hidden");
-      expect(path()).toBeUndefined();
+      hold!.getBoundingClientRect = () => new DOMRect(320, 100, 100, 140);
+      settle();
+      expect(drawn()).toBeUndefined();
 
       // Landing releases the flight's veil (the hold keeps the scope, so no
       // veil store change) and hides the flight, revealing the hold.
@@ -321,8 +410,8 @@ describe("StackTargetArcs", () => {
         releaseFlight = undefined;
         setFlying?.(new Set());
       });
-      act(() => { vi.advanceTimersByTime(400); });
-      expect(path()).toBeTruthy();
+      settle();
+      expect(drawn()).toBeTruthy();
     } finally {
       act(() => releaseFlight?.());
     }
@@ -334,17 +423,19 @@ describe("StackTargetArcs", () => {
     const bear = gameObjectFactory.withId(42).named("Grizzly Bears").creature(2, 2).onBattlefield().build();
     setGameStoreForTest({ gameState: buildGameState({ objects: buildObjectMap(bear) }) });
     const view = render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(7); });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
       // Lightning Bolt's row veil is latched as the panel leaves for Grizzly Bears.
       view.rerender(arcs(true));
       act(() => release?.());
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
     } finally {
       act(() => release?.());
     }
@@ -354,14 +445,14 @@ describe("StackTargetArcs", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-    const resting = path();
+    settle();
+    const resting = drawn();
     expect(resting).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(7, "except-Stack"); });
-      expect(path()).toBe(resting);
+      expect(drawn()).toEqual(resting);
     } finally {
       act(() => release?.());
     }
@@ -371,22 +462,23 @@ describe("StackTargetArcs", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-    expect(path()).toBeTruthy();
+    settle();
+    expect(drawn()).toBeTruthy();
 
     const hold = anchor("data-pending-cast-hold", "7", 320);
     let release: (() => void) | undefined;
     let flight: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(7); });
-      act(() => { vi.advanceTimersByTime(400); });
+      settle();
       // Source endpoint is the held copy's centre (325, 105), not the veiled entry's.
-      expect(path()).toMatch(/^M 325 105 /);
+      expect(drawn()?.from).toEqual({ x: 325, y: 105 });
 
       // A real flight hides the held copy; its veil still hides the arrow.
       hold.style.visibility = "hidden";
       act(() => { flight = holdFlightVeil(7, "except-Stack"); });
-      expect(path()).toBeUndefined();
+      settle();
+      expect(drawn()).toBeUndefined();
     } finally {
       hold.remove();
       act(() => { flight?.(); release?.(); });
@@ -399,55 +491,101 @@ describe("StackTargetArcs", () => {
     let x = 100;
     target.getBoundingClientRect = () => new DOMRect(x, 100, 10, 10);
     render(arcs(false));
+    settle();
     for (let frame = 0; frame < frames; frame++) {
-      act(() => { vi.advanceTimersToNextFrame(); });
       x += step;
+      // What the moving card's own style change tells the layer.
+      fireEvent.scroll(window);
+      act(() => { vi.advanceTimersToNextFrame(); });
     }
-    act(() => { vi.advanceTimersByTime(400); });
-    const settled = path();
-
-    cleanup();
-    render(arcs(false));
-    act(() => { vi.advanceTimersByTime(400); });
-
-    const endX = (d: string | null | undefined) => Number(d?.trim().split(/[\s,]+/).at(-2));
-    expect(settled).toBeTruthy();
-    expect(endX(settled)).toBeCloseTo(endX(path()), 0);
+    settle();
+    expectTipOn(x);
   });
 
-  it.each([[false, true], [true, false]])(
-    "with the panel leaving = %s, follows a target that moves to a pile = %s",
-    (leaving, follows) => {
-      anchor("data-stack-entry", "7", 500);
-      const permanent = anchor("data-object-id", "42", 100);
-      const view = render(arcs(false));
-      act(() => { vi.advanceTimersByTime(400); });
-      const resting = path();
-      expect(resting).toBeTruthy();
-      const centre = (el: HTMLElement) => {
-        const rect = el.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      };
-      const endPoint = (d: string) => {
-        const parts = d.trim().split(/[\s,]+/);
-        return { x: Number(parts.at(-2)), y: Number(parts.at(-1)) };
-      };
-      const permanentCentre = centre(permanent);
+  it("follows a target that moves to a pile", () => {
+    anchor("data-stack-entry", "7", 500);
+    const permanent = anchor("data-object-id", "42", 100);
+    render(arcs(false));
+    settle();
+    expectTipOn(100);
 
-      view.rerender(arcs(leaving));
-      // The permanent unmounts and the graveyard pile now answers for the object.
-      permanent.remove();
-      const pile = anchor("data-grouped-ids", "42", 900);
-      fireEvent.scroll(window);
-      act(() => { vi.advanceTimersByTime(400); });
+    permanent.remove();
+    anchor("data-grouped-ids", "42", 900);
+    fireEvent.scroll(window);
+    settle();
+    expectTipOn(900);
+  });
 
-      const current = path();
-      expect(current).toBeTruthy();
-      expect(current !== resting).toBe(follows);
-      const targetCentre = follows ? centre(pile) : permanentCentre;
-      const end = endPoint(current!);
-      expect(Math.abs(end.x - targetCentre.x)).toBeLessThanOrEqual(1);
-      expect(Math.abs(end.y - targetCentre.y)).toBeLessThanOrEqual(1);
-    },
-  );
+  it("goes when the panel leaves, also if a pile answers for its target by then", () => {
+    anchor("data-stack-entry", "7", 500);
+    const permanent = anchor("data-object-id", "42", 100);
+    const view = render(arcs(false));
+    settle();
+    expect(drawn()).toBeTruthy();
+
+    view.rerender(arcs(true));
+    permanent.remove();
+    anchor("data-grouped-ids", "42", 900);
+    for (let frame = 0; frame < 20; frame++) {
+      act(() => { vi.advanceTimersToNextFrame(); });
+      const { tip } = drawn() ?? {};
+      if (tip) expect(tip.x).toBeLessThan(200);
+    }
+    settle();
+    expect(document.querySelector("[data-arrow-key]")).toBeNull();
+  });
+
+  it("keeps its element and glides when the spell gets another target", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    anchor("data-object-id", "43", 900);
+    const view = render(arcs(false));
+    settle();
+    const element = document.querySelector('[data-arrow-key="7-0"]');
+
+    view.rerender(arcs(false, { "7": { ...details["7"], targets: [{ target: { Object: 43 }, label: "Hill Giant" }] } }));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    act(() => { vi.advanceTimersToNextFrame(); });
+    const between = drawn()!.tip.x;
+    expect(between).toBeGreaterThan(100);
+    expect(between).toBeLessThan(900);
+    settle();
+    expectTipOn(900);
+    expect(document.querySelector('[data-arrow-key="7-0"]')).toBe(element);
+  });
+
+  it("shows the spell that resolves next at full strength and the ones below it faintly", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-stack-entry", "8", 520);
+    anchor("data-object-id", "42", 100);
+    const both = { ...details, "8": details["7"] };
+    const entries = [buildStackEntry({ id: 8, source_id: 8 }), ...stack];
+    render(arcs(false, both, entries));
+    settle();
+    expect(strength("7-0")).toBe(1);
+    expect(strength("8-0")).toBe(0.35);
+  });
+
+  it("ends on the part of the target that the stack panel leaves in view", () => {
+    anchor("data-stack-entry", "7", 500);
+    const target = anchor("data-object-id", "42", 100);
+    target.getBoundingClientRect = () => new DOMRect(100, 100, 200, 100);
+    const panel = anchor("data-stack-panel", "", 0);
+    panel.getBoundingClientRect = () => new DOMRect(160, 90, 600, 500);
+    render(arcs(false));
+    settle();
+    expect(drawn()!.tip.x).toBeGreaterThan(100);
+    expect(drawn()!.tip.x).toBeLessThan(160);
+  });
+
+  it("draws one arrow for each target, a player among them", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    anchor("data-player-hud", "1", 700);
+    render(arcs(false, { "7": { ...details["7"], targets: [...details["7"].targets!, { target: { Player: 1 }, label: "Opponent" }] } }));
+    settle();
+    expectTipOn(100);
+    const plate = drawn("7-1")!.tip;
+    expect(plate.x < 700 || plate.x > 710 || plate.y < 100 || plate.y > 110, "it stops at the plate's edge").toBe(true);
+  });
 });

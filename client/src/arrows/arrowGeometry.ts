@@ -34,6 +34,8 @@ const TAIL_SPACING = 12;
 const SPREAD_SHARE = 0.7;
 /** A tip lands this much of the card's size from its centre, toward where it comes from. */
 const LANDING_SHARE = 0.12;
+/** A strip of a card narrower than this is no place for a tip, in px. */
+const SMALLEST_PART = 14;
 /** Arrow with both ends on one plate: how far away it starts. */
 const STUB_LENGTH = 56;
 
@@ -113,6 +115,30 @@ export interface Place {
 /** An arrow starts in the middle of its card. Those leaving one pile stand side by side. */
 export function tailPoint(from: Box, { slot, count }: Place, scale: number): Point {
   return { x: from.x + spread(slot, count, TAIL_SPACING * scale, from.width), y: from.y };
+}
+
+/** The largest part of `card` that `cover` leaves in view, or all of it where that is too
+ *  little to point at. */
+export function uncovered(card: Box, cover: LiveRect): Box {
+  // The room the card takes up as it lies there, tapped or not.
+  const [cos, sin] = [Math.abs(Math.cos(card.turn)), Math.abs(Math.sin(card.turn))];
+  const [width, height] = [card.width * cos + card.height * sin, card.width * sin + card.height * cos];
+  const [left, top] = [card.x - width / 2, card.y - height / 2];
+  const [right, bottom] = [left + width, top + height];
+  const [coverRight, coverBottom] = [cover.left + cover.width, cover.top + cover.height];
+  if (cover.left >= right || coverRight <= left || cover.top >= bottom || coverBottom <= top) return card;
+  const parts = [
+    [left, top, Math.min(right, cover.left), bottom],
+    [Math.max(left, coverRight), top, right, bottom],
+    [left, top, right, Math.min(bottom, cover.top)],
+    [left, Math.max(top, coverBottom), right, bottom],
+  ].map(([x0, y0, x1, y1]) => ({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0), turn: 0 }))
+    .filter(({ width, height }) => Math.min(width, height) >= SMALLEST_PART);
+  return parts.reduce((best, next) => (next.width * next.height > best.width * best.height ? next : best), parts[0] ?? card);
+}
+
+export function covers({ left, top, width, height }: LiveRect, { x, y }: Point): boolean {
+  return x >= left && x <= left + width && y >= top && y <= top + height;
 }
 
 /** Which side of `to` the arrows from these sources land on, -1 to 1: one answer for all of
