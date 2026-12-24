@@ -238,21 +238,37 @@ fn dina_dying_with_negative_power_grants_zero_and_trample() {
     assert!(has_trample(&runner, bears));
 }
 
-/// CR 609.3: with no creature card in hand nothing is chosen, so nothing is
-/// edited. In particular the grant must not fall back to the dead source. The
-/// chosen-card tests above are the paired positives.
-#[test]
-fn dina_without_a_creature_card_in_hand_edits_nothing() {
+/// Murders a 1/1 Dina with one other card in hand and resolves her dies trigger.
+/// Returns that card's id.
+fn murder_dina_holding(
+    add_card: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let dina = add_dina(&mut scenario, 0);
     let murder = add_spell(&mut scenario, "Murder", true, MURDER);
-    let bolt = add_spell(&mut scenario, "Lightning Bolt", true, LIGHTNING_BOLT);
+    let card = add_card(&mut scenario);
     let mut runner = scenario.build();
 
     murder_dina_leaving_trigger(&mut runner, murder, dina);
     runner.pass_both_players();
+    (runner, card)
+}
 
+/// CR 609.3: with no creature card in hand nothing is chosen, so nothing is
+/// edited. In particular the grant must not fall back to the dead source.
+#[test]
+fn dina_without_a_creature_card_in_hand_edits_nothing() {
+    // Reach-guard: the same death with a creature card in hand does edit it.
+    let (mut runner, bears) = murder_dina_holding(add_bears);
+    choose_from_hand(&mut runner, &[bears], bears);
+    assert_eq!(
+        records(&runner, bears),
+        [frozen(1, 1, vec![Keyword::Trample])]
+    );
+
+    let (runner, bolt) =
+        murder_dina_holding(|scenario| add_spell(scenario, "Lightning Bolt", true, LIGHTNING_BOLT));
     assert_settled(&runner);
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand);
     for (id, object) in runner.state().objects.iter() {
