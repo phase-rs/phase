@@ -7,19 +7,24 @@
 //! values are read before either copy applies (CR 707.2, CR 707.2b). The choice is
 //! untargeted and made on resolution (CR 115.10a, CR 608.2d), and the copy of the
 //! spell carries over to the permanent it becomes (CR 400.7a).
+//!
+//! The printed cards that interact with the swap come from the card database, so
+//! the path to each interaction is the one a game takes.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetFilter;
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaSpellGrant, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const KALLIST: &str = "Prowess, deathtouch\nWhen you cast Kallist Rhoka, you may choose a creature or planeswalker on the battlefield. Kallist Rhoka becomes a copy of that creature or planeswalker, and that creature or planeswalker becomes a copy of Kallist Rhoka.";
 const SLIPPERY_BOGLE: &str =
@@ -27,21 +32,23 @@ const SLIPPERY_BOGLE: &str =
 const ELVISH_VISIONARY: &str = "When this creature enters, draw a card.";
 const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
 const COUNTERSPELL: &str = "Counter target spell.";
-const LITHOFORM_ENGINE: &str =
-    "{4}, {T}: Copy target permanent spell you control. (The copy becomes a token.)";
-const SPELL_COPIER: &str = "Whenever you cast a creature spell, copy that spell.";
 
 fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
     vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
 }
 
-/// P0's main phase with Kallist Rhoka in hand and its {3}{U}{B} in the pool.
-fn board() -> (GameScenario, ObjectId) {
-    board_with_blue_grants(vec![])
+fn add_real_card(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    zone: Zone,
+) -> ObjectId {
+    let db = shared_card_db().expect("the committed card fixture");
+    scenario.add_real_card(player, name, zone, db)
 }
 
-/// [`board`], with `grants` on the blue mana.
-fn board_with_blue_grants(grants: Vec<ManaSpellGrant>) -> (GameScenario, ObjectId) {
+/// P0's main phase with Kallist Rhoka in hand.
+fn board_without_mana() -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let kallist = scenario
@@ -52,11 +59,23 @@ fn board_with_blue_grants(grants: Vec<ManaSpellGrant>) -> (GameScenario, ObjectI
         .as_legendary()
         .from_oracle_text_with_keywords(&["Prowess", "Deathtouch"], KALLIST)
         .id();
-    let mut pool = mana(ManaType::Blue, 1);
-    pool[0].grants = grants;
-    pool.extend(mana(ManaType::Black, 1));
-    pool.extend(mana(ManaType::Colorless, 3));
-    scenario.with_mana_pool(P0, pool);
+    (scenario, kallist)
+}
+
+/// Kallist Rhoka's {3}{U}{B}.
+fn kallist_mana() -> Vec<ManaUnit> {
+    [
+        mana(ManaType::Blue, 1),
+        mana(ManaType::Black, 1),
+        mana(ManaType::Colorless, 3),
+    ]
+    .concat()
+}
+
+/// [`board_without_mana`], with Kallist Rhoka's cost in the pool.
+fn board() -> (GameScenario, ObjectId) {
+    let (mut scenario, kallist) = board_without_mana();
+    scenario.with_mana_pool(P0, kallist_mana());
     (scenario, kallist)
 }
 
@@ -291,18 +310,34 @@ fn a_countered_copy_is_its_printed_card_in_the_graveyard() {
 }
 
 /// CR 707.2: a copy replaces copiable values, not other effects. A spell that can't
-/// be countered because of the mana spent on it (Cavern of Souls: "Spend this mana
-/// only to cast a creature spell of the chosen type, and that spell can't be
-/// countered") still can't be after it becomes a copy.
+/// be countered because Cavern of Souls' mana was spent on it still can't be after
+/// it becomes a copy.
 #[test]
 fn the_copy_keeps_a_cast_bound_counter_prohibition() {
-    let (mut scenario, kallist) = board_with_blue_grants(vec![ManaSpellGrant::CantBeCountered {
-        filter: TargetFilter::Any,
-    }]);
+    let (mut scenario, kallist) = board_without_mana();
+    let cavern = add_real_card(&mut scenario, P0, "Cavern of Souls", Zone::Hand);
+    // Everything but the blue, which only Cavern of Souls can make.
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Black, 1), mana(ManaType::Colorless, 3)].concat(),
+    );
     let counterspell = give_opponent_a_counterspell(&mut scenario);
     let bogle = scenario.add_creature(P1, "Slippery Bogle", 1, 1).id();
     let mut runner = scenario.build();
+    let card_id = runner.state().objects[&cavern].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: cavern,
+            card_id,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Wizard".to_string(),
+        })
+        .unwrap();
     cast(&mut runner, kallist);
+    assert!(runner.state().objects[&cavern].tapped);
     swap_with(&mut runner, bogle);
     runner.act(GameAction::PassPriority).unwrap();
     runner.cast(counterspell).target_object(kallist).resolve();
@@ -385,16 +420,15 @@ fn opposing_hill_giant(scenario: &mut GameScenario) -> ObjectId {
 fn a_copy_of_the_swapped_spell_is_a_copy_of_what_it_became() {
     let (mut scenario, kallist) = board();
     let giant = opposing_hill_giant(&mut scenario);
-    let engine = scenario
-        .add_artifact_from_oracle(P0, "Lithoform Engine", LITHOFORM_ENGINE)
-        .id();
+    let engine = add_real_card(&mut scenario, P0, "Lithoform Engine", Zone::Battlefield);
     let mut runner = scenario.build();
     cast(&mut runner, kallist);
     swap_with(&mut runner, giant);
     for unit in mana(ManaType::Colorless, 4) {
         runner.state_mut().players[0].mana_pool.add(unit);
     }
-    runner.activate(engine, 0).target_object(kallist).resolve();
+    // Its third ability copies a permanent spell.
+    runner.activate(engine, 2).target_object(kallist).resolve();
     runner.advance_until_stack_empty();
 
     assert_one_hill_giant_token(&runner);
@@ -408,11 +442,31 @@ fn a_copy_of_the_swapped_spell_is_a_copy_of_what_it_became() {
 /// on the stack, which was as a copy.
 #[test]
 fn a_copy_of_a_departed_swapped_spell_uses_its_last_known_copy_values() {
-    let (mut scenario, kallist) = board();
+    let (mut scenario, kallist) = board_without_mana();
+    let reflections = add_real_card(&mut scenario, P0, "Reflections of Littjara", Zone::Hand);
     let giant = opposing_hill_giant(&mut scenario);
-    scenario.add_artifact_from_oracle(P0, "Spell Copier", SPELL_COPIER);
     let counterspell = give_opponent_a_counterspell(&mut scenario);
+    // Reflections of Littjara's {4}{U}, then Kallist Rhoka.
+    scenario.with_mana_pool(
+        P0,
+        [
+            mana(ManaType::Blue, 1),
+            mana(ManaType::Colorless, 4),
+            kallist_mana(),
+        ]
+        .concat(),
+    );
     let mut runner = scenario.build();
+
+    // Kallist Rhoka is a Human Wizard.
+    runner.cast(reflections).resolve();
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Human".to_string(),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+
     let card_id = runner.state().objects[&kallist].card_id;
     runner
         .act(GameAction::CastSpell {

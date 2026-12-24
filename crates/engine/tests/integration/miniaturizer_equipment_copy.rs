@@ -15,11 +15,16 @@
 //! - "This card's power" is the power the token copied. CR 208.3 gives a
 //!   noncreature permanent no power, so the copied characteristic is the only value
 //!   the words can name.
+//!
+//! The printed cards the ability copies, and those that interact with its token,
+//! come from the card database, so their types, keywords and abilities are the
+//! ones a game gives them.
 
 use engine::game::casting::activated_ability_definitions;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AbilityTag};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -28,17 +33,13 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
-const MINIATURIZER: &str = "When The Miniaturizer enters the battlefield, soospect up to one target creature. (It gains first strike and can't block. This is different than suspecting.)\n{4}{W}, Exile a creature card from your graveyard: Create a token that's a copy of the exiled card, except it's an Equipment artifact token instead of a creature. Its equip cost is equal to its mana cost, and it has \"Equipped creature gets +X/+X, where X is this card's power.\"";
-const TARMOGOYF: &str = "Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1.";
-const MYR_WELDER: &str = "Imprint — {T}: Exile target artifact card from a graveyard.\nThis creature has all activated abilities of all cards exiled with it.";
-const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
-const SHORT_SWORD: &str = "Equipped creature gets +1/+1.\nEquip {1}";
-const SCULPTING_STEEL: &str =
-    "You may have this artifact enter as a copy of any artifact on the battlefield.";
+use crate::support::shared_card_db;
 
+const MINIATURIZER: &str = "When The Miniaturizer enters the battlefield, soospect up to one target creature. (It gains first strike and can't block. This is different than suspecting.)\n{4}{W}, Exile a creature card from your graveyard: Create a token that's a copy of the exiled card, except it's an Equipment artifact token instead of a creature. Its equip cost is equal to its mana cost, and it has \"Equipped creature gets +X/+X, where X is this card's power.\"";
 fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
     vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
 }
@@ -54,6 +55,20 @@ struct Board {
     runner: GameRunner,
     miniaturizer: ObjectId,
     bear: ObjectId,
+}
+
+fn add_real_card(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    zone: Zone,
+) -> ObjectId {
+    let db = shared_card_db().expect("the committed card fixture");
+    scenario.add_real_card(player, name, zone, db)
+}
+
+fn in_graveyard(name: &'static str) -> impl FnOnce(&mut GameScenario) -> ObjectId {
+    move |scenario| add_real_card(scenario, P0, name, Zone::Graveyard)
 }
 
 /// P0 controls The Miniaturizer and a Grizzly Bears; `add_card` puts the creature
@@ -149,24 +164,9 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i3
     )
 }
 
-fn isamaru(scenario: &mut GameScenario) -> ObjectId {
-    scenario
-        .add_creature_to_graveyard(P0, "Isamaru, Hound of Konda", 2, 2)
-        .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
-        .with_subtypes(vec!["Dog"])
-        .as_legendary()
-        .id()
-}
-
 #[test]
 fn token_is_an_equipment_with_the_copied_mana_cost_and_power() {
-    let (mut board, card) = board(|scenario| {
-        scenario
-            .add_creature_to_graveyard(P0, "Hill Giant", 3, 3)
-            .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"))
-            .with_subtypes(vec!["Giant"])
-            .id()
-    });
+    let (mut board, card) = board(in_graveyard("Hill Giant"));
     let token = create_token(&mut board, card);
     let runner = &mut board.runner;
 
@@ -189,7 +189,7 @@ fn token_is_an_equipment_with_the_copied_mana_cost_and_power() {
 /// CR 702.6a: the equip cost has to be paid.
 #[test]
 fn equip_is_not_free() {
-    let (mut board, card) = board(isamaru);
+    let (mut board, card) = board(in_graveyard("Isamaru, Hound of Konda"));
     let token = create_token(&mut board, card);
     let index = equip_index(&board.runner, token).unwrap();
     assert_eq!(
@@ -218,24 +218,15 @@ fn equip_is_not_free() {
 /// copied artifact type gives way to Equipment.
 #[test]
 fn named_types_replace_the_copied_card_types_and_artifact_types() {
-    let (mut board, card) = board(isamaru);
+    let (mut board, card) = board(in_graveyard("Isamaru, Hound of Konda"));
     let token = create_token(&mut board, card);
     let types = &board.runner.state().objects[&token].card_types;
     assert_eq!(types.supertypes, vec![Supertype::Legendary]);
     assert_eq!(types.core_types, vec![CoreType::Artifact]);
     assert_eq!(types.subtypes, vec!["Equipment"]);
 
-    // Nyxborn Marauder is an enchantment creature.
-    let (mut board, card) = self::board(|scenario| {
-        scenario
-            .add_creature_to_graveyard(P0, "Nyxborn Marauder", 4, 3)
-            .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{B}"))
-            .with_subtypes(vec!["Minotaur"])
-            .id()
-    });
-    let marauder = board.runner.state_mut().objects.get_mut(&card).unwrap();
-    marauder.card_types.core_types = vec![CoreType::Enchantment, CoreType::Creature];
-    marauder.base_card_types = marauder.card_types.clone();
+    // Nyxborn Courser is an enchantment creature.
+    let (mut board, card) = self::board(in_graveyard("Nyxborn Courser"));
     let token = create_token(&mut board, card);
     let types = &board.runner.state().objects[&token].card_types;
     assert_eq!(types.core_types, vec![CoreType::Artifact]);
@@ -243,14 +234,7 @@ fn named_types_replace_the_copied_card_types_and_artifact_types() {
 
     // Gingerbrute is a Food Golem artifact creature: an artifact type and a
     // creature type both give way.
-    let (mut board, card) = self::board(|scenario| {
-        scenario
-            .add_creature_to_graveyard(P0, "Gingerbrute", 1, 1)
-            .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
-            .with_subtypes(vec!["Food", "Golem"])
-            .as_artifact_creature()
-            .id()
-    });
+    let (mut board, card) = self::board(in_graveyard("Gingerbrute"));
     let token = create_token(&mut board, card);
     let types = &board.runner.state().objects[&token].card_types;
     assert_eq!(types.core_types, vec![CoreType::Artifact]);
@@ -263,19 +247,8 @@ fn named_types_replace_the_copied_card_types_and_artifact_types() {
 fn a_token_that_gains_an_equip_ability_keeps_its_own() {
     let mut splitter = ObjectId(0);
     let (mut board, card) = board(|scenario| {
-        splitter = scenario
-            .add_artifact_to_graveyard(P0, "Bonesplitter")
-            .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
-            .with_subtypes(vec!["Equipment"])
-            .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
-            .id();
-        scenario
-            .add_creature_to_graveyard(P0, "Myr Welder", 1, 4)
-            .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
-            .with_subtypes(vec!["Myr"])
-            .as_artifact_creature()
-            .from_oracle_text(MYR_WELDER)
-            .id()
+        splitter = add_real_card(scenario, P0, "Bonesplitter", Zone::Graveyard);
+        in_graveyard("Myr Welder")(scenario)
     });
     let token = create_token(&mut board, card);
     let runner = &mut board.runner;
@@ -323,50 +296,11 @@ fn a_token_that_gains_an_equip_ability_keeps_its_own() {
     }
 }
 
-/// CR 707.2: a copy of a printed Equipment copies its equip ability with its
-/// keyword, so it has one equip ability, not two.
-#[test]
-fn a_copy_of_an_equipment_offers_its_equip_ability_once() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let sword = scenario
-        .add_artifact_from_oracle(P0, "Short Sword", "")
-        .with_subtypes(vec!["Equipment"])
-        .from_oracle_text_with_keywords(&["Equip"], SHORT_SWORD)
-        // Card data gives a printed Equipment the keyword and the ability.
-        .with_keyword(Keyword::Equip(parse_mtgjson_mana_cost("{1}")))
-        .id();
-    let steel = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Sculpting Steel", SCULPTING_STEEL)
-        .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
-        .id();
-    scenario.with_mana_pool(P0, mana(ManaType::Colorless, 3));
-    let mut runner = scenario.build();
-    runner
-        .cast(steel)
-        .replacement_choice(0)
-        .copy_target(sword)
-        .resolve();
-    assert_eq!(runner.state().objects[&steel].name, "Short Sword");
-    assert!(runner.state().objects[&steel]
-        .keywords
-        .iter()
-        .any(|keyword| matches!(keyword, Keyword::Equip(_))));
-    assert_eq!(equip_indices(&runner, sword).len(), 1);
-    assert_eq!(equip_indices(&runner, steel).len(), 1);
-}
-
 /// CR 118.6 + CR 202.1b: Dryad Arbor has no mana cost, so its token's equip cost
 /// can't be paid. It is not a free equip.
 #[test]
 fn equip_cost_of_a_card_without_a_mana_cost_is_unpayable() {
-    let (mut board, card) = board(|scenario| {
-        let mut builder = scenario.add_creature_to_graveyard(P0, "Dryad Arbor", 1, 1);
-        builder
-            .with_mana_cost(ManaCost::NoCost)
-            .with_subtypes(vec!["Forest", "Dryad"]);
-        builder.id()
-    });
+    let (mut board, card) = board(in_graveyard("Dryad Arbor"));
     let token = create_token(&mut board, card);
     let object = &board.runner.state().objects[&token];
     assert_eq!(object.mana_cost, ManaCost::NoCost);
@@ -384,12 +318,8 @@ fn equip_cost_of_a_card_without_a_mana_cost_is_unpayable() {
 fn x_follows_a_copied_characteristic_defining_ability() {
     let (mut board, card) = board(|scenario| {
         // One creature card stays in a graveyard: power 1.
-        scenario.add_creature_to_graveyard(P1, "Hill Giant", 3, 3);
-        scenario
-            .add_creature_to_graveyard(P0, "Tarmogoyf", 0, 1)
-            .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
-            .from_oracle_text(TARMOGOYF)
-            .id()
+        add_real_card(scenario, P1, "Hill Giant", Zone::Graveyard);
+        in_graveyard("Tarmogoyf")(scenario)
     });
     let token = create_token(&mut board, card);
     pay(&mut board.runner, ManaType::Green, 2);
@@ -401,19 +331,14 @@ fn x_follows_a_copied_characteristic_defining_ability() {
 }
 
 /// CR 707.9a + CR 707.3: the equip ability and the quoted ability are copiable
-/// values of the token, so a copy of the token has both.
+/// values of the token, so a copy of the token has both, and one equip ability,
+/// not a second one for the copied equip keyword.
 #[test]
 fn a_copy_of_the_token_has_equip_and_the_bonus() {
     let mut steel = ObjectId(0);
     let (mut board, card) = board(|scenario| {
-        steel = scenario
-            .add_artifact_to_hand_from_oracle(P0, "Sculpting Steel", SCULPTING_STEEL)
-            .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
-            .id();
-        scenario
-            .add_creature_to_graveyard(P0, "Hill Giant", 3, 3)
-            .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"))
-            .id()
+        steel = add_real_card(scenario, P0, "Sculpting Steel", Zone::Hand);
+        in_graveyard("Hill Giant")(scenario)
     });
     let token = create_token(&mut board, card);
     let runner = &mut board.runner;
@@ -424,6 +349,11 @@ fn a_copy_of_the_token_has_equip_and_the_bonus() {
         .copy_target(token)
         .resolve();
     assert_eq!(runner.state().objects[&steel].name, "Hill Giant");
+    assert!(runner.state().objects[&steel]
+        .keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Equip(_))));
+    assert_eq!(equip_indices(runner, steel).len(), 1);
     assert_eq!(equip_cost(runner, steel), parse_mtgjson_mana_cost("{3}{R}"));
     pay(runner, ManaType::Red, 4);
     equip(runner, steel, board.bear);
