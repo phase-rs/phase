@@ -10,7 +10,7 @@ use crate::types::ability::{
     CounterSourceRider, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
     SpellStackToGraveyardReplacement, StaticDefinition, TargetFilter, TargetRef,
 };
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
     BatchCompletion, CastingVariant, CounterPopulation, CounterSpellDelivery, GameState,
     StackEntry, StackEntryKind,
@@ -159,8 +159,8 @@ pub fn resolve(
 /// CR 701.6a + CR 113.7a: the stack entry `resolve` removes for the countered
 /// referent `obj_id`: the entry whose id is `obj_id`. An entry that only has
 /// `obj_id` as its source, such as a spell's own cast trigger, is a different
-/// stack object and is not matched, except when the counter's
-/// `counter_trigger_event` is a `BecomesTarget` event (ward).
+/// stack object. Only targeting abilities and legacy targeting events
+/// need the source-id fallback.
 pub(super) fn countered_stack_index(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -168,7 +168,13 @@ pub(super) fn countered_stack_index(
 ) -> Option<usize> {
     match counter_trigger_event(state, ability) {
         // CR 702.21a: see `event_countered_referent`'s `BecomesTarget` arm.
-        Some((GameEvent::BecomesTarget { .. }, _)) => state
+        Some((
+            GameEvent::BecomesTarget {
+                targeter: None | Some(Targeter::Ability(_)),
+                ..
+            },
+            _,
+        )) => state
             .stack
             .iter()
             .rposition(|e| e.id == obj_id || e.source_id == obj_id),
@@ -249,9 +255,27 @@ fn event_countered_referent(
             Some(TriggeringSpell::OnStack(entry)) => Some(entry.id),
             Some(TriggeringSpell::Departed(_) | TriggeringSpell::Gone) | None => None,
         },
-        // CR 702.21a: the event names a targeting spell by its id and a
-        // targeting ability by its source, and not which entry targeted;
-        // `countered_stack_index` matches this referent against both.
+        // CR 601.2c + CR 400.7: only the spell that announced the target,
+        // not a later casting or an independent trigger from the same source.
+        GameEvent::BecomesTarget {
+            targeter: Some(Targeter::Spell(announcement)),
+            ..
+        } => {
+            if crate::game::casting::spell_targeter(state, object_id)
+                != Some(Targeter::Spell(*announcement))
+            {
+                return None;
+            }
+            state
+                .stack
+                .iter()
+                .find(|entry| {
+                    entry.id == object_id && matches!(entry.kind, StackEntryKind::Spell { .. })
+                })
+                .map(|entry| entry.id)
+        }
+        // CR 702.21a: targeting abilities are identified by source. Legacy
+        // events without a targeter also retain the id-or-source lookup.
         GameEvent::BecomesTarget { .. } => Some(object_id),
         // CR 113.7: the event names the object that moved.
         GameEvent::ZoneChanged { .. } => state
