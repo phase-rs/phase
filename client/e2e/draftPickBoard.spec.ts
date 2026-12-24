@@ -192,6 +192,15 @@ test("confirmed picks land on the Pool board and the summary counts them", async
   }).toBe(2);
 });
 
+/** The arrow key that points from one zone to the other as they are laid out on screen. */
+async function arrowToward(from: Locator, to: Locator): Promise<string> {
+  const [a, b] = [await from.boundingBox(), await to.boundingBox()];
+  if (a === null || b === null) throw new Error("Expected both zones to be rendered");
+  if (b.x >= a.x + a.width) return "ArrowRight";
+  if (b.x + b.width <= a.x) return "ArrowLeft";
+  return b.y > a.y ? "ArrowDown" : "ArrowUp";
+}
+
 /** Whether the element's visible center is what a tap there would reach. */
 const uncovered = (locator: Locator) => locator.evaluate((element) => {
   const rect = element.getBoundingClientRect();
@@ -224,13 +233,16 @@ test.describe("tablet drafting", () => {
       await expect(inspect(pool)).toBeInViewport();
       expect(await uncovered(inspect(pool))).toBe(true);
 
-      // A keyboard move to the Deck leaves focus on a card the player can see.
-      await inspect(pool).focus();
-      await page.keyboard.press("Control+Shift+ArrowUp");
-      const angel = deck.getByRole("button", { name: "Inspect Serra Angel", exact: true });
-      await expect(angel).toBeFocused();
-      await expect(angel).toBeInViewport({ ratio: 0.5 });
-      expect(await uncovered(angel)).toBe(true);
+      // The arrow pointing at the other board moves the card there and back,
+      // and focus follows onto a card the player can see.
+      for (const [from, to] of [[pool, deck], [deck, pool], [pool, deck]]) {
+        await inspect(from).focus();
+        await page.keyboard.press(`Control+Shift+${await arrowToward(from, to)}`);
+        const moved = to.getByRole("button", { name: "Inspect Serra Angel", exact: true });
+        await expect(moved).toBeFocused();
+        await expect(moved).toBeInViewport({ ratio: 0.5 });
+        expect(await uncovered(moved)).toBe(true);
+      }
 
       // A finger drags the next pick from the open Pool onto the Deck. The Pool's
       // cards scroll with a vertical swipe, so the drag sets out sideways.

@@ -57,6 +57,7 @@ import {
   normalizeWorkspaceForBoardGeometry,
   projectionGrouping,
   resolveWorkspaceRow,
+  type PoolSide,
 } from "./workspacePlacement";
 import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
 import type {
@@ -537,45 +538,51 @@ export function DraftWorkspace({
     && responsiveLayout !== "desktop"
     && renderedView === "board";
   const showDeckContents = shouldShowDraftWorkspaceDeck(deckCollapsed, builderCompact);
-  const collapsedCompositionClass = phoneDraftTextLayout
-    ? "flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+  // The collapsed composition's grid and the side of the Deck it puts the Pool
+  // on are one choice, so the shortcuts cannot point away from the screen. A
+  // layout with no Pool board keeps the stacked default.
+  const stacked = (className: string): { className: string; poolSide: PoolSide } => ({ className, poolSide: "below" });
+  const beside = (className: string): { className: string; poolSide: PoolSide } => ({ className, poolSide: "right" });
+  const collapsedLayout = phoneDraftTextLayout
+    ? stacked("flex h-full min-h-0 min-w-0 flex-col overflow-hidden")
     : builderCompact
-    ? tabletLayout
+    ? stacked(tabletLayout
       ? "flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
-      : "h-full min-h-0 min-w-0"
+      : "h-full min-h-0 min-w-0")
     : tabletPortraitLayout
     ? sideboardCollapsed
-      ? "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_48px] gap-2"
+      ? stacked("grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_48px] gap-2")
       : tabletPortraitDraft
-      ? "grid h-full min-h-0 min-w-0 grid-cols-2 grid-rows-[minmax(0,1fr)] gap-2"
-      : "relative h-full min-h-0 min-w-0"
+      ? beside("grid h-full min-h-0 min-w-0 grid-cols-2 grid-rows-[minmax(0,1fr)] gap-2")
+      // The Pool covers the Deck, so there is no side to point at.
+      : stacked("relative h-full min-h-0 min-w-0")
     : draftPhoneLayout && responsiveLayout === "phone-portrait"
-      ? sideboardCollapsed
+      ? stacked(sideboardCollapsed
         ? "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_48px] gap-2"
-        : "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_minmax(168px,42%)] gap-2"
+        : "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_minmax(168px,42%)] gap-2")
     : builderPhonePortraitLayout
-    ? "flex min-h-full min-w-0 flex-col gap-2"
+    ? stacked("flex min-h-full min-w-0 flex-col gap-2")
     : expandedDraftLandscapeLayout
-    ? "grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(152px,32vh)] gap-2"
+    ? stacked("grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(152px,32vh)] gap-2")
     : (builderPhoneLayout || tabletLandscapeLayout) && !sideboardCollapsed
     ? responsiveLayout === "phone-landscape"
-      ? "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_172px] gap-2"
+      ? beside("grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_172px] gap-2")
       : responsiveLayout === "tablet-landscape"
-        ? "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_196px] gap-2"
-      : "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_minmax(152px,32vh)] gap-2"
+        ? beside("grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_196px] gap-2")
+      : stacked("grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_minmax(152px,32vh)] gap-2")
     : responsiveLayout === "desktop"
-    ? "grid min-w-0 grid-cols-1 gap-[clamp(4px,1vw,16px)] lg:grid-cols-[minmax(0,1fr)_minmax(0,calc(var(--collapsed-sideboard-card-width)_+_2px))]"
+    ? beside("grid min-w-0 grid-cols-1 gap-[clamp(4px,1vw,16px)] lg:grid-cols-[minmax(0,1fr)_minmax(0,calc(var(--collapsed-sideboard-card-width)_+_2px))]")
     : responsiveLayout === "phone-landscape"
-      ? responsiveContext === "builder"
+      ? beside(responsiveContext === "builder"
         ? "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_40px] gap-2"
         : sideboardCollapsed
           ? "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_48px] gap-2"
-          : "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_112px] gap-2"
+          : "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_112px] gap-2")
       : responsiveLayout === "phone-portrait"
-        ? responsiveContext === "builder"
+        ? stacked(responsiveContext === "builder"
           ? "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-2"
-          : "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_150px] gap-2"
-        : "grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_48px] gap-2";
+          : "grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_150px] gap-2")
+        : beside("grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_48px] gap-2");
 
   const compactBuilderPrimaryControls = responsiveContext === "builder" ? compactDeckControls : undefined;
   const compactBuilderCount = builderPhoneOrTabletLayout ? (
@@ -903,12 +910,14 @@ export function DraftWorkspace({
     onDeckFocusFallback, phoneDrawer, pool, setMoveAnnouncement, stacksLayout, t]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   // Boards and Stacks put the Pool below the Deck, Columns above it, and the
-  // rail sits beside it.
-  const crossZoneDirection = columnsLayout
-    ? "vertical-pool-above"
+  // rail and the desktop draft put it to the left.
+  const poolSide: PoolSide = columnsLayout
+    ? "above"
     : desktopDraft || (editableBuilder && (builderLayout === "rail" || deckAsText) && (desktopWorkspace || landscapeBuilder))
-    ? "horizontal"
-    : "vertical";
+    ? "left"
+    : !editableBuilder && collapsedComposition
+    ? collapsedLayout.poolSide
+    : "below";
   const publishEditableBoardChange = (next: DraftWorkspaceState) => {
     if (publishWorkspace(next) === false) return false;
     if (portraitBuilder && Object.entries(next.placements).some(([id, placement]) => (
@@ -1056,7 +1065,7 @@ export function DraftWorkspace({
         <CardPoolBoard
           {...boardMoves("deck")}
           deckOnlyIds={deckOnlyIds}
-          crossZoneDirection={crossZoneDirection}
+          poolSide={poolSide}
           heading={!deckOwnsHeader && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
@@ -1239,7 +1248,7 @@ export function DraftWorkspace({
       <CardPoolBoard
         {...boardMoves("sideboard")}
         deckOnlyIds={deckOnlyIds}
-        crossZoneDirection={crossZoneDirection}
+        poolSide={poolSide}
         heading={t("workspace.count.sideboard", { count: counts.sideboard })}
         trailingControls={<>
           {stacksLayout && (
@@ -1643,7 +1652,7 @@ export function DraftWorkspace({
             style={{
               "--collapsed-sideboard-card-width": `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`,
             } as CSSProperties}
-            className={collapsedCompositionClass}
+            className={collapsedLayout.className}
           >
             {deck}
             {!phoneDraftTextLayout && !deckCollapsed && !builderCompact && <section
@@ -1673,6 +1682,7 @@ export function DraftWorkspace({
                 collapsed={sideboardCollapsed}
                 {...(dragController === undefined ? {} : { dragController })}
                 onToggle={toggleSideboard}
+                poolSide={poolSide}
                 onWorkspaceChange={(next) => interactionLocked ? false : publishWorkspace(next)}
                 onCardHover={interactionLocked ? undefined : onCardHover}
                 responsiveLayout={responsiveLayout}

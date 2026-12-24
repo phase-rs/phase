@@ -1945,28 +1945,6 @@ describe("draft workspace shell", () => {
     expect(rail.querySelector('[data-zone="deck"] [data-instance-id="maindecked"]')).toBeInTheDocument();
   });
 
-  it("moves a pick between the desktop draft's boards with the sideways shortcut", () => {
-    const cards = [card("picked")];
-    const workspaceChanges = vi.fn();
-    render(
-      <StatefulWorkspace
-        cards={cards}
-        initialWorkspace={state({ picked: { zone: "sideboard", row: 0, column: 0, order: 0 } })}
-        initialPreferences={preferences()}
-        workspaceChanges={workspaceChanges}
-        responsiveLayout="desktop"
-        responsiveContext="draft"
-      />,
-    );
-    const press = (key: string) => fireEvent.keyDown(
-      screen.getByRole("button", { name: "Inspect picked" }), { key, ctrlKey: true, shiftKey: true },
-    );
-    press("ArrowRight");
-    expect(lastWorkspaceChange(workspaceChanges).placements.picked.zone).toBe("deck");
-    press("ArrowLeft");
-    expect(lastWorkspaceChange(workspaceChanges).placements.picked.zone).toBe("sideboard");
-  });
-
   it("shows one filter panel above both of the desktop draft's boards", () => {
     const cards = [card("picked")];
     const { container } = render(
@@ -2002,7 +1980,7 @@ describe("draft workspace shell", () => {
     expect(screen.queryByRole("button", { name: "Inspect picked" })).not.toBeInTheDocument();
   });
 
-  it("shows the tablet portrait draft's Pool beside its Deck, and a keyboard move focuses the Deck's card", () => {
+  it("shows the tablet portrait draft's Pool beside its Deck", () => {
     const { container } = render(
       <StatefulWorkspace
         cards={[card("picked")]}
@@ -2019,11 +1997,53 @@ describe("draft workspace shell", () => {
     expect(pool).toHaveAttribute("data-zone", "sideboard");
     // In the grid's flow, not a layer over the Deck.
     expect(pool).not.toHaveClass("absolute");
+  });
 
-    fireEvent.keyDown(within(pool).getByRole("button", { name: "Inspect picked" }), {
-      key: "ArrowUp", ctrlKey: true, shiftKey: true,
-    });
-    expect(within(deck).getByRole("button", { name: "Inspect picked" })).toHaveFocus();
+  // Every layout with both boards on screen, under the arrows that point from
+  // one board to the other there. A Pool on the right keeps Up and Down too.
+  const POOL_LEFT = { toPool: ["ArrowLeft"], toDeck: ["ArrowRight"] };
+  const POOL_RIGHT = { toPool: ["ArrowRight", "ArrowDown"], toDeck: ["ArrowLeft", "ArrowUp"] };
+  const POOL_BELOW = { toPool: ["ArrowDown"], toDeck: ["ArrowUp"] };
+  it.each([
+    ["desktop", "draft", POOL_LEFT],
+    ["tablet-portrait", "draft", POOL_RIGHT],
+    ["tablet-landscape", "draft", POOL_BELOW],
+    ["phone-portrait", "draft", POOL_BELOW],
+    ["phone-landscape", "draft", POOL_BELOW],
+    ["desktop", "builder", POOL_BELOW],
+    ["tablet-landscape", "builder", POOL_RIGHT],
+    ["phone-landscape", "builder", POOL_RIGHT],
+  ] as const)("moves copies across a %s %s's boards with the arrows that point at them", (
+    responsiveLayout, responsiveContext, { toPool, toDeck },
+  ) => {
+    for (const from of ["sideboard", "deck"] as const) {
+      const [destination, expected] = from === "deck" ? ["sideboard", toPool] as const : ["deck", toDeck] as const;
+      for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+        const workspaceChanges = vi.fn();
+        const view = render(
+          <StatefulWorkspace
+            cards={[card("picked")]}
+            initialWorkspace={state({ picked: { zone: from, row: 0, column: 0, order: 0 } })}
+            initialPreferences={preferences()}
+            workspaceChanges={workspaceChanges}
+            responsiveLayout={responsiveLayout}
+            responsiveContext={responsiveContext}
+          />,
+        );
+        const copy = (zone: DraftZone) => view.container.querySelector<HTMLButtonElement>(
+          `[data-zone="${zone}"] [data-instance-id="picked"] > button`,
+        );
+        // The phone editor opens with its Pool folded away.
+        const show = screen.queryByRole("button", { name: /^Show pool/ });
+        if (show) fireEvent.click(show);
+        copy(from)!.focus();
+        fireEvent.keyDown(copy(from)!, { key, ctrlKey: true, shiftKey: true });
+        const moves = (expected as readonly string[]).includes(key);
+        expect(copy(moves ? destination : from), `${key} from the ${from}`).toHaveFocus();
+        expect(workspaceChanges, `${key} from the ${from}`).toHaveBeenCalledTimes(moves ? 1 : 0);
+        view.unmount();
+      }
+    }
   });
 
   it("opens the phone draft's text list on the Pool", () => {
@@ -4141,6 +4161,9 @@ describe("phone draft overlay ordering", () => {
       onPreferencesChange: preferenceChanges,
     };
     const { rerender } = render(<DraftWorkspace {...props} mobileWorkspaceOpen />);
+    // The list opens on the Pool; both cards are in the Deck.
+    fireEvent.click(within(screen.getByRole("group", { name: "Pool zone filter" }))
+      .getByRole("button", { name: "Deck (2)" }));
     fireEvent.click(screen.getByRole("button", { name: "Group by" }));
     const menu = within(screen.getByRole("dialog", { name: "Group by" }));
     fireEvent.click(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
