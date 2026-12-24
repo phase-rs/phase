@@ -12,7 +12,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { isClickThroughDialog, isDialogVisibleFor } from "../../viewmodel/dialogPrompts.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
-import { DialogPeekCtx, ViewerDialogCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
+import { DialogPeekCtx, PromptDialogCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
 import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
 export { CLICK_THROUGH_WAITING_FOR_TYPES, isClickThroughWaitingFor } from "../../viewmodel/dialogPrompts.ts";
@@ -202,9 +202,9 @@ export function DialogHost({ children, viewers }: { children: ReactNode; viewers
             lastFocusRef.current = event.target as HTMLElement;
           }}
         >
-          {children}
+          <PromptDialogCtx.Provider value>{children}</PromptDialogCtx.Provider>
         </div>
-        <ViewerDialogCtx.Provider value>{viewers}</ViewerDialogCtx.Provider>
+        {viewers}
       </motion.div>
       {showPeekTab ? (
         <PeekRestoreTab

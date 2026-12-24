@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogShell } from "../DialogShell.tsx";
+import { PromptDialogCtx } from "../dialogPeekContext.ts";
 import { HelpSheet } from "../../help/HelpSheet.tsx";
 import { PopoverMenu } from "../../menu/PopoverMenu.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
@@ -172,7 +173,7 @@ describe("HelpSheet over a dialog whose answer is in flight", () => {
   it("closes Help with one press, and the answered dialog takes none", () => {
     const waitingFor = buildPriorityWaitingFor();
     const cancelCast = vi.fn();
-    render(<LayeredEscapeHarness cancelCast={cancelCast} />);
+    render(<PromptDialogCtx.Provider value><LayeredEscapeHarness cancelCast={cancelCast} /></PromptDialogCtx.Provider>);
     fireEvent.click(screen.getByRole("button", { name: "Open prompt" }));
     act(() => {
       useGameStore.setState({ waitingFor });
