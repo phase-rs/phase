@@ -139,6 +139,27 @@ describe("activation copy", () => {
     expect(holdLanding?.()).toBe(false);
   });
 
+  it("stays over its entry while the stack is still sliding it into place, for at most 400 ms", () => {
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    const { aim, holdLanding } = copies[0].board;
+    const row = document.createElement("div");
+    row.setAttribute("data-stack-entry", String(ENTRY));
+    let left = 660;
+    row.getBoundingClientRect = () => new DOMRect(left, 100, 112, 156);
+    document.body.append(row);
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    aim();
+    left = 640;
+    aim();
+    expect(holdLanding?.(), "the entry is on its way").toBe(true);
+    aim();
+    expect(holdLanding?.(), "it has stopped").toBe(false);
+    left = 621;
+    aim();
+    now.mockReturnValue(1_400);
+    expect(holdLanding?.(), "a stack that never stops").toBe(false);
+  });
+
   it("shows only the back of a face-down source, even to the player who may look at it", () => {
     present(activated(), state([grist("Battlefield", { face_down: true })]), state([grist("Battlefield", { face_down: true })], [entry()]));
     expect(copies[0]).toMatchObject({ face: null, board: { endFace: null } });

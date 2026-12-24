@@ -1,5 +1,5 @@
 import type { GameEvent, GameObject, GameState } from "../../adapter/types.ts";
-import { battlefieldSummary, drawerPermanentSurface, permanentSurface, shownCardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { battlefieldSummary, type CardPose, drawerPermanentSurface, permanentSurface, shownCardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import { faceDownMarkerRef } from "../../components/card/faceDownMarker.ts";
 import { holdAutomaticPass } from "../../game/automaticPassHold.ts";
@@ -14,9 +14,10 @@ import type { StepEffect } from "../types.ts";
 
 /** How long a new stack entry may take to show before the copy gives up on it. */
 const ENTRY_MOUNT_MS = 1_500;
-/** How long a landed copy may cover its entry while the entry's own picture
- *  loads: the board's crop and the stack's full card are different files. */
-const ENTRY_PICTURE_MS = 400;
+/** How long a landed copy may stay over its entry while the entry is not ready
+ *  to take its place: the stack panel is still sliding in, or the entry's own
+ *  picture is loading (the board's crop and the stack's card are different files). */
+const LANDING_HOLD_MS = 400;
 
 type AbilityActivated = Extract<GameEvent, { type: "AbilityActivated" }>;
 
@@ -62,14 +63,22 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   const back = objectBack(pre, source.id);
   const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;
   let mountBy: number | undefined;
-  let pictureBy: number | undefined;
+  let holdBy: number | undefined;
+  // Whether the place the copy aims at moved since the frame before.
+  let aimed: CardPose | null = null;
+  let moving = false;
   const releasePass = holdAutomaticPass();
   context.classic.spawnCastArc(face, "activation-copy", pace, {
     objectId: entryId, snapshotSeq: context.snapshotSeq, signal: context.presentationLifetime,
     from,
-    aim: () => stackCardPose(entryId),
+    aim: () => {
+      const next = stackCardPose(entryId);
+      moving = !!next && !!aimed && Math.hypot(next.x - aimed.x, next.y - aimed.y) > 0.5;
+      aimed = next;
+      return next;
+    },
     waitForAim: () => performance.now() < (mountBy ??= performance.now() + ENTRY_MOUNT_MS),
-    holdLanding: () => stackEntryPicturePending(entryId) && performance.now() < (pictureBy ??= performance.now() + ENTRY_PICTURE_MS),
+    holdLanding: () => (moving || stackEntryPicturePending(entryId)) && performance.now() < (holdBy ??= performance.now() + LANDING_HOLD_MS),
     startBack: back, endBack: back, endFace: face,
     // The board shows a token's full picture in both displays.
     imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
