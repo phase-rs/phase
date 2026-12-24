@@ -91,7 +91,7 @@ for (const cardAnimationStyle of ["classic", "webgl"]) {
 
     const flying = frames.filter((frame) => frame.copy !== null);
     expect(flying.length, "a copy flew").toBeGreaterThan(1);
-    // The first frame painted can already be a step along the way.
+    // Loose on purpose: the first sample can be a step past the first paint.
     expect(Math.hypot(flying[0].copy!.left - source.left, flying[0].copy!.top - source.top), "it left from the creature")
       .toBeLessThan(Math.hypot(frames.at(-1)!.entry!.left - source.left, frames.at(-1)!.entry!.top - source.top) / 2);
     expectSameBox(flying.at(-1)!.copy!, frames.at(-1)!.entry!, 8);

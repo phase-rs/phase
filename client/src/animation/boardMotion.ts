@@ -117,7 +117,7 @@ export function boardFlightFrame(
 ) {
   const t = Math.min(1, elapsed / duration);
   const straight = mode === "activation-copy";
-  // A slow start: the card is still at its source if the first frames after a commit are late.
+  // A slow start: after a short delay past the first paint, the card is still near its source.
   const progress = t * t * (3 - 2 * t);
   const swell = straight ? 0 : Math.sin(Math.PI * t);
   const lift = mode === "cast" ? 22 : mode === "resolve-permanent" ? 16 : 0;

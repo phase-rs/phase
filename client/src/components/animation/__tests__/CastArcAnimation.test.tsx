@@ -167,5 +167,9 @@ it("shows a flight at its origin after a long first frame, and counts its time f
   advance(463);
   expect(onComplete).not.toHaveBeenCalled();
   advance(464);
+  // The landing is painted, and stays for a frame before the card goes.
+  expect(node().style.transform).toContain("translate(205px, 238px)");
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(480);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });

@@ -95,6 +95,7 @@ export function CastArcAnimation({
     // timestamp is when it began, which after a long task is well before anything was shown.
     let painted = board.timing !== undefined;
     let lastDestination: CardPose | null = null;
+    let landedShown = false;
     let frame: number;
     const paint = (destination: CardPose, elapsed: number, now: number) => {
       const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
@@ -143,8 +144,13 @@ export function CastArcAnimation({
       const elapsed = Math.max(0, now - began);
       paint(destination, elapsed, now);
       lastDestination = destination;
-      if (elapsed >= duration + pressMs && board.holdLanding?.() !== true) onComplete();
-      else frame = requestAnimationFrame(tick);
+      const landed = elapsed >= duration + pressMs;
+      // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.
+      if (landed && (board.timing || landedShown) && board.holdLanding?.() !== true) onComplete();
+      else {
+        landedShown = landed;
+        frame = requestAnimationFrame(tick);
+      }
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
