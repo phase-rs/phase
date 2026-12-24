@@ -518,7 +518,7 @@ describe("ActionButton for a teammate with no manual pass left", () => {
 });
 
 describe("End turn while its own look is still fading", () => {
-  it("takes a press over the picture copied again when the server answers mid-fade", () => {
+  it("takes a press over the picture drawn when the server answers mid-fade", () => {
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
     const pace = useAnimationStore.getState().pace;
     const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
@@ -542,6 +542,8 @@ describe("End turn while its own look is still fading", () => {
       act(() => { vi.advanceTimersByTime(300); });
       const [first] = pictures();
       expect(first).toBeDefined();
+      // The fade is faked, so the strength it would show by now is written out: the lit look is partly gone.
+      first.style.opacity = "0.4";
       act(() => useMultiplayerStore.setState({ actionPending: false }));
       const [second] = pictures();
       expect(second).toBeDefined();
