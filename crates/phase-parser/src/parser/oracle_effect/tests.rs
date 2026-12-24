@@ -17509,6 +17509,90 @@ fn effect_for_each_controlled_creature_copy_token_preserves_except_clause() {
     )));
 }
 
+/// CR 707.2 + CR 707.9a + CR 603.4: SHAPE — Face Yourself (verbatim Oracle text)
+/// lowers to a typed `CopyTokenOf` over the chosen target player's creatures,
+/// with extra haste and a granted end-step sacrifice trigger gated on its
+/// controller not controlling a planeswalker.
+#[test]
+fn effect_for_each_face_yourself_target_player_copy_token_preserves_haste_and_trigger() {
+    let def = parse_effect_chain(
+        "For each creature target player controls, create a token that's a copy of that creature, except it has haste and \"At the beginning of the end step, if you don't control a planeswalker, sacrifice this token.\"",
+        AbilityKind::Spell,
+    );
+    let Effect::CopyTokenOf {
+        target,
+        owner,
+        source_filter: Some(TargetFilter::Typed(source)),
+        count,
+        extra_keywords,
+        additional_modifications,
+        ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected CopyTokenOf, got {:?}", def.effect);
+    };
+    assert_eq!(*target, TargetFilter::None);
+    assert_eq!(*owner, TargetFilter::Controller);
+    assert_eq!(source.type_filters, [TypeFilter::Creature]);
+    assert_eq!(source.controller, Some(ControllerRef::TargetPlayer));
+    assert!(source.properties.is_empty(), "got {:?}", source.properties);
+    assert!(
+        def.repeat_for.is_none(),
+        "copy-source set must not lower to repeat_for"
+    );
+    assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+    assert_eq!(extra_keywords.as_slice(), [Keyword::Haste]);
+    let [ContinuousModification::GrantTrigger { trigger }] = additional_modifications.as_slice()
+    else {
+        panic!("expected one GrantTrigger, got {additional_modifications:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(trigger.trigger_zones, [Zone::Battlefield]);
+    assert!(trigger.valid_card.is_none() && trigger.valid_target.is_none());
+    assert!(!trigger.optional);
+    let Some(TriggerCondition::QuantityComparison {
+        lhs,
+        comparator,
+        rhs,
+    }) = trigger.condition.as_ref()
+    else {
+        panic!("expected QuantityComparison, got {:?}", trigger.condition);
+    };
+    assert_eq!(*comparator, Comparator::EQ);
+    assert_eq!(*rhs, QuantityExpr::Fixed { value: 0 });
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount {
+            filter: TargetFilter::Typed(pw),
+        },
+    } = lhs
+    else {
+        panic!("expected ObjectCount lhs, got {lhs:?}");
+    };
+    assert!(pw.type_filters.contains(&TypeFilter::Planeswalker));
+    assert_eq!(pw.controller, Some(ControllerRef::You));
+    assert!(pw.properties.iter().any(|p| matches!(
+        p,
+        FilterProp::InZone {
+            zone: Zone::Battlefield
+        }
+    )));
+    let execute = trigger.execute.as_deref().expect("sacrifice execute");
+    let Effect::Sacrifice {
+        target: sac_target,
+        count: sac_count,
+        ..
+    } = execute.effect.as_ref()
+    else {
+        panic!("expected Sacrifice, got {:?}", execute.effect);
+    };
+    assert_eq!(*sac_target, TargetFilter::SelfRef);
+    assert_eq!(
+        sac_count.count_expr(),
+        Some(&QuantityExpr::Fixed { value: 1 })
+    );
+}
+
 #[test]
 fn effect_for_each_copy_token_preserves_contextual_this_ability_except_clause() {
     let mut ctx = ParseContext {

@@ -618,7 +618,6 @@ face = [
   { key = "fabled hero", class = "wrong_object", clauses = ["Heroic — Whenever you cast a spell that targets this creature, put a +1/+1 counter on it."] },
   { key = "fabrication foundry", class = "cost_wrong", clauses = ["{2}{W}, {T}, Exile one or more other artifacts you control with total mana value X:"] },
   { key = "fabrication module", class = "dropped_qualifier", clauses = ["Whenever you get one or more {E} (energy counters), put a +1/+1 counter on target creature you control."] },
-  { key = "face yourself", class = "target_wrong", clauses = ["For each creature target player controls, create a token that's a copy of that creature"] },
   { key = "faerie artisans", class = "dropped_qualifier", clauses = ["Then exile all other tokens created with this creature."] },
   { key = "faerie dragon", class = "missing_effect", clauses = ["{1}{G}{G}: Play a random effect."] },
   { key = "faerie snoop", class = "wrong_zone", clauses = ["Put one into your hand and the other into your graveyard."] },
