@@ -29509,7 +29509,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
-        refuse_incomplete_departed_attachment_copies(&state)?;
+        refuse_incomplete_departed_copies(&state)?;
         refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
@@ -29527,7 +29527,7 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_give_control_recipients()?;
-            refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            refuse_incomplete_departed_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
@@ -43670,15 +43670,26 @@ fn validate_restored_attack_authority(
     visit_suspended_chains(state, &mut suspended)
 }
 
-fn refuse_incomplete_departed_attachment_copies(
-    state: &GameState,
-) -> Result<(), PersistedRestoreError> {
-    use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
+fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::token_copy::lacks_departed_copy_observation;
 
-    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
 
-    let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
-    let queued_triggers = state
+    let incomplete = |ability: &ResolvedAbility, event: Option<&GameEvent>| {
+        lacks_departed_copy_observation(state, ability, event)
+    };
+    let stack = state.stack.iter().filter_map(|entry| {
+        let event = match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
+            _ => None,
+        };
+        entry.ability().map(|ability| (ability, event))
+    });
+    let pending = state
+        .pending_trigger
+        .iter()
+        .map(|trigger| (trigger.ability.as_ref(), trigger.trigger_event.as_ref()));
+    let queued = state
         .deferred_triggers
         .iter()
         .chain(
@@ -43688,26 +43699,33 @@ fn refuse_incomplete_departed_attachment_copies(
                 .flat_map(|order| &order.groups)
                 .flat_map(|group| &group.triggers),
         )
-        .map(|trigger| trigger.pending.ability.as_ref());
-    let mut pending = state
-        .stack
-        .iter()
-        .filter_map(StackEntry::ability)
-        .chain(
-            state
-                .pending_trigger
-                .iter()
-                .map(|trigger| trigger.ability.as_ref()),
-        )
-        .chain(queued_triggers);
-    if pending.any(incomplete) {
+        .map(|trigger| {
+            (
+                trigger.pending.ability.as_ref(),
+                trigger.pending.trigger_event.as_ref(),
+            )
+        });
+    if stack
+        .chain(pending)
+        .chain(queued)
+        .any(|(ability, event)| incomplete(ability, event))
+    {
         return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
     }
 
     // The resolving entry is the origin. A suspended instruction owns the
     // remaining work. A parked CopyTokenSpec already contains the donor data.
-    visit_suspended_chains(state, &mut |instruction, _| {
-        if incomplete(instruction.ability()) {
+    let current_event = state.current_trigger_event.as_ref();
+    visit_suspended_chains(state, &mut |instruction, event| {
+        let event = match event {
+            SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => current_event,
+            SuspendedChainEvent::Bound(event)
+            | SuspendedChainEvent::Captured(event, _)
+            | SuspendedChainEvent::Unplaced(event, _) => event,
+            SuspendedChainEvent::Context(context) => context.event.as_ref(),
+            SuspendedChainEvent::Announcement => None,
+        };
+        if incomplete(instruction.ability(), event) {
             return Err(REASON.to_owned());
         }
         Ok(())

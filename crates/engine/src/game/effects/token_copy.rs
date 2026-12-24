@@ -719,30 +719,28 @@ fn can_supplement_graveyard_front(
             ))
 }
 
-/// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
-/// An older save can lack that observation in either orientation.
-pub(crate) fn lacks_departed_attachment_copy_observation(
+/// CR 707.8a: what a battlefield departure with no observed copy source still
+/// establishes about the departed permanent's other face.
+enum UnobservedFaces {
+    /// Face down, or a verified single-faced card: the last-known values are the whole copy.
+    ValuesOnly,
+    /// A front-up double-faced card in the public graveyard whose other face is proven as printed.
+    PrintedFront,
+    /// Nothing establishes the departed permanent's other face.
+    Unestablished,
+}
+
+fn unobserved_departure_faces(
     state: &GameState,
-    ability: &ResolvedAbility,
-) -> bool {
-    if !copies_attachment_host(&ability.effect) {
-        return false;
-    }
-    let HostProvenance::Departed {
-        host,
-        record: index,
-    } = targeting::source_attachment_host_provenance(state, ability)
-    else {
-        return false;
-    };
-    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
-        return false;
-    };
-    if record.departure_copy.is_some() || context.face_down {
-        return false;
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+) -> UnobservedFaces {
+    if context.face_down {
+        return UnobservedFaces::ValuesOnly;
     }
     if context.transformed_permanent {
-        return true;
+        return UnobservedFaces::Unestablished;
     }
 
     // Outside the public graveyard the arrival proves shape only. A stash
@@ -756,15 +754,104 @@ pub(crate) fn lacks_departed_attachment_copy_observation(
             && card.merged_components.is_empty()
             && card.layer1_copy_effect.is_none()
     }) else {
-        return true;
+        return UnobservedFaces::Unestablished;
     };
     if stored_copyable_other_face(card).is_none() {
-        return false;
+        return UnobservedFaces::ValuesOnly;
     }
-    record.to_zone != Zone::Graveyard
-        || !last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+    if record.to_zone == Zone::Graveyard
+        && last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
             can_supplement_graveyard_front(state, record, index, context, card, values)
         })
+    {
+        UnobservedFaces::PrintedFront
+    } else {
+        UnobservedFaces::Unestablished
+    }
+}
+
+/// CR 608.2h + CR 707.8a: a pending copy of a permanent that left the battlefield
+/// needs both of its faces, which an older save may not have recorded.
+pub(crate) fn lacks_departed_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> bool {
+    lacks_attachment_host_observation(state, ability)
+        || reads_unobserved_double_face(state, ability, event)
+}
+
+/// `CopySource::departed_attachment_host` supplements a printed front and
+/// reads an empty observation as no copy, so only an absent one is incomplete.
+fn lacks_attachment_host_observation(state: &GameState, ability: &ResolvedAbility) -> bool {
+    if !copies_attachment_host(&ability.effect) {
+        return false;
+    }
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    record.departure_copy.is_none()
+        && matches!(
+            unobserved_departure_faces(state, record, index, context),
+            UnobservedFaces::Unestablished
+        )
+}
+
+/// `CopySource::last_known` reads a departed own-source or event-named donor
+/// without supplementing it, so only a verified single face is complete
+/// without an observed source.
+fn reads_unobserved_double_face(
+    state: &GameState,
+    node: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> bool {
+    let own = (copies_own_source(&node.effect) || may_infer_own_copy_source(&node.effect))
+        .then(|| captured_own_source(node))
+        .flatten();
+    let named = match (&node.effect, event) {
+        (Effect::CopyTokenOf { target, .. }, Some(event))
+            if !copies_attachment_host(&node.effect) =>
+        {
+            Some((target, event))
+        }
+        _ => None,
+    };
+    let reads_donor = |donor: ObjectIncarnationRef| {
+        own == Some(donor)
+            || named.is_some_and(|(target, event)| {
+                targeting::event_context_incarnation(target, event, donor.object_id) == Some(donor)
+            })
+    };
+    let unobserved = (own.is_some() || named.is_some())
+        && state
+            .zone_changes_this_turn
+            .iter()
+            .enumerate()
+            .any(|(index, record)| {
+                record.from_zone == Some(Zone::Battlefield)
+                    && record
+                        .departure_copy
+                        .as_ref()
+                        .is_none_or(|observation| observation.source.is_none())
+                    && record.trigger_source_context().is_some_and(|context| {
+                        reads_donor(context.identity.reference)
+                            && !matches!(
+                                unobserved_departure_faces(state, record, index, context),
+                                UnobservedFaces::ValuesOnly
+                            )
+                    })
+            });
+    unobserved
+        || node
+            .child_links()
+            .any(|(_, child)| reads_unobserved_double_face(state, child, event))
 }
 
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
