@@ -99,6 +99,15 @@ function keywordOptions(
       if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
         || "declared" in family || "next_total" in family || "keyword" in family) return;
       const operand = family.cost;
+      if (operand?.type === "Casualty") {
+        const { power } = operand;
+        if (origin !== "Casualty" || !Number.isSafeInteger(power) || power <= 0 || power > 2147483647
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2
+          || Object.keys(operand).length !== 2) return;
+        return prompt(t("optionalCost.casualty.question", { power }), {
+          Accept: t("optionalCost.casualty.pay", { power }), Decline: t("optionalCost.casualty.without"),
+        }, t("optionalCost.casualty.description", { power }));
+      }
       if (operand?.type === "Bargain") {
         if (origin !== "Bargain" || Object.keys(operand).length !== 1
           || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;

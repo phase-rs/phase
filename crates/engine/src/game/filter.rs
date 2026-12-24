@@ -3942,6 +3942,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -5308,8 +5309,9 @@ pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
 /// the type reading alone cannot exclude a card in another zone, since a
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
-/// replacements) and `trigger_matchers::match_becomes_target` (Horobi,
-/// Death's Wail's "Whenever a creature becomes the target...").
+/// replacements), `trigger_matchers::counter_event_subject_matches` (counter
+/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }
@@ -8819,12 +8821,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         .iter()
         .map(|attachment| attachment.identity.object_id)
         .collect();
-    object.saddled_by = snapshot
-        .relations
-        .saddled_sources
-        .iter()
-        .map(|identity| identity.object_id)
-        .collect();
+    object.saddled_by = snapshot.relations.saddled_sources.clone();
     object.convoked_creatures = snapshot
         .relations
         .convoked_sources
@@ -9888,9 +9885,10 @@ fn filter_inner_for_object(
         // Needle's activation-prohibition leg or Brain Pry's discard would
         // silently miss names that differ only by casing ("éowyn" / "Éowyn")
         // from the player's typed input.
-        // CR 709.4a + CR 709.4d: an object has the chosen name if one of its
-        // names is the chosen name; a fused split spell on the stack has both
-        // halves' names, so its right half's name counts.
+        // CR 709.4a + CR 709.3b + CR 709.4d: use the object's names in
+        // its current zone. A spell being announced can still be stored
+        // in hand, so protection checks use source_has_chosen_name instead.
+        // CR 712.8a: a double-faced card in hand has only its front name.
         TargetFilter::HasChosenName => {
             let source_ctx = source_context_from_filter(
                 state,
@@ -9903,7 +9901,12 @@ fn filter_inner_for_object(
                 granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => source_has_chosen_name(Some(obj), None, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&obj.name, n)
+                        || obj
+                            .split_half_to_combine(obj.zone)
+                            .is_some_and(|half| card_names_match(&half.name, n))
+                }
                 _ => false,
             })
         }
@@ -11158,6 +11161,19 @@ fn spell_object_matches_filter_inner_unchecked(
                     // CR 109.4: Chosen-player scope is undefined for spell-cast
                     // history (no resolution context). Fail closed.
                     ControllerRef::ChosenPlayer { .. } => return false,
+                    // CR 102.1 + CR 805.4a: a spell is cast during its controller's turn when
+                    // the caster is a player whose turn it is; on a shared team turn that is
+                    // each member of the active team (Defense Grid). CR 805.9 narrows only
+                    // text that says "active player", and no printed card names a spell's
+                    // caster that way. Without live state this leaf matches nobody, which
+                    // under `Not` is every caster; no production caller reaches it without
+                    // state.
+                    ControllerRef::ActivePlayer
+                        if !context
+                            .is_some_and(|ctx| super::players::is_turn_player(ctx.state, caster)) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }
@@ -12014,7 +12030,7 @@ pub(crate) struct SourceContext<'a> {
     /// nothing, while a non-attachment source triggers "has any" fallback semantics.
     pub(crate) source_is_aura: bool,
     pub(crate) source_is_equipment: bool,
-    pub(crate) saddled_by: Vec<ObjectId>,
+    pub(crate) saddled_by: Vec<ObjectIncarnationRef>,
     pub(crate) convoked_creatures: Vec<ObjectId>,
     pub(crate) chosen_creature_type: Option<String>,
     pub(crate) chosen_attributes: Vec<crate::types::ability::ChosenAttribute>,
@@ -12520,7 +12536,14 @@ fn live_incarnation(state: &GameState, id: ObjectId) -> Option<ObjectIncarnation
         .map(ObjectIncarnationRef::from_object)
 }
 
-/// CR 400.7 + CR 608.2h: The exact incarnation of the filter's source. A
+fn combat_relation_source_ref(
+    state: &GameState,
+    source: &SourceContext<'_>,
+) -> Option<ObjectIncarnationRef> {
+    ability_source_incarnation(state, source.trigger_source, source.ability, source.id)
+}
+
+/// CR 400.7 + CR 608.2h: The exact incarnation of an ability's source. A
 /// triggered source is named by the identity its trigger captured — for a
 /// leaves-the-battlefield trigger, the incarnation that left (CR 603.10a). An
 /// activated ability carries no trigger identity, so it falls to the
@@ -12530,22 +12553,22 @@ fn live_incarnation(state: &GameState, id: ObjectId) -> Option<ObjectIncarnation
 /// fall to the live object at the referenced id; an object that left and
 /// returned is a new object (CR 400.7) and finds nothing its predecessor
 /// recorded.
-fn combat_relation_source_ref(
+pub(crate) fn ability_source_incarnation(
     state: &GameState,
-    source: &SourceContext<'_>,
+    trigger_source: Option<&TriggerSourceContext>,
+    ability: Option<&ResolvedAbility>,
+    id: ObjectId,
 ) -> Option<ObjectIncarnationRef> {
-    source
-        .trigger_source
+    trigger_source
         .map(|context| context.identity.reference)
         // CR 113.7: the ability's capture describes its own source, so it does not answer
         // for a context rebound to another object (a damage source chosen as a target).
         .or_else(|| {
-            source
-                .ability
-                .filter(|ability| ability.source_id == source.id)
+            ability
+                .filter(|ability| ability.source_id == id)
                 .and_then(|ability| ability.source_ref(state))
         })
-        .or_else(|| live_incarnation(state, source.id))
+        .or_else(|| live_incarnation(state, id))
 }
 
 /// CR 400.7 + CR 603.7c + CR 608.2i: the incarnation the object target at
@@ -13447,10 +13470,10 @@ fn matches_filter_prop(
         FilterProp::Tapped => obj.tapped,
         // CR 702.171b: Matches permanents with the saddled designation.
         FilterProp::IsSaddled => obj.is_saddled,
-        // CR 702.171c: Matches a creature that saddled the filter source this turn
-        // (tapped to pay the source's saddle cost — recorded in `saddled_by`,
-        // cleared at end of turn). Source-relative, mirroring `BlockingSource`.
-        FilterProp::SaddledSource => source.saddled_by.contains(&object_id),
+        // CR 702.171c + CR 400.7: a creature that paid the source's saddle cost, by exact incarnation.
+        FilterProp::SaddledSource => source
+            .saddled_by
+            .contains(&ObjectIncarnationRef::from_object(obj)),
         // CR 702.51c: a creature tapped to pay the source spell's convoke cost
         // (recorded in the source's `convoked_creatures`). Source-relative,
         // mirroring `SaddledSource`.

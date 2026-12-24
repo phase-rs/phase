@@ -1427,6 +1427,7 @@ mod tests {
         )
         .sub_ability(top);
         guarded.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },

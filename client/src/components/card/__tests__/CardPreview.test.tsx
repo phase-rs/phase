@@ -9,7 +9,10 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
+import { keywordMarkerOrigins, wardTwo } from "../../../test/fixtures/keywordMarkerOrigins";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { PermanentStatuses } from "../../board/PermanentStatuses.tsx";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
@@ -874,20 +877,76 @@ describe("CardPreview chosen attributes", () => {
   });
 
   it("renders keyword reminder tooltips for battlefield permanents", () => {
-    const object = battlefieldObject({
-      keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-      base_keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-    });
-    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Adrix and Nev, Twincasters")
+      .params({ keywords: ["Flying", wardTwo], base_keywords: [wardTwo] }).build();
+    useGameStore.setState({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [
+        { keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } },
+        { keyword: wardTwo, origin: { kind: "printed" } },
+      ] }),
+    }), spellCosts: {} });
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
 
-    render(<CardPreview cardName="Pithing Needle" position={{ x: 20, y: 20 }} />);
+    render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
 
     expect(screen.getByText("Flying")).toBeInTheDocument();
     expect(screen.getByText("Ward").closest("[aria-describedby]")).not.toBeNull();
     expect(screen.getAllByAltText("2").length).toBeGreaterThan(0);
     expect(screen.getByText(/creatures with flying or reach/)).toBeInTheDocument();
     expect(screen.getByText(/ward cost/)).toBeInTheDocument();
+  });
+
+  it.each(keywordMarkerOrigins)("renders $row.origin.kind origin in the preview for $card", ({ card, row, detail, cause, label }) => {
+    const object = gameObjectFactory.creature().onBattlefield().named(cause ? "" : card)
+      .params({ keywords: [row.keyword], face_down: !!cause, face_down_cause: cause }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [row] }),
+    }) });
+    const { container } = render(<CardPreview cardName={cause ? "Face-down card" : card}
+      objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    const keywordLabel = screen.getByText(row.keyword === wardTwo ? "Ward" : label);
+    expect(keywordLabel).toBeInTheDocument();
+    expect(keywordLabel.closest("[aria-describedby]")).toHaveClass(
+      row.origin.kind === "printed" || row.origin.kind === "unknown" ? "text-white" : "text-indigo-300",
+    );
+    if (detail) expect(screen.getByText(detail)).toBeInTheDocument();
+    else expect(container).not.toHaveTextContent(/\(from|Printed|Granted/);
+  });
+
+  it("combines both battlefield keyword maps in combat-first display order", () => {
+    const object = gameObjectFactory.creature(1, 4).onBattlefield().named("Mizzium Meddler")
+      .params({ keywords: ["Flash", "Flying", "Lifelink"] }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews(
+        { [object.id]: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }] },
+        { [object.id]: [{ keyword: "Flash", origin: { kind: "printed" } }] },
+      ),
+    }) });
+    render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
+    const flying = screen.getByText("Flying");
+    const flash = screen.getByText("Flash");
+    expect(flying.compareDocumentPosition(flash) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("(from Jump)")).toBeInTheDocument();
+    expect(screen.queryByText("Lifelink")).not.toBeInTheDocument();
+  });
+
+  it("keeps the raw level of a cloaked Barbarian Class off the board and preview", () => {
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Barbarian Class")
+      .params({ class_level: 1, face_down: true, face_down_cause: "Cloak" }).build();
+    const state = gameStateFactory.withObjects(object).build({
+      derived: { battlefield_statuses: { [object.id]: [{ kind: "class_level", level: 2 }] } },
+    });
+    setGameStoreForTest({ gameState: state });
+    const { container } = render(<>
+      <PermanentStatuses object={object} />
+      <CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />
+    </>);
+    expect(screen.getByRole("button", { name: "Statuses of Face-down card" })).toHaveTextContent("Class level 2");
+    expect(container.querySelector(".clip-bookmark")).toHaveTextContent("II");
+    act(() => useGameStore.setState({ gameState: { ...state, derived: {} } }));
+    expect(screen.queryByRole("button", { name: "Statuses of Face-down card" })).not.toBeInTheDocument();
+    expect(container.querySelector(".clip-bookmark")).toBeNull();
   });
 
   it("renders mana symbols in battlefield preview ability text", () => {
@@ -1885,6 +1944,138 @@ it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %
   } finally {
     mock.mockImplementation(previous);
   }
+});
+
+describe("battlefield preview scrolling", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("pages only overflowing info and keeps wheel input on the inspected permanent", () => {
+    // The test DOM has no layout. Trigger the same observation as a window resize.
+    let measure: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container, unmount } = render(
+      <>
+        <div data-permanent-card={object.id} />
+        <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
+        <div role="dialog" tabIndex={-1}><div data-permanent-card={object.id} /></div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <div style={{ overflowY: "auto" }}><button>Log filter</button></div>
+        <input />
+        <CardPreview cardName={object.name} objectId={object.id} dockSide />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    expect(info).toBeInTheDocument();
+    Object.defineProperties(info, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 350 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(info.parentElement, "clientHeight", { value: height, configurable: true });
+      act(() => measure());
+    };
+    resize(120);
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+    const page = (key: string) => fireEvent.keyDown(window, { key, shiftKey: true });
+    expect(page("PageDown")).toBe(false);
+    expect(info.scrollTop).toBeGreaterThan(0);
+    expect(info.scrollTop).toBeLessThanOrEqual(100);
+    expect(page("PageUp")).toBe(false);
+    expect(info.scrollTop).toBe(0);
+    const log = screen.getByRole("region", { name: "Game log" });
+    const filter = screen.getByRole("button", { name: "Log filter" });
+    Object.defineProperty(filter.parentElement, "scrollHeight", { value: 200 });
+    const drawer = screen.getByRole("dialog");
+    for (const control of [log, filter, screen.getByRole("button", { name: "Concede" }), drawer]) {
+      act(() => control.focus());
+      expect(fireEvent.keyDown(control, { key: "PageDown" })).toBe(true);
+      expect(fireEvent.keyDown(control, { key: "PageUp" })).toBe(true);
+      expect(info.scrollTop).toBe(0);
+      expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    }
+    act(() => drawer.blur());
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+    expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "PageDown" })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true })).toBe(true);
+    const wheel = (target: Element) => fireEvent.wheel(target, { deltaY: 40, cancelable: true });
+    expect(wheel(document.body)).toBe(true);
+    expect(wheel(drawer.querySelector("[data-permanent-card]")!)).toBe(true);
+    expect(info.scrollTop).toBe(0);
+    const source = container.querySelector("[data-permanent-card]")!;
+    expect(wheel(source)).toBe(false);
+    expect(info.scrollTop).toBe(40);
+    expect(wheel(info)).toBe(false);
+    expect(info.scrollTop).toBe(80);
+    resize(350);
+    expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    expect(page("PageDown")).toBe(true);
+    expect(wheel(source)).toBe(true);
+    resize(120);
+    unmount();
+    expect(page("PageUp")).toBe(true);
+  });
+
+  it("pages from the dialog whose card opened the preview unless its focused part scrolls", () => {
+    const measures: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measures.push(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container } = render(
+      <>
+        {/* A dialog that contains focus stops key events at its own edge. */}
+        <div role="dialog" tabIndex={-1} onKeyDown={(event) => event.stopPropagation()}>
+          <button>Decline</button>
+          <div style={{ overflowY: "auto" }}><button data-card-hover="">Card</button></div>
+        </div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <CardPreview cardName={object.name} objectId={object.id} />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    Object.defineProperties(info, { clientHeight: { value: 100 }, scrollHeight: { value: 350 } });
+    Object.defineProperty(info.parentElement, "clientHeight", { value: 120 });
+    act(() => measures.forEach((measure) => measure()));
+    const dialog = screen.getByRole("dialog");
+    const card = screen.getByRole("button", { name: "Card" });
+    const press = (control: HTMLElement) => {
+      act(() => { control.blur(); control.focus(); });
+      info.scrollTop = 0;
+      fireEvent.keyDown(control, { key: "PageDown" });
+      return { paged: info.scrollTop > 0, hint: screen.queryByText("PgUp / PgDn") != null };
+    };
+    // The pointer is on a battlefield card: the dialog keeps its keys.
+    expect(press(dialog)).toEqual({ paged: false, hint: false });
+
+    // jsdom has no pointer, so answer the browser's hover test for it.
+    const query = document.querySelector.bind(document);
+    let hovered: Element = card;
+    const hover = vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
+      selector === "[data-card-hover]:hover" ? hovered : query(selector));
+    const pages = { paged: true, hint: true };
+    expect(press(dialog)).toEqual(pages);
+    expect(press(screen.getByRole("button", { name: "Decline" }))).toEqual(pages);
+    // Another dialog, and a part of this one that scrolls, still own the keys.
+    expect(press(screen.getByRole("button", { name: "Concede" }))).toEqual({ paged: false, hint: false });
+    expect(press(card)).toEqual(pages);
+    Object.defineProperty(card.parentElement, "scrollHeight", { value: 200 });
+    expect(press(card)).toEqual({ paged: false, hint: false });
+    // Moving onto the info itself doesn't hand the keys back.
+    hovered = info;
+    expect(press(dialog)).toEqual(pages);
+    hover.mockRestore();
+  });
 });
 
 describe("responsive preview ceiling", () => {
