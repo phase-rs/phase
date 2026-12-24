@@ -6288,9 +6288,9 @@ impl ManaSpendPermission {
 /// are granted distinct permissions tied to different players:
 /// - `ObjectOwner` — Suspend Aggression: "its owner may play it". Each object
 ///   in the tracked set is granted to its own owner (CR 108.3).
-/// - `ParentTargetController` — Expedited Inheritance: "its controller may
-///   exile [N] ... They may play those cards". The grant is tied to the
-///   parent effect's player target rather than the triggered-ability controller.
+/// - `ParentTargetController` — "they may play those cards". The grant is
+///   tied to the parent effect's player target rather than the
+///   triggered-ability controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PermissionGrantee {
@@ -11076,6 +11076,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -11959,6 +11960,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -14564,6 +14566,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16357,6 +16360,10 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_ordinal: Option<u32>,
     },
+    /// CR 702.122c + CR 400.7: the number of crew-ledger pairs this turn on
+    /// `relation`'s side of the source incarnation; a pair still counts after its
+    /// other object has left.
+    CrewHistoryCount { relation: CrewRelation },
     /// CR 702.51c: Number of creatures that convoked the source spell or the
     /// spell that became the source permanent. Reads `GameObject::convoked_creatures`;
     /// ETB replacement contexts resolve against the entering object.
@@ -16621,6 +16628,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -16790,6 +16798,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ColorsInCommandersColorIdentity
             | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16910,6 +16919,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -17902,6 +17912,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::DungeonsCompleted | QuantityRef::CostXPaid | QuantityRef::KickerCount
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
@@ -28596,7 +28607,7 @@ pub enum Effect {
         /// resolution. Defaults to `AbilityController` for every pre-existing
         /// parse site. `ObjectOwner` powers per-object iteration grants
         /// (Suspend Aggression). `ParentTargetController` binds to the parent
-        /// effect's player target (Expedited Inheritance).
+        /// effect's player target.
         #[serde(default, skip_serializing_if = "is_default_grantee")]
         grantee: PermissionGrantee,
     },
@@ -32043,6 +32054,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount

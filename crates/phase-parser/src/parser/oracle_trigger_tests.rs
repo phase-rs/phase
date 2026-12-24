@@ -22165,6 +22165,121 @@ fn active_voice_damage_trigger_possessive_binds_recipient_controller() {
     }
 }
 
+/// CR 120.1 + CR 109.4: in a passive "X is dealt damage" trigger, the
+/// controller anaphor names the damaged creature's controller.
+#[test]
+fn passive_voice_damage_trigger_possessive_binds_recipient_controller() {
+    let cases: [(&str, &str); 6] = [
+        (
+            "Repercussion",
+            "Whenever a creature is dealt damage, this enchantment deals that much damage to that creature's controller.",
+        ),
+        (
+            "Binding Agony",
+            "Whenever enchanted creature is dealt damage, this Aura deals that much damage to that creature's controller.",
+        ),
+        (
+            "Druid's Call",
+            "Whenever enchanted creature is dealt damage, its controller creates that many 1/1 green Squirrel creature tokens.",
+        ),
+        (
+            "Expedited Inheritance",
+            "Whenever a creature is dealt damage, its controller may exile that many cards from the top of their library. They may play those cards until the end of their next turn.",
+        ),
+        (
+            "Ragged Veins",
+            "Whenever enchanted creature is dealt damage, its controller loses that much life.",
+        ),
+        (
+            "Spiteful Shadows",
+            "Whenever enchanted creature is dealt damage, it deals that much damage to its controller.",
+        ),
+    ];
+
+    for (name, text) in cases {
+        let def = parse_trigger_line(text, name);
+        assert_eq!(def.mode, TriggerMode::DamageReceived, "{name}");
+        let json = serde_json::to_string(&def).expect("trigger serializes");
+        assert!(
+            json.contains("EventTargetController"),
+            "{name}: expected EventTargetController, got: {json}"
+        );
+        assert!(
+            !json.contains("ParentTargetController") && !json.contains("TriggeringSpellController"),
+            "{name}: no dealer-derived controller ref may survive, got: {json}"
+        );
+    }
+
+    let def = parse_trigger_line(cases[3].1, cases[3].0);
+    let execute = def.execute.as_deref().expect("execute");
+    assert!(execute.optional, "Expedited Inheritance's exile is a may");
+    assert_eq!(
+        execute.optional_player,
+        Some(TargetFilter::EventTargetController)
+    );
+    let grant = execute.sub_ability.as_deref().expect("play grant");
+    assert!(
+        matches!(
+            grant.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                grantee: PermissionGrantee::ObjectExiler,
+                ..
+            }
+        ),
+        "the play grant follows the exiler, got {:?}",
+        grant.effect
+    );
+
+    let def = parse_trigger_line(cases[5].1, cases[5].0);
+    let execute = def.execute.as_deref().expect("execute");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::DealDamage {
+                damage_source: Some(DamageSource::EventTarget),
+                ..
+            }
+        ),
+        "Spiteful Shadows' damaged creature stays the damage source, got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 120.1: in "a source deals damage to this creature", "that source's
+/// controller" stays the dealer's controller.
+#[test]
+fn source_deals_damage_to_self_keeps_dealer_controller() {
+    let cases: [(&str, &str); 4] = [
+        (
+            "Belltower Sphinx",
+            "Whenever a source deals damage to this creature, that source's controller mills that many cards.",
+        ),
+        (
+            "Crag Saurian",
+            "Whenever a source deals damage to this creature, that source's controller gains control of this creature.",
+        ),
+        (
+            "Phyrexian Obliterator",
+            "Whenever a source deals damage to this creature, that source's controller sacrifices that many permanents of their choice.",
+        ),
+        (
+            "Reaper of Sheoldred",
+            "Whenever a source deals damage to this creature, that source's controller gets a poison counter.",
+        ),
+    ];
+
+    for (name, text) in cases {
+        let def = parse_trigger_line(text, name);
+        assert_eq!(def.mode, TriggerMode::DamageReceived, "{name}");
+        assert_eq!(def.valid_card, Some(TargetFilter::SelfRef), "{name}");
+        let json = serde_json::to_string(&def).expect("trigger serializes");
+        assert!(
+            json.contains("ParentTargetController") && !json.contains("EventTargetController"),
+            "{name}: that source's controller is the dealer's, got: {json}"
+        );
+    }
+}
+
 /// CR 115.1d + CR 120.1 + CR 608.2c: an OPTIONAL object target does not
 /// suppress the possessive rebind.
 ///
@@ -48490,6 +48605,163 @@ fn kashi_tribe_elite_keeps_untap_duration_in_damage_trigger_body() {
         freeze.effect.as_ref(),
         Effect::GenericEffect { static_abilities, .. }
             if matches!(static_abilities.as_slice(), [restriction] if restriction.mode == StaticMode::CantUntap)
+    ));
+}
+
+/// CR 603.2 + CR 603.4: Only the event carries the window.
+#[test]
+fn printed_player_and_untap_event_windows() {
+    const ZUKO: &str = "First strike\nFirebending X, where X is the number of experience counters you have. (Whenever this creature attacks, add X {R}. This mana lasts until end of combat.)\nWhenever you cast a spell during combat, you get an experience counter.";
+    const VAMPIRE_SCRIVENER: &str = "Flying\nWhenever you gain life during your turn, put a +1/+1 counter on this creature.\nWhenever you lose life during your turn, put a +1/+1 counter on this creature.";
+    const THE_WATCHER_IN_THE_WATER: &str = "The Watcher in the Water enters tapped with nine stun counters on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)\nWhenever you draw a card during an opponent's turn, create a 1/1 blue Tentacle creature token.\nWhenever a Tentacle you control dies, untap up to one target Kraken and put a stun counter on up to one target nonland permanent.";
+    const THE_NINTH_DOCTOR: &str = "Haste\nInto the TARDIS — Whenever The Ninth Doctor becomes untapped during your untap step, you get an additional upkeep step after this step.";
+    const SANDSWIRL_WANDERGLYPH: &str = "Flying\nWhenever an opponent casts a spell during their turn, they can't attack you or planeswalkers you control this turn.\nEach opponent who attacked you or a planeswalker you control this turn can't cast spells.";
+    const DOVINS_ACUITY: &str = "When this enchantment enters, you gain 2 life and draw a card.\nWhenever you cast an instant spell during your main phase, you may return this enchantment to its owner's hand.";
+    const BROTHERHOOD_SCRIBE: &str = "Metalcraft — {T}: You get {E} (an energy counter). Activate only if you control three or more artifacts.\nWhenever you get one or more {E} during your turn, creatures you control get +1/+1 until end of turn.";
+    let turn = |player| TriggerCondition::DuringPlayersTurn { player };
+    for (name, text, mode, subject, window) in [
+        (
+            "Zuko, Firebending Master",
+            ZUKO,
+            TriggerMode::SpellCast,
+            TargetFilter::Controller,
+            combat_window(),
+        ),
+        (
+            "Sandswirl Wanderglyph",
+            SANDSWIRL_WANDERGLYPH,
+            TriggerMode::SpellCast,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            turn(PlayerFilter::TriggeringPlayer),
+        ),
+        (
+            "The Watcher in the Water",
+            THE_WATCHER_IN_THE_WATER,
+            TriggerMode::Drawn,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Opponent),
+        ),
+        (
+            "Vampire Scrivener",
+            VAMPIRE_SCRIVENER,
+            TriggerMode::LifeGained,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Controller),
+        ),
+        (
+            "Brotherhood Scribe",
+            BROTHERHOOD_SCRIBE,
+            TriggerMode::CounterPlayerAddedAll,
+            TargetFilter::Controller,
+            turn(PlayerFilter::Controller),
+        ),
+        (
+            "The Ninth Doctor",
+            THE_NINTH_DOCTOR,
+            TriggerMode::Untaps,
+            TargetFilter::SelfRef,
+            TriggerCondition::And {
+                conditions: vec![
+                    turn(PlayerFilter::Controller),
+                    TriggerCondition::CurrentPhaseIs {
+                        phases: vec![Phase::Untap],
+                    },
+                ],
+            },
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Creature".into()], &[]);
+        let mut matching = parsed.triggers.iter().filter(|t| t.mode == mode);
+        let trigger = matching
+            .next()
+            .unwrap_or_else(|| panic!("{name}: missing {mode:?}"));
+        assert!(matching.next().is_none(), "{name}");
+        let actual = if mode == TriggerMode::Untaps {
+            &trigger.valid_card
+        } else {
+            &trigger.valid_target
+        };
+        assert_eq!(actual, &Some(subject), "{name}");
+        assert_eq!(
+            trigger.batched,
+            mode == TriggerMode::CounterPlayerAddedAll,
+            "{name}"
+        );
+        assert_eq!(trigger.condition, Some(event_time(window)), "{name}");
+        assert!(
+            trigger
+                .execute
+                .as_ref()
+                .is_some_and(|body| !has_unimplemented(body)),
+            "{name}"
+        );
+    }
+
+    let acuity = parse_oracle_text(
+        DOVINS_ACUITY,
+        "Dovin's Acuity",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let cast = acuity
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .unwrap();
+    assert_eq!(
+        cast.constraint,
+        Some(TriggerConstraint::OnlyDuringYourMainPhase)
+    );
+    assert_eq!(cast.condition, None);
+    assert!(
+        matches!(&cast.valid_card, Some(TargetFilter::Typed(f)) if f.type_filters == [TypeFilter::Instant])
+    );
+}
+
+/// CR 603.2: each head declines a window it can't type instead of firing ungated.
+/// Synthetic heads: no printed card has an untyped window on them, and no printed
+/// shuffle trigger has any window. The nearest printed cards are Vampire Scrivener
+/// ("Whenever you gain life during your turn"), Brotherhood Scribe ("Whenever you
+/// get one or more {E} during your turn"), The Watcher in the Water ("Whenever you
+/// draw a card during an opponent's turn"), The Ninth Doctor ("becomes untapped
+/// during your untap step"), Wedding Ring ("gains life during their turn"), Troi,
+/// Winging It ("Whenever an opponent draws a card during your turn") and Cosi's
+/// Trickster ("Whenever an opponent shuffles their library").
+#[test]
+fn partial_event_heads_decline_untyped_windows() {
+    let mode = |head: &str| parse_trigger_condition(head, &mut ParseContext::default()).0;
+    for head in [
+        "you gain life",
+        "you get one or more {e}",
+        "you draw a card",
+        "~ becomes untapped",
+        "an opponent gains life",
+        "an opponent draws a card",
+        "an opponent shuffles their library",
+    ] {
+        assert!(
+            !matches!(
+                mode(&format!("{head} during your turn")),
+                TriggerMode::Unknown(_)
+            ),
+            "{head}"
+        );
+        assert!(
+            matches!(
+                mode(&format!("{head} during your upkeep")),
+                TriggerMode::Unknown(_)
+            ),
+            "{head}"
+        );
+    }
+    assert_eq!(
+        mode("~ becomes untapped during your untap step, ..."),
+        TriggerMode::Untaps
+    );
+    assert!(matches!(
+        mode("~ becomes untapped during your untap step or later"),
+        TriggerMode::Unknown(_)
     ));
 }
 
