@@ -14606,6 +14606,36 @@ fn split_trigger_variants(norm: &str) -> Option<Vec<String>> {
     None
 }
 
+// CR 603.2c: a single printed "attack or block" trigger can be represented by
+// two events. An Unknown event retains its description, so text alone cannot
+// establish that the parser kept both branches.
+fn split_self_combat_trigger<'a>(
+    norm: &str,
+    card_name_lower: &str,
+    elements: &'a [ParsedElement<'a>],
+) -> Option<Vec<&'a ParsedElement<'a>>> {
+    let (keyword, body) = norm.split_once(" ~ attack or block,")?;
+    if !matches!(keyword, "when" | "whenever") {
+        return None;
+    }
+    [
+        ("attack", TriggerMode::Attacks),
+        ("block", TriggerMode::Blocks),
+    ]
+    .into_iter()
+    .map(|(verb, mode)| {
+        let expected = format!("{keyword} ~ {verb},{body}");
+        elements.iter().find(|element| {
+            matches!(element, ParsedElement::Trigger(t)
+                    if t.mode == mode && t.valid_card == Some(TargetFilter::SelfRef))
+                && element
+                    .description_lower()
+                    .is_some_and(|desc| normalize_for_matching(&desc, card_name_lower) == expected)
+        })
+    })
+    .collect()
+}
+
 fn mana_color_word(color: ManaColor) -> &'static str {
     match color {
         ManaColor::White => "white",
@@ -14827,6 +14857,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     matched = split_matched;
                     matched_via_split = true;
                 }
+            } else if let Some(pair) = split_self_combat_trigger(&norm, &card_name_lower, &elements)
+            {
+                matched = pair;
+                matched_via_split = true;
             }
         }
 
@@ -29341,6 +29375,34 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(is_keyword_line(
             "firebending x, where x is this creature's power."
         ));
+    }
+
+    #[test]
+    fn audit_requires_both_self_combat_events() {
+        const NAME: &str = "Bebop & Rocksteady";
+        const ORACLE: &str =
+            "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
+        let parsed =
+            crate::parser::parse_oracle_text(ORACLE, NAME, &[], &["Creature".to_string()], &[]);
+        let mut face = make_face();
+        face.name = NAME.to_string();
+        face.oracle_text = Some(ORACLE.to_string());
+        face.triggers = parsed.triggers;
+        let findings = audit_card_lines(ORACLE, &face);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        for mode in [TriggerMode::Attacks, TriggerMode::Blocks] {
+            let mut broken = face.clone();
+            let index = broken.triggers.iter().position(|t| t.mode == mode).unwrap();
+            broken.triggers[index].mode = TriggerMode::Unknown("unrecognized event".to_string());
+            assert!(audit_card_lines(ORACLE, &broken)
+                .iter()
+                .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })));
+            broken.triggers.remove(index);
+            assert!(audit_card_lines(ORACLE, &broken)
+                .iter()
+                .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })));
+        }
     }
 
     #[test]
