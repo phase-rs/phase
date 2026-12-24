@@ -195,6 +195,7 @@
     "debugId": "ID : {{id}}",
     "engineParse": "Analyse du moteur",
     "altKey": "Alt",
+    "pageKeys": "Page ↑ / Page ↓",
     "parse": "Analyse",
     "rulings": "Décisions",
     "rulingCount_one": "{{count}} décision",
@@ -1355,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Uniquement pour les sorts de type {{spellType}} ou les capacités de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Uniquement pour les sorts ou capacités de type {{spellType}}.",
       "onlyForActivation": "Uniquement pour activer des capacités.",
+      "onlyForActivationOfTypeSources": "Uniquement pour activer des capacités de sources de type {{spellType}}.",
+      "forMana": "{{mana}} : {{restrictions}}",
       "onlyForTaggedActivation": "Uniquement pour activer des capacités {{tag}}.",
       "onlyForXCosts": "Uniquement pour les coûts contenant X.",
       "onlyForSpellWithKeywordKind": "Uniquement pour les sorts avec {{keyword}}.",
@@ -1977,9 +1980,11 @@
       "titleExact_one": "Défaussez-vous d'une carte",
       "titleExact_other": "Défaussez-vous de {{count}} cartes",
       "titleWard": "Garde — Défaussez-vous d'une carte",
+      "titleUnless": "À moins que — Défaussez-vous d'une carte",
       "instructionWithReason": "{{reason}} : {{instruction}}",
       "reason": {
         "ward": "Garde",
+        "unless": "À moins que",
         "connive": "Combine",
         "additionalCost": "Coût supplémentaire",
         "manaAbility": "Capacité de mana"
@@ -2317,6 +2322,12 @@
       },
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
+    },
+    "casualty": {
+      "question": "Payer victime {{power}} ?",
+      "pay": "Payer victime {{power}}",
+      "description": "Sacrifiez une créature de force supérieure ou égale à {{power}}",
+      "without": "Continuer sans victime"
     },
     "bargain": {
       "question": "Négocier ce sort ?",

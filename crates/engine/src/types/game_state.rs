@@ -1449,8 +1449,12 @@ pub struct TriggerSourceContext {
     pub echo_due: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harnessed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::game::game_object::deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2186,7 +2190,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn saddled_by(self) -> Vec<ObjectId> {
+    pub fn saddled_by(self) -> Vec<ObjectIncarnationRef> {
         match self {
             Self::ExactLive(object) => object.saddled_by.clone(),
             Self::Latched(context) => context.saddled_by.clone(),
@@ -2801,7 +2805,7 @@ pub struct ZoneChangeRecord {
     pub trigger_source_context: Option<TriggerSourceContext>,
     /// CR 608.2h + CR 707.8a: the copy observation of this departing incarnation.
     /// An absent observation identifies a pre-observation save. An observation
-    /// with no source says the live departure supplied no attachment copy donor.
+    /// with no source says the departing object was phased out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,
@@ -8712,6 +8716,11 @@ pub enum SimultaneousUnlessAnswer {
 pub struct PendingUnlessEffect {
     #[serde(flatten)]
     pub ability: ResolvedAbility,
+    /// CR 702.21a + CR 118.12a: whether Ward or a printed "unless" cost asks for
+    /// this payment. This is the only stored copy: every prompt and paused
+    /// payment carries it here. It is always written, under a name of its own
+    /// because the flattened ability's `kind` is its `AbilityKind`.
+    pub payment_kind: UnlessPaymentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
@@ -8723,10 +8732,13 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
             #[serde(flatten)]
             ability: ResolvedAbility,
             #[serde(default)]
+            payment_kind: Option<UnlessPaymentKind>,
+            #[serde(default)]
             terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
         }
         let Wire {
             ability,
+            payment_kind,
             terminal_report,
         } = Wire::deserialize(deserializer)?;
         if terminal_report
@@ -8737,28 +8749,54 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
                 "unless report source differs from its instruction",
             ));
         }
+        // A save written before `payment_kind` existed omits it; the paused
+        // instruction itself still tells the two origins apart.
+        let payment_kind = payment_kind.unwrap_or_else(|| {
+            if ability.is_ward_counter() {
+                UnlessPaymentKind::Ward
+            } else {
+                UnlessPaymentKind::Unless
+            }
+        });
         Ok(Self {
             ability,
+            payment_kind,
             terminal_report,
         })
     }
 }
 
-impl From<ResolvedAbility> for PendingUnlessEffect {
-    fn from(ability: ResolvedAbility) -> Self {
+impl PendingUnlessEffect {
+    /// Pauses `ability` on a payment of origin `payment_kind`. A caller that
+    /// strips `unless_pay` reads the modifier's kind before doing so.
+    pub(crate) fn new(ability: ResolvedAbility, payment_kind: UnlessPaymentKind) -> Self {
         Self {
             ability,
+            payment_kind,
             terminal_report: None,
         }
+    }
+
+    /// One seat's prompt in a poll that keeps this payment: the same instruction
+    /// and origin. The poll alone owns the terminal report.
+    pub(crate) fn seat_view(&self) -> Self {
+        Self::new(self.ability.clone(), self.payment_kind)
+    }
+}
+
+impl From<ResolvedAbility> for PendingUnlessEffect {
+    fn from(ability: ResolvedAbility) -> Self {
+        let payment_kind = ability
+            .unless_pay
+            .as_ref()
+            .map_or_else(UnlessPaymentKind::default, |modifier| modifier.kind);
+        Self::new(ability, payment_kind)
     }
 }
 
 impl From<Box<ResolvedAbility>> for Box<PendingUnlessEffect> {
     fn from(ability: Box<ResolvedAbility>) -> Self {
-        Box::new(PendingUnlessEffect {
-            ability: *ability,
-            terminal_report: None,
-        })
+        Box::new(PendingUnlessEffect::from(*ability))
     }
 }
 
@@ -27643,6 +27681,7 @@ impl GameState {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
             "pending Crew, Saddle or Station is missing its source incarnation";
+        const UNRECORDED_SADDLERS: &str = "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
 
         if self.has_unbound_legacy_turn_face_up_target() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
@@ -27671,6 +27710,26 @@ impl GameState {
                             continue;
                         }
                         "pending Equip is missing the Equipment or target creature incarnation"
+                    }
+                    KeywordAction::Saddle {
+                        source,
+                        paid_creature_ids,
+                    } if source.incarnation != LEGACY_INCARNATION => {
+                        // CR 702.171c: payers are recorded on the Mount as they are tapped, so a
+                        // pending Saddle whose same-incarnation Mount lacks one predates that record.
+                        let unrecorded = self.objects.get(&source.object_id).is_some_and(|mount| {
+                            ObjectIncarnationRef::from_object(mount) == *source
+                                && paid_creature_ids.iter().any(|payer| {
+                                    !mount
+                                        .saddled_by
+                                        .iter()
+                                        .any(|rider| rider.object_id == *payer)
+                                })
+                        });
+                        if !unrecorded {
+                            continue;
+                        }
+                        UNRECORDED_SADDLERS
                     }
                     KeywordAction::Crew { source, .. }
                     | KeywordAction::Saddle { source, .. }
@@ -29654,7 +29713,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
-        refuse_incomplete_departed_attachment_copies(&state)?;
+        refuse_incomplete_departed_copies(&state)?;
         refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
@@ -29672,7 +29731,7 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_give_control_recipients()?;
-            refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            refuse_incomplete_departed_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
@@ -30074,6 +30133,11 @@ pub enum NamedChoicePurpose {
     /// CR 805.6: choose which teammate's outstanding decision comes next.
     PerPlayerChoiceOrder,
 }
+
+/// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
+/// engine share one definition of the payment origin. See
+/// `phase_ast::types::ability::UnlessPaymentKind`.
+pub use crate::types::ability::UnlessPaymentKind;
 
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
@@ -32182,7 +32246,8 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a card to discard as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a card to discard as ward cost
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardDiscardChoice {
         player: PlayerId,
         /// Eligible cards in hand.
@@ -32213,7 +32278,8 @@ pub enum WaitingFor {
         remaining: Vec<PlayerId>,
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a permanent to sacrifice as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a permanent to sacrifice as ward cost
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardSacrificeChoice {
         player: PlayerId,
         /// Eligible permanents on the battlefield.
@@ -38304,6 +38370,11 @@ declare_game_state! {
     /// inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
+    /// CR 601.2f + CR 106.6: whether the cost priced for this spell contains {X}, during
+    /// mana probes of a cost other than the printed one and while finalization owns the
+    /// `PendingCast` by value (`casting::cast_total_cost_x`). Never serialized.
+    #[serde(skip)]
+    pub(crate) active_cast_cost_x: Option<(ObjectId, crate::types::mana::CostXSymbol)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
     /// the replacement-choice handler resuming a `Reject` record). A
@@ -43889,15 +43960,36 @@ fn validate_restored_attack_authority(
     visit_suspended_chains(state, &mut suspended)
 }
 
-fn refuse_incomplete_departed_attachment_copies(
-    state: &GameState,
-) -> Result<(), PersistedRestoreError> {
-    use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
+fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::token_copy::lacks_departed_copy_observation;
 
-    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
 
-    let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
-    let queued_triggers = state
+    let incomplete = |ability: &ResolvedAbility,
+                      bound: Option<&ResolvedAbility>,
+                      event: Option<&GameEvent>,
+                      batch: &[GameEvent]| {
+        lacks_departed_copy_observation(state, ability, bound, event, batch)
+    };
+    let stack = state.stack.iter().filter_map(|entry| {
+        let event = match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
+            _ => None,
+        };
+        let batch = state
+            .stack_trigger_event_batches
+            .get(&entry.id)
+            .map_or(&[][..], Vec::as_slice);
+        entry.ability().map(|ability| (ability, event, batch))
+    });
+    let pending = state.pending_trigger.iter().map(|trigger| {
+        (
+            trigger.ability.as_ref(),
+            trigger.trigger_event.as_ref(),
+            state.pending_trigger_event_batch.as_slice(),
+        )
+    });
+    let queued = state
         .deferred_triggers
         .iter()
         .chain(
@@ -43907,26 +43999,50 @@ fn refuse_incomplete_departed_attachment_copies(
                 .flat_map(|order| &order.groups)
                 .flat_map(|group| &group.triggers),
         )
-        .map(|trigger| trigger.pending.ability.as_ref());
-    let mut pending = state
-        .stack
-        .iter()
-        .filter_map(StackEntry::ability)
-        .chain(
-            state
-                .pending_trigger
-                .iter()
-                .map(|trigger| trigger.ability.as_ref()),
-        )
-        .chain(queued_triggers);
-    if pending.any(incomplete) {
+        .map(|trigger| {
+            (
+                trigger.pending.ability.as_ref(),
+                trigger.pending.trigger_event.as_ref(),
+                trigger.trigger_events.as_slice(),
+            )
+        });
+    if stack
+        .chain(pending)
+        .chain(queued)
+        .any(|(ability, event, batch)| incomplete(ability, Some(ability), event, batch))
+    {
         return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
     }
 
     // The resolving entry is the origin. A suspended instruction owns the
     // remaining work. A parked CopyTokenSpec already contains the donor data.
-    visit_suspended_chains(state, &mut |instruction, _| {
-        if incomplete(instruction.ability()) {
+    let current_event = state.current_trigger_event.as_ref();
+    let current_events = state.current_trigger_events.as_slice();
+    // CR 608.2d: the zone choice made while applying the effect becomes the active
+    // continuation's targets, so that chain holds none of its own yet.
+    let awaiting_targets = match &state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            reciprocal_role: None,
+            ..
+        } => state
+            .active_ability_continuation()
+            .map(|continuation| continuation.chain.as_ref()),
+        _ => None,
+    };
+    visit_suspended_chains(state, &mut |instruction, event| {
+        let (event, batch) = match event {
+            SuspendedChainEvent::Ambient => (current_event, current_events),
+            SuspendedChainEvent::AmbientEventOnly => (current_event, &[][..]),
+            SuspendedChainEvent::Bound(event) => (event, &[][..]),
+            SuspendedChainEvent::Captured(event, events)
+            | SuspendedChainEvent::Unplaced(event, events) => (event, events),
+            SuspendedChainEvent::Context(context) => (context.event.as_ref(), &context.events[..]),
+            SuspendedChainEvent::Announcement => (None, &[][..]),
+        };
+        let ability = instruction.ability();
+        let bound = (!awaiting_targets.is_some_and(|chain| std::ptr::eq(chain, ability)))
+            .then_some(ability);
+        if incomplete(ability, bound, event, batch) {
             return Err(REASON.to_owned());
         }
         Ok(())
@@ -49452,13 +49568,7 @@ impl GameState {
                     object.entered_battlefield_turn == Some(self.turn_number),
                 ),
                 relations: EventObjectRelationSnapshot {
-                    saddled_sources: object
-                        .saddled_by
-                        .iter()
-                        .filter_map(|id| {
-                            self.objects.get(id).map(ObjectIncarnationRef::from_object)
-                        })
-                        .collect(),
+                    saddled_sources: object.saddled_by.clone(),
                     convoked_sources: object
                         .convoked_creatures
                         .iter()
@@ -52079,6 +52189,7 @@ impl GameState {
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
             active_spend_only_on_x_count: None,
+            active_cast_cost_x: None,
             ingress_life_window: None,
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
@@ -55046,7 +55157,8 @@ impl GameState {
     /// The same rule covers the bounded per-turn ledgers that pin a participant
     /// by exact incarnation — combat membership and pinned destinations
     /// (CR 400.7 + CR 506.4c), crew activation/resolution/crewed-by history
-    /// (CR 702.122a-c), weaponized attack declarations (CR 508.1a), modal
+    /// (CR 702.122a-c), saddle riders (CR 702.171c), weaponized attack declarations
+    /// (CR 508.1a), modal
     /// no-repeat history (CR 700.2), reveal leases (CR 701.20a), the per-definition
     /// trigger limits (CR 603.2/603.2h/603.4), instruction-result records
     /// (CR 608.2c), and the combat status an LKI record captured (CR 506.3).
@@ -55396,8 +55508,8 @@ impl GameState {
         /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, every mana-spent source snapshot, the cast's paid object and the
-        /// granting object.
+        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
+        /// object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -55422,7 +55534,7 @@ impl GameState {
                 is_saddled: _,
                 echo_due: _,
                 harnessed: _,
-                saddled_by: _,
+                saddled_by,
                 convoked_creatures: _,
                 case_state: _,
                 class_level: _,
@@ -55475,6 +55587,9 @@ impl GameState {
             }
             if let Some(identity) = combat_status.attack_target_identity.as_mut() {
                 incarnations(identity.object_id, &mut identity.incarnation);
+            }
+            for reference in saddled_by.iter_mut() {
+                incarnations(reference.object_id, &mut reference.incarnation);
             }
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
@@ -56269,6 +56384,14 @@ impl GameState {
                 .or_default()
                 .push(reference.incarnation);
         }
+        for (_, object) in self.objects.iter() {
+            for reference in &object.saddled_by {
+                present
+                    .entry(reference.object_id)
+                    .or_default()
+                    .push(reference.incarnation);
+            }
+        }
         for mut pair in self.crew_history_this_turn.iter().copied() {
             crew_pair_incarnations(
                 std::slice::from_mut(&mut pair),
@@ -56677,6 +56800,14 @@ impl GameState {
                 );
             },
         );
+        self.objects.update_where(
+            |_, object| !object.saddled_by.is_empty(),
+            |_, object| {
+                for reference in object.saddled_by.iter_mut() {
+                    rank_incarnation(reference);
+                }
+            },
+        );
         self.modal_modes_chosen_this_turn = rank_hash_set(
             std::mem::take(&mut self.modal_modes_chosen_this_turn),
             &mut |(reference, _)| rank_incarnation(reference),
@@ -56961,6 +57092,7 @@ impl GameState {
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
             active_spend_only_on_x_count: _,
+            active_cast_cost_x: _,
             ingress_life_window: _,
             released_entry_rows: _,
             replacement_quantity_overflow: _,
@@ -58370,6 +58502,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,
         active_spend_only_on_x_count: _,
+        active_cast_cost_x: _,
         ingress_life_window: _,
         released_entry_rows: _,
         replacement_quantity_overflow: _,
@@ -74557,6 +74690,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ExploitedRecord,
         /// CR 714.2b: the source context a `SagaChapterAbilityResolved` event carries.
         SagaContext,
+        /// CR 702.171c + CR 400.7: a Mount's saddle riders.
+        SaddledBy,
+        /// CR 702.171c + CR 400.7: the riders a latched trigger-source context carries.
+        TriggerSourceSaddledBy,
         /// CR 400.7 + CR 603.7c + CR 601.2c: a pin a `ResolvedAbility` captured, on one of
         /// the ability carriers `normalize_for_loop` erases source provenance on.
         AbilityPin(AbilityPinSlot, AbilityCarrier),
@@ -75017,6 +75154,27 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     }),
                 );
             }
+            CarrierKind::SaddledBy => {
+                let mount = second_object(&mut state);
+                state.objects.get_mut(&mount).unwrap().saddled_by = vec![reference];
+            }
+            CarrierKind::TriggerSourceSaddledBy => {
+                let mut context = zone_change_record_naming(&state, x, live)
+                    .trigger_source_context
+                    .expect("a zone-change snapshot carries the trigger context");
+                context.saddled_by = vec![reference];
+                push_trigger(
+                    &mut state,
+                    x,
+                    draw_one(x),
+                    Some(GameEvent::SagaChapterAbilityResolved {
+                        saga: Box::new(context),
+                        controller: PlayerId(0),
+                        chapter: 1,
+                        final_chapter: 3,
+                    }),
+                );
+            }
             CarrierKind::AbilityPin(slot, carrier) => {
                 let ability = ability_pinning(&state, slot, x, named);
                 carry_ability(&mut state, carrier, x, ability);
@@ -75226,6 +75384,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             split: |incarnation| carrier_naming(CarrierKind::SagaContext, incarnation, incarnation),
             merge: |carrier, live| carrier_naming(CarrierKind::SagaContext, live, carrier),
         },
+        CarrierCase {
+            name: "saddled_by",
+            split: |incarnation| carrier_naming(CarrierKind::SaddledBy, incarnation, incarnation),
+            merge: |carrier, live| carrier_naming(CarrierKind::SaddledBy, live, carrier),
+        },
+        CarrierCase {
+            name: "TriggerSourceContext.saddled_by",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::TriggerSourceSaddledBy,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::TriggerSourceSaddledBy, live, carrier)
+            },
+        },
         // CR 400.7 + CR 603.7c + CR 601.2c: the pins an ability captured, on every ability
         // carrier loop equality compares. Loop normalization used to erase the target pins,
         // so a pin naming the live object compared equal to one left behind at a superseded
@@ -75380,6 +75556,65 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ),
     ];
 
+    /// Rewrites every `saddled_by` list in a serialized value to the pre-incarnation
+    /// bare-id form.
+    fn to_bare_saddle_ids(value: &mut serde_json::Value) -> usize {
+        let mut rewritten = 0;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map.iter_mut() {
+                    if key == "saddled_by" {
+                        for rider in inner.as_array_mut().expect("saddled_by is a list") {
+                            *rider = rider["object_id"].clone();
+                            rewritten += 1;
+                        }
+                    } else {
+                        rewritten += to_bare_saddle_ids(inner);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for inner in items {
+                    rewritten += to_bare_saddle_ids(inner);
+                }
+            }
+            _ => {}
+        }
+        rewritten
+    }
+
+    /// CR 702.171c + CR 400.7: a bare saddler id is refused on both carriers.
+    #[test]
+    fn a_pre_incarnation_saddler_is_refused() {
+        let refused = |error: serde_json::Error| {
+            assert!(
+                error
+                    .to_string()
+                    .contains(crate::game::game_object::LEGACY_SADDLER_ERROR),
+                "unexpected error: {error}"
+            );
+        };
+
+        let state = carrier_naming(CarrierKind::SaddledBy, 5, 5);
+        let mut json = serde_json::to_value(&state).expect("state serializes");
+        serde_json::from_value::<GameState>(json.clone()).expect("current save loads");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        refused(serde_json::from_value::<GameState>(json).expect_err("bare saddler refused"));
+
+        let (state, x) = records_naming(5, &[]);
+        let mut context = zone_change_record_naming(&state, x, 5)
+            .trigger_source_context
+            .expect("a zone-change snapshot carries the trigger context");
+        context.saddled_by = vec![ObjectIncarnationRef::of(x, 5)];
+        let mut json = serde_json::to_value(&context).expect("context serializes");
+        serde_json::from_value::<TriggerSourceContext>(json.clone())
+            .expect("current context loads");
+        assert_eq!(to_bare_saddle_ids(&mut json), 1);
+        refused(
+            serde_json::from_value::<TriggerSourceContext>(json).expect_err("bare saddler refused"),
+        );
+    }
+
     /// Row 14 — a sampled frame may be normalized again by a compare, so normalization must
     /// be a fixed point on its own output for EVERY ranked carrier, not just the
     /// block-history and record pins the older row covers.
@@ -75466,6 +75701,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // in the comparand the loop comparators add for them.
             assert!(
                 early != late
+                    || !objects_content_eq(&early.objects, &late.objects)
                     || early.loop_paid_record_incarnations()
                         != late.loop_paid_record_incarnations(),
                 "{}: reach guard",
@@ -87413,6 +87649,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modifications: Default::default(),
         }));
         state.active_spend_only_on_x_count = Some((ObjectId(123), 5));
+        state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
 
@@ -87432,6 +87669,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !serialized.contains("active_spend_only_on_x_count"),
             "active_spend_only_on_x_count must be skipped by serde: {serialized}"
+        );
+        assert!(
+            !serialized.contains("active_cast_cost_x"),
+            "active_cast_cost_x must be skipped by serde: {serialized}"
         );
 
         let deserialized: GameState =
@@ -89765,6 +90006,7 @@ mod restored_exact_attack_authority_tests {
                     state.pending_simultaneous_unless = Some(Box::new(PendingSimultaneousUnless {
                         ability: node.clone(),
                         unless_pay: crate::types::ability::UnlessPayModifier {
+                            kind: Default::default(),
                             cost: AbilityCost::Tap,
                             payer: crate::types::ability::TargetFilter::ScopedPlayer,
                         },

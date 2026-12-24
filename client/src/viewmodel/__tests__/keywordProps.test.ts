@@ -569,7 +569,10 @@ describe("keyword detail over the engine's keyword payload golden", () => {
     };
     const isType = (type: string) => (kw: Keyword) =>
       (payloadOf(kw) as { type?: string }).type === type;
-    expect(detailOf("Suspend")).toBe("Suspend 2—{1}{R}");
+    const suspends = (type: string) => (kw: Keyword) =>
+      (payloadOf(kw) as { count: { type: string } }).count.type === type;
+    expect(detailOf("Suspend", suspends("Fixed"))).toBe("Suspend 2—{1}{R}");
+    expect(detailOf("Suspend", suspends("X"))).toBe("Suspend X—{3}{X}{R}");
     expect(detailOf("Awaken")).toBe("Awaken 4—{5}{W}{W}{W}");
     expect(detailOf("Reinforce")).toBe("Reinforce 3—{2}{G}");
     expect(detailOf("Impending")).toBe("Impending 4—{2}{W}");

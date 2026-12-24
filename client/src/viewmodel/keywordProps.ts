@@ -477,9 +477,13 @@ export function getKeywordDetail(kw: Keyword): string | null {
   // Mana component only: Emerge's sacrifice filter and Craft's materials are not
   // rendered; a complete text would need an engine-provided string.
   if (key === "Typecycling" || key === "Craft") return formatKeywordManaCost(val.cost);
-  // CR 702.62a / CR 702.113a / CR 702.77a: "Suspend N—{cost}", "Awaken N—{cost}",
-  // "Reinforce N—{cost}".
-  if (key === "Suspend" || key === "Awaken" || key === "Reinforce") {
+  // CR 702.62a + CR 107.3d: "Suspend N—{cost}" or "Suspend X—{X}{cost}".
+  if (key === "Suspend") {
+    const count = val.count.type === "X" ? "X" : val.count.data;
+    return `${count}—${formatKeywordManaCost(val.cost)}`;
+  }
+  // CR 702.113a / CR 702.77a: "Awaken N—{cost}", "Reinforce N—{cost}".
+  if (key === "Awaken" || key === "Reinforce") {
     return `${val.count}—${formatKeywordManaCost(val.cost)}`;
   }
   // CR 702.176a: "Impending N—{cost}".
