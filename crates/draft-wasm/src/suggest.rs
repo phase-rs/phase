@@ -1148,22 +1148,35 @@ mod tests {
     }
 
     fn cube_regression_db() -> CardDatabase {
-        let creature =
-            |name: &str, shard: &str, generic: u8, power: u8, toughness: u8, keywords: &str| {
-                format!(
-                    r#""{name}": {{ "name": "{name}",
+        let creature = |name: &str,
+                        shard: &str,
+                        generic: u8,
+                        power: u8,
+                        toughness: u8,
+                        keywords: &str,
+                        oracle_text: &str| {
+            format!(
+                r#""{name}": {{ "name": "{name}",
                 "mana_cost": {{ "type": "Cost", "shards": ["{shard}"], "generic": {generic} }},
                 "card_type": {{ "supertypes": [], "core_types": ["Creature"], "subtypes": [] }},
                 "power": "{power}", "toughness": "{toughness}", "loyalty": null, "defense": null,
-                "oracle_text": null, "abilities": [], "triggers": [],
+                "oracle_text": {oracle_text}, "abilities": [], "triggers": [],
                 "static_abilities": [], "replacements": [], "keywords": {keywords} }}"#
-                )
-            };
+            )
+        };
         let json = format!(
             "{{ {}, {}, {} }}",
-            creature("Scathe Zombies", "Black", 2, 2, 2, "[]"),
-            creature("Wind Drake", "Blue", 2, 2, 2, r#"["Flying"]"#),
-            creature("Savannah Lions", "White", 0, 2, 1, "[]"),
+            creature("Scathe Zombies", "Black", 2, 2, 2, "[]", "null"),
+            creature(
+                "Wind Drake",
+                "Blue",
+                2,
+                2,
+                2,
+                r#"["Flying"]"#,
+                r#""Flying""#
+            ),
+            creature("Savannah Lions", "White", 0, 2, 1, "[]", "null"),
         );
         CardDatabase::from_json_str(&json).unwrap()
     }
