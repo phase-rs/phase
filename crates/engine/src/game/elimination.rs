@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
@@ -3185,11 +3185,26 @@ pub(crate) fn drain_or_clear_deferred_triggers_after_elimination(
     }
 }
 
+/// CR 800.4a: whether a hidden card stays hidden when it leaves the game with its owner. Asked
+/// before the move, which ends its face-down status in exile.
+fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
+    match object.zone {
+        // CR 400.2: the hidden zones.
+        Zone::Hand | Zone::Library => true,
+        // CR 406.3: a card exiled face down can't be examined. CR 702.143f: a foretold card is
+        // revealed to all players when its owner leaves the game.
+        Zone::Exile => object.face_down && !object.foretold,
+        // CR 708.9: face-down permanents and spells are revealed. CR 702.106e: so are face-down
+        // conspiracies, which lie in the command zone.
+        Zone::Battlefield | Zone::Stack | Zone::Graveyard | Zone::Command => false,
+    }
+}
+
 /// CR 800.4a: Exile every object `player` owns, regardless of zone.
 ///
 /// `audiences` names the seats that knew each hidden card before the departure
-/// ([`super::visibility::departing_card_audiences`]). A card that leaves from a hand or library
-/// (CR 400.2) is marked, and those seats keep knowing it.
+/// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
+/// reveal it ([`stays_hidden_when_leaving_game`]) is marked, and those seats keep knowing it.
 fn exile_owned_objects_on_player_left_game(
     state: &mut GameState,
     player: PlayerId,
@@ -3303,7 +3318,7 @@ fn exile_owned_objects_on_player_left_game(
         }
         let hidden_departure = audiences.get(&id).and_then(|seats| {
             let object = state.objects.get(&id)?;
-            matches!(object.zone, Zone::Hand | Zone::Library)
+            stays_hidden_when_leaving_game(object)
                 .then(|| (ObjectIncarnationRef::from_object(object), seats))
         });
         move_owned_object_leaving_game(state, id, player, events);

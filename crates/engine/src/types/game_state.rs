@@ -536,8 +536,9 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
-    /// CR 400.2 + CR 800.4a: the exile occurrences of cards that left the game from a hidden
-    /// zone with their owner. Who may identify one is in `facts`. Projection authority only.
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// their owner from a hand, a library or face down in exile. Who may identify one is in
+    /// `facts`. Projection authority only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
@@ -50653,10 +50654,10 @@ impl GameState {
     ///
     /// Exile is likewise retired: it may be face down (CR 406.3), and every
     /// other destination is a public zone whose identity is already visible.
-    /// A card that leaves the game from a hidden zone with its owner (CR 800.4a)
-    /// is the exception: `exile_owned_objects_on_player_left_game` writes the
-    /// facts again for its exile occurrence and marks it in
-    /// `departed_hidden_cards`.
+    /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
+    /// a library or face down in exile, is the exception:
+    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
+    /// exile occurrence and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,

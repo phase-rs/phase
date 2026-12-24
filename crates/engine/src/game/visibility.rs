@@ -827,7 +827,8 @@ fn final_hand_stays_open(state: &GameState, player: &Player) -> bool {
 
 /// CR 800.4a: who knows each hidden card of the players about to leave together. For every card
 /// that is not public, the seats besides its owner that may identify it, possibly none. A card
-/// of theirs without an entry is public.
+/// of theirs without an entry is public. Leaving can still reveal one that has an entry, such as
+/// a foretold card (CR 702.143f).
 ///
 /// Read before the departure changes anything: it ends Telepathy and turn control, and moving a
 /// card ends what was known about it (CR 400.7). `just_revealed` are the cards the current
@@ -868,9 +869,9 @@ pub(crate) fn departing_card_audiences(
         .collect()
 }
 
-/// Whether `viewer` knows a card that left the game from a hidden zone with its owner: their own
-/// card, or one they could identify when it left. Asked about the viewer alone: CR 723.4 lets
-/// the controller of a player see what that player sees of the game, and this card has left it.
+/// Whether `viewer` knows a card that left the game hidden with its owner: their own card, or
+/// one they could identify when it left. Asked about the viewer alone: CR 723.4 lets the
+/// controller of a player see what that player sees of the game, and this card has left it.
 fn knows_departed_card(
     state: &GameState,
     viewer: Option<PlayerId>,
@@ -880,9 +881,10 @@ fn knows_departed_card(
     viewer.is_some_and(|viewer| viewer == owner || state.viewer_knows_card_identity(viewer, id))
 }
 
-/// CR 400.2 + CR 800.4a: hides the cards that left the game from a hidden zone with their owner.
-/// The engine keeps them face up in exile; to whoever did not know one, leaving did not show it.
-/// A card that has moved on from there is a new object (CR 400.7), and its mark is void.
+/// CR 400.2 + CR 406.3 + CR 800.4a: hides the cards that left the game with their owner from a
+/// hand, a library or face down in exile. The engine keeps them face up in exile; to whoever did
+/// not know one, leaving did not show it. A card that has moved on from there is a new object
+/// (CR 400.7), and its mark is void.
 fn hide_departed_cards(
     state: &GameState,
     viewer: Option<PlayerId>,
@@ -934,8 +936,8 @@ fn viewer_copy_projection(
 /// leaves that HIDE to build a detection-drive clone. A copy sent to a viewer starts from it
 /// and hides more ([`viewer_copy_projection`]): the hands of every seat outside the viewer's
 /// side, alive or not (except the last hand of a finished match, `final_hand_stays_open`), and
-/// cards that left the game from a hidden zone. [`filter_state_for_viewer`] applies every leaf
-/// of that.
+/// cards that left the game hidden with their owner. [`filter_state_for_viewer`] applies every
+/// leaf of that.
 ///
 /// Behaviour-preserving as a hoist because the collections are DISJOINT — a battlefield
 /// or stack object is in no hand, library, supplementary deck or exile list — and all
@@ -5473,12 +5475,13 @@ fn event_visible_to_viewer(
     };
 
     match event {
-        // CR 400.2 + CR 800.4a: a card that left the game from a hidden zone with its owner. An
-        // owner leaves once, so an id has at most one mark, and it is read by id alone: a later
-        // move in the same action does not make the card public. No mark means it was public.
+        // CR 400.2 + CR 406.3 + CR 800.4a: a card that left the game with its owner from a hand,
+        // a library or exile, where it may have been face down. An owner leaves once, so an id
+        // has at most one mark, and it is read by id alone: a later move in the same action does
+        // not make the card public. No mark means it is public.
         GameEvent::ZoneChanged {
             object_id,
-            from: Some(Zone::Hand | Zone::Library),
+            from: Some(Zone::Hand | Zone::Library | Zone::Exile),
             record,
             ..
         } if record.departure.left_game() => {

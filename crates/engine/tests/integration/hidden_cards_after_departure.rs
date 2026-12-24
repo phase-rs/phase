@@ -7,8 +7,9 @@
 //!
 //! * between the games of a match, the loser's hand stays hidden from the winner and from
 //!   anybody watching;
-//! * a player who leaves a game of three or more teaches nobody their hand or library, and
-//!   nobody forgets a card they already knew;
+//! * a player who leaves a game of three or more teaches nobody their hand, their library or
+//!   their cards exiled face down (CR 406.3), except foretold ones (CR 702.143f), and nobody
+//!   forgets a card they already knew;
 //! * a watcher has no seat, so a watcher is on nobody's side and reads no hand.
 //!
 //! Every test plays real cards through real actions. A hidden card's name is looked for in the
@@ -55,8 +56,8 @@ const WATCHER: PlayerId = PlayerId(u8::MAX);
 
 const HIDDEN: &str = "Hidden Card";
 
-/// The key under which a saved game lists the cards that left with their owner from a hand or
-/// library.
+/// The key under which a saved game lists the cards that left with their owner from a hand, a
+/// library or face down in exile.
 const DEPARTED_CARD_LIST: &str = "departed_hidden_cards";
 
 fn db() -> &'static CardDatabase {
@@ -1123,6 +1124,213 @@ fn a_reveal_that_kills_its_owner_stays_known() {
     departure.assert_pile_counts(P1, &others);
     departure.assert_still_named(dragon, &[P0, P1, P2, WATCHER]);
     assert_no_leaks(vec![departure.leaks(angel, &others)]);
+}
+
+/// The card lies face down in exile, and each of `backs` sees only a back.
+fn assert_face_down_in_exile(state: &GameState, id: ObjectId, backs: &[PlayerId]) {
+    let object = &state.objects[&id];
+    assert_eq!(object.zone, Zone::Exile);
+    assert!(object.face_down, "{} is face down", object.name);
+    for &viewer in backs {
+        assert_eq!(viewed_name(state, viewer, id), HIDDEN, "{viewer:?}");
+    }
+}
+
+/// Necropotence: "Pay 1 life: Exile the top card of your library face down." CR 406.3: nobody may
+/// look at that card, and its owner leaving does not turn it over.
+#[test]
+fn a_card_necropotence_exiled_stays_hidden_after_its_owner_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let necropotence = scenario.add_real_card(P1, "Necropotence", Zone::Battlefield, db());
+    let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Library, db());
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let mut runner = scenario.build();
+    give_turn_to(&mut runner, P1);
+    runner.activate(necropotence, 0).resolve();
+    let everybody = [P0, P1, P2, WATCHER];
+    assert_face_down_in_exile(runner.state(), dragon, &everybody);
+
+    let departure = concede(&mut runner, P1);
+    departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Exile);
+    departure.assert_pile_counts(P1, &everybody);
+    departure.assert_still_named(dragon, &[P1]);
+    assert_no_leaks(vec![
+        departure.leaks(dragon, &[P0, P2, WATCHER]),
+        departure.unseated_leaks(dragon),
+    ]);
+}
+
+/// P1 foretells the card in their own turn.
+fn foretell(runner: &mut GameRunner, id: ObjectId) {
+    let card_id = runner.state().objects[&id].card_id;
+    runner
+        .act(GameAction::Foretell {
+            object_id: id,
+            card_id,
+        })
+        .expect("P1 may foretell a card in their main phase");
+    assert!(runner.state().objects[&id].foretold, "reach: foretold");
+}
+
+/// CR 702.143f: "If a player leaves the game, all face-down foretold cards that player owns must
+/// be revealed to all players."
+fn assert_departure_reveals_foretold_doomskar(runner: &mut GameRunner, doomskar: ObjectId) {
+    let everybody = [P0, P1, P2, WATCHER];
+    let departure = concede(runner, P1);
+    departure.assert_left(P1, doomskar, "Doomskar", Zone::Exile);
+    departure.assert_pile_counts(P1, &everybody);
+    departure.assert_still_named(doomskar, &everybody);
+    assert_eq!(
+        filter_state_for_unseated_viewer(&departure.state).objects[&doomskar].name,
+        "Doomskar"
+    );
+}
+
+/// CR 702.143a: only its owner may look at a foretold card, until its owner leaves the game.
+#[test]
+fn a_foretold_card_is_revealed_when_its_owner_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let doomskar = scenario.add_real_card(P1, "Doomskar", Zone::Hand, db());
+    add_cards(&mut scenario, P1, "Plains", Zone::Battlefield, 2);
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let mut runner = scenario.build();
+    give_turn_to(&mut runner, P1);
+    foretell(&mut runner, doomskar);
+    assert_face_down_in_exile(runner.state(), doomskar, &[P0, P2, WATCHER]);
+    assert_eq!(viewed_name(runner.state(), P1, doomskar), "Doomskar");
+
+    assert_departure_reveals_foretold_doomskar(&mut runner, doomskar);
+}
+
+/// Worst Fears again (CR 723.4): that P0 could look at the foretold card already does not keep it
+/// from the others.
+#[test]
+fn a_foretold_card_one_opponent_could_see_is_revealed_to_all() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let fears = scenario.add_real_card(P0, "Worst Fears", Zone::Hand, db());
+    add_cards(&mut scenario, P0, "Swamp", Zone::Battlefield, 8);
+    let doomskar = scenario.add_real_card(P1, "Doomskar", Zone::Hand, db());
+    add_cards(&mut scenario, P1, "Plains", Zone::Battlefield, 2);
+    // P1 draws for the turn before conceding.
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let mut runner = scenario.build();
+
+    runner.cast(fears).target_player(P1).commit();
+    resolve_stack(&mut runner);
+    pass_to_main_phase_of(&mut runner, P1);
+    assert_eq!(
+        turn_decision_maker(runner.state()),
+        P0,
+        "reach: P0 controls P1's turn"
+    );
+    foretell(&mut runner, doomskar);
+    assert_face_down_in_exile(runner.state(), doomskar, &[P2, WATCHER]);
+    for viewer in [P0, P1] {
+        assert_eq!(viewed_name(runner.state(), viewer, doomskar), "Doomskar");
+    }
+
+    assert_departure_reveals_foretold_doomskar(&mut runner, doomskar);
+}
+
+/// Gonti, Lord of Luxury: "When Gonti enters, look at the top four cards of target opponent's
+/// library, exile one of them face down". `caster` casts it in their own turn and exiles
+/// `owner`'s Shivan Dragon, which is returned.
+fn gonti_exiles_dragon(caster: PlayerId, owner: PlayerId) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let gonti = scenario.add_real_card(caster, "Gonti, Lord of Luxury", Zone::Hand, db());
+    add_cards(&mut scenario, caster, "Swamp", Zone::Battlefield, 4);
+    let dragon = scenario.add_real_card(owner, "Shivan Dragon", Zone::Library, db());
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let mut runner = scenario.build();
+    give_turn_to(&mut runner, caster);
+
+    runner.cast(gonti).commit();
+    resolve_stack(&mut runner);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if *player == caster
+        ),
+        "reach: Gonti asks for an opponent, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(owner)),
+        })
+        .expect("an opponent is a legal target");
+    resolve_stack(&mut runner);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::DigChoice { player, cards, .. }
+                if *player == caster && cards.len() == 4 && cards.contains(&dragon)
+        ),
+        "reach: Gonti's controller chooses among four cards, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![dragon],
+        })
+        .expect("exiling one of the four is legal");
+    assert!(
+        runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "reach: Gonti's ability finished"
+    );
+    assert_eq!(runner.state().objects[&dragon].owner, owner);
+    assert_eq!(
+        viewed_name(runner.state(), caster, dragon),
+        "Shivan Dragon",
+        "reach: Gonti's controller may look at the card"
+    );
+    (runner, dragon)
+}
+
+/// CR 406.3: a player once allowed to look at a face-down exiled card may keep looking at it.
+#[test]
+fn whoever_could_look_at_a_leavers_exiled_card_keeps_it() {
+    let (mut runner, dragon) = gonti_exiles_dragon(P0, P1);
+    assert_face_down_in_exile(runner.state(), dragon, &[P1, P2, WATCHER]);
+
+    let departure = concede(&mut runner, P1);
+    departure.assert_left(P1, dragon, "Shivan Dragon", Zone::Exile);
+    departure.assert_pile_counts(P1, &[P0, P1, P2, WATCHER]);
+    departure.assert_still_named(dragon, &[P0, P1]);
+    assert_no_leaks(vec![
+        departure.leaks(dragon, &[P2, WATCHER]),
+        departure.unseated_leaks(dragon),
+    ]);
+}
+
+/// The other way round: Gonti's controller leaves, and P2's card stays in exile face down
+/// (CR 800.4a takes only what the leaver owns or controls).
+/// P1 may still read it afterwards, which this test does not judge.
+#[test]
+fn a_card_a_leaver_exiled_face_down_does_not_open_up() {
+    let (mut runner, dragon) = gonti_exiles_dragon(P1, P2);
+    let others = [P0, P2, WATCHER];
+    assert_face_down_in_exile(runner.state(), dragon, &others);
+
+    let departure = concede(&mut runner, P1);
+    assert!(
+        departure.state.eliminated_players.contains(&P1),
+        "reach: P1 left the game"
+    );
+    assert!(
+        !matches!(departure.state.waiting_for, WaitingFor::GameOver { .. }),
+        "reach: the game goes on"
+    );
+    assert_face_down_in_exile(&departure.state, dragon, &others);
+    assert_no_leaks(vec![
+        departure.leaks(dragon, &others),
+        departure.unseated_leaks(dragon),
+    ]);
 }
 
 /// Manifest Dread: "Look at the top two cards of your library." Stops at P0's choice between
