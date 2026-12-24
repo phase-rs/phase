@@ -228,6 +228,7 @@ mod face_down_cause_marker;
 mod face_down_spell_cost_filter;
 mod face_down_trigger_origins;
 mod face_up_exile_and_two_other_target_witnesses;
+mod face_yourself_target_player_copy_tokens;
 mod fact_or_fiction_pile_separation;
 mod fall_from_favor_monarch_untap;
 mod fall_of_kroog_retarget;
