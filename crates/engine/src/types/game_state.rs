@@ -20185,7 +20185,7 @@ pub struct CastingVariantChoiceOption {
     pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
-    /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
+    /// distinct instance of the same alternative-cast keyword (Deep Analysis'
     /// printed flashback and Lier's granted one). `Some` exactly when
     /// `keywords::instance_elected_kind(variant)` names the instance's kind;
     /// `None` for every other option.

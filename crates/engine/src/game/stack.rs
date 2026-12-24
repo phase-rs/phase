@@ -4229,36 +4229,15 @@ fn finish_stack_resolution(
             // Only triggers on the initial Warp cast (CastingVariant::Warp), NOT on re-casts
             // from exile (which use CastingVariant::Normal and stay permanently).
             if casting_variant == CastingVariant::Warp {
-                let has_warp = state.objects.get(&entry.id).is_some_and(|obj| {
-                    obj.keywords
-                        .iter()
-                        .any(|k| matches!(k, crate::types::keywords::Keyword::Warp(_)))
-                });
-                if has_warp {
-                    // CR 702.185a + CR 603.7d. Chooser: who controls the end-step exile
-                    // trigger for the PERMANENT this spell became.
-                    // KNOWN LIMITATION (CR 603.7d): a permanent rider. CR 400.7a carries a
-                    // spell-level control change onto the permanent, but the permanent's
-                    // controller can then change again independently, and the trigger
-                    // keeps this latched value either way — the same pre-existing defect
-                    // as dash/blitz below, on the permanent's control lineage rather than
-                    // the spell's.
-                    create_warp_delayed_trigger(state, entry.id, entry.controller, events);
-                }
-                // CR 702.185a + CR 400.7: stamp the per-object warp marker after
-                // `reset_for_battlefield_entry` cleared it, mirroring the Evoke /
-                // Impending / Suspend stamps below. Read by the target-scoped
-                // "if that creature was cast for its warp cost" rider (Full Bore)
-                // via `AbilityCondition::CastVariantPaid { subject: Target }`. The
-                // marker rides this incarnation only — a zone change makes a new
-                // object (CR 400.7) and re-casts from exile use
-                // `CastingVariant::Normal`, so the warp tag never persists past
-                // the cast turn's end-step exile.
-                stamp_cast_variant_paid(
-                    state,
-                    entry.id,
-                    crate::types::ability::CastVariantPaid::Warp,
-                );
+                // CR 702.185a + CR 603.7d. Chooser: who controls the end-step exile
+                // trigger for the PERMANENT this spell became.
+                // KNOWN LIMITATION (CR 603.7d): a permanent rider. CR 400.7a carries a
+                // spell-level control change onto the permanent, but the permanent's
+                // controller can then change again independently, and the trigger
+                // keeps this latched value either way — the same pre-existing defect
+                // as dash/blitz below, on the permanent's control lineage rather than
+                // the spell's.
+                apply_warp_cast_epilogue(state, entry.id, entry.controller, events);
             }
 
             // CR 702.190b: Sneak-cast permanent enters tapped (already seeded on
@@ -7664,10 +7643,50 @@ pub(crate) fn is_permanent_spell(state: &GameState, object_id: ObjectId) -> bool
     })
 }
 
+/// CR 702.185a: "If this spell's warp cost was paid, exile the permanent this
+/// spell becomes at the beginning of the next end step." The one epilogue for a
+/// permanent spell recorded as cast for its warp cost, shared by `resolve_top`
+/// (Execute path) and `engine_replacement` (NeedsChoice path). The paid cost
+/// decides (CR 400.7d), not the permanent's keywords: warp granted to cards in
+/// hand (Tannuk, Steadfast Second) isn't on the permanent.
+pub(crate) fn apply_warp_cast_epilogue(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: crate::types::player::PlayerId,
+    events: &mut Vec<GameEvent>,
+) {
+    // CR 603.7a: one resolution creates one delayed trigger. A permanent that
+    // paused on an enter-as-copy choice (Phyrexian Metamorph) reaches both callers,
+    // and its marker, reset by battlefield entry, says the first already ran.
+    let already_applied = state.objects.get(&object_id).is_none_or(|obj| {
+        matches!(
+            obj.cast_variant_paid,
+            Some((crate::types::ability::CastVariantPaid::Warp, _))
+        )
+    });
+    if already_applied {
+        return;
+    }
+    create_warp_delayed_trigger(state, object_id, controller, events);
+    // CR 702.185a + CR 400.7: stamp the per-object warp marker after
+    // `reset_for_battlefield_entry` cleared it, mirroring the Evoke /
+    // Impending / Suspend stamps. Read by the target-scoped
+    // "if that creature was cast for its warp cost" rider (Full Bore)
+    // via `AbilityCondition::CastVariantPaid { subject: Target }`. The
+    // marker rides this incarnation only — a zone change makes a new
+    // object (CR 400.7) and re-casts from exile use
+    // `CastingVariant::Normal`, so the warp tag never persists past
+    // the cast turn's end-step exile.
+    stamp_cast_variant_paid(
+        state,
+        object_id,
+        crate::types::ability::CastVariantPaid::Warp,
+    );
+}
+
 /// CR 702.185a: Create the Warp delayed trigger that exiles the permanent at end step
-/// and grants WarpExile casting permission. Shared between resolve_top (Execute path)
-/// and engine_replacement (NeedsChoice path).
-pub(crate) fn create_warp_delayed_trigger(
+/// and grants WarpExile casting permission.
+fn create_warp_delayed_trigger(
     state: &mut GameState,
     object_id: ObjectId,
     controller: crate::types::player::PlayerId,

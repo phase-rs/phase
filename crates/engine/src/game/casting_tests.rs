@@ -17090,6 +17090,7 @@ mod omniscience_alt_cost_2432 {
             shards: vec![ManaCostShard::Blue],
             generic: 1,
         }));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
@@ -40790,6 +40791,7 @@ mod alt_cost_reduction_509 {
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
         obj.keywords.push(Keyword::Warp(warp));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
