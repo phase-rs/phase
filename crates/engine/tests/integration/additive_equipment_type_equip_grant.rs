@@ -55,8 +55,13 @@
 //! - **Marvin, Murderous Mimic** {2}, Legendary Artifact Creature — Toy 2/2:
 //!   "Marvin has all activated abilities of creatures you control that don't
 //!   have the same name as this creature."
-//! - **Prodigal Sorcerer** {2}{U}: "{T}: This creature deals 1 damage to any
-//!   target."
+//! - **Parcelbeast** {2}{G}{U}: "Mutate {G}{U}" / "{1}, {T}: Look at the top card
+//!   of your library. If it's a land card, you may put it onto the battlefield.
+//!   If you don't put the card onto the battlefield, put it into your hand."
+//! - **Mirrorform** {4}{U}{U}, Instant: "Each nonland permanent you control
+//!   becomes a copy of target non-Aura permanent."
+//! - **Lizard Blades** {1}{R}, Artifact Creature — Equipment Lizard 1/1: "Double
+//!   strike" / "Equipped creature has double strike." / "Reconfigure {2}"
 //!
 //! Before the fix the "and equip {N}" conjunct after a quoted grant was
 //! dropped: `strip_quoted_segments` blanked the quote and left "and equip {2}"
@@ -1532,7 +1537,7 @@ fn old_replay_refuses_a_last_known_copy_of_a_departed_covert_sunglasses() {
         "{:?}",
         copy.characteristic_set()
     );
-    // The shape the token marker alone misses.
+    // Neither the token marker nor a printed identity says what it copied.
     assert_eq!(copy.display_source, DisplaySource::Card);
     assert_eq!(copy.printed_ref, None);
     cast_puresteel_paladin(&mut runner, paladin);
@@ -1543,9 +1548,9 @@ fn old_replay_refuses_a_last_known_copy_of_a_departed_covert_sunglasses() {
     assert_activation_pending(&state, entrant);
 }
 
-/// A board with Bonesplitter (printed "Equip {1}"), Sol Ring and Puresteel
-/// Paladin in hand; `setup` adds the copier. Returns the runner, Bonesplitter,
-/// Puresteel Paladin and `setup`'s value.
+/// A board with Bonesplitter (printed "Equip {1}"), Sol Ring, Grizzly Bears and
+/// Puresteel Paladin in hand; `setup` adds the copier. Returns the runner,
+/// Bonesplitter, Puresteel Paladin and `setup`'s value.
 fn bonesplitter_board(
     setup: impl FnOnce(&mut GameScenario, &CardDatabase) -> ObjectId,
 ) -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
@@ -1554,18 +1559,29 @@ fn bonesplitter_board(
     scenario.at_phase(Phase::PreCombatMain);
     let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let paladin = scenario.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
     let copier = setup(&mut scenario, db);
     Some((scenario.build(), bonesplitter, paladin, copier))
 }
 
-/// A copy of a printed Equipment holds its printed equip (CR 702.6a, CR 707.2),
-/// never the spec-token duplicate that older formats granted, so its numbering
-/// did not change: under Puresteel Paladin an old recording plays at its own
-/// equip {1} and at the granted equip {0}.
-fn assert_old_replay_plays_both_equips(runner: &GameRunner, copy: ObjectId) {
+/// `copy` is a copy of Bonesplitter, whose printed equip (CR 702.6a, CR 707.2)
+/// kept its numbering. While that equip is its only ability, an old recording
+/// plays it. Under Puresteel Paladin the check refuses both equips, wider than
+/// needed: a copied set does not tell a printed equip from a token's. At the
+/// current format both play.
+fn assert_old_replay_plays_a_lone_copied_equip_only(
+    runner: &mut GameRunner,
+    copy: ObjectId,
+    paladin: ObjectId,
+) {
+    assert_eq!(equip_indices(runner, copy), vec![0]);
+    let state = assert_replays(replay_one(runner, OLD, activation(copy, 0)));
+    assert_activation_pending(&state, copy);
+
+    cast_puresteel_paladin(runner, paladin);
+    assert_eq!(puresteel_equip(runner, copy), 1);
     let equips = equip_indices(runner, copy);
-    let slot = puresteel_equip(runner, copy);
     assert_eq!(
         equips
             .iter()
@@ -1575,16 +1591,17 @@ fn assert_old_replay_plays_both_equips(runner: &GameRunner, copy: ObjectId) {
         "Bonesplitter's equip {{1}}, then Puresteel Paladin's equip {{0}}"
     );
     for index in equips {
-        let state = assert_replays(replay_one(runner, OLD, activation(copy, index)));
+        assert_equip_numbering_refusal(replay_one(runner, OLD, activation(copy, index)));
+        let state = assert_replays(replay_one(runner, NEW, activation(copy, index)));
         assert_activation_pending(&state, copy);
     }
-    assert_eq!(slot, 1);
 }
 
 /// CR 707.2 + CR 702.6a: a Cogwork Assembler token copy of Bonesplitter has the
-/// printed equip once; an old recording plays at both its equips.
+/// printed equip once, as its own ability. An old recording plays it alone, and
+/// is refused once Puresteel Paladin grants a second (over-refusal).
 #[test]
-fn old_replay_plays_a_cogwork_copy_of_bonesplitter_at_both_equips() {
+fn old_replay_plays_a_cogwork_copy_of_bonesplitter_only_without_a_grant() {
     let Some((mut runner, bonesplitter, paladin, cogwork)) = bonesplitter_board(|scenario, db| {
         scenario.add_real_card(P0, "Cogwork Assembler", Zone::Battlefield, db)
     }) else {
@@ -1601,16 +1618,16 @@ fn old_replay_plays_a_cogwork_copy_of_bonesplitter_at_both_equips() {
     assert_eq!(copies.len(), 1, "Cogwork Assembler made one copy");
     let copy = copies[0];
     assert!(runner.state().objects[&copy].has_keyword(&Keyword::Haste));
-    cast_puresteel_paladin(&mut runner, paladin);
 
-    assert_old_replay_plays_both_equips(&runner, copy);
+    assert_old_replay_plays_a_lone_copied_equip_only(&mut runner, copy, paladin);
 }
 
 /// CR 707.2 + CR 702.6a: Sculpting Steel entering as a copy of Bonesplitter
-/// holds the printed equip through its layer-1 copy values; an old recording
-/// plays at both its equips.
+/// holds the printed equip through its layer-1 copy values. An old recording
+/// plays it alone, and is refused once Puresteel Paladin grants a second
+/// (over-refusal).
 #[test]
-fn old_replay_plays_a_sculpting_steel_copy_of_bonesplitter_at_both_equips() {
+fn old_replay_plays_a_sculpting_steel_copy_of_bonesplitter_only_without_a_grant() {
     let Some((mut runner, bonesplitter, paladin, steel)) = bonesplitter_board(|scenario, db| {
         scenario.add_real_card(P0, "Sculpting Steel", Zone::Hand, db)
     }) else {
@@ -1634,9 +1651,8 @@ fn old_replay_plays_a_sculpting_steel_copy_of_bonesplitter_at_both_equips() {
         "{:?}",
         runner.state().objects[&steel].characteristic_set()
     );
-    cast_puresteel_paladin(&mut runner, paladin);
 
-    assert_old_replay_plays_both_equips(&runner, steel);
+    assert_old_replay_plays_a_lone_copied_equip_only(&mut runner, steel, paladin);
 }
 
 /// R-G1 (CR 613.1f + CR 702.6a): under Armed with Proof a Clue's granted equip
@@ -1937,7 +1953,7 @@ fn old_replay_refuses_a_granted_mana_ability_on_a_pile_over_sturdy_shield() {
     advance_to_own_next_precombat_main(&mut runner);
 
     for source in [shield, copies[0]] {
-        // Reach guards: the shape the token marker alone misses.
+        // Reach guards: nothing it shows says that a token is part of it.
         let object = &runner.state().objects[&source];
         assert_eq!(object.name, "Gemrazer");
         assert_eq!(object.display_source, DisplaySource::Card);
@@ -1990,48 +2006,140 @@ fn old_replay_refuses_every_index_once_sturdy_shields_abilities_are_removed() {
     assert!(state.objects[&shield].tapped, "the Shield was tapped");
 }
 
+/// Casts Parcelbeast for its mutate cost and merges it under `host` (CR 702.140a
+/// + CR 702.140c), which keeps its object id.
+fn mutate_parcelbeast_under(runner: &mut GameRunner, host: ObjectId, beast: ObjectId) {
+    add_mana(runner, P0, &[ManaType::Green, ManaType::Blue]);
+    runner
+        .cast(beast)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(host)
+        .resolve();
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Bottom,
+        })
+        .expect("Parcelbeast mutates under the host");
+    runner.advance_until_stack_empty();
+    assert_settled(runner);
+    assert_eq!(
+        runner.state().objects[&host].merged_components,
+        vec![host, beast]
+    );
+}
+
+/// Whether `source`'s activated ability `index` is Parcelbeast's "{1}, {T}: Look
+/// at the top card of your library. …".
+fn is_parcelbeast_look(runner: &GameRunner, source: ObjectId, index: usize) -> bool {
+    activated_ability_definitions(runner.state(), source)
+        .into_iter()
+        .any(|(slot, ability)| slot == index && matches!(*ability.effect, Effect::Dig { .. }))
+}
+
 /// R-G1 (CR 613.1f + CR 702.6a): Marvin, Murderous Mimic has the activated
-/// abilities of the creatures P0 controls: Prodigal Sorcerer's, then Covert
-/// Sunglasses' equip once Ensoul Artifact makes the token a creature. Older
-/// formats gave the Sunglasses no equip, so Marvin gained none, and an old
-/// recording is refused from the gained equip on; the index before it plays.
+/// abilities of the creatures P0 controls, in the order of their object ids:
+/// Cogwork Assembler's "{7}: …", an animated Covert Sunglasses' equip, and the
+/// "{7}: …" of a later token copy of Cogwork Assembler. Older formats gave the
+/// Sunglasses no equip, so the list was `[{7}, {7}]`, and its index 1 now names
+/// the equip. An old recording is refused from there on; index 0 still plays.
 #[test]
-fn old_replay_refuses_an_equip_gained_from_covert_sunglasses() {
-    let Some((mut runner, _bear, _opponent_bear, sunglasses, (marvin, sorcerer, ensoul))) =
+fn old_replay_refuses_an_ability_gained_after_covert_sunglasses_equip() {
+    let Some((mut runner, _bear, _opponent_bear, sunglasses, (marvin, cogwork, ensoul))) =
         covert_board(|scenario, db| {
             let marvin =
                 scenario.add_real_card(P0, "Marvin, Murderous Mimic", Zone::Battlefield, db);
-            let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+            let cogwork = scenario.add_real_card(P0, "Cogwork Assembler", Zone::Battlefield, db);
             let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db);
-            (marvin, sorcerer, ensoul)
+            (marvin, cogwork, ensoul)
         })
     else {
         return;
     };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 7]);
+    runner.activate(cogwork, 0).target_object(cogwork).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let copies = tokens_with_subtype(&runner, P0, "Assembly-Worker");
+    assert_eq!(copies.len(), 1, "Cogwork Assembler copied itself");
     add_mana(&mut runner, P0, &[ManaType::Blue, ManaType::Colorless]);
     runner.cast(ensoul).target_object(sunglasses).resolve();
     runner.advance_until_stack_empty();
     assert_settled(&runner);
 
-    // Reach guards: Marvin gained the ping first and the token's equip second,
-    // and has no ability of its own.
-    let gained = activated_ability_definitions(runner.state(), marvin);
-    assert_eq!(gained.len(), 2, "{gained:?}");
+    // Reach guards: who gave Marvin each ability, in order.
     assert_eq!(
-        gained[0].1.granting_object.map(|from| from.object_id),
-        Some(sorcerer)
+        activated_ability_definitions(runner.state(), marvin)
+            .iter()
+            .map(|(_, ability)| ability.granting_object.map(|from| from.object_id))
+            .collect::<Vec<_>>(),
+        vec![Some(cogwork), Some(sunglasses), Some(copies[0])]
     );
     assert_eq!(equip_indices(&runner, marvin), vec![1]);
 
+    add_mana(&mut runner, P0, &[ManaType::White]);
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 7]);
     let state = assert_replays(replay_one(&runner, OLD, activation(marvin, 0)));
     assert_activation_pending(&state, marvin);
+    for index in [1, 2] {
+        assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(marvin, index)));
+        let state = assert_replays(replay_one(&runner, NEW, activation(marvin, index)));
+        assert_activation_pending(&state, marvin);
+    }
+}
+
+/// R-M3 (CR 707.2 + CR 702.140e): Mirrorform makes Covert Sunglasses a copy of
+/// Lizard Blades, a printed Equipment creature, and Parcelbeast mutates under it.
+/// The merged permanent shows Lizard Blades' characteristics and printed
+/// identity, but a merge unites the components' own abilities, so it lists the
+/// token's equip, then Parcelbeast's ability. Older formats listed only the
+/// latter, so an old recording of it (index 0) names the equip and is refused.
+#[test]
+fn old_replay_refuses_an_ability_under_covert_sunglasses_that_copied_an_equipment() {
+    let Some((mut runner, _bear, _opponent_bear, sunglasses, (blades, mirrorform, beast))) =
+        covert_board(|scenario, db| {
+            let blades = scenario.add_real_card(P0, "Lizard Blades", Zone::Battlefield, db);
+            let mirrorform = scenario.add_real_card(P0, "Mirrorform", Zone::Hand, db);
+            let beast = scenario.add_real_card(P0, "Parcelbeast", Zone::Hand, db);
+            for player in [P0, P1] {
+                for _ in 0..2 {
+                    scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+                }
+            }
+            (blades, mirrorform, beast)
+        })
+    else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Blue; 6]);
+    runner.cast(mirrorform).target_object(blades).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    mutate_parcelbeast_under(&mut runner, sunglasses, beast);
+    advance_to_own_next_precombat_main(&mut runner);
+
+    // Reach guards: a printed Equipment's looks over the token's own equip.
+    let object = &runner.state().objects[&sunglasses];
+    assert_eq!(object.name, "Lizard Blades");
+    assert_eq!(object.display_source, DisplaySource::Card);
+    assert!(object.printed_ref.is_some());
+    assert!(has_subtype(&runner, sunglasses, "Equipment"));
+    assert_eq!(
+        activated_ability_definitions(runner.state(), sunglasses).len(),
+        2
+    );
+    assert_eq!(equip_indices(&runner, sunglasses), vec![0]);
+    assert_costs_two_white_blue(&runner, sunglasses, 0);
+    assert!(is_parcelbeast_look(&runner, sunglasses, 1));
 
     add_mana(
         &mut runner,
         P0,
         &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
     );
-    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(marvin, 1)));
-    let state = assert_replays(replay_one(&runner, NEW, activation(marvin, 1)));
-    assert_activation_pending(&state, marvin);
+    for index in [0, 1] {
+        assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(sunglasses, index)));
+        let state = assert_replays(replay_one(&runner, NEW, activation(sunglasses, index)));
+        assert_activation_pending(&state, sunglasses);
+    }
 }

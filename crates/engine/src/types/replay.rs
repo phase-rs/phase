@@ -70,16 +70,14 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// their other types and have … equip {N}" grants that older builds dropped or
 /// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
 /// format 2–15 recording at an activation, or a mana ability selection, on a
-/// true token, a copy of one, or a merged permanent over one (CR 702.140e),
-/// whose own abilities include an equip (a printed equip, and a copy of it, is
-/// not affected, except a copy made from last-known information or a merged
-/// permanent over it, which fail safe): at or after its first
-/// equip ability, except at an equip that is its last ability, and at every
+/// token, or on an object under a copy or merge effect (CR 707.2, CR 702.140e),
+/// whose copiable abilities include an equip: at or after its first equip
+/// ability, except at that equip when no ability follows it, and at every
 /// index once its own abilities were removed. It also rejects one at or after
 /// an object's first granted equip while an "are Equipment … and equip" grant is
 /// in play, or when that equip may have been gained with another permanent's
-/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities replay
-/// as before.
+/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
+/// replay as before.
 pub const REPLAY_FORMAT_VERSION: u32 = 16;
 
 /// First format version whose equip abilities are numbered as this engine

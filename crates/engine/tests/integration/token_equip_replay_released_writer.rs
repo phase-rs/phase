@@ -36,8 +36,9 @@
 //! Proof's grant without its equip, so a Clue under Puresteel Paladin was
 //! `[{2} sacrifice-draw, {0}]` and is now `[{2} sacrifice-draw, {2}, {0}]`. With
 //! Parcelbeast merged under animated Sunglasses, the list was `[look]` and is
-//! now `[{2}{W/U}, look]` (CR 702.140e). The loader refuses an older recording at an activation whose index could name a
-//! different ability, naming replay format version 16, and replays the rest.
+//! now `[{2}{W/U}, look]` (CR 702.140e). The loader refuses an older recording at
+//! an activation whose index could name a different ability, naming replay format
+//! version 16, and replays the rest.
 //!
 //! How the fixtures were produced (full record, including the generator source
 //! and its verbatim output, in `tests/fixtures/token_equip_v0_148_v12.provenance`):
@@ -48,8 +49,9 @@
 //! It plays public actions only from v0.148.0's `reconstruct_initial_state`
 //! with that tag's integration card database, writes every applied action with
 //! `ReplayLog::push_action`, and serializes the log with `serde_json::to_string`.
-//! The tested activation is the last `ActivateAbility` in each recording. Where
-//! a Sol Ring tap comes before it, the loader checks that tap separately.
+//! The tested activation is the last `ActivateAbility` in each recording. An
+//! earlier one is a Sol Ring tap, or in game F Quicksilver Elemental's own
+//! ability; the loader checks each earlier one separately.
 //!
 //! The merged-token recordings (games D, E and F) have their own record,
 //! `tests/fixtures/token_equip_merged_v0_148_v12.provenance`: same writer and

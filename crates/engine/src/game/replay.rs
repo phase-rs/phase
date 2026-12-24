@@ -20,8 +20,6 @@ use crate::types::ability::{
     Effect, EffectKind, ResolvedAbility,
 };
 use crate::types::actions::GameAction;
-use crate::types::card::PrintedCardRef;
-use crate::types::card_type::CardType;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     CardIdentityRules, CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode,
@@ -53,7 +51,7 @@ use super::engine::{
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
     start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
-use super::game_object::{DisplaySource, GameObject};
+use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -1118,73 +1116,38 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
     definition.ability_tag == Some(AbilityTag::Equip) || is_intrinsic_equip_grant(definition)
 }
 
-/// CR 111.3 + CR 707.2: whether a set of copiable abilities may hold a
-/// self-attaching equip from a token's creating text. Older formats could grant
-/// such an equip a second time through the token's own static; a printed equip
-/// (Bonesplitter's) never had that duplicate. The ability does not name its
-/// origin, so the set counts unless its characteristics are those of a printed
-/// Equipment: routed to a card, with a printed identity, and an Equipment. Each
-/// part excludes a shape that can carry a token's equip:
+/// CR 111.3 + CR 707.2: whether the copiable abilities `object` is using may
+/// include a token's own equip, whose numbering changed in replay format 16.
 ///
-/// - `DisplaySource::Token`: a true token, or a live copy of one. The layer pass
-///   derives the marker for a token with no printed identity (`layers.rs`), and
-///   a copy effect carries it from its source.
-/// - No printed identity: a copy built from last-known information (CR 608.2h:
-///   Mystic Reflection, once the chosen creature has left), which is routed to a
-///   card whenever its source had no token art, a token included.
-/// - Not an Equipment: a merged permanent with a card on top of the token (CR
-///   702.140e: it has the abilities of every component), or a copy of one.
+/// An ability does not name its origin, so any self-attaching equip counts in
+/// the two sets that can carry a token's: a token's own abilities (a token copy
+/// takes the copied body as its own), and those of the layer-1 copy effect the
+/// object is under. A face-up merged permanent is always under one (CR 702.140e:
+/// it has the abilities of every component, whatever its topmost one looks
+/// like), so neither the characteristics nor the printed identity of such a set
+/// tells whether a token's equip is in it; a face-down one has none of those
+/// abilities (CR 708.2a). A copy effect that cannot be found counts too.
 ///
-/// This is wider than the duplicate's cause, which only fails safe: a token
-/// whose equip came from the token catalog, a last-known copy of a printed
-/// Equipment, a merged permanent over one, and a copy of a printed
-/// non-Equipment that can attach itself (Stasis Cell) also count.
-fn may_hold_token_equip(
-    display_source: DisplaySource,
-    printed_ref: Option<&PrintedCardRef>,
-    card_types: &CardType,
-    abilities: &[AbilityDefinition],
-) -> bool {
-    abilities.iter().any(is_intrinsic_equip_grant)
-        && (display_source == DisplaySource::Token
-            || printed_ref.is_none()
-            || !card_types
-                .subtypes
-                .iter()
-                .any(|subtype| subtype == "Equipment"))
-}
-
-/// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities may include a
-/// token's own equip: a token's (a token copy takes the copied body as its own
-/// abilities), or those of the layer-1 copy effect it is under. A copy effect
-/// that cannot be found counts as a holder (fail closed).
-fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
+/// This is wider than the change, which only fails safe: a copy of a printed
+/// Equipment, or of a non-Equipment that can attach itself (Stasis Cell), counts
+/// although its numbering is the same. A card using its own abilities never
+/// does.
+fn may_hold_token_equip(state: &GameState, object: &GameObject) -> bool {
     match object.characteristic_set() {
         CharacteristicSetRef::Own => {
-            object.is_token
-                && may_hold_token_equip(
-                    object.display_source,
-                    object.base_printed_ref.as_ref(),
-                    &object.base_card_types,
-                    &object.base_abilities,
-                )
+            object.is_token && object.base_abilities.iter().any(is_intrinsic_equip_grant)
         }
-        CharacteristicSetRef::Copied(copy) => {
-            let Some(ContinuousModification::CopyValues { values, display }) = state
-                .transient_continuous_effects
-                .iter()
-                .find(|effect| effect.id == copy.continuous_effect_id)
-                .and_then(|effect| effect.modifications.get(copy.modification_index))
-            else {
-                return true;
-            };
-            may_hold_token_equip(
-                display.display_source,
-                display.printed_ref.as_ref(),
-                &values.card_types,
-                &values.abilities,
-            )
-        }
+        CharacteristicSetRef::Copied(copy) => state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.id == copy.continuous_effect_id)
+            .and_then(|effect| effect.modifications.get(copy.modification_index))
+            .is_none_or(|modification| match modification {
+                ContinuousModification::CopyValues { values, .. } => {
+                    values.abilities.iter().any(is_intrinsic_equip_grant)
+                }
+                _ => true,
+            }),
     }
 }
 
@@ -1236,8 +1199,8 @@ fn equip_grant_shape_in_play(state: &GameState) -> bool {
 /// CR 613.1f: a static "has all activated abilities of …" stamps each gained
 /// ability with the permanent it came from; a resolved "gains all activated
 /// abilities of target …" (Quicksilver Elemental) freezes them into a transient
-/// effect (CR 611.2c) without that stamp, so any transient equip grant in play
-/// counts. A static that grants equip itself (Puresteel Paladin) is neither.
+/// effect without that stamp, so any transient equip grant in play counts. A
+/// static that grants equip itself (Puresteel Paladin) is neither.
 fn may_be_gained_equip(state: &GameState, definition: &AbilityDefinition) -> bool {
     definition.granting_object.is_some()
         || state.transient_continuous_effects.iter().any(|effect| {
@@ -1270,8 +1233,8 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 ///   permanent lists its components' abilities from the top down (CR 702.140e),
 ///   so a component under the token comes after the token's equip. The old
 ///   duplicate and any granted slot come after it too, so every index at or
-///   after the first equip is refused, with one exception: an equip that is the
-///   whole rest of the list. A recording that names its index had an ability
+///   after the first equip is refused, with one exception: the first equip itself
+///   when no ability follows it. A recording that names its index had an ability
 ///   there, and without the equip it would have had none, so it is the same
 ///   equip. Once its own abilities were removed (CR 613.1f) the old suffix order
 ///   is undecidable, so every index is refused.
@@ -1318,7 +1281,7 @@ fn reject_pre_equip_numbering_activation(
         })
         .collect();
 
-    let own_equip_numbering_differs = holds_own_equip(state, object) && {
+    let own_equip_numbering_differs = may_hold_token_equip(state, object) && {
         let has_characteristic_equip = equip_slots.iter().any(|(slot, _)| {
             matches!(
                 object.activated_ability_provenance(*slot),
