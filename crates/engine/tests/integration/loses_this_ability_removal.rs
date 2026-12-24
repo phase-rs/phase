@@ -888,7 +888,7 @@ fn quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget() {
 }
 
 /// Verbatim Oracle text (Necrotic Ooze): one acquired instance per creature card
-/// in a graveyard, each stamped with the Ooze as its provider.
+/// in a graveyard, each stamped with that card as its provider.
 const NECROTIC_OOZE: &str = "As long as this creature is on the battlefield, it has all \
 activated abilities of all creature cards in all graveyards.";
 
