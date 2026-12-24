@@ -258,9 +258,12 @@ impl Game {
     fn doors_to_unlock(&self) -> Vec<(ObjectId, RoomDoor)> {
         let mut doors: Vec<_> = legal_actions(self.state())
             .into_iter()
-            .filter_map(|action| match action {
-                GameAction::UnlockRoomDoor { object_id, door } => Some((object_id, door)),
-                _ => None,
+            .filter_map(|action| {
+                if let GameAction::UnlockRoomDoor { object_id, door } = action {
+                    Some((object_id, door))
+                } else {
+                    None
+                }
             })
             .collect();
         doors.sort_by_key(|&(object_id, door)| (object_id, door == RoomDoor::Right));
@@ -294,7 +297,14 @@ impl Game {
                     TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } => {
                         (printed_index, entry.definition.clone())
                     }
-                    ref other => panic!("a trigger the card doesn't print: {other:?}"),
+                    TriggerDefinitionOccurrenceRef::CopiedValue { .. }
+                    | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+                    | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+                    | TriggerDefinitionOccurrenceRef::Granted { .. }
+                    | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+                    | TriggerDefinitionOccurrenceRef::Unmaterialized => {
+                        panic!("a trigger the card doesn't print: {:?}", entry.occurrence)
+                    }
                 })
                 .collect(),
             live_statics: room.static_definitions.iter_all().cloned().collect(),
@@ -898,6 +908,10 @@ fn copy_of_a_room_ends_cleanly_after_loads() {
 /// has turned into a creature, and the duplicate's right door is unlocked. Teferi's
 /// Protection phases it out. Loads while it is phased out and after it has phased in must
 /// leave it Kithkin Zealot, without a trigger or a door of the Room.
+///
+/// Kithkin Brinefarer is Arena-only. No paper card fits: this needs a permanent that isn't a
+/// token and has no printed reference of its own, and only conjuring makes one. Paper cards
+/// make copies that are tokens, or change a card that has its own reference.
 #[test]
 fn phased_out_duplicate_that_was_a_copy_of_a_room_is_its_own_card_again() {
     let (mut game, extra) = Game::new(
@@ -1018,7 +1032,8 @@ fn phased_out_card_without_its_own_reference_gets_it_back() {
 /// The same for a manifested Bear Cub (CR 701.40a). The releases without the field also
 /// kept `printed_ref` on a face-down card, so this test sets it again on a current game. A
 /// face-down card has no name, so the name can't tell that it shows itself. The load still
-/// has to set the stored face again from the card data, here with a power of 3.
+/// has to set the stored face again from the card data: the save has a wrong power of 3, and
+/// Bear Cub is a 2/2.
 #[test]
 fn phased_out_face_down_card_without_its_own_reference_is_still_loaded() {
     let (mut game, extra) = Game::new(
@@ -1037,20 +1052,16 @@ fn phased_out_face_down_card_without_its_own_reference_is_still_loaded() {
     assert!(object.is_phased_out_permanent());
     assert!(object.face_down);
     assert_eq!(object.base_printed_ref, None);
-    let stored = object.back_face.as_ref().unwrap();
+    let stored = object.back_face.as_mut().unwrap();
     assert_eq!(stored.power, Some(2));
+    stored.power = Some(3);
     let own = stored.printed_ref.clone();
     assert!(own.is_some());
     object.printed_ref = own.clone();
-    let changed = other_db(&["Bear Cub", "Forest"], |export| {
-        let power = &mut export["bear cub"]["power"]["value"];
-        assert_eq!(*power, 2);
-        *power = serde_json::json!(3);
-    });
 
-    let mut game = game.loaded_with(&changed);
+    let mut game = game.loaded_with(db());
     game.phase_in();
-    let loaded = game.loaded_with(&changed);
+    let loaded = game.loaded_with(db());
     for mut game in [game, loaded] {
         let object = &game.state().objects[&bear];
         assert!(!object.is_phased_out());
@@ -1067,7 +1078,7 @@ fn phased_out_face_down_card_without_its_own_reference_is_still_loaded() {
             .expect("Bear Cub turns face up");
         let object = &game.state().objects[&bear];
         assert_eq!(object.name, "Bear Cub");
-        assert_eq!(object.power(Reader::Outside), Some(3));
+        assert_eq!(object.power(Reader::Outside), Some(2));
         assert_eq!(object.printed_ref, own);
         assert_eq!(object.base_printed_ref, own);
     }
