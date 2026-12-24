@@ -2346,6 +2346,9 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // its normal characteristics.
         let in_prototype_lifetime = matches!(zone, Zone::Stack | Zone::Battlefield)
             || crate::game::casting::is_spell_being_cast(state, object_id);
+        // A Room on the battlefield gets both halves from the card data. Without the other half's
+        // face that isn't possible: the face stored in the save can hold text of both halves.
+        let other_room_half = restorable_room_half(state, db, object, &card_face);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
 
@@ -2370,15 +2373,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 obj.printed_ref = printed_ref_from_face(&card_face);
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
-                // A Room on the battlefield gets both halves from the card data. Without the other
-                // half's face that isn't possible: the face stored in the save can hold text of
-                // both halves.
-                let other_half = (zone == Zone::Battlefield
-                    && crate::game::room::has_shared_type_line(&card_face.card_type)
-                    && shown_half_is_at_its_door(db, obj, &card_face))
-                .then(|| back_face_for_card_face(db, &card_face))
-                .flatten();
-                match other_half {
+                match other_room_half {
                     Some(other_half) => reapply_room_faces(obj, other_half, &card_face),
                     None => apply_card_face_to_object(obj, &card_face),
                 }
@@ -2482,20 +2477,56 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     (changed_any, changed_battlefield)
 }
 
-/// CR 709.5d: whether the Room's cast orientation fits the half it shows. It doesn't on a
-/// permanent that an older version loaded while it was a copy of a Room cast as its right half:
-/// that load gave it the shown card but not the orientation, so each half would get the other's
-/// door. Without a recorded printed order nothing speaks against the fit.
-fn shown_half_is_at_its_door(db: &CardDatabase, obj: &GameObject, shown: &CardFace) -> bool {
+/// CR 709.5: the other half of a Room on the battlefield, if a load may restore both halves.
+/// `None` leaves the permanent as the ordinary refresh does.
+///
+/// An older version that loaded a game while a permanent was a copy of a Room made it that Room
+/// for good, without the orientation of the copied Room. So the printed order has to be known and
+/// fit the orientation, and the save has to show that the permanent is this Room. Two things show
+/// it. Only battlefield entry gives a permanent's own text its doors, and that load removed them.
+/// And the game's cast history names the object as it was cast.
+fn restorable_room_half(
+    state: &GameState,
+    db: &CardDatabase,
+    object: &GameObject,
+    shown: &CardFace,
+) -> Option<BackFaceData> {
     use crate::game::game_object::RoomDoor;
-    db.printed_face_order(&shown.name).is_none_or(|order| {
-        let door = if order == 0 {
-            RoomDoor::Left
-        } else {
-            RoomDoor::Right
-        };
-        door == crate::game::room::live_face_door(obj)
-    })
+    if object.zone != Zone::Battlefield
+        || !crate::game::room::has_shared_type_line(&shown.card_type)
+    {
+        return None;
+    }
+    let door = if db.printed_face_order(&shown.name)? == 0 {
+        RoomDoor::Left
+    } else {
+        RoomDoor::Right
+    };
+    let other_half = back_face_for_card_face(db, shown)?;
+    let own_text_has_doors = object
+        .base_trigger_definitions
+        .iter()
+        .map(|trigger| trigger.room_door)
+        .chain(
+            object
+                .base_static_definitions
+                .iter()
+                .map(|definition| definition.room_door),
+        )
+        .any(|door| door.is_some());
+    let was_cast_as_this_room = || {
+        state
+            .spells_cast_this_game_by_player
+            .values()
+            .flatten()
+            .any(|cast| {
+                cast.spell_object_id == Some(object.id)
+                    && (cast.name == shown.name || cast.name == other_half.name)
+            })
+    };
+    let restorable = door == crate::game::room::live_face_door(object)
+        && (own_text_has_doors || was_cast_as_this_room());
+    restorable.then_some(other_half)
 }
 
 /// The load refresh of a Room on the battlefield. It sets the printed triggers and static

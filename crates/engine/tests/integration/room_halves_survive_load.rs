@@ -16,7 +16,8 @@ use engine::game::game_object::{RoomDoor, RoomUnlockState};
 use engine::game::layers::mark_layers_full;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
-    apply_card_face_to_object, install_card_db, rehydrate_game_from_card_db_with_finalization,
+    apply_card_face_to_back_face, apply_card_face_to_object, install_card_db,
+    populate_back_face_if_dfc, rehydrate_game_from_card_db_with_finalization,
     CardDbRehydrationFinalization,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -354,6 +355,16 @@ impl Game {
         self.runner.advance_to_end_step();
         self.runner.advance_to_upkeep();
         assert_eq!(self.state().active_player, P0);
+    }
+
+    /// Whether the game's cast history names the Room's object.
+    fn was_cast(&self) -> bool {
+        let mut casts = self
+            .state()
+            .spells_cast_this_game_by_player
+            .values()
+            .flatten();
+        casts.any(|cast| cast.spell_object_id == Some(self.room))
     }
 
     fn copy(&self) -> Self {
@@ -774,6 +785,7 @@ fn room_that_was_manifested_keeps_both_halves() {
     let room = &game.state().objects[&game.room];
     assert!(!room.face_down);
     assert!(room.back_face.is_none());
+    assert!(!game.was_cast(), "the Room was put onto the battlefield");
     let games = game.and_loaded();
     for game in &games {
         game.assert_unlocked(false, false);
@@ -1084,17 +1096,67 @@ fn phased_out_face_down_card_without_its_own_reference_is_still_loaded() {
     }
 }
 
-/// An older version that loaded a game while Mirage Mirror was a copy of Ritual Chamber
-/// wrote that half over the Mirror's own card. When only the Mirror's right door is
-/// unlocked, a load must not give it Unholy Annex's trigger behind that door.
-#[test]
-fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
-    let (mut game, extra) = Game::cast(
-        "Unholy Annex",
-        RoomDoor::Right,
-        &[("Mirage Mirror", Zone::Battlefield)],
+/// What the load of v0.149.0 did to the cards on a board: each one got the printed face it
+/// showed as its own, also while it was a copy, and the other printed face if it had none.
+fn load_as_an_older_version(state: &mut GameState) {
+    let ids: Vec<_> = state.objects.keys().copied().collect();
+    for id in ids {
+        let object = state.objects.get_mut(&id).unwrap();
+        assert!(!object.face_down, "no board here has a face-down card");
+        let shown = object.printed_ref.as_ref();
+        let Some(face) = shown.and_then(|shown| db().get_face_by_printed_ref(shown)) else {
+            continue;
+        };
+        if object.is_token {
+            continue;
+        }
+        apply_card_face_to_object(object, face);
+        if let Some(back) = object.back_face.as_mut() {
+            let other = back.printed_ref.clone().expect("a printed other face");
+            let other = db().get_face_by_printed_ref(&other);
+            apply_card_face_to_back_face(back, other.expect("in the fixture"));
+        }
+        populate_back_face_if_dfc(object, db(), face);
+    }
+    mark_layers_full(state);
+    TriggerIndex::rebuild_from_battlefield(state);
+}
+
+/// A save in which a Mirage Mirror has become a Room for good. P0 cast `room` as its `door`
+/// half, Mirage Mirror became a copy of it, and only the Mirror's right door was unlocked. An
+/// older version loaded the game during the copy, and the copy has ended. It is P0's next main
+/// phase, and P0 also has a Bear Cub. Returns the game with the Mirror as its Room, the cast
+/// Room and Bear Cub.
+fn mirror_that_an_older_version_made_a_room(
+    room: &str,
+    door: RoomDoor,
+) -> (Game, ObjectId, ObjectId) {
+    let (mut game, extra) = Game::new(
+        (room, Zone::Hand),
+        &[
+            ("Mirage Mirror", Zone::Battlefield),
+            ("Bear Cub", Zone::Battlefield),
+        ],
     );
-    let (room, mirror) = (game.room, extra[0]);
+    let (room, mirror, bear) = (game.room, extra[0], extra[1]);
+    game.fund();
+    game.runner
+        .cast(room)
+        .modal_back_face(door == RoomDoor::Right)
+        .commit();
+    for _ in 0..8 {
+        if matches!(
+            game.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P0, .. }
+        ) {
+            game.runner
+                .act(GameAction::ChooseTarget { target: None })
+                .expect("Bottomless Pool returns up to one creature");
+        } else if !game.state().stack.is_empty() {
+            game.runner.pass_holding_team().expect("priority passes");
+        }
+    }
+    game.settle();
     game.fund();
     game.runner
         .activate(mirror, 0)
@@ -1104,13 +1166,9 @@ fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
     game.room = mirror;
     game.unlock(RoomDoor::Right);
 
-    // What the load of that version did.
-    let state = game.runner.state_mut();
-    let shown = db().get_face_by_name("Ritual Chamber").unwrap();
-    apply_card_face_to_object(state.objects.get_mut(&mirror).unwrap(), shown);
-    mark_layers_full(state);
-    TriggerIndex::rebuild_from_battlefield(state);
-
+    load_as_an_older_version(game.runner.state_mut());
+    game.runner.advance_to_combat();
+    game.runner.declare_attackers(&[]).expect("no attack");
     game.runner.advance_to_end_step();
     game.runner.advance_to_upkeep();
     game.runner.advance_to_end_step();
@@ -1118,23 +1176,85 @@ fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
     game.runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(game.state().active_player, P0);
     assert_eq!(game.state().phase, Phase::PreCombatMain);
+    let object = &game.state().objects[&mirror];
+    assert_eq!(object.base_printed_ref, object.printed_ref);
+    assert_ne!(
+        object.base_name, "Mirage Mirror",
+        "the Mirror's own card is lost"
+    );
+    assert!(object.back_face.is_some(), "as in a save of that version");
+    game.assert_unlocked(false, true);
+    (game, room, bear)
+}
+
+/// Mirage Mirror was a copy of Bottomless Pool. The unlocked door is Locker Room's ("Whenever
+/// one or more creatures you control deal combat damage to a player, draw a card."), but a load
+/// must not give the Mirror that trigger. Bottomless Pool beside it lost the same half in the
+/// same load and gets it back, because it was cast as a Room.
+#[test]
+fn mirror_that_was_bottomless_pool_gets_no_locker_room() {
+    let (game, room, bear) =
+        mirror_that_an_older_version_made_a_room("Bottomless Pool", RoomDoor::Left);
+    let mirror = game.room;
     let once = game.loaded_with(db());
     let twice = once.loaded_with(db());
-    for mut game in [game, once, twice] {
-        assert_eq!(
-            game.state().objects[&mirror].base_name,
-            "Ritual Chamber",
-            "the Mirror's own card is lost"
-        );
-        game.assert_unlocked(false, true);
+    for mut game in [once, twice] {
         assert_eq!(game.doors(), [(TriggerMode::UnlockDoor, None)]);
-        game.runner.advance_to_combat();
-        game.runner.declare_attackers(&[]).expect("no attack");
-        game.runner.advance_to_end_step();
-        assert_eq!(game.state().phase, Phase::End);
-        assert!(game.state().stack.is_empty());
-        // One card from the draw step.
-        assert_eq!(game.totals(), (1, 20, 20));
+        game.room = room;
+        assert_eq!(
+            game.doors(),
+            [
+                (TriggerMode::UnlockDoor, Some(RoomDoor::Left)),
+                (
+                    TriggerMode::DamageDoneOnceByController,
+                    Some(RoomDoor::Right)
+                ),
+            ]
+        );
+        let mut opened = game.copy();
+        opened.unlock(RoomDoor::Right);
+        // One card from the draw step. Locker Room draws another for the cast Room only.
+        for (mut game, cards) in [(game, 1), (opened, 2)] {
+            game.runner.advance_to_combat();
+            game.runner
+                .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+                .expect("Bear Cub attacks");
+            game.runner.combat_damage();
+            game.settle();
+            assert_eq!(game.totals(), (cards, 20, 18));
+            assert!(game.state().battlefield.contains(&mirror));
+        }
+    }
+}
+
+/// Mirage Mirror was a copy of Ritual Chamber. The unlocked right door is Ritual Chamber's, but
+/// the Mirror's stored orientation says left. A load must not put Unholy Annex's trigger behind
+/// that door, also with older card data that doesn't record which half is printed first.
+#[test]
+fn mirror_that_was_ritual_chamber_gets_no_unholy_annex() {
+    let names = ["Unholy Annex", "Ritual Chamber", "Mirage Mirror", "Forest"];
+    let without_order = other_db(&names, |export| {
+        for half in ["unholy annex", "ritual chamber"] {
+            let order = export[half].as_object_mut().unwrap().remove("face_index");
+            assert!(order.is_some_and(|order| order.is_u64()));
+        }
+    });
+    let (game, _, _) = mirror_that_an_older_version_made_a_room("Unholy Annex", RoomDoor::Right);
+    for data in [db(), &without_order] {
+        let once = game.loaded_with(data);
+        let twice = once.loaded_with(data);
+        for mut game in [game.copy(), once, twice] {
+            assert_eq!(game.state().objects[&game.room].base_name, "Ritual Chamber");
+            game.assert_unlocked(false, true);
+            assert_eq!(game.doors(), [(TriggerMode::UnlockDoor, None)]);
+            game.runner.advance_to_combat();
+            game.runner.declare_attackers(&[]).expect("no attack");
+            game.runner.advance_to_end_step();
+            assert_eq!(game.state().phase, Phase::End);
+            assert!(game.state().stack.is_empty());
+            // One card from the draw step.
+            assert_eq!(game.totals(), (1, 20, 20));
+        }
     }
 }
 
