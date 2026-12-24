@@ -24181,7 +24181,7 @@ fn rewrite_ability_condition_keyword_swaps_subject_filter_keyword_props() {
         filter: TargetFilter::Typed(TypedFilter {
             properties: vec![FilterProp::WithKeyword {
                 value: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::default(),
                 },
             }],
@@ -24207,13 +24207,13 @@ fn rewrite_ability_condition_keyword_swaps_subject_filter_keyword_props() {
         conditions: vec![
             AbilityCondition::TargetHasKeywordInstead {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::default(),
                 },
             },
             AbilityCondition::SourceLacksKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::default(),
                 },
             },
@@ -24247,7 +24247,7 @@ fn rewrite_filter_keyword_leaves_object_level_without_keyword_alone() {
     let mut filter = TargetFilter::Typed(TypedFilter {
         properties: vec![FilterProp::WithoutKeyword {
             value: Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: ManaCost::default(),
             },
         }],

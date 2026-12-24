@@ -4,7 +4,7 @@ use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{alpha1, alphanumeric1, space0, space1};
-use nom::combinator::{all_consuming, eof, not, opt, peek, recognize, value};
+use nom::combinator::{all_consuming, eof, map, not, opt, peek, recognize, value};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
@@ -26,7 +26,8 @@ use crate::types::ability::{
 use crate::types::keywords::{
     normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
     CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
-    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
+    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, SuspendCount,
+    WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::text_grammar::{
@@ -2253,10 +2254,10 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     }
 
     // CR 702.62a: Suspend N—{cost} — "suspend N—{cost}" with em-dash or ascii dash.
-    // Format: "suspend 4—{u}" or "suspend 1—{r}".
+    // Format: "suspend 4—{u}", "suspend 1—{r}" or "suspend x—{x}{3}{r}".
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("suspend ").parse(text) {
-        // Parse the count (digits before the em-dash)
-        if let Ok((after_count, count)) = nom_primitives::parse_number.parse(rest.trim()) {
+        // Parse the count (digits or X before the em-dash)
+        if let Ok((after_count, count)) = parse_suspend_count(rest.trim()) {
             // Strip em-dash (U+2014) or ASCII dash separators
             let cost_str = after_count
                 .strip_prefix('\u{2014}')
@@ -2265,11 +2266,18 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
                 .unwrap_or(after_count)
                 .trim();
             if !cost_str.is_empty() {
-                let cost = crate::types::mana::parse_mtgjson_mana_cost(cost_str);
-                return Some((
-                    Keyword::Suspend { count, cost },
-                    mana_cost_remainder(cost_str),
-                ));
+                // `parse_mtgjson_mana_cost` drops a symbol with text right after it
+                // ("{r}."), so it reads only the cost.
+                let remainder = mana_cost_remainder(cost_str);
+                let cost = crate::types::mana::parse_mtgjson_mana_cost(
+                    &cost_str[..cost_str.len() - remainder.len()],
+                );
+                // CR 107.3d: X is chosen for the {X} in the suspend cost, so a count
+                // of X without one has no value to take; leave the line unread.
+                if matches!(count, SuspendCount::X { .. }) && !cost.has_x() {
+                    return None;
+                }
+                return Some((Keyword::Suspend { count, cost }, remainder));
             }
         }
     }
@@ -2592,6 +2600,33 @@ fn count_dash_cost_remainder_len(upper: &str) -> Option<usize> {
     .ok()?;
     let (rest, _) = nom_primitives::parse_mana_cost(rest).ok()?;
     Some(rest.len())
+}
+
+/// CR 702.62a: the N of "suspend N—[cost]", a number or X. The floor a card puts on
+/// X ("X can't be 0.") is a sentence of its own, which [`raise_suspend_x_floor`]
+/// adds once the whole line is routed.
+fn parse_suspend_count(input: &str) -> OracleResult<'_, SuspendCount> {
+    alt((
+        map(nom_primitives::parse_number, SuspendCount::Fixed),
+        value(SuspendCount::X { min: 0 }, tag("x")),
+    ))
+    .parse(input)
+}
+
+/// CR 107.3d: "Suspend X—{X}{3}{R}. X can't be 0." (Detritivore). The sentence bounds
+/// the X chosen for the suspend special action, so the floor rides the keyword that
+/// grants the action. Every other keyword is returned unchanged.
+pub(crate) fn raise_suspend_x_floor(keyword: Keyword, min_x_value: u32) -> Keyword {
+    let Keyword::Suspend { count, cost } = keyword else {
+        return keyword;
+    };
+    let count = match count {
+        SuspendCount::Fixed(count) => SuspendCount::Fixed(count),
+        SuspendCount::X { min } => SuspendCount::X {
+            min: min.max(min_x_value),
+        },
+    };
+    Keyword::Suspend { count, cost }
 }
 
 /// CR 602.5b: the only modeled modifier sentence a routed keyword line may carry
@@ -4041,7 +4076,13 @@ mod tests {
         let routed = parse_router_keyword_line("Suspend 17 — {0}")
             .expect("the dedicated Suspend arm must claim the line before the label decline");
         assert!(
-            matches!(routed.keyword, Some(Keyword::Suspend { count: 17, .. })),
+            matches!(
+                routed.keyword,
+                Some(Keyword::Suspend {
+                    count: SuspendCount::Fixed(17),
+                    ..
+                })
+            ),
             "expected Suspend {{ count: 17, .. }}, got {:?}",
             routed.keyword
         );
@@ -6193,7 +6234,7 @@ mod tests {
         let kw = parse_granted_keyword_fragment("suspend 4\u{2014}{u}").unwrap();
         match kw {
             Keyword::Suspend { count, cost } => {
-                assert_eq!(count, 4);
+                assert_eq!(count, SuspendCount::Fixed(4));
                 assert!(matches!(cost, ManaCost::Cost { generic: 0, shards } if shards.len() == 1));
             }
             other => panic!("Expected Suspend, got {other:?}"),
@@ -6202,8 +6243,31 @@ mod tests {
         // Suspend 1—{R} (Rift Bolt)
         let kw = parse_granted_keyword_fragment("suspend 1\u{2014}{r}").unwrap();
         match kw {
-            Keyword::Suspend { count, .. } => assert_eq!(count, 1),
+            Keyword::Suspend { count, .. } => assert_eq!(count, SuspendCount::Fixed(1)),
             other => panic!("Expected Suspend, got {other:?}"),
+        }
+    }
+
+    /// CR 107.3d: suspend X keeps the {X} of its cost; an X no cost gives a value to is
+    /// left unread, as is a clause after the cost.
+    ///
+    /// The first line is Detritivore's as the router passes it: the document parser has
+    /// taken off "X can't be 0.", and `raise_suspend_x_floor` adds that floor afterwards.
+    /// The unread lines are made up, to check what is refused; Detritivore is the nearest card.
+    #[test]
+    fn parse_router_keyword_fragment_suspend_x() {
+        assert_eq!(
+            parse_router_keyword_fragment("suspend x—{x}{3}{r}."),
+            Some(Keyword::Suspend {
+                count: SuspendCount::X { min: 0 },
+                cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}"),
+            })
+        );
+        for unread in [
+            "suspend x—{3}{r}",
+            "suspend x—{x}{3}{r} if you control an artifact",
+        ] {
+            assert_eq!(parse_router_keyword_fragment(unread), None, "{unread}");
         }
     }
 
@@ -7178,7 +7242,8 @@ mod tests {
     /// costs, and `AbilityCost::Mana` for the AbilityCost keywords. Plus the
     /// "its mana cost reduced by {N}" placeholder, which the parser emits on
     /// granted keywords (Dream Devourer's foretell) and which is resolved only
-    /// at lookup time, so it is a serialized keyword payload.
+    /// at lookup time, so it is a serialized keyword payload. Suspend X is here for
+    /// its count: the `payload_bearing_samples` entry takes the fixed one.
     fn mana_arm_samples() -> Vec<Keyword> {
         vec![
             Keyword::Foretell(ManaCost::SelfManaCostReduced { reduction: 2 }),
@@ -7203,6 +7268,11 @@ mod tests {
             ])),
             Keyword::CumulativeUpkeep(AbilityCost::Mana { cost: mc("{1}") }),
             Keyword::Escalate(AbilityCost::Mana { cost: mc("{1}{R}") }),
+            // CR 107.3d: Detritivore's variable count and its printed floor.
+            Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: mc("{X}{3}{R}"),
+            },
         ]
     }
 

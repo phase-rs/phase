@@ -2857,7 +2857,7 @@ pub(crate) fn auto_tap_mana_options_gated(
 /// Counts multi-mana producers (Sol Ring, Ravnica bounce lands, `{T}: Add {C}
 /// for each ~`) at their full output instead of a flat one-mana-per-producer
 /// (`effect_payment_mana_capacity` and `phase-llm`'s board renderer read this
-/// bound; `max_x_value` now uses `x_ceiling_mana_capacity`). Netting the
+/// bound; `max_x_value` now uses `x_ceiling_mana_abilities`). Netting the
 /// activation cost keeps cost-bearing sources (filter lands' `{1}, {T}: Add two
 /// mana`) from overstating net available mana.
 pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: PlayerId) -> u32 {
@@ -2944,7 +2944,7 @@ fn land_tap_aura_bonus(
 ///
 /// Colour-dependent sources (Nyx Lotus) are covered because
 /// [`CapacityUse::Castability`] does not exclude them; they are sized at their
-/// best colour, unlike [`x_ceiling_mana_capacity`]. Mana-multiplying
+/// best colour, unlike [`x_ceiling_mana_abilities`]. Mana-multiplying
 /// replacement effects are NOT included, same as the previous X-based bound.
 /// This is the floor of `casting::effect_payment_ceiling` (which raises it with
 /// the simulated production) and the input that sizes its probe.
@@ -3032,16 +3032,18 @@ pub(crate) enum CapacityUse {
     XCeiling,
 }
 
-/// CR 107.3 + CR 601.2f: One permanent's mana capacity toward the largest {X}
-/// the controller can announce (see [`CapacityUse::XCeiling`]).
-pub(crate) fn x_ceiling_mana_capacity(
+/// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
+/// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]): each
+/// mana ability they can activate now, by index, with the mana it nets. The X estimate
+/// counts one activation per source, so it uses one of these, never their sum.
+pub(crate) fn x_ceiling_mana_abilities(
     state: &GameState,
     object_id: ObjectId,
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
-) -> u32 {
-    mana_capacity(
+) -> Vec<(usize, u32)> {
+    mana_ability_capacities(
         state,
         object_id,
         controller,
@@ -3108,11 +3110,41 @@ fn mana_capacity(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
+    mana_ability_capacities(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        capacity_use,
+        casting_spell,
+    )
+    .into_iter()
+    .map(|(_, mana)| mana)
+    .max()
+    .unwrap_or(0)
+}
+
+/// The mana abilities of one source that can be activated now and pay for this, by index,
+/// each with the mana it is good for under `capacity_use`.
+fn mana_ability_capacities(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    capacity_use: CapacityUse,
+    casting_spell: Option<ObjectId>,
+) -> Vec<(usize, u32)> {
     let Some(obj) = state.objects.get(&object_id) else {
-        return 0;
+        return Vec::new();
     };
-    if obj.zone != Zone::Battlefield || obj.controller != controller {
-        return 0;
+    // CR 605.3a: only the {X} ceiling sizes a card in hand (Simian Spirit Guide).
+    let sized_zone = match obj.zone {
+        Zone::Battlefield => true,
+        Zone::Hand => capacity_use == CapacityUse::XCeiling,
+        _ => false,
+    };
+    if !sized_zone || obj.controller_or_owner() != controller {
+        return Vec::new();
     }
 
     obj.abilities
@@ -3129,7 +3161,7 @@ fn mana_capacity(
                     payment_context,
                 )
         })
-        .filter_map(|(_, ability)| {
+        .filter_map(|(idx, ability)| {
             let net = usable_mana_ability_net(
                 state,
                 object_id,
@@ -3138,16 +3170,16 @@ fn mana_capacity(
                 capacity_use,
                 casting_spell,
             )?;
-            Some(if capacity_use == CapacityUse::ReservedOffer {
+            let mana = if capacity_use == CapacityUse::ReservedOffer {
                 net.saturating_mul(repeatable_consuming_activations(
                     state, object_id, controller, ability,
                 ))
             } else {
                 net
-            })
+            };
+            Some((idx, mana))
         })
-        .max()
-        .unwrap_or(0)
+        .collect()
 }
 
 /// CR 601.2g + CR 605.3a: how many times a repeatable consuming mana ability
