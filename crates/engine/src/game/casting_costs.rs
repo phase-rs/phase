@@ -593,7 +593,7 @@ pub(super) fn resolution_payment_before_targets(
     if !required_resolution_cost_passes(additional, |cost| {
         resolution_cost_has_dynamic_quantity(cost)
             || required_declaration_offerable(state, player, pending, cost, None).unwrap_or(false)
-            || (!mana_refusal_is_final(state, player, pending, &pending.cost, &[])
+            || (!mana_refusal_is_final(state, player, pending, None, &pending.cost, &[])
                 && resolution_cost_residual_is_payable_before_targets(
                     state, player, object_id, cost,
                 ))
@@ -632,7 +632,7 @@ pub(super) fn resolution_payment_before_targets(
     with_payment_root(&mut trial, Some(&root), |state| {
         Some(
             super::casting::can_feasibly_pay_mana_cost(state, player, Some(object_id), &root.cost)
-                || !mana_refusal_is_final(state, player, &root, &root.cost, &[]),
+                || !mana_refusal_is_final(state, player, &root, None, &root.cost, &[]),
         )
     })
 }
@@ -3013,7 +3013,8 @@ fn activation_tap_mana_exclusions(
 /// the state, and the search runs for every contended spell whenever the legal
 /// actions are generated, so it is kept small. Past it the cast stays offered,
 /// as it was before the cards were held; the real payment decides. The
-/// resolution-cast trial uses the same limit for all the choices it tries.
+/// resolution-cast trial uses the same limit for all the choices it tries, but
+/// past it asks the planner (`casting::TrialCount`).
 pub(super) const CARD_HOLD_PROBE_BUDGET: usize = 64;
 
 /// The reservation search at the production budget, [`RESERVATION_PROBE_BUDGET`].
@@ -3181,8 +3182,8 @@ fn next_combination(cursor: &mut [usize], n: usize) -> bool {
 }
 
 /// CR 118.3 + CR 601.2h: whether some set of exactly `count` of `choices` pays a
-/// cost, by `payable`. A search that reaches [`CARD_HOLD_PROBE_BUDGET`] answers
-/// yes, so the cast stays offered and the real payment decides.
+/// cost, by `payable`. The search has no limit of its own: a caller stops it by
+/// answering yes.
 pub(super) fn fixed_cost_selection_may_pay(
     choices: &[ObjectId],
     count: usize,
@@ -3200,13 +3201,12 @@ pub(super) fn fixed_cost_selection_may_pay(
         &|_| false,
         &mut Vec::new(),
         &mut 0,
-        CARD_HOLD_PROBE_BUDGET,
+        usize::MAX,
         &|held| {
             let chosen: Vec<_> = held.iter().map(|&(id, _)| id).collect();
             payable(&chosen)
         },
-    )
-    .unwrap_or(true)
+    ) == Some(true)
 }
 
 /// The search's necessary-condition probe: whether `cost` is payable for
@@ -19469,15 +19469,20 @@ pub(super) fn payment_planner_accepts(
 /// free cast out while `held` pays its other costs. The planner can miss mana
 /// (Simian Spirit Guide in hand). It decides only if the cast asks it too and
 /// would be reversed, or if the mana sources say that nothing is left out.
+/// `paying` is the cost of the prompt the cast stands at, if it pays one.
 pub(super) fn mana_refusal_is_final(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
+    paying: Option<&PayCostKind>,
     cost: &ManaCost,
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> bool {
-    // The cast asks the planner without regard to what is held.
-    (held.is_empty() && payment_asks_planner(state, player, pending))
+    // The cast asks the planner without regard to what is held. With nothing
+    // held, that is the "no" the caller has.
+    (paying.is_none_or(prompt_cost_is_paid_before_the_mana)
+        && payment_asks_planner(state, player, pending)
+        && (held.is_empty() || !payment_planner_accepts(state, player, pending, cost, None)))
         || (mana_sources::reserved_offer_coverage(state, player, pending.object_id, cost, held)
             == mana_sources::ManaCoverage::Complete
             && !super::casting::reserved_assignment_payable(
@@ -19494,6 +19499,8 @@ pub(super) fn mana_refusal_is_final(
 
 /// CR 601.2g: whether an automatic cast of `pending` is known to ask the payment
 /// planner before its mana payment can open, so that a "no" reverses the cast.
+/// It sees only the costs `pending` lists, not one that a prompt is paying
+/// ([`prompt_cost_is_paid_before_the_mana`]).
 /// Only these two ways count. Any other cast may let its player pay by hand, so
 /// [`mana_refusal_is_final`] refuses it only if the mana count is complete.
 ///
@@ -19595,24 +19602,57 @@ fn mandatory_costs(cost: &AdditionalCost) -> &[AbilityCost] {
 }
 
 /// CR 601.2h: whether `cost` is known to be paid in full before the mana payment
-/// opens. The payment step pays a sacrifice, for example.
+/// opens. A cost that prompts is judged by its prompt.
 fn cost_is_paid_before_the_mana(cost: &AbilityCost) -> bool {
-    match cost {
-        AbilityCost::Mana { cost } => !cost_has_x(cost),
-        AbilityCost::PayLife { .. }
-        | AbilityCost::Blight { .. }
-        | AbilityCost::Exile { .. }
-        | AbilityCost::TapCreatures { .. } => true,
+    let kind = match cost {
+        AbilityCost::Mana { cost } => return !cost_has_x(cost),
+        AbilityCost::PayLife { .. } | AbilityCost::Blight { .. } => return true,
+        AbilityCost::Composite { costs } => {
+            return costs.iter().all(cost_is_paid_before_the_mana);
+        }
         AbilityCost::Discard {
             count,
             filter,
             selection,
             self_scope,
-        } => {
-            selection.is_chosen() && !is_whole_hand_discard(count, filter, *selection, *self_scope)
+        } if selection.is_chosen()
+            && !is_whole_hand_discard(count, filter, *selection, *self_scope) =>
+        {
+            PayCostKind::Discard
         }
-        AbilityCost::Composite { costs } => costs.iter().all(cost_is_paid_before_the_mana),
-        _ => false,
+        AbilityCost::Exile { .. } => PayCostKind::ExilePermanent { filter: None },
+        AbilityCost::TapCreatures { direction, .. } => PayCostKind::TapCreatures {
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: *direction,
+        },
+        AbilityCost::Reveal { .. } => PayCostKind::Reveal {
+            shared_quality: None,
+        },
+        AbilityCost::ReturnToHand { .. } => PayCostKind::ReturnToHand,
+        AbilityCost::Behold { action, .. } => PayCostKind::Behold { action: *action },
+        _ => return false,
+    };
+    prompt_cost_is_paid_before_the_mana(&kind)
+}
+
+/// CR 601.2h: whether the cost a prompt is paying is paid as soon as it is
+/// answered. Eliminate the Competition's sacrifice is only chosen then and paid
+/// with the mana.
+fn prompt_cost_is_paid_before_the_mana(kind: &PayCostKind) -> bool {
+    match kind {
+        PayCostKind::Discard
+        | PayCostKind::ExileFromZone { .. }
+        | PayCostKind::ExilePermanent { .. }
+        | PayCostKind::TapCreatures { .. }
+        | PayCostKind::Reveal { .. }
+        | PayCostKind::ReturnToHand
+        | PayCostKind::Behold { .. } => true,
+        PayCostKind::Sacrifice
+        | PayCostKind::ExileMaterials { .. }
+        | PayCostKind::ExileFromManaZone { .. }
+        | PayCostKind::UnattachFrom { .. }
+        | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::ExileAggregate { .. } => false,
     }
 }
 
@@ -45276,27 +45316,19 @@ mod card_hold_probe_budget_tests {
     }
 
     /// A fixed cost is refused only once every set has failed: a payable last
-    /// set is found, and an exhausted budget keeps the offer.
+    /// set is found.
     #[test]
     fn a_fixed_cost_selection_is_refused_only_after_every_set_fails() {
         let last = [ObjectId(1), ObjectId(2)];
-        for (candidates, count, last_pays, may_pay, expected_probes) in [
-            (3, 2, false, false, 3),
-            (3, 2, true, true, 3),
-            (20, 6, false, true, CARD_HOLD_PROBE_BUDGET),
-        ] {
-            let choices: Vec<_> = (0..candidates).map(ObjectId).collect();
+        for last_pays in [false, true] {
+            let choices: Vec<_> = (0..3).map(ObjectId).collect();
             let probes = Cell::new(0usize);
-            let verdict = fixed_cost_selection_may_pay(&choices, count, |chosen| {
+            let verdict = fixed_cost_selection_may_pay(&choices, 2, |chosen| {
                 probes.set(probes.get() + 1);
-                assert_eq!(chosen.len(), count);
+                assert_eq!(chosen.len(), 2);
                 last_pays && chosen == last
             });
-            assert_eq!(
-                (verdict, probes.get()),
-                (may_pay, expected_probes),
-                "{count} of {candidates}, last set pays: {last_pays}"
-            );
+            assert_eq!((verdict, probes.get()), (last_pays, 3));
         }
     }
 

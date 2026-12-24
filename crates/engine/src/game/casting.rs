@@ -18733,6 +18733,8 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
 }
 
 /// CR 608.2d + CR 118.3: whether a face's legality also asks if its mana can be paid.
+/// A free cast is tried either way ([`free_resolution_cast_passes`]). For it, this is
+/// the answer where that trial stops early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolutionManaCheck {
     /// Offering a spell to cast for an alternative cost, or without paying its mana cost:
@@ -18982,7 +18984,9 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 // A free cast is judged with its additional costs and the choices
                 // that change its total. The trial spends `projected`.
                 if free_cast {
-                    return free_resolution_cast_passes(projected, player, prepared, policy);
+                    return free_resolution_cast_passes(
+                        projected, player, prepared, policy, mana_check,
+                    );
                 }
                 mana_check == ResolutionManaCheck::LeftToPayment
                     || alternative_cast_mana_is_payable(projected, player, &prepared)
@@ -19032,11 +19036,13 @@ fn needs_capped_resolution_cast_trial(state: &GameState, prepared: &PreparedSpel
 /// increases, whether or not its permission limits the spell's mana value.
 /// CR 601.2c + CR 601.2f: the prepared price can rise or fall with the chosen
 /// targets. Try legal assignments through the ordinary payment continuation.
+/// Where that stops without an answer, `mana_check` decides.
 fn free_resolution_cast_passes(
     state: &mut GameState,
     player: PlayerId,
     mut prepared: PreparedSpellCast,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
+    mana_check: ResolutionManaCheck,
 ) -> bool {
     let object_id = prepared.object_id;
     let has_required_cost = matches!(
@@ -19084,6 +19090,10 @@ fn free_resolution_cast_passes(
     record_resolution_cast_projection_measurement(|measurements| {
         measurements.trial_casts += 1;
     });
+
+    // The trial spends `state`, so this is asked first.
+    let passes_if_stopped = mana_check == ResolutionManaCheck::LeftToPayment
+        || alternative_cast_mana_is_payable(state, player, &prepared);
 
     // Stop a multi-cast window after this trial spell. Opening its next
     // offer would recursively probe other candidates while the trial is still
@@ -19147,13 +19157,16 @@ fn free_resolution_cast_passes(
         }
         // A constrained cast (Breaching Dragonstorm) or a copy tries every
         // announcement of a spell with a required cost (Ruthless Disposal).
-        let used = TrialCount::new(if replays_announcement && has_required_cost {
+        let counting = if replays_announcement && has_required_cost {
             TrialCounting::Exempt
         } else {
             TrialCounting::Counted
-        });
+        };
+        let used = TrialCount::new(counting, passes_if_stopped);
         (!check_payment && !check_x_targets)
-            || trial_resolution_required_cost(state, player, object_id, prompt, &used)
+            || used.verdict(trial_resolution_required_cost(
+                state, player, object_id, prompt, &used,
+            ))
     })
 }
 
@@ -19287,7 +19300,7 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
     // too (Inspiring Statuary).
     let tap_payment = spell_tap_payment_mode(state, player, pending.object_id);
     !casting_costs::payment_planner_accepts(state, player, pending, &lower_bound, tap_payment)
-        && casting_costs::mana_refusal_is_final(state, player, pending, &lower_bound, &[])
+        && casting_costs::mana_refusal_is_final(state, player, pending, None, &lower_bound, &[])
 }
 
 /// CR 601.2f: each target contributes a truth value to every primitive
@@ -19372,10 +19385,15 @@ fn resolution_target_cost_tests<'a>(
 /// How many options one trial cast has tried. Each can copy the state or scan
 /// the board, and nested choices multiply (Fire Covenant's X and its targets),
 /// so the whole trial shares one limit, [`casting_costs::CARD_HOLD_PROBE_BUDGET`].
-/// Past it the cast stays offered and the real payment decides.
+/// Past it every search answers yes, which ends the trial, and
+/// [`TrialCount::verdict`] replaces that answer.
 struct TrialCount {
     tried: Cell<usize>,
     counting: Cell<TrialCounting>,
+    /// Whether the cast passes if the trial stops before it has an answer. A cast
+    /// already being made does. An offer does only if the planner finds mana for
+    /// it ([`alternative_cast_mana_is_payable`]).
+    passes_if_stopped: bool,
 }
 
 /// Whether a trial cast counts the options it tries.
@@ -19388,11 +19406,18 @@ enum TrialCounting {
 }
 
 impl TrialCount {
-    fn new(counting: TrialCounting) -> Self {
+    fn new(counting: TrialCounting, passes_if_stopped: bool) -> Self {
         Self {
             tried: Cell::new(0),
             counting: Cell::new(counting),
+            passes_if_stopped,
         }
+    }
+
+    /// The answer of a finished trial that found `payable`.
+    fn verdict(&self, payable: bool) -> bool {
+        let stopped = self.tried.get() > casting_costs::CARD_HOLD_PROBE_BUDGET;
+        payable && (!stopped || self.passes_if_stopped)
     }
 
     fn start(&self) {
@@ -19593,10 +19618,12 @@ fn trial_resolution_cost_selection(
 /// CR 601.2g + CR 118.10: whether mana abilities may still pay `pending`'s mana
 /// though the planner found no payment. The sacrifices it already holds and
 /// `chosen`, held for `reserved_use`, can't pay it. An ability like Ashnod's
-/// Altar may be activated once for each permanent left.
+/// Altar may be activated once for each permanent left. `prompt` is where the
+/// trial stands.
 fn trial_resolution_mana_beside_held(
     state: &GameState,
     player: PlayerId,
+    prompt: &WaitingFor,
     pending: &PendingCast,
     chosen: &[ObjectId],
     reserved_use: ReservedUse,
@@ -19608,7 +19635,14 @@ fn trial_resolution_mana_beside_held(
         .map(|id| (id, ReservedUse::Present))
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
-    !casting_costs::mana_refusal_is_final(state, player, pending, &pending.cost, &held)
+    // The cost that this prompt pays is no longer listed on `pending`.
+    let paying = match prompt {
+        WaitingFor::PayCost {
+            kind, count: 1.., ..
+        } => Some(kind),
+        _ => None,
+    };
+    !casting_costs::mana_refusal_is_final(state, player, pending, paying, &pending.cost, &held)
 }
 
 /// CR 601.2g + CR 601.2h: whether `chosen` can pay a cost that `pay` pays at
@@ -19625,7 +19659,27 @@ fn trial_resolution_immediate_cost(
 ) -> bool {
     let player = pending.ability.controller;
     trial_resolution_answer(state, player, pending.object_id, prompt, used, pay)
-        || trial_resolution_mana_beside_held(state, player, pending, chosen, reserved_use)
+        || trial_resolution_mana_beside_held(state, player, prompt, pending, chosen, reserved_use)
+}
+
+/// CR 601.2g: whether `pending`'s mana can be paid as far as the trial can tell,
+/// with `tap_payment` if the spell has one.
+fn trial_resolution_mana_may_be_paid(
+    state: &GameState,
+    player: PlayerId,
+    prompt: &WaitingFor,
+    pending: &PendingCast,
+    tap_payment: Option<ConvokeMode>,
+) -> bool {
+    casting_costs::payment_planner_accepts(state, player, pending, &pending.cost, tap_payment)
+        || trial_resolution_mana_beside_held(
+            state,
+            player,
+            prompt,
+            pending,
+            &[],
+            ReservedUse::Present,
+        )
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -19677,6 +19731,13 @@ fn trial_resolution_required_cost(
     {
         return false;
     }
+    // CR 601.2h: the trial doesn't pay a cost it only counts candidates for
+    // (Tormenting Voice's discard), so it asks about the mana here.
+    let mana_beside_counted_cost = || {
+        let tap_payment = spell_tap_payment_mode(state, player, object_id);
+        used.passes_if_stopped
+            || trial_resolution_mana_may_be_paid(state, player, &prompt, pending, tap_payment)
+    };
     match &prompt {
         WaitingFor::ModeChoice {
             player: chooser,
@@ -19894,7 +19955,7 @@ fn trial_resolution_required_cost(
         }),
         // CR 118.10 + CR 601.2g + CR 601.2h: reserve the spell's sacrifices
         // before checking mana. Try candidate sets of the fixed count through
-        // the real payment, up to a budget past which the cast stays offered.
+        // the real payment, up to the limit of the trial.
         WaitingFor::PayCost {
             player: payer,
             kind: PayCostKind::Sacrifice,
@@ -20008,8 +20069,13 @@ fn trial_resolution_required_cost(
             count,
             min_count,
             ..
-        } => choices.len() >= if *min_count == 0 { *count } else { *min_count },
-        WaitingFor::CostTypeChoice { options, .. } => !options.is_empty(),
+        } => {
+            choices.len() >= if *min_count == 0 { *count } else { *min_count }
+                && mana_beside_counted_cost()
+        }
+        WaitingFor::CostTypeChoice { options, .. } => {
+            !options.is_empty() && mana_beside_counted_cost()
+        }
         // CR 601.2h + CR 118.11: a replacement can modify an action that
         // pays a cost. Resume the parked payment through the real reducer.
         WaitingFor::ReplacementChoice {
@@ -20064,19 +20130,7 @@ fn trial_resolution_required_cost(
         // still pay alone or share the locked generic cost with one helper.
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
-            casting_costs::payment_planner_accepts(
-                state,
-                player,
-                pending,
-                &pending.cost,
-                *convoke_mode,
-            ) || trial_resolution_mana_beside_held(
-                state,
-                player,
-                pending,
-                &[],
-                ReservedUse::Present,
-            )
+            trial_resolution_mana_may_be_paid(state, player, &prompt, pending, *convoke_mode)
         }
         _ => false,
     }
@@ -27641,7 +27695,8 @@ fn prepared_mana_is_payable(
 /// for an alternative cost by a resolving effect, so a cast that can't be completed isn't
 /// offered. Judged on the total: Sphere of Resistance makes even a {0} alternative (Lotus
 /// Bloom's suspend cost) cost {1}. The ordinary castability check of the mana, at the
-/// lowest X the cost allows.
+/// lowest X the cost allows. For a free cast this decides only where its trial stops
+/// early ([`free_resolution_cast_passes`]).
 fn alternative_cast_mana_is_payable(
     state: &GameState,
     player: PlayerId,

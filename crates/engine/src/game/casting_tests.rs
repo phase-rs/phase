@@ -59443,12 +59443,13 @@ mod malcolm_cost_selection {
     }
 
     // CR 702.47b: any number of cards can be spliced. Without blue mana no set
-    // of Psychic Puppetry is payable, and ten have 1,023 sets.
+    // of Psychic Puppetry is payable, and ten have 1,023 sets. Past the limit the
+    // planner is asked about the Statue's {2} and finds no mana.
     #[test]
     fn etali_stops_trying_splice_cards_at_the_budget() {
-        for (spliceable, expected) in [(1, false), (10, true)] {
+        for spliceable in [1, 10] {
             let (offered, work) = etali_offers_reach(&["Killian, Ink Duelist"], &[], spliceable);
-            assert_eq!(offered, expected, "{spliceable} Psychic Puppetry");
+            assert!(!offered, "{spliceable} Psychic Puppetry");
             assert!(work.trial_splices > 0);
             assert!(
                 work.trial_splices + work.visited_target_assignments <= 64,
@@ -59476,16 +59477,22 @@ mod malcolm_cost_selection {
     }
 
     // CR 601.2c: Cone of Flame's choices of targets have two prices, with and
-    // without Terror's 3 life. A choice at a price already tried counts too.
+    // without Terror's 3 life. A choice at a price already tried counts too. Past
+    // the limit the planner is asked about the Sphere's {1}. An Island pays it
+    // for one of the choices tried.
     #[test]
     fn cone_of_flame_stops_visiting_targets_at_the_budget() {
-        for (bears, offered) in [(0, false), (10, true)] {
+        for (islands, bears) in [(0, 0), (0, 10), (1, 10)] {
             let opposing = [&[SPHERE, TERROR][..], &vec![BEARS; bears][..]].concat();
-            let cast = discard_spell("Cone of Flame", &[], &opposing);
-            assert_eq!(cast.is_offered(), offered, "{bears} Grizzly Bears");
+            let cast = discard_spell("Cone of Flame", &[("Island", islands)], &opposing);
+            assert_eq!(
+                cast.is_offered(),
+                islands == 1,
+                "{islands} Islands, {bears} Grizzly Bears"
+            );
             assert!(
                 (1..=64).contains(&cast.visited),
-                "{} choices with {bears} Grizzly Bears",
+                "{} choices with {islands} Islands, {bears} Grizzly Bears",
                 cast.visited
             );
         }
@@ -59540,12 +59547,13 @@ mod malcolm_cost_selection {
     }
 
     // Arc Lightning has no additional cost, so every choice of targets counts.
+    // Past the limit the planner finds no mana for the Sphere's {1}.
     #[test]
     fn dragonstorm_stops_trying_arc_lightning_targets_at_the_budget() {
-        for (bears, expected) in [(0, false), (10, true)] {
+        for bears in [0, 10] {
             let opposing = [&[SPHERE, TERROR][..], &vec![BEARS; bears][..]].concat();
             let (offered, work) = dragonstorm_offers("Arc Lightning", 20, 6, &[], &opposing);
-            assert_eq!(offered, expected, "{bears} Grizzly Bears");
+            assert!(!offered, "{bears} Grizzly Bears");
             assert!(
                 (1..=64).contains(&work.visited_target_assignments),
                 "{bears} Grizzly Bears: {work:?}"
@@ -59554,7 +59562,8 @@ mod malcolm_cost_selection {
     }
 
     // CR 118.10: the one Grizzly Bears can't pay for Heartfire and the Altar.
-    // From the first sacrifice on, each target and each sacrifice counts.
+    // From the first sacrifice on, each target and each sacrifice counts. Past the
+    // limit the planner is asked about the {1} alone, and the Altar pays that.
     #[test]
     fn dragonstorm_stops_trying_heartfire_targets_at_the_budget() {
         for (bears, expected) in [(0, false), (80, true)] {
@@ -59591,8 +59600,10 @@ mod malcolm_cost_selection {
         (Tapped, &["Azorius Signet"]),
         (Tapped, &[PET, "Cryptolith Rite"]),
         (Held, &["Goblin Chieftain", "Ashnod's Altar"]),
-        // Improvise is counted in full only without other mana or costs.
+        // Improvise is counted in full only without a held permanent or a
+        // source like Blood Pet.
         (Untapped, &["Inspiring Statuary"]),
+        (Untapped, &["Island", "Inspiring Statuary"]),
     ];
 
     // The Prism, the Familiar and the Temple can't be activated here.
@@ -59614,7 +59625,7 @@ mod malcolm_cost_selection {
         (Untapped, &["Ancient Tomb"]),
         (Untapped, &["Island", "Mana Flare"]),
         (Untapped, &["Island", "Mana Reflection"]),
-        (Untapped, &["Island", "Inspiring Statuary"]),
+        (Untapped, &[PET, "Inspiring Statuary"]),
         (Held, &["Inspiring Statuary"]),
         (Untapped, &["Ashnod's Altar", "Anger"]),
         (Untapped, &["Goblin Chieftain", "Ashnod's Altar"]),

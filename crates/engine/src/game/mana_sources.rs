@@ -3212,12 +3212,13 @@ pub(super) fn reserved_offer_coverage(
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
     // CR 702.51a + CR 702.126a + CR 702.66a + CR 702.132a: convoke, improvise,
-    // delve and assist are counted in full only on their own. Skirk Prospector
-    // makes {R} and is then a card for delve to exile.
+    // delve and assist are counted in full on their own, and for a generic cost
+    // beside sources like an Island. Skirk Prospector makes {R} and is then a
+    // card for delve to exile.
     let has_help = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
         || super::casting::effective_spell_keywords(state, player, spell)
             .contains(&Keyword::Assist);
-    if has_help && !(sources.is_empty() && held.is_empty()) {
+    if has_help && !held.is_empty() {
         return ManaCoverage::MayFallShort;
     }
     let symbols = match cost {
@@ -3241,7 +3242,9 @@ pub(super) fn reserved_offer_coverage(
             // Colored symbols are planned with one activation of each ability, so
             // Phyrexian Altar pays {B} but not {B}{B}.
             && (symbols < 2 || activations.times == 1)
-            && (taps_for_one_mana || sources.iter().filter(|(other, ..)| other == id).count() == 1)
+            && (taps_for_one_mana
+                || (!has_help && sources.iter().filter(|(other, ..)| other == id).count() == 1))
+            && (!has_help || symbols == 0)
             && !can_sacrifice_static_ability(state, player, *id, ability, held)
     });
     if complete {

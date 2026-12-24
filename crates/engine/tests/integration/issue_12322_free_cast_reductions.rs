@@ -448,6 +448,35 @@ fn etali_offers_treasure_cruise_if_skirk_prospector_and_delve_pay_together() {
     }
 }
 
+// CR 702.66a: Treasure Cruise costs {3}. A card exiled from the graveyard pays {1},
+// so it takes two Islands. Checks the offer only.
+#[test]
+fn etali_refuses_treasure_cruise_if_delve_and_an_island_leave_a_shortfall() {
+    let db = shared_card_db().unwrap();
+    for islands in [1, 2] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        s.add_real_card(P0, BEARS, Zone::Graveyard, db);
+        for _ in 0..islands {
+            s.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let mut cast = exile_with_etali(s, "Treasure Cruise", &[]);
+        if islands == 1 {
+            cast.assert_finished();
+            continue;
+        }
+        cast.accept();
+        assert_eq!(
+            cast.r.state().waiting_for,
+            WaitingFor::ManaPayment {
+                player: P0,
+                convoke_mode: Some(ConvokeMode::Delve)
+            }
+        );
+    }
+}
+
 // CR 702.51a + CR 601.2g: Stoke the Flames has a target and costs {2} against
 // the Statue. The Prospector makes {R} and the Bears are tapped for the rest.
 #[test]
@@ -607,6 +636,62 @@ fn etali_offers_fling_with_conspire_if_simian_spirit_guide_pays_the_tax() {
         cast.pay_and_resolve(1);
         assert_eq!(cast.zone(wort), Zone::Graveyard);
         assert_eq!(cast.r.life(P1), 17);
+    }
+}
+
+// CR 702.78a + CR 601.2h: conspire comes before the spell's own cost (a discard,
+// a tapping or a reveal), so nothing has asked about Thalia's {1} when that cost
+// comes up. All three spells ask the planner once it is paid, and the planner
+// doesn't find the Guide in hand.
+#[test]
+fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
+    let db = shared_card_db().unwrap();
+    for (name, granting, drawn) in [
+        ("Tormenting Voice", "Wort, the Raidmother", 2),
+        ("Shared Discovery", "Raiding Schemes", 3),
+        ("Calamity of the Titans", "Raiding Schemes", 0),
+    ] {
+        for funding in [
+            None,
+            Some((GUIDE, Zone::Hand)),
+            Some(("Island", Zone::Battlefield)),
+        ] {
+            let mut s = GameScenario::new();
+            s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+            s.add_real_card(P0, granting, Zone::Battlefield, db);
+            // Calamity reveals a colorless creature card. Ornithopter's mana value
+            // of 0 leaves every permanent alone.
+            let hand = [(); 2].map(|()| s.add_real_card(P0, "Ornithopter", Zone::Hand, db));
+            let bears = [(); 4].map(|()| s.add_real_card(P0, BEARS, Zone::Battlefield, db));
+            let source = funding.map(|(card, zone)| s.add_real_card(P0, card, zone, db));
+            let mut cast = exile_with_etali(s, name, &[]);
+            let (Some(island), Some(("Island", _))) = (source, funding) else {
+                cast.assert_finished();
+                continue;
+            };
+            cast.accept();
+            let cards = if name == "Shared Discovery" {
+                bears.to_vec()
+            } else {
+                vec![hand[0]]
+            };
+            let prompt = &cast.r.state().waiting_for;
+            assert!(
+                matches!(prompt, WaitingFor::PayCost { player: P0, choices, .. }
+                    if cards.iter().all(|id| choices.contains(id))),
+                "expected the cost of {name}, got {prompt:?}"
+            );
+            cast.act(GameAction::SelectCards { cards });
+            let state = cast.r.state();
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            assert!(state.objects[&island].tapped);
+            assert_eq!(state.stack.len(), 1);
+            assert_eq!(state.stack[0].id, cast.spell);
+            cast.r.resolve_top();
+            cast.assert_finished();
+            assert_eq!(cast.zone(cast.spell), Zone::Graveyard);
+            assert_eq!(cast.forests_in_hand(), drawn);
+        }
     }
 }
 
