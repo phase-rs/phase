@@ -38,7 +38,7 @@ import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeStyle,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCopyTagTopPx, stackCornerBadgeStyle,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -441,11 +441,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
   // CR 707.10: a copy of a spell is a spell that no card represents. The engine
   // marks it as a token (CR 707.10f) or, for a copy made to be cast, as a copy.
-  const isSpellCopy = useGameStore((s) => {
-    const object = isSpell ? s.gameState?.objects[entry.id] : undefined;
-    return object?.is_token === true || object?.is_copy === true;
-  });
-  const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival ? 0 : animationSpeed);
+  const spellObj = isSpell ? objects?.[entry.id] : undefined;
+  const markedAsCopy = spellObj?.is_token === true || spellObj?.is_copy === true;
+  // CR 704.5e: a copy ceases to exist as it leaves the stack, before its card has faded; the tag stays on that card.
+  const [wasSpellCopy, setWasSpellCopy] = useState(markedAsCopy);
+  if (spellObj && markedAsCopy !== wasSpellCopy) setWasSpellCopy(markedAsCopy);
+  const isSpellCopy = spellObj ? markedAsCopy : wasSpellCopy;
+  // A deep stack plays no entrances.
+  const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival || pacingMultiplier === 0 ? 0 : animationSpeed);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
   const groupedTargetsIllegal = targetsIllegal !== null && (!held || groupCount > 1);
   const singleTargetsIllegal = targetsIllegal !== null && !groupedTargetsIllegal;
@@ -1079,8 +1082,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         <span
           data-testid="stack-copy-badge"
           // A card with others on it shows only its top strip, so the tag moves up there.
-          className={`pointer-events-none absolute z-20 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md ${isTop ? "bottom-1 left-1/2 -translate-x-1/2" : "right-1 top-6"}`}
-          style={{ fontSize: stackChipFontPx(cardSize.height) }}
+          className={`pointer-events-none absolute z-20 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md ${isTop ? "bottom-1 left-1/2 -translate-x-1/2" : "right-1"}`}
+          style={{ fontSize: stackChipFontPx(cardSize.height), top: isTop ? undefined : stackCopyTagTopPx(cardSize.width, cardSize.height) }}
         >
           {t("cardChoice.legend.identityCopy")}
         </span>

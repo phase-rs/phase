@@ -8,6 +8,7 @@ import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
 import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
+import { COPY_PEEL_ATTRIBUTE } from "./useCopyPeel.ts";
 import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
 interface StackTargetArcsProps {
@@ -265,6 +266,11 @@ function useStackArcPositions(arcs: ArcDatum[], frozen: boolean): Map<string, Ar
           if (currentRects.has(selector)) continue;
           const el = document.querySelector(selector);
           if (!el) continue;
+          // A copied spell not yet lifted off the original is unseen: no arrow, until it is seen and flies.
+          if (el.getAttribute(COPY_PEEL_ATTRIBUTE) === "waiting") {
+            moving = true;
+            continue;
+          }
           const rect = visibleRect(el);
           currentRects.set(selector, rect);
           const prev = prevRectsRef.current.get(selector);

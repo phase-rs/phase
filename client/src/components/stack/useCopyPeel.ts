@@ -1,10 +1,9 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
-/** How long a copy takes to lift off the spell it copies, at normal speed: the time an ability copy takes. */
+/** How long a copy takes to lift off the spell it copies, at normal speed. */
 export const COPY_PEEL_MS = 264;
 /** The longest a copy waits for the pile to settle before flying anyway. */
 const MAX_WAIT_MS = 1500;
@@ -12,6 +11,13 @@ const MAX_WAIT_MS = 1500;
 const FRESH_MS = 1500;
 
 type SpellCopied = Extract<GameEvent, { type: "SpellCopied" }>;
+
+/**
+ * On a copy's card until it has landed: `waiting` hides it, and in both states it
+ * leaves the mouse to what is under it (index.css). Not inline styles: the
+ * entry's layout motion clears an inline `visibility` when the pile changes size.
+ */
+export const COPY_PEEL_ATTRIBUTE = "data-copy-peel";
 
 /** The announcements already flown, so a card drawn again does not fly again. */
 const flown = new WeakSet<GameEvent>();
@@ -40,7 +46,8 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
 /**
  * CR 707.10: a copy of a spell lifts out of the original and settles into its own
  * place, so it can be told apart from a spell that was cast. Returns whether this
- * entry flies in that way, so that it takes no other arrival motion.
+ * entry flies in that way, so that it takes no other arrival motion. A `speed` of
+ * 0 shows it at once, also while it waits.
  */
 export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number): boolean {
   // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
@@ -48,6 +55,10 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     const copy = speed > 0 ? newCopy(entryId) : null;
     return copy ? { copy, speed } : null;
   });
+  const latestSpeed = useRef(speed);
+  useLayoutEffect(() => {
+    latestSpeed.current = speed;
+  }, [speed]);
   useLayoutEffect(() => {
     const card = ref.current;
     if (!flight || !card?.animate) return;
@@ -57,7 +68,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     // A spell that copied itself, or was countered since, is leaving or gone: there is nothing to lift off.
     if (!spellOnStack(doc, copy.data.original_id)) return arrive(card, pace);
     // Unseen until the resolving spell has left and the pile has come to rest.
-    card.style.visibility = "hidden";
+    card.setAttribute(COPY_PEEL_ATTRIBUTE, "waiting");
     let frame = 0;
     const deadline = performance.now() + MAX_WAIT_MS;
     let still = 0;
@@ -72,9 +83,9 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
         frame = requestAnimationFrame(settle);
         return;
       }
-      card.style.visibility = "";
+      card.removeAttribute(COPY_PEEL_ATTRIBUTE);
       // Motion switched off while it waited: just show the copy.
-      if (!(usePreferencesStore.getState().animationSpeedMultiplier > 0)) return;
+      if (!(latestSpeed.current > 0)) return;
       // Looked up again: the original may have left the stack, or been drawn anew, while this waited.
       const original = spellOnStack(doc, copy.data.original_id);
       undo = original && inSight(original) ? fly(card, original, pace) : arrive(card, pace);
@@ -82,7 +93,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     frame = requestAnimationFrame(settle);
     return () => {
       cancelAnimationFrame(frame);
-      card.style.visibility = "";
+      card.removeAttribute(COPY_PEEL_ATTRIBUTE);
       undo();
     };
   }, [flight, ref]);
@@ -135,7 +146,9 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number): () => voi
       node.style.overflow = "visible";
     }
   }
+  card.setAttribute(COPY_PEEL_ATTRIBUTE, "flying");
   const close = () => {
+    card.removeAttribute(COPY_PEEL_ATTRIBUTE);
     for (const [node, was] of opened.splice(0)) node.style.overflow = was;
   };
   const glow = (size: number) => `drop-shadow(0 0 ${size}px #67e8f9)`;

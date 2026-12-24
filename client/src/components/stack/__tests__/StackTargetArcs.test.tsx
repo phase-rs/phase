@@ -236,6 +236,25 @@ describe("StackTargetArcs", () => {
     expect(path()).toBeTruthy();
   });
 
+  it("draws no arrow from a copied spell not yet lifted off, then follows its flight", () => {
+    const entry = anchor("data-stack-entry", "7", 100);
+    anchor("data-object-id", "42", 300);
+    entry.setAttribute("data-copy-peel", "waiting");
+    render(arcs(false));
+    // Far past the ten still frames after which the arrows stop looking.
+    act(() => vi.advanceTimersByTime(1000));
+    expect(path()).toBeUndefined();
+
+    entry.setAttribute("data-copy-peel", "flying");
+    entry.getBoundingClientRect = () => new DOMRect(150, 100, 10, 10);
+    act(() => vi.advanceTimersByTime(20));
+    expect(path()).toMatch(/^M 155 105 /);
+
+    entry.getBoundingClientRect = () => new DOMRect(200, 100, 10, 10);
+    act(() => vi.advanceTimersByTime(20));
+    expect(path()).toMatch(/^M 205 105 /);
+  });
+
   it("suppresses the arrow while its stack source is veiled and restores it on reveal", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);

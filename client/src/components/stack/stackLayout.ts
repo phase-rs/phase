@@ -92,6 +92,12 @@ function printedCostTopPx(cardWidth: number, cardHeight: number): number {
   return cardHeight * 0.05 - cardWidth * 0.005;
 }
 
+/** Top of a covered copy's tag: under the printed cost, whose pips (6% of the card's width, plus
+ *  the 1% their backdrop reaches down) grow with the card. */
+export function stackCopyTagTopPx(cardWidth: number, cardHeight: number): number {
+  return Math.max(24, Math.ceil(cardHeight * 0.05 + cardWidth * 0.07) + 2);
+}
+
 /** Line height of the top-right corner badge (Next, Casting): the 1.5 the page already gave it,
  *  or tighter (never below its text) on a small card, where the badge 8px above the card would
  *  otherwise reach the printed cost. The stack panel leaves only 10px above its first card on a
