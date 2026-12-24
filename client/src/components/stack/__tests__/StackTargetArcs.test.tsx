@@ -71,10 +71,10 @@ function anchor(attribute: string, value: string, x: number): HTMLElement {
   return el;
 }
 
-function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack, collapsed = false) {
+function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack, collapsed = false, active = 7) {
   return (
     <StackPanelLeavingContext.Provider value={leaving}>
-      <StackTargetArcs stack={entries} activeEntryId={7} isCollapsed={collapsed}
+      <StackTargetArcs stack={entries} activeEntryId={active} isCollapsed={collapsed}
         detailsByEntry={detailsByEntry} stackEntryRepresentatives={representatives} />
     </StackPanelLeavingContext.Provider>
   );
@@ -564,6 +564,46 @@ describe("StackTargetArcs", () => {
     settle();
     expect(strength("7-0")).toBe(1);
     expect(strength("8-0")).toBe(0.35);
+  });
+
+  it("keeps its strength while the mouse only passes another spell, and changes once it rests there", () => {
+    vi.useFakeTimers();
+    for (const id of [7, 8]) anchor("data-stack-entry", String(id), 500);
+    anchor("data-object-id", "42", 100);
+    const both = { ...details, "8": details["7"] };
+    const entries = [buildStackEntry({ id: 8, source_id: 8 }), ...stack];
+    const frames = (ms: number) => {
+      const seen = new Set<number>();
+      for (let passed = 0; passed < ms; passed += 16) {
+        act(() => { vi.advanceTimersToNextFrame(); });
+        seen.add(strength("7-0"));
+      }
+      return [...seen];
+    };
+    const view = render(arcs(false, both, entries));
+    settle();
+    view.rerender(arcs(false, both, entries, false, 8));
+    expect(frames(150)).toEqual([1]);
+    view.rerender(arcs(false, both, entries));
+    expect(frames(800)).toEqual([1]);
+
+    view.rerender(arcs(false, both, entries, false, 8));
+    settle();
+    expect(strength("7-0")).toBe(0.35);
+    expect(strength("8-0")).toBe(1);
+  });
+
+  it("brightens the next spell's arrow at once when the one above it has gone", () => {
+    vi.useFakeTimers();
+    for (const id of [7, 8]) anchor("data-stack-entry", String(id), 500);
+    anchor("data-object-id", "42", 100);
+    const both = { ...details, "8": details["7"] };
+    const below = buildStackEntry({ id: 8, source_id: 8 });
+    const view = render(arcs(false, both, [below, ...stack]));
+    settle();
+    view.rerender(arcs(false, both, [below], false, 8));
+    for (let count = 0; count < 3; count++) act(() => { vi.advanceTimersToNextFrame(); });
+    expect(strength("8-0")).toBeGreaterThan(0.35);
   });
 
   it("ends on the part of the target that the stack panel leaves in view", () => {

@@ -838,6 +838,8 @@ describe("StackDisplay real grouped surfaces", () => {
           act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
+          // The arrows answer a moment later than the card.
+          act(() => vi.advanceTimersByTime(200));
           expectActiveArrow(id);
           fireEvent.mouseLeave(row(id));
         }
@@ -896,7 +898,9 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // The arrows answer a moment later than the card.
     const expectActive = (id: number) => {
+      act(() => vi.advanceTimersByTime(200));
       expectActiveArrow(id);
       expect(spellArrow(id)!.startX).toBeCloseTo(140 + (id - 10) * 300, 0);
     };
