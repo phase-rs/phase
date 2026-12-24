@@ -395,7 +395,7 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
             engine::types::ability::ThisWayCause::Exiled
         );
         let origin = state.tracked_set_member_origins[&set][&member];
-        assert_eq!(origin.departed_from, Zone::Battlefield);
+        assert_eq!(origin.departed_from, Some(Zone::Battlefield));
         assert_eq!(origin.departure_incarnation + 1, arrival);
     }
 

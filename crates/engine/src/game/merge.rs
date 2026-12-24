@@ -1155,7 +1155,7 @@ pub(crate) fn member_departure_successor(
         .tracked_set_member_origins
         .get(&set_id)?
         .get(&member)
-        .filter(|origin| origin.departed_from == Zone::Battlefield)?;
+        .filter(|origin| origin.departed_from == Some(Zone::Battlefield))?;
     Some(departure_successor(member, origin.departure_incarnation))
 }
 
