@@ -1247,7 +1247,6 @@ per-player target announcement.
 - Spiritual Sanctuary
 - Stalwart Successor
 - Steel Exemplar
-- Stomping Slabs
 - Storm Elemental
 - Sword of Hours
 - T'Chaka, Venerable King

@@ -936,9 +936,11 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
         return;
     }
     let incarnation = obj.incarnation;
+    let mut object = Box::new(obj.clone());
+    super::effects::copy_spell::materialize_spell_copy_values(state, &mut object);
     let record = DepartedStackSpell {
         entry: entry.clone(),
-        object: Box::new(obj.clone()),
+        object,
     };
     state
         .departed_stack_spells
