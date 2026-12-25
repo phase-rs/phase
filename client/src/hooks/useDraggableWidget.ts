@@ -81,11 +81,12 @@ function keptOffsets(from: number, to: number, boardFrom: number, boardTo: numbe
  * Release limits for a widget with none of its own: its buttons stay inside the board column, which
  * clips, so that none can take focus unseen. Measured on the buttons, not the widget's box, which
  * may span far more than it draws; a button scrolled out of a list inside the widget does not count.
+ * A HUD's plate counts before it is one: it becomes a button when its player can be targeted.
  */
 function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefined {
   const board = el?.closest<HTMLElement>("[data-game-board-column]");
   if (!el || !board) return undefined;
-  const boxes = Array.from(el.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1'])"))
+  const boxes = Array.from(el.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]"))
     .map((control) => {
       let { left, right, top, bottom } = control.getBoundingClientRect();
       for (let list = control.parentElement; list && list !== el; list = list.parentElement) {

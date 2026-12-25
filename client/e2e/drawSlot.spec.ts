@@ -587,7 +587,7 @@ const hudAt = (table: "oneVsOne" | "multiplayer", offset: object) => ({ opponent
 for (const widget of [
   { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: 900 }, within: { dx: 60, dy: -60 } },
   { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
-  { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 } },
+  { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 }, plate: true },
   { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
   { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 } },
 ]) {
@@ -598,7 +598,17 @@ for (const widget of [
       await expect(page.locator("[data-hand-card]")).toHaveCount(7);
     };
 
-    test("saved off the screen, has the button Tab reaches on the board", async ({ page }) => {
+    // An idle opponent's plate is no button yet (it is one when they can be targeted): it is checked itself.
+    if (widget.plate) test("saved off the screen, has its plate on the board", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.off) });
+      const plate = page.locator(`[data-flex-zone='${widget.zone}'] [data-hud-plate]`);
+      await expect.poll(() => plate.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        return box.left >= column.left - 1 && box.right <= column.right + 1 && box.top >= column.top - 1 && box.bottom <= column.bottom + 1;
+      })).toBe(true);
+    });
+    else test("saved off the screen, has the button Tab reaches on the board", async ({ page }) => {
       await open(page, { flexLayout: widget.at(widget.off) });
       const inZone = () => page.evaluate((zone) => {
         const focused = document.activeElement;
