@@ -11,8 +11,8 @@ import { permanentSurface, viewportCardPose, type CardPose } from "./cardVfx/car
 
 const RING_PAD = REGENERATION_RING_GAP_PX + REGENERATION_RING_STROKE_PX;
 const RING_RADIUS = 10;
-/** Cards narrower than this show the ring without the word, which would spill over. */
-export const REGENERATION_CHIP_MIN_CARD_PX = 60;
+/** Clear card the word needs on each side; a card without that room wears the ring alone. */
+const CHIP_MARGIN_PX = 4;
 
 const ROOT_STYLE: CSSProperties = {
   position: "fixed",
@@ -53,6 +53,7 @@ function paintRing(
   pose: CardPose,
   elapsed: number,
   durationMs: number,
+  chipFits: boolean,
   reduceMotion: boolean,
 ): void {
   const width = pose.w + RING_PAD * 2;
@@ -79,11 +80,21 @@ function paintRing(
     stroke.style.strokeDashoffset = String(1 - progress);
   }
   if (chip) {
-    chip.style.display = pose.w < REGENERATION_CHIP_MIN_CARD_PX ? "none" : "";
+    chip.style.display = chipFits ? "" : "none";
     chip.style.transform = `translate(-50%, -50%) rotate(${-pose.angleDeg}deg)`;
     // The word fades in while the ring draws, and out with it.
     chip.style.opacity = String(Math.min(1, Math.max(0, elapsed / (durationMs * 0.2))));
   }
+}
+
+/** Measures the word once, as soon as it is in the document, and keeps the answer. */
+function wordFits(
+  chip: HTMLDivElement | null,
+  restWidth: number,
+  answer: { current: boolean | null },
+): boolean {
+  if (answer.current === null && chip) answer.current = chip.offsetWidth + CHIP_MARGIN_PX * 2 <= restWidth;
+  return answer.current === true;
 }
 
 /** A collapsed pile's one card stands in for every member: only the first of
@@ -109,6 +120,10 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
   const chipRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<CardPose | null>(null);
   const shownRef = useRef(false);
+  // The card's width as it will rest, and whether the word fits it: both settled once,
+  // when the ring starts, so the word never appears or leaves mid-effect.
+  const restWidthRef = useRef(0);
+  const chipFitsRef = useRef<boolean | null>(null);
   const reduceMotionRef = useRef(reduceMotion);
   reduceMotionRef.current = reduceMotion;
 
@@ -145,6 +160,8 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         return;
       }
       poseRef.current = pose;
+      // Layout width ignores a row's settle animation; the drawn width covers a zoomed seat.
+      restWidthRef.current ||= Math.min((card as HTMLElement).offsetWidth || pose.w, pose.w);
       if (!shownRef.current) {
         shownRef.current = true;
         setMounted(true);
@@ -159,11 +176,14 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
           pose,
           elapsed,
           cue.durationMs,
+          wordFits(chipRef.current, restWidthRef.current, chipFitsRef),
           reduceMotionRef.current,
         );
       }
       raf = requestAnimationFrame(tick);
     };
+    restWidthRef.current = 0;
+    chipFitsRef.current = null;
     raf = requestAnimationFrame(tick);
     return () => {
       alive = false;
@@ -181,6 +201,7 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       pose,
       performance.now() - cue.startedAt,
       cue.durationMs,
+      wordFits(chipRef.current, restWidthRef.current, chipFitsRef),
       reduceMotion,
     );
   }, [mounted, cue, reduceMotion]);

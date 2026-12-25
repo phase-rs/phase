@@ -365,9 +365,10 @@ for (const device of VIEWPORTS) {
         expect(frame.cardVisible, "the Boa is on screen under the ring").toBe(true);
         expect(ring.green, "the ring paints green").toBe(true);
         expect(ring.chip?.text, "the chip reads ↻ Regenerated").toBe(CHIP);
-        // A card narrower than 60 px wears the ring without the word.
-        expect(ring.chip?.visible, "the chip shows on a card wide enough for it").toBe(cardWidth >= 60);
-        if (cardWidth >= 60) expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
+        // The word shows only where it fits the card with room on both sides.
+        expect(ring.chip?.visible, "the chip shows on this card").toBe(true);
+        expect(ring.chip?.onScreen, "the chip is on screen").toBe(true);
+        expect(ring.chip!.box.width, "the word is inside the card's edges").toBeLessThanOrEqual(cardWidth - 8);
         expect(aroundBoa(ring.box, frame.card), "the ring is centred on the Boa").toBe(true);
         expect(boxOnScreen(ring.box, trace.viewport), "the ring is on screen").toBe(true);
       }

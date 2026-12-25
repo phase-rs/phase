@@ -372,16 +372,23 @@ describe("regeneration ring after a committed batch", () => {
     expect(rings()).toHaveLength(1);
   });
 
-  it("leaves the word off a card too narrow to hold it", async () => {
+  it.each([
+    ["leaves the word off a card it does not fit", 63, "none"],
+    ["shows the word on a card with room on both sides of it", 107, ""],
+  ])("%s", async (_name, width, display) => {
+    // The word as laid out is 90 px wide; happy-dom measures nothing itself.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-regeneration-chip") ? 90 : 0;
+    });
     useGameStore.setState({ gameState: board(true, BOA), waitingFor: buildGameState().waiting_for, lastCommittedSeq: 0 });
-    mountCard(BOA, 400, 200, 48, 67);
+    mountCard(BOA, 400, 200, width, 150);
     render(<AnimationOverlay containerRef={containerRef} />);
 
     await deliver(board(true, BOA), [REGENERATED(BOA)]);
     await advanceFrames(64);
 
     expect(rings()).toHaveLength(1);
-    expect(rings()[0]!.querySelector<HTMLElement>("[data-regeneration-chip]")!.style.display).toBe("none");
+    expect(rings()[0]!.querySelector<HTMLElement>("[data-regeneration-chip]")!.style.display).toBe(display);
   });
 
   it("shows no ring at animation speed 0", async () => {
