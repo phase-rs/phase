@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { draftLobbyMetadataFixture } from "../../adapter/__tests__/draftProcedureFixture";
 
 // Mock idb-keyval before importing the module under test
 const mockStore = new Map<string, unknown>();
@@ -616,7 +617,7 @@ describe("draftPersistence", () => {
         "Swiss",
         "Casual",
       );
-      Reflect.set(restorer, "adapter", { importSession });
+      Reflect.set(restorer, "adapter", { importSession, draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()) });
       await expect(restorer.restoreFromPersisted(admitted.session)).resolves.toEqual(restoredView);
       expect(importSession).toHaveBeenCalledWith(draftSessionJson, 2);
     });
